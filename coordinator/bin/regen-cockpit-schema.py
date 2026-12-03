@@ -94,11 +94,11 @@ untouched by it.)
 Two-step tag-advance contract (fixed 2026-07-22 — the tag must point at the
 COMMIT that contains the regenerated schema, not the pre-schema HEAD):
 
-    1. Regenerate, then commit the schema:
-       python coordinator/bin/regen-cockpit-schema.py
-       git add -- coordinator/cockpit-contract/schema/ && git commit -- coordinator/cockpit-contract/schema/
-    2. Advance the tag to that commit:
-       python coordinator/bin/regen-cockpit-schema.py --advance-ref
+    1. Regenerate, then land the schema with the scoped safe-commit:
+       regen-cockpit-schema
+       coordinator-safe-commit "<subject>" -- coordinator/cockpit-contract/schema/
+    2. Advance the tag to that landed revision:
+       regen-cockpit-schema --advance-ref
 
 `--advance-ref` REFUSES (exit 2) when `coordinator/cockpit-contract/schema/` has
 uncommitted changes — advancing the tag over a dirty schema dir would land it on
@@ -382,8 +382,9 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: could not resolve the engine checkout path.", file=sys.stderr)
         print("  This script regenerates the cockpit-contract schema via agent-klabauter's Python emitter.", file=sys.stderr)
         print("  Prerequisite: a local checkout of the engine, registered as machine-local key", file=sys.stderr)
-        print("  'repos.agent_klabauter' (run: machine-local set repos.agent_klabauter <path>),", file=sys.stderr)
-        print("  or exported as AGENT_KLABAUTER_ROOT=<path>.", file=sys.stderr)
+        print("  'repos.agent_klabauter' (run: machine-local set repos.agent_klabauter <path>);", file=sys.stderr)
+        print("  the path must be a checkout at a landed revision of the engine.", file=sys.stderr)
+        print("  Then re-run through the installed launcher: regen-cockpit-schema", file=sys.stderr)
         return 2
 
     trampoline_env = _build_trampoline_env(mak_root)
@@ -448,14 +449,15 @@ def main(argv: list[str] | None = None) -> int:
                 "schema, committed and clean — not the pre-schema HEAD.",
                 file=sys.stderr,
             )
-            print("  Commit the schema first, then re-run with --advance-ref:", file=sys.stderr)
+            print("  Land the schema first, then re-run with --advance-ref:", file=sys.stderr)
             print(
-                "    1. git add -- coordinator/cockpit-contract/schema/ && git commit -- "
+                "    1. coordinator-safe-commit \"<subject>\" -- "
                 "coordinator/cockpit-contract/schema/",
                 file=sys.stderr,
             )
             print(
-                "    2. python coordinator/bin/regen-cockpit-schema.py --advance-ref",
+                "    2. regen-cockpit-schema --advance-ref   (installed launcher; the tag "
+                "advances to the landed revision)",
                 file=sys.stderr,
             )
             return 2

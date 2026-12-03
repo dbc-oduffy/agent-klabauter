@@ -17,6 +17,9 @@ repo scout target and checks a local one against the probe allowlist, never runn
 beside a content root it is handed; the only writes are ask.md and brief.md under the caller's repo-relative scratch dir,
 the per-segment `<key>/brief.md` and `repo-compare/brief.md` files `bind_repo_targets` writes there and the
 `seeds-<pipeline>/brief.md` files `bind_seed_briefs` writes; a repo seed is cloned by its segment's scope stage, never here.
+
+In a UE-declared repo (`ue_route_for`) the scouts' default target is the ue-addon route, the `web` pipeline is dropped and
+no brief written here may send UE research to the web.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from coordinator_core.bounded_io import READ_DEADLINE_SECS as RUN_ID_SCAN_DEADLI
 from coordinator_core.ops import _research_contract as rc
 from coordinator_core.ops import _research_trail
 from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops.dispatch_emit import ue_research_route as _ue_route
 from coordinator_core.ops.dispatch_emit.pipeline_contract import (
     FAN_OUT_OVER, FanOut, HaltCount, Manifest, PipelineEmitRefused, PipelineInputs,
 )
@@ -318,6 +322,18 @@ def probe_allowlist(content_root: Path) -> dict[str, "bool | tuple[str, ...]"]:
         raise PipelineEmitRefused([f"{path.as_posix()} has no readable {rc.PROBE_ALLOWLIST_KEY} ({detail})"]) from err
 
 
+def ue_route_for(root: Path) -> Optional[dict]:
+    """The ue-addon `{agent_type, source}` route when `root` is a UE-declared repo, else None.
+
+    Raises PipelineEmitRefused when the repo is UE but the route cannot resolve: research never
+    falls back to the web there.
+    """
+    route = _ue_route.route_for(root)
+    if isinstance(route, str):
+        raise PipelineEmitRefused([route])
+    return route
+
+
 def _split_entry(entry: object) -> tuple[object, object]:
     """A target entry as (target, ref): a mapping `{target, ref}`, or the string `web | repo:<ref> | local:<probe>[:<arg>]`."""
     if isinstance(entry, Mapping):
@@ -347,16 +363,23 @@ def _local_ref_refusal(ref: str, allowlist: Mapping[str, "bool | tuple[str, ...]
 
 
 def _normalize_target(
-    root: Path, entry: object, allowlist: Mapping[str, bool] | None
+    root: Path, entry: object, allowlist: Mapping[str, bool] | None, ue: Optional[Mapping] = None
 ) -> tuple[rc.ScoutTarget | None, str]:
-    """One target entry as a `ScoutTarget` and "", or None and the refusal."""
+    """One target entry as a `ScoutTarget` and "", or None and the refusal.
+
+    With `ue` (a UE repo's route) a web target is the UE target; the UE target is refused without it.
+    """
     target, ref = _split_entry(entry)
     if not isinstance(target, str) or not isinstance(ref, str):
         return None, "target entry must be a string or a {target, ref} mapping"
     if target not in rc.SCOUT_TARGETS:
         return None, f"target {target!r} is not one of {', '.join(rc.SCOUT_TARGETS)}"
-    if target == "web":
-        return (None, "a web target takes no ref") if ref else ({"target": target, "ref": ""}, "")
+    if target == rc.UE_SOURCE and not ue:
+        return None, f"target {target!r} is only admitted in a UE-declared repo"
+    if target in ("web", rc.UE_SOURCE):
+        if ref:
+            return None, f"a {target} target takes no ref"
+        return {"target": rc.UE_SOURCE if ue else target, "ref": ""}, ""
     if target == "repo":
         path = Path(ref) if ref and Path(ref).is_absolute() else root / ref
         if not ref.strip() or not path.exists():
@@ -384,10 +407,12 @@ def normalize_scout_questions(
     """
     out: list[rc.ScoutQuestion] = []
     reasons: list[str] = []
+    ue = ue_route_for(root)
+    default_target = rc.UE_SOURCE if ue else rc.DEFAULT_SCOUT_TARGET
     for index, raw in enumerate(questions):
         label = f"scout question {index + 1}"
         if isinstance(raw, str):
-            out.append({"text": raw, "targets": [{"target": rc.DEFAULT_SCOUT_TARGET, "ref": ""}]})
+            out.append({"text": raw, "targets": [{"target": default_target, "ref": ""}]})
             continue
         if not isinstance(raw, Mapping):
             reasons.append(f"{label} must be a string or a mapping")
@@ -406,7 +431,7 @@ def normalize_scout_questions(
         targets: list[rc.ScoutTarget] = []
         bad = False
         for entry in entries:
-            normal, reason = _normalize_target(root, entry, allowlist)
+            normal, reason = _normalize_target(root, entry, allowlist, ue)
             if normal is None:
                 reasons.append(f"{label} {reason}")
                 bad = True
@@ -434,7 +459,7 @@ def _target_lines(question: rc.ScoutQuestion) -> list[str]:
     if all(t["target"] == rc.DEFAULT_SCOUT_TARGET for t in targets):
         return []
     return [
-        f"{rc.TARGET_LINE_PREFIX}{t['target']}" + (f" `{t['ref']}`" if t["target"] != rc.DEFAULT_SCOUT_TARGET else "")
+        f"{rc.TARGET_LINE_PREFIX}{t['target']}" + (f" `{t['ref']}`" if t["ref"] else "")
         for t in targets
     ]
 
@@ -844,6 +869,10 @@ def _ref_slug(ref: str) -> str:
 
 
 def _write_brief(root: Path, rel: str, text: str) -> None:
+    if ue_route_for(root) and _ue_route.brief_sends_ue_to_web(text):
+        raise PipelineEmitRefused([
+            f"brief {rel} would send Unreal Engine research to the web; UE research routes to the ue-addon, never the web"
+        ])
     target = root / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text, encoding="utf-8", newline="\n")
@@ -980,10 +1009,12 @@ def bind_gap_briefs(
     return out
 
 
-def _deep_roster(sources: Sequence[str]) -> list[dict[str, str]]:
+def _deep_roster(sources: Sequence[str], ue_route: Optional[Mapping[str, str]] = None) -> list[dict[str, str]]:
     roster = [{"slug": role, "agent_type": rc.UNBLOCK_ROLE_AGENT_TYPE} for role in rc.UNBLOCK_ROLES]
+    if ue_route:
+        sources = [rc.UE_SOURCE, *(s for s in sources if s != "web")]
     for source in sources or ("web",):
-        agent_type = rc.SOURCE_SPECIALIST.get(source)
+        agent_type = ue_route["agent_type"] if ue_route and source == rc.UE_SOURCE else rc.SOURCE_SPECIALIST.get(source)
         if agent_type and not any(m["slug"] == source for m in roster):
             roster.append({"slug": source, "agent_type": agent_type})
     return roster
@@ -1020,6 +1051,7 @@ def segments_for(
     compare_brief: str = "",
     seed_briefs: Mapping[str, str] | None = None,
     gap_briefs: Mapping[str, str] | None = None,
+    ue_route: Mapping[str, str] | None = None,
 ) -> list[tuple[str, PipelineInputs]]:
     """One `(pipeline, PipelineInputs)` per manifest in `shape["pipelines"]`, in order.
 
@@ -1034,12 +1066,16 @@ def segments_for(
     `repo` pipeline expands to one keyed segment per `(key, brief_rel)` entry, followed by one
     `repo-compare` segment bound to `compare_brief`, omitted when that is "". A pipeline named in
     `seed_briefs` binds that brief in place of `brief_rel`; one in `gap_briefs` binds that brief
-    over both.
+    over both. With `ue_route` (a UE repo's route) the `web` pipeline is dropped, and the unblock
+    roster's specialist is the route's agent in place of the web one; a shape left with no pipeline is refused.
     """
     seed_briefs = {**(seed_briefs or {}), **(gap_briefs or {})}
     shaped_flags = shape.get("flags") or {}
     segments: list[tuple[str, PipelineInputs]] = []
-    for pipeline in shape["pipelines"]:
+    pipelines = [p for p in shape["pipelines"] if not (ue_route and p == "web")]
+    if not pipelines:
+        raise PipelineEmitRefused(["UE repo research composes no web pipeline, and the shape names no other"])
+    for pipeline in pipelines:
         flags: dict[str, str | bool] = dict(shaped_flags.get(pipeline) or {})
         lists: dict[str, tuple] = {}
         if pipeline == rc.SCOUTS_PIPELINE:
@@ -1056,8 +1092,8 @@ def segments_for(
                 lists[rc.PROBES_LIST] = (rc.COMBINED_SCOUT_ITEM,) if mode == "combine" else tuple(local)
                 flags[rc.LOCAL_PROBE_FLAG] = True
         elif pipeline == rc.DEEP_PIPELINE:
-            roster = _deep_roster(sources)
-            gaps = roster_gaps(roster, shape["pipelines"])
+            roster = _deep_roster(sources, ue_route)
+            gaps = roster_gaps(roster, pipelines)
             if gaps:
                 raise PipelineEmitRefused([
                     f"unblock roster ({', '.join(m['slug'] for m in roster)}) lacks source slug(s) the run "

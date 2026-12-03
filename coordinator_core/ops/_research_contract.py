@@ -65,19 +65,22 @@ PIPELINE_JOBS: Final[dict[str, str]] = {
 
 # Deep roster: role members carry the role in DoE's templates, not in a persona.
 UNBLOCK_ROLES: Final = ("diagnose", "decompose", "challenge")
-UNBLOCK_ROLE_AGENT_TYPE: Final = "general-purpose"
+UNBLOCK_ROLE_AGENT_TYPE: Final = "coordinator:spike-worker"
 
 # One specialist per source in the deep roster; sources absent here get none.
+# invariant: UE_SOURCE has no entry; its agent is resolved per repo by ue_research_route.route_for.
 SOURCE_SPECIALIST: Final[dict[str, str]] = {
     "web": "coordinator:research-specialist",
     "repo": "coordinator:repo-specialist",
 }
 
+UE_SOURCE: Final = "unreal"
+
 # The bound is load: every scout is one more Sonnet LLM on a box already running ~50.
 MAX_SCOUT_QUESTIONS: Final = 8
 
-# Per-question scout targets: web (default), a named repo path, a local-box probe.
-SCOUT_TARGETS: Final = ("web", "repo", "local")
+# Per-question scout targets: web (default), a named repo path, a local-box probe, the ue-addon route.
+SCOUT_TARGETS: Final = ("web", "repo", "local", UE_SOURCE)
 DEFAULT_SCOUT_TARGET: Final = "web"
 SCOUT_MODES: Final = ("split", "combine")
 DEFAULT_SCOUT_MODE: Final = "split"

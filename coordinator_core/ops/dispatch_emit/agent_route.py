@@ -428,6 +428,13 @@ def _executor_type() -> str:
     return emit._EXECUTOR_AGENT_TYPE
 
 
+def _em_family_model_name(agent_type: str) -> str:
+    """The model the invoking EM's family resolves `agent_type` to, for advice text; claude when no EM resolves."""
+    from coordinator_core.ops.dispatch_emit.em_family import em_family, family_model
+
+    return family_model(em_family(None) or "claude", agent_type)
+
+
 def _model_of(
     agent_type: str, defs: _Definitions, override: Optional[str] = None
 ) -> str:
@@ -447,8 +454,8 @@ def _model_of(
     model = declared_model_pin(fm)
     if not model:
         raise RouteAdmissionError(
-            f"routed agent {agent_type} has no model pin; add model: to its definition "
-            "or agent_model to the row"
+            f"routed agent {agent_type} has no model pin; add model: {_em_family_model_name(agent_type)} "
+            "to its definition or agent_model to the row"
         )
     return emit.resolve_agent_model(agent_type, model)
 
