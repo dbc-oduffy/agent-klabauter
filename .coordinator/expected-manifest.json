@@ -2987,9 +2987,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "d244da7c927ee3e173b847263b01b19d3cb9442c",
-    "coordinator_core/_engine_source_head": "2b256832dba2df679cca9987263eceb4efe0f1f6",
-    "coordinator_core/_engine_stamp": "2b256832dba2df679cca9987263eceb4efe0f1f6",
+    "coordinator_core/_engine_published_at": "300943ce0033ba0de1df07a1500a20acb7d9bf00",
+    "coordinator_core/_engine_source_head": "e6bc91d42914545935248d2553c10ce116d0d2ef",
+    "coordinator_core/_engine_stamp": "e6bc91d42914545935248d2553c10ce116d0d2ef",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -6236,7 +6236,7 @@
     "coordinator_core/install/setup_template_manifest.py": "123248bb284eb7b04a703d43b1c543f7b7dba3b9",
     "coordinator_core/install/shell_rc_guard.py": "bf9394083692a2f6901b40dec2fd3995fd78b360",
     "coordinator_core/install/step_zero_emit.py": "06637e89c3742a8aa9f5b84d75df6b8c23298bb5",
-    "coordinator_core/install/substrate.py": "df3542bdd257bb6e17e61cd63a0c68af22d741b0",
+    "coordinator_core/install/substrate.py": "86d8df447d3851324cb6faa72b106dcce4a842ff",
     "coordinator_core/install/substrate_migrate.py": "25ec3cf14515bf7e8b4439bc98976f7cfc0af198",
     "coordinator_core/install/test_bin_family_freshness.py": "cb1c763f2cdbe6c9d5e2cbe2db26104aef0967ee",
     "coordinator_core/install/test_bin_inventory_install_parity.py": "94df253510d43b8e7082ca020f994de21e2deb7d",
@@ -6390,7 +6390,7 @@
     "coordinator_core/install/tests/test_scaffold_structure.py": "0861bdc34ec451ef2fc37b7aaf70dc2071901e99",
     "coordinator_core/install/tests/test_settings_env.py": "653b2e8d4d3d5364f447bb3ead9b616c85db1979",
     "coordinator_core/install/tests/test_settings_home_cutover.py": "d26f638e3b442a12f421eeeaa58d2cc8a4ea9bf5",
-    "coordinator_core/install/tests/test_settings_home_report.py": "1038ad9fadb68480b1062b3613251a409c13059b",
+    "coordinator_core/install/tests/test_settings_home_report.py": "4fcf132fe15be0e5e26e3d7559ea543f459079fe",
     "coordinator_core/install/tests/test_setup_check.py": "e35acee3d8cc03d0958e8537f59d74ad7c4e166a",
     "coordinator_core/install/tests/test_setup_check_execution_policy.py": "86f07170ab945e56c3a4dfe5b89a3cac22fa5fa7",
     "coordinator_core/install/tests/test_setup_host_muse.py": "89d0b4b00e8ed7a530da0fedc93a1dc94ebb0569",
@@ -14861,5 +14861,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "81ad995371ac7913a3a0ecb63c2937fe98b0ace9"
+  "source_head": "03e76db83209d6b0326734d2f97171355f59d629"
 }

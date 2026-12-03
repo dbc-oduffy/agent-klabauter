@@ -4208,6 +4208,7 @@ def _unlink_bare_leftover(bin_dst: Path, name: str) -> None:
 
 
 _SUPERSEDED_DOE_BIN_LAUNCHERS = (
+    "coordinator-settings-home",
     "coordinator-settings-home.ps1",
     "coordinator-settings-home.cmd",
 )
@@ -4215,17 +4216,23 @@ _LEGACY_SETTINGS_HOME_SPELLING = b".coordinator-claude-settings"
 
 
 def _remove_superseded_doe_bin_launchers(bin_dst: Path, check_only: bool) -> None:
-    """Delete DoE's byte-copied `coordinator-settings-home` `.ps1`/`.cmd` twins
-    from `bin_dst`. The `.ps1` is removed unconditionally (nothing of agent-klabauter's
-    writes one); the `.cmd` only while it still names the legacy home, so a
-    agent-klabauter-generated `.cmd` is never touched."""
+    """Delete DoE's byte-copied `coordinator-settings-home` launcher and its
+    `.ps1`/`.cmd` twins from `bin_dst`. The `.ps1` is removed unconditionally
+    (nothing of agent-klabauter's writes one); the bare file and the `.cmd` only while they
+    still name the legacy home, and the bare file never when it is agent-klabauter's own
+    forwarder.
+
+    trap: runs before the forwarder pass, which never overwrites a present body;
+    left in place, DoE's legacy-resolving launcher survives every install."""
     if check_only:
         return
     for name in _SUPERSEDED_DOE_BIN_LAUNCHERS:
         path = bin_dst / name
         try:
-            if name.endswith(".cmd") and _LEGACY_SETTINGS_HOME_SPELLING not in path.read_bytes():
-                continue
+            if not name.endswith(".ps1"):
+                body = path.read_bytes()
+                if _LEGACY_SETTINGS_HOME_SPELLING not in body or _AGENT_FORWARDER_MARKER.encode() in body:
+                    continue
             path.unlink()
         except OSError:
             pass
@@ -4608,6 +4615,7 @@ def _install_bin_resolvers(
     door_leg_target_map = _door_leg_target_map(agent_helper_target_map, agent_klabauter_root_resolved)
     engine_root = _door_engine_root()
     static_family_names = _static_bin_family_names(agent_klabauter_root_resolved)
+    _remove_superseded_doe_bin_launchers(bin_dst, check_only)
     agent_helper_resolved = _write_agent_helper_forwarders(
         door_leg_target_map, bin_dst, check_only,
         withheld_names=frozenset(agent_helper_target_map) - frozenset(door_leg_target_map),
@@ -4622,7 +4630,6 @@ def _install_bin_resolvers(
     door_only_filenames = _write_static_family_door_only_images(
         bin_dst, engine_root, static_family_names, check_only,
     )
-    _remove_superseded_doe_bin_launchers(bin_dst, check_only)
     if not check_only:
         resolution_journal.record_resolution(
             _WRITER_ID, _CLAUSE_AGENT_HELPER_FORWARDERS, agent_helper_resolved,

@@ -788,3 +788,44 @@ def test_install_removes_doe_ps1_and_legacy_cmd_but_keeps_a_agent_klabauter_cmd(
     (bin_dst / f"{_LAUNCHER}.cmd").write_text("@echo off\nrem agent-klabauter-generated\n")
     substrate._remove_superseded_doe_bin_launchers(bin_dst, check_only=False)
     assert (bin_dst / f"{_LAUNCHER}.cmd").exists()
+
+
+def test_install_removes_a_legacy_bare_doe_launcher_but_keeps_agent_klabauters_forwarder(tmp_path: Path) -> None:
+    from coordinator_core.install import substrate
+
+    bin_dst = tmp_path / "bin"
+    bin_dst.mkdir()
+    doe = "#!/usr/bin/env python3\nreturn os.path.join(_claude_home(), '.coordinator-claude-settings')\n"
+    (bin_dst / _LAUNCHER).write_text(doe)
+    substrate._remove_superseded_doe_bin_launchers(bin_dst, check_only=False)
+    assert not (bin_dst / _LAUNCHER).exists()
+
+    ours = f"#!/usr/bin/env python3\n{substrate._AGENT_FORWARDER_MARKER}\n# falls back to .coordinator-claude-settings\n"
+    (bin_dst / _LAUNCHER).write_text(ours)
+    substrate._remove_superseded_doe_bin_launchers(bin_dst, check_only=False)
+    assert (bin_dst / _LAUNCHER).read_text() == ours
+
+
+def test_a_full_install_replaces_a_present_legacy_doe_launcher_with_agent_klabauters_forwarder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.install import substrate
+
+    ml_bin, ch_bin, bin_dst = tmp_path / "ml_bin", tmp_path / "ch_bin", tmp_path / "bin_dst"
+    bin_dst.mkdir()
+    manifest = substrate._load_bin_templates_manifest(substrate._resolve_bin_templates_manifest_root())
+    for entry in manifest.install_bin_resolvers_entries():
+        (ml_bin / entry.name).parent.mkdir(parents=True, exist_ok=True)
+        (ml_bin / entry.name).write_text(f"ml::{entry.name}\n")
+    for f, _exec_bit in substrate._CH_FAMILY_FILES:
+        (ch_bin / f).parent.mkdir(parents=True, exist_ok=True)
+        (ch_bin / f).write_text(f"ch::{f}\n")
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(_REPO_ROOT))
+    monkeypatch.setattr(substrate, "_door_engine_root", lambda: None)
+    monkeypatch.setattr(substrate, "_engine_root_or_raise", lambda: (str(_REPO_ROOT), "test"))
+    (bin_dst / _LAUNCHER).write_text(
+        "#!/usr/bin/env python3\nreturn os.path.join(_claude_home(), '.coordinator-claude-settings')\n")
+
+    substrate._install_bin_resolvers(ml_bin, ch_bin, bin_dst, check_only=False, python3_cmd_resolved_bin=sys.executable)
+
+    assert substrate._AGENT_FORWARDER_MARKER in (bin_dst / _LAUNCHER).read_text()
