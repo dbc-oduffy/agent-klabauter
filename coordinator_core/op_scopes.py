@@ -937,6 +937,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.ask_fanout":                      "common_dir",
     # dispatch.sibling_status — reads the same parent record and status files under the caller's own worktree.
     "dispatch.sibling_status":                  "common_dir",
+    # dispatch.fire_next_sibling — reads the same parent record and fires a slice under the caller's own worktree.
+    "dispatch.fire_next_sibling":               "common_dir",
     "dispatch.stage_wait_status":               "common_dir",
     "dispatch.reap_abandoned_runs":             "common_dir",
     # dispatch.minted_run — starts or abandons one minted-only run under the caller's own worktree's state/warp/.

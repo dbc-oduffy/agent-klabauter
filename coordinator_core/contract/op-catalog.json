@@ -2296,6 +2296,17 @@
       "timeout_s": 30.0
     },
     {
+      "description": "JSON-RPC \"dispatch.fire_next_sibling\" handler: `fire_next_sibling` over the repo root.\n\ncoordinator_core.ops.dispatch_emit.fire_next_sibling -- ``dispatch.fire_next_sibling``, the\ncontinuation op after an XL-exit split: fire the next unfired sibling of a split bundle.\n\nPurpose: after an xl_exit split, an EM with no Workflow tool had no callable continuation -- the\nparent sizing refuses at the split halt and the recorded next call is Workflow syntax. This op\nrecomputes the same ``run_close.release_view`` ``dispatch.sibling_status`` serves, picks the\nfirst unfired sibling in fanout order whose fire call is released, and fires it in-process\nthrough the same submit and fire legs ``engine_ask.submit`` composes.\n\nParams: ``{parent_id}`` or ``{run_id}`` (a sibling's id; its parent is resolved as\n``dispatch.sibling_status`` resolves it). The caller's EM identity (``session_id``, ``caller``,\n``backend``, absolute ``cwd``) resolves from params, else the authenticated caller env, and an\nunresolved identity is refused naming every missing field, never guessed. Optional\n``executor`` (headless by default) and ``notify_to`` (default the submitting session).\n\nReply: ``{exit_code, applied, parent_id, siblings, blocked, superseded?}`` plus, when a sibling\nfired, ``{run_id, fire_id, sizing}``; with ``applied: false`` and ``reason`` when nothing is\nreleasable, naming every sibling's status. ``run_id`` is the SiblingRun's fanout-minted id: the\nslice sizing pins it through its ``ask_parent`` marker.\n\nNegative-spec:\n  - Fires exactly one sibling per call; the EM re-calls for the next. No lock is added: a\n    concurrent second call that picks the same sibling lands on the submit door's existing-run\n    refusal.\n  - A submit refusal is the submit door's own refusal, returned verbatim, never retried here.\n  - A fire receipt with no ``fire_id`` is a fire_error, never a guessed handle.\n  - Writes no file of its own: the view is read-only (``release_view`` default), and every write\n    happens inside the submit and fire doors.",
+      "module": "coordinator_core.ops.dispatch_emit.fire_next_sibling",
+      "name": "dispatch.fire_next_sibling",
+      "op_class": "mutating",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "JSON-RPC \"dispatch.fire_next_sibling\" handler: `fire_next_sibling` over the repo root.",
+      "timeout_s": 30.0
+    },
+    {
       "description": "Close, land and ledger-sweep a no-product-edit grind run in process, with no agent.\n\n`bookkeep` over the op's params: `repo_root` (worktree path; else the main worktree of the\ndispatch's common dir), `run_id`, `rows`, plus optional `profile` (else `record.profile`),\n`profile_dir`, `queue`, `record`, `declared`, `run_stamp`, `deliverable_id`, `run_token`,\n`script_path`. A deferred run close (`run_close_deferred` false) writes no record.",
       "module": "coordinator_core.ops.dispatch_emit.grind_bookkeep",
       "name": "dispatch.grind_bookkeep",

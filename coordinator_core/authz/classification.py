@@ -2532,6 +2532,10 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # returns statuses plus released fire calls; writes no file and spawns no process
     # (ops/dispatch_emit/sibling_status.py).
     "dispatch.sibling_status": OpClass.COMPUTE_ONLY,
+    # dispatch.fire_next_sibling — MUTATING: the split continuation; submits one released slice
+    # sizing through the engine_ask.submit legs and fires the minted run (spawns the run's
+    # processes); writes only through those doors (ops/dispatch_emit/fire_next_sibling.py).
+    "dispatch.fire_next_sibling": OpClass.MUTATING,
     "dispatch.stage_wait_status": OpClass.COMPUTE_ONLY,
     # dispatch.reap_abandoned_runs — MUTATING: commits the state/warp/<run_id>/ record files of runs with no
     # live token and their orphaned sizings in one ceremony.commit_v2 call (ops/dispatch_emit/abandoned_runs.py).

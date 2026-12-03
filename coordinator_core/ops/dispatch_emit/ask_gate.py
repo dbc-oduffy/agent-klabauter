@@ -1047,7 +1047,9 @@ def _arm_verdict(
     if sizing.get("xl_exit") == "split":
         return _halt(
             HALT_SPLIT,
-            "xl_exit recorded as split: the bundle resolves to sibling runs, not one",
+            "xl_exit recorded as split: the bundle resolves to sibling runs, not one; "
+            "fire the next unfired sibling with coordinator-invoke dispatch.fire_next_sibling "
+            '{"parent_id": "<parent id>"} (or {"run_id": "<sibling id>"})',
         )
     route = effective_route(sizing)
     if route == "shape":  # DR-450 exemption: only the PM can state the JTBD, so no workflow fronts shape
