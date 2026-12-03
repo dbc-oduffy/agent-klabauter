@@ -3912,16 +3912,15 @@ def _unmarked_emitted_run(root: Path, sizing_rel: str, *, include_spent: bool = 
     return None
 
 
-def _adopt_unmarked_run(root: Path, run_id: str, session_id: str) -> None:
-    """Hand an unmarked staged run to the refiring session when its owner session is gone: the halt
-    marker first, then the run-stage rewrite. A live owner, the refiring session itself or a failed
-    write leaves the run as it was; the resume proceeds either way."""
-    from coordinator_core.ops.dispatch_emit.orphan_adopt import adopt_orphaned_run
+def _adopt_unmarked_run(root: Path, run_id: str, session_id: str) -> Optional[str]:
+    """Hand an unmarked staged run to the refiring session, or name its confirmed foreign repository."""
+    from coordinator_core.ops.dispatch_emit.orphan_adopt import FOREIGN_ADOPTER, adopt_orphaned_run
 
     try:
-        adopt_orphaned_run(root, run_id, session_id)
+        reply = adopt_orphaned_run(root, run_id, session_id)
     except (OSError, ValueError):
-        pass
+        return None
+    return reply.get("adopter_repo") if reply.get("reason") == FOREIGN_ADOPTER else None
 
 
 def _mark_unmarked_run_halted(root: Path, run_id: str, sizing_rel: str, session_id: Optional[str]) -> None:
@@ -4151,7 +4150,12 @@ def _resume_route(
             return _taken_as_deferred(root, params), None
         if isinstance(halted_id, str):
             if session_id:
-                _adopt_unmarked_run(root, halted_id, session_id)
+                foreign_repo = _adopt_unmarked_run(root, halted_id, session_id)
+                if foreign_repo:
+                    return _refuse(
+                        f"Run {halted_id} needs an adopter from {root}; session {session_id} is in {foreign_repo}. "
+                        "Resume from the run's repository."
+                    ), None
             _mark_unmarked_run_halted(root, halted_id, sizing_rel, session_id)
     if halted_id is None and reserved_run_id is None:
         try:

@@ -175,6 +175,37 @@ def test_handler_refuses_live_and_superseded_and_writes_nothing(tmp_path, live):
     assert json.loads((d / "run-stage.json").read_text(encoding="utf-8"))["session_id"] == "dead"
 
 
+def test_handler_refuses_an_adopter_live_in_another_repo(tmp_path, live, monkeypatch):
+    d = _mk(tmp_path, ORPHAN)
+    foreign = tmp_path / "work" / "experiments"
+    (foreign / ".git").mkdir(parents=True)
+    caller_cwd = foreign / "nested-dir"
+    caller_cwd.mkdir()
+    monkeypatch.setattr("coordinator_core.session.liveness.session_verdict",
+                        lambda sid, cwd: (True, "harness-registry-elsewhere", str(caller_cwd)))
+
+    assert _call(tmp_path) == {
+        "ok": False, "run_id": ORPHAN, "reason": "adopter-in-another-repo", "adopter_repo": str(foreign),
+    }
+    assert not (d / "halted.json").exists()
+    assert json.loads((d / "run-stage.json").read_text(encoding="utf-8"))["session_id"] == "dead"
+
+
+def test_adopter_in_linked_checkout_of_same_repo_is_allowed(tmp_path, live, monkeypatch):
+    repo = tmp_path / "repo"
+    _mk(repo, ORPHAN)
+    gitdir = repo / ".git" / "worktrees" / "other"
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    monkeypatch.setattr("coordinator_core.session.liveness.session_verdict",
+                        lambda sid, cwd: (True, "harness-registry-elsewhere", str(other)))
+
+    assert _call(repo)["ok"] is True
+
+
 def test_handler_dry_run_writes_nothing(tmp_path, live):
     d = _mk(tmp_path, ORPHAN)
     assert _call(tmp_path, dry_run=True)["ok"] is True

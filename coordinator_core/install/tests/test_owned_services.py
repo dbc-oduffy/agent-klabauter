@@ -64,6 +64,17 @@ def test_unimatrix_processes_under_a_unimatrix_definition_are_owned(tmp_path):
     assert sorted(p for s in owned if s.kind == "process" for p in s.pids) == [10, 11]
 
 
+def test_ssh_mux_master_owned_foreign_mux_not(tmp_path):
+    ctx = _ctx(tmp_path)
+    old = ctx.old
+    h_plist = _plist(ctx, "com.unimatrix.autolink", f"python {old}/unimatrix/unimatrix-autolink.py")
+    mux = _proc(ctx, 21, f"ssh: {old}/unimatrix/ctl/r-c22cd0c78b [mux]", ppid=1)
+    other = _proc(ctx, 22, f"ssh: {old}/other/ctl/r-1 [mux]", ppid=1)
+    owned, foreign = recognise_owned(ctx, [h_plist, mux, other])
+    assert [p for s in owned if s.kind == "process" for p in s.pids] == [21]
+    assert foreign == [other]
+
+
 def test_systemd_unit_is_owned_and_argv_parsed(tmp_path):
     ctx = _ctx(tmp_path, "linux")
     units = ctx.base / ".config" / "systemd" / "user"

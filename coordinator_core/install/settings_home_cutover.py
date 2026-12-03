@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from coordinator_core._settings_home import SETTINGS_DIR_NAME, home_dir
+from coordinator_core.install import key_ref_report, owned_service_lifecycle, owned_services
 from coordinator_core.install.write_surface import ShapedClause, WriteSurfaceDeclaration, WriteSurfaceEntry
 
 SOURCE_DIR_NAME = ".coordinator-claude-settings"
@@ -441,6 +442,9 @@ def _scan_files(ctx: Ctx, root: Path) -> list:
             skipped = _ambiguous_key_refs(data)
             if skipped:
                 ctx.say(f"WARNING: {path} has {skipped} legacy reference(s) outside a relay forced command; left untouched")
+                for number, line in key_ref_report.key_ref_lines(data):
+                    ctx.say(f"  {path}:{number}: {line}")
+                ctx.say(f"  change {SOURCE_DIR_NAME} to {SETTINGS_DIR_NAME} by hand in the line(s) above")
                 holders.append(Holder("keys-ambiguous", str(path), f"{skipped} reference(s) not rewritten", False))
     return holders
 
@@ -469,21 +473,22 @@ def _default_processes(ctx: Ctx, with_cwd: bool = False) -> list:
     procs: list = []
     if ctx.platform == "win32":
         ps = (
-            "Get-CimInstance Win32_Process | ForEach-Object { '{0}`t{1}`t{2}' -f $_.ProcessId, "
-            "([DateTimeOffset]$_.CreationDate).ToUnixTimeSeconds(), $_.CommandLine }"
+            "Get-CimInstance Win32_Process | ForEach-Object { '{0}`t{1}`t{2}`t{3}' -f $_.ProcessId, "
+            "$_.ParentProcessId, ([DateTimeOffset]$_.CreationDate).ToUnixTimeSeconds(), $_.CommandLine }"
         )
         r = _spawn(ctx, ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps], timeout=60)
         for line in (r.stdout.splitlines() if r and r.returncode == 0 else []):
-            parts = line.split("\t", 2)
-            if len(parts) == 3 and parts[0].strip().isdigit():
-                started = float(parts[1]) if parts[1].strip().isdigit() else None
+            parts = line.split("\t", 3)
+            if len(parts) == 4 and parts[0].strip().isdigit():
+                started = float(parts[2]) if parts[2].strip().isdigit() else None
                 procs.append({
-                    "pid": int(parts[0]), "text": parts[2], "started": started, "env_readable": False,
-                    "argv": parts[2], "argv_exact": True,
+                    "pid": int(parts[0]), "text": parts[3], "started": started, "env_readable": False,
+                    "argv": parts[3], "argv_exact": True,
+                    "ppid": int(parts[1]) if parts[1].strip().isdigit() else None,
                 })
         return procs
     flags = "-axeww" if ctx.platform == "darwin" else "-axww"
-    r = _spawn(ctx, ["ps", flags, "-o", "pid=,lstart=,command="], timeout=30)
+    r = _spawn(ctx, ["ps", flags, "-o", "pid=,ppid=,lstart=,command="], timeout=30)
     if r is None or r.returncode != 0:
         return procs
     argv_by_pid: dict = {}
@@ -493,12 +498,12 @@ def _default_processes(ctx: Ctx, with_cwd: bool = False) -> list:
             m2 = re.match(r"^\s*(\d+)\s+(.*)$", line)
             if m2:
                 argv_by_pid[int(m2.group(1))] = m2.group(2)
-    pat = re.compile(r"^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]{8}\s+\d{4})\s+(.*)$")
+    pat = re.compile(r"^\s*(\d+)\s+(?:(\d+)\s+)?(\w{3}\s+\w{3}\s+\d+\s+[\d:]{8}\s+\d{4})\s+(.*)$")
     for line in r.stdout.splitlines():
         m = pat.match(line)
         if not m:
             continue
-        pid, text = int(m.group(1)), m.group(3)
+        pid, text = int(m.group(1)), m.group(4)
         readable = ctx.platform == "darwin"
         argv, exact = None, False
         if ctx.platform.startswith("linux"):
@@ -510,7 +515,9 @@ def _default_processes(ctx: Ctx, with_cwd: bool = False) -> list:
                 readable = False
         elif pid in argv_by_pid:
             argv, exact = argv_by_pid[pid], True
-        proc = {"pid": pid, "text": text, "started": _parse_lstart(m.group(2)), "env_readable": readable}
+        proc = {"pid": pid, "text": text, "started": _parse_lstart(m.group(3)), "env_readable": readable}
+        if m.group(2):
+            proc["ppid"] = int(m.group(2))
         if argv is not None:
             proc.update(argv=argv, argv_exact=exact)
         if with_cwd and ctx.platform.startswith("linux"):
@@ -558,6 +565,9 @@ def _scan_processes(ctx: Ctx, moved_at: Optional[float], with_cwd: bool = False)
             }
             if cwd_in:
                 data["cwd"] = str(cwd)
+            data["argv"] = argv.strip()[:2000]
+            if p.get("ppid") is not None:
+                data["ppid"] = p["ppid"]
             if by_argv:
                 detail = "legacy path in argv (must restart)"
             elif cwd_in:
@@ -793,10 +803,11 @@ def _default_stop_warm(ctx: Ctx) -> None:
         raise CutoverError(f"warm engine survived the stop: {[p.pid for p in result.survivors]}")
 
 
-def _quiesce(ctx: Ctx, journal: dict, holders: list) -> None:
+def _quiesce(ctx: Ctx, journal: dict, holders: list, services: tuple = ()) -> None:
     agents = journal["agents"]
+    owned_defs = {s.launch_definition for s in services if s.kind != "process"}
     for h in holders:
-        if h.kind != "file":
+        if h.kind != "file" or h.data["path"] in owned_defs:
             continue
         path = Path(h.data["path"])
         if ctx.platform == "darwin" and h.data["fkind"] == "plist" and path.parent.name == "LaunchAgents":
@@ -808,12 +819,15 @@ def _quiesce(ctx: Ctx, journal: dict, holders: list) -> None:
             r = _spawn(ctx, ["systemctl", "--user", "stop", path.name])
             agents.append({"kind": "systemd", "unit": path.name, "booted_out": bool(r and r.returncode == 0)})
     _save_journal(ctx, journal)
+    if services:
+        owned_service_lifecycle.stop_owned(ctx, journal, list(services))
     (ctx.hooks.get("stop_warm") or _default_stop_warm)(ctx)
 
 
-def _unquiesce(ctx: Ctx, journal: dict) -> None:
+def _unquiesce(ctx: Ctx, journal: dict, restoring: bool = False) -> None:
+    """Boot journaled agents back in; owned services start from their rewritten definitions, or from the restored ones when `restoring`."""
     for a in journal.get("agents", []):
-        if not a.get("booted_out"):
+        if not a.get("booted_out") or a.get("owned"):
             continue
         if a["kind"] == "launchd":
             r = _spawn(ctx, ["launchctl", "bootstrap", _domain(ctx), a["plist"]])
@@ -825,6 +839,10 @@ def _unquiesce(ctx: Ctx, journal: dict) -> None:
             r = _spawn(ctx, ["systemctl", "--user", "start", a["unit"]])
             if not (r and r.returncode == 0):
                 raise CutoverError(f"could not start {a['unit']}")
+    if restoring:
+        owned_service_lifecycle.undo_owned_start(ctx, journal)
+    else:
+        owned_service_lifecycle.start_owned(ctx, journal)
 
 
 def _rename(ctx: Ctx, journal: dict) -> None:
@@ -1033,8 +1051,10 @@ def _default_regenerate(ctx: Ctx, names: set) -> list:
     return notes
 
 
-def _plan_lines(ctx: Ctx, st: str, holders: list) -> None:
+def _plan_lines(ctx: Ctx, st: str, holders: list, services: tuple = ()) -> None:
     ctx.say(f"would {'rename' if st == 'unmoved' else 'keep'} {ctx.old} -> {ctx.new}")
+    for line in owned_service_lifecycle.plan_owned(list(services)):
+        ctx.say(line)
     for h in holders:
         if h.owned:
             ctx.say(f"would rewrite {h.kind} {h.where}")
@@ -1079,13 +1099,20 @@ def apply(ctx: Ctx, dry_run: bool = False) -> int:
     if not ok:
         ctx.say(f"refused: {msg}")
         return EXIT_REFUSED
-    pinned = [h for h in holders if h.kind == "process" and h.data.get("pinned")]
+    services, foreign = owned_services.recognise_owned(
+        ctx, [h for h in holders if not (h.kind == "task" and not h.owned)]
+    )
+    pinned = [h for h in foreign if h.kind == "process" and h.data.get("pinned")]
     if st == "unmoved" and pinned:
         _print_restarts(ctx, pinned)
         return EXIT_REFUSED
-    watchers = [h.data["pid"] for h in holders if h.kind == "process" and "pid" in h.data]
+    owned_pids = {pid for s in services for pid in s.pids}
+    watchers = [
+        h.data["pid"] for h in holders
+        if h.kind == "process" and "pid" in h.data and h.data["pid"] not in owned_pids
+    ]
     if dry_run:
-        _plan_lines(ctx, st, holders)
+        _plan_lines(ctx, st, holders, tuple(services))
         return EXIT_OK
     journal = {
         "version": 1, "status": "started", "started_at": ctx.clock(), "moved_at": None,
@@ -1096,7 +1123,7 @@ def apply(ctx: Ctx, dry_run: bool = False) -> int:
         _backup_all(ctx, journal, owned)
         _save_journal(ctx, journal)
         ctx.hook("after_journal")
-        _quiesce(ctx, journal, owned)
+        _quiesce(ctx, journal, owned, tuple(services))
         ctx.hook("after_quiesce")
         if st == "unmoved":
             _rename(ctx, journal)
@@ -1161,10 +1188,13 @@ def undo(ctx: Ctx, dry_run: bool = False) -> int:
         ctx.say(f"would undo journal {journal.get('status')}: set aside any recreated {ctx.old}, rename {ctx.new} back, restore {len(journal['files'])} file(s) and {len(journal.get('projects', []))} project folder(s)")
         return EXIT_OK
     for a in journal.get("agents", []):
+        if a.get("owned"):
+            continue
         if a.get("booted_out") and a["kind"] == "launchd":
             _spawn(ctx, ["launchctl", "bootout", f"{_domain(ctx)}/{a['label']}"])
         elif a.get("booted_out") and a["kind"] == "systemd":
             _spawn(ctx, ["systemctl", "--user", "stop", a["unit"]])
+    owned_service_lifecycle.undo_owned_stop(ctx, journal)
     try:
         if journal.get("renamed") and ctx.new.exists() and (ctx.old.exists() or os.path.islink(ctx.old)):
             if os.path.islink(ctx.old) or not _has_content(ctx.old):
@@ -1196,8 +1226,8 @@ def undo(ctx: Ctx, dry_run: bool = False) -> int:
             errors.append(f"could not restore {p}: {exc}")
     _restore_values(ctx, journal, errors)
     try:
-        _unquiesce(ctx, journal)
-    except CutoverError as exc:
+        _unquiesce(ctx, journal, restoring=True)
+    except Exception as exc:
         errors.append(str(exc))
     journal["status"] = "undone" if not errors else "undo-incomplete"
     _save_journal(ctx, journal)

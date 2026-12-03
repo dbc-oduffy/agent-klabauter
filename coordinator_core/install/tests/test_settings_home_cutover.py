@@ -33,7 +33,7 @@ class FakeRun:
         self.calls.append(list(argv))
         out = ""
         if argv[0] == "ps":
-            out = self.ps_out if "pid=,lstart=,command=" in argv else self.argv_out
+            out = self.ps_out if "pid=,ppid=,lstart=,command=" in argv else self.argv_out
         elif argv[:2] == ["launchctl", "getenv"]:
             out = self.getenv.get(argv[2], "")
         return subprocess.CompletedProcess(argv, 0, out, "")
@@ -642,11 +642,13 @@ def test_windows_process_listing_parses_tab_output(tmp_path):
     class Run(FakeRun):
         def __call__(self, argv, env=None, timeout=30):
             self.calls.append(list(argv))
-            return subprocess.CompletedProcess(argv, 0, f"10\t100\tC:\\{OLD_NAME}\\bin\\t.exe\n11\t200\tcalc\n", "")
+            return subprocess.CompletedProcess(argv, 0, f"10\t4\t100\tC:\\{OLD_NAME}\\bin\\t.exe\n11\t\t200\tcalc\n", "")
 
     ctx = make_ctx(tmp_path, platform="win32", run=Run(), hooks=_hooks())
     procs = cut._default_processes(ctx)
     assert [(p["pid"], p["started"], p["env_readable"]) for p in procs] == [(10, 100.0, False), (11, 200.0, False)]
+    assert [p["ppid"] for p in procs] == [4, None]
+    assert "ParentProcessId" in ctx.spawned[0][-1]
     assert [h.where for h in cut._scan_processes(ctx, 150.0)] == ["pid 10"]
 
 
@@ -1146,3 +1148,174 @@ def test_scan_repo_cap_not_hit_stays_clean(tmp_path, monkeypatch):
     monkeypatch.setattr(cut, "_MAX_SCAN_REPOS", 2)
     assert cut.check(ctx) == cut.EXIT_OK
     assert not ctx.scan_capped
+
+
+def test_ps_listing_carries_ppid_on_darwin_and_linux(tmp_path):
+    ps = f"  21 7 Mon Nov 30 18:49:48 2026 /usr/bin/python3 /x/{OLD_NAME}/a.py\n  22 Tue Dec  1 01:02:03 2026 /bin/ls\n"
+    for platform in ("darwin", "linux"):
+        run = FakeRun(ps_out=ps)
+        ctx = make_ctx(tmp_path, platform=platform, run=run)
+        procs = cut._default_processes(ctx)
+        assert [(p["pid"], p.get("ppid")) for p in procs] == [(21, 7), (22, None)]
+        assert ["ps", "-axeww" if platform == "darwin" else "-axww", "-o", "pid=,ppid=,lstart=,command="] in run.calls
+        holder = cut._scan_processes(ctx, None)[0]
+        assert holder.data["ppid"] == 7 and holder.data["pid"] == 21
+
+
+def _owned_ctx(tmp_path, procs, platform="darwin"):
+    """A populated box whose pinned holders are `procs` (pid, ppid, argv), stoppable through injected hooks."""
+    run = FakeRun()
+    ctx = make_ctx(tmp_path, platform=platform, run=run, hooks=_hooks(sleep=lambda s: None))
+    populate(ctx)
+    live = {pid for pid, _pp, _argv in procs}
+    signals = []
+
+    def listing(c):
+        if not c.old.exists():
+            return []
+        return [
+            {"pid": pid, "ppid": pp, "text": argv, "argv": argv, "argv_exact": True, "started": 1.0,
+             "env_readable": True}
+            for pid, pp, argv in procs if pid in live
+        ]
+
+    def sig(c, pid, name):
+        signals.append((pid, name))
+        live.discard(pid)
+
+    ctx.hooks.update(processes=listing, alive=lambda c, pids: [p for p in pids if p in live], signal=sig)
+    return ctx, run, live, signals
+
+
+def _owned_argv(ctx, tail=""):
+    return f"/usr/bin/python3 {ctx.old}/unimatrix/autolink.py{tail}"
+
+
+@POSIX_ONLY
+def test_apply_and_undo_own_the_services_and_their_child_pids(tmp_path):
+    ctx, run, live, signals = _owned_ctx(tmp_path, [])
+    procs = [(5001, 1, _owned_argv(ctx)), (5002, 5001, f"/bin/helper {ctx.old}/x")]
+    live.update({5001, 5002})
+    ctx.hooks["processes"] = lambda c: [
+        {"pid": pid, "ppid": pp, "text": a, "argv": a, "argv_exact": True, "started": 1.0, "env_readable": True}
+        for pid, pp, a in procs if pid in live and c.old.exists()
+    ]
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_OK, out(ctx)
+    text = out(ctx)
+    assert "would stop launchd com.unimatrix.autolink" in text and "would stop pid 5001 (started by" in text
+    assert "would start launchd com.project-rag.daemon from the new home" in text
+    assert not signals and not ctx.journal_dir.exists()
+    ctx.out = io.StringIO()
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    assert sorted(p for p, _n in signals) == [5001, 5002] and {n for _p, n in signals} == {"TERM"}
+    boots = [c for c in run.calls if c[:2] == ["launchctl", "bootout"]]
+    assert sorted(c[2] for c in boots) == ["gui/501/com.project-rag.daemon", "gui/501/com.unimatrix.autolink"]
+    starts = [c for c in run.calls if c[:2] == ["launchctl", "bootstrap"]]
+    assert len(starts) == 2
+    for c in starts:
+        assert NEW_NAME in Path(c[3]).read_text(errors="replace") or NEW_NAME in str(plistlib.loads(Path(c[3]).read_bytes()))
+    journal = json.loads((ctx.journal_dir / "journal.json").read_text())
+    assert [a["label"] for a in journal["agents"] if a["kind"] == "launchd" and a["owned"]] and journal["status"] == "applied"
+    assert ctx.new.is_dir() and not os.path.lexists(ctx.old)
+    run.calls.clear()
+    assert cut.main(["undo"], ctx) == cut.EXIT_OK, out(ctx)
+    assert ctx.old.is_dir() and not ctx.new.exists()
+    assert len([c for c in run.calls if c[:2] == ["launchctl", "bootout"]]) == 2
+    restarts = [c for c in run.calls if c[:2] == ["launchctl", "bootstrap"]]
+    assert len(restarts) == 2
+    for c in restarts:
+        assert OLD_NAME in str(plistlib.loads(Path(c[3]).read_bytes()))
+
+
+@POSIX_ONLY
+def test_a_foreign_pinned_pid_refuses_before_anything_is_stopped(tmp_path):
+    ctx, run, live, signals = _owned_ctx(tmp_path, [])
+    procs = [
+        (5001, 1, _owned_argv(ctx)),
+        (6001, 1, f"/usr/bin/python3 {ctx.old}/router.py"),
+        (6002, None, f"/usr/bin/python3 {ctx.old}/unimatrix/orphan-less.py"),
+    ]
+    ctx.hooks["processes"] = lambda c: [
+        {"pid": pid, "ppid": pp, "text": a, "argv": a, "argv_exact": True, "started": 1.0, "env_readable": True}
+        for pid, pp, a in procs
+    ]
+    snap = snapshot(ctx)
+    for dry in (True, False):
+        ctx.out = io.StringIO()
+        assert cut.apply(ctx, dry_run=dry) == cut.EXIT_REFUSED
+        text = out(ctx)
+        assert "RESTART pid 6001" in text and "RESTART pid 5001" not in text
+    assert not signals and snapshot(ctx) == snap and not ctx.journal_dir.exists()
+    assert not [c for c in run.calls if c[0] == "launchctl" and c[1] in ("bootout", "bootstrap")]
+
+
+def test_owned_service_that_survives_the_stop_undoes_and_restarts_from_the_old_home(tmp_path):
+    ctx, run, live, signals = _owned_ctx(tmp_path, [])
+    procs = [(5001, 1, _owned_argv(ctx))]
+    live.add(5001)
+    ctx.hooks["processes"] = lambda c: [
+        {"pid": 5001, "ppid": 1, "text": procs[0][2], "argv": procs[0][2], "argv_exact": True, "started": 1.0, "env_readable": True}
+    ] if c.old.exists() else []
+    ctx.hooks["signal"] = lambda c, pid, name: signals.append((pid, name))
+    ctx.clock = iter(x * 0.1 for x in range(1, 10000)).__next__
+    assert cut.apply(ctx) == cut.EXIT_UNDONE, out(ctx)
+    assert ("5001", "KILL") == (str(signals[-1][0]), signals[-1][1])
+    assert ctx.old.is_dir() and not ctx.new.exists()
+    assert [c for c in run.calls if c[:2] == ["launchctl", "bootstrap"]]
+
+
+def test_check_and_apply_print_the_authorized_keys_line_to_change(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    keys = ctx.base / ".ssh" / "authorized_keys"
+    ambiguous = f'restrict,environment="X={ctx.old}/y",command="/bin/other.sh" {KEY_BODY}3 c@box\n'
+    keys.write_text(keys.read_text() + ambiguous)
+    cut.check(ctx, quiet=True)
+    assert f"{keys}:5: restrict,environment" in out(ctx) and "...example3 c@box" in out(ctx)
+    assert KEY_BODY not in out(ctx)
+    ctx.out = io.StringIO()
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_OK
+    assert f"{keys}:5:" in out(ctx) and f"change {OLD_NAME} to {NEW_NAME} by hand" in out(ctx)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="launchd definitions and the real ps listing")
+def test_cli_dry_run_live_children_owned_pass_and_foreign_refuses(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    _forwarder_script(ctx.old / "bin" / "coordinator-settings-home")
+    (ctx.old / "bin" / "coordinator-invoke").write_bytes(NEW_NAME.encode())
+    sleeper = "import time; time.sleep(60)"
+    env = {k: v for k, v in os.environ.items() if k != "COORDINATOR_SETTINGS_HOME"}
+    env.update(CLAUDE_HOME=str(ctx.base), HOME=str(ctx.base), PYTHONPATH=str(REPO))
+    kids = []
+
+    def spawn(*tail):
+        p = subprocess.Popen([sys.executable, "-c", sleeper, *tail], env={"PATH": os.environ["PATH"]})
+        kids.append(p)
+        return p
+
+    def cli():
+        return subprocess.run(
+            [sys.executable, "-m", "coordinator_core.install.settings_home_cutover", "apply", "--dry-run"],
+            env=env, cwd=REPO, capture_output=True, text=True, timeout=120,
+        )
+
+    try:
+        owned = spawn(f"{ctx.old}/unimatrix/autolink.py")
+        r = cli()
+        restarts = [ln for ln in r.stdout.splitlines() if ln.startswith("RESTART")]
+        assert not [ln for ln in restarts if f"pid {owned.pid} " in ln], r.stdout
+        if not restarts:
+            assert r.returncode == 0, r.stdout + r.stderr
+            assert "would stop" in r.stdout and "would start launchd" in r.stdout
+        foreign = spawn(f"{ctx.old}/router.py")
+        r = cli()
+        assert r.returncode == cut.EXIT_REFUSED, r.stdout + r.stderr
+        restarts = [ln for ln in r.stdout.splitlines() if ln.startswith("RESTART")]
+        assert [ln for ln in restarts if f"pid {foreign.pid} " in ln]
+        assert not [ln for ln in restarts if f"pid {owned.pid} " in ln]
+        assert owned.poll() is None and foreign.poll() is None
+    finally:
+        for p in kids:
+            p.kill()
+            p.wait()

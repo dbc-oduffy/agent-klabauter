@@ -18,7 +18,9 @@ from typing import Any, Optional
 _FAMILIES = {
     "unimatrix": (
         re.compile(r"unimatrix", re.I),
-        re.compile(r"unimatrix[-_][\w\-]*\.(?:py|cmd|ps1|sh|exe)\b|unimatrix[-_]", re.I),
+        re.compile(
+            r"unimatrix[-_][\w\-]*\.(?:py|cmd|ps1|sh|exe)\b|unimatrix[-_]|[/\\]unimatrix[/\\]ctl[/\\]", re.I
+        ),
     ),
     "project-rag": (
         re.compile(r"project[-_]rag", re.I),

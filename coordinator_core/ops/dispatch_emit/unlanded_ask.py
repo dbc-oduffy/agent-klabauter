@@ -14,13 +14,14 @@ the Group EM leg is best-effort.
 
 Typed halts wait for durable cause clearance. A quota-only launch also requires positive driver release.
 
-A notice repeats every `REMIND_EVERY_S` after its last send, through the mailbox again, until the run is landed or
+A status notice repeats every `REMIND_EVERY_S` after its last send, through the mailbox again, until the run is landed or
 closed, its sizing stops, or a later run of the sizing is live; a spool entry or a later ended run does not stop it,
 and the stop checks run again before each repeat. A run held by an un-started `stage_wait` record or an open `pending_oracle`
 flag for longer than `REMIND_EVERY_S` is reminded under cause `stage-wait` or `flag`, never refired. The
-recipient of a repeat is the submitting session (else the newest earlier run's of the sizing); a gone or
-non-reading submitter's goes to the live Group EM naming it. A halted run whose work is landed at HEAD and
-whose open non-`em_run` rows are all delivered is reminded under cause `landed-not-closed`, never refired
+recipient of a repeat is the submitting session (else the newest earlier run's of the sizing). A gone or
+non-reading submitter's notice is held by a same-repo EM; the holder gets it once while it remains unchanged.
+A halted run whose work is landed at HEAD and whose open non-`em_run` rows are all delivered
+is reminded under cause `landed-not-closed`, never refired
 (`landed_work`, shared with `stranded_wait`).
 
 State lives under `.coordinator-local/unlanded-ask/`: `runs.json` (stat-cached run summaries) and `state.json`
@@ -336,16 +337,31 @@ def _group(repo: _Repo) -> tuple:
 
 
 def _sizing_info(root: Path, sizing: str) -> Optional[dict]:
-    """`{status, plan}` of the sizing file, None when it is absent or unreadable; cached on its stat."""
+    """Live sizing information or the status of its terminal, dated archive copy."""
+    from coordinator_core.session.output_tree_layout import locate, month_for
+
     path = root / sizing
+    archived = False
     try:
         st = os.stat(path)
     except OSError:
-        return None
+        path = root / locate(str(root), sizing)
+        try:
+            st = os.stat(path)
+        except OSError:
+            month = month_for("state/sizings", path.name)
+            if not sizing.startswith("state/sizings/") or month is None:
+                return None
+            path = root / "archive" / "sizings" / month / path.name
+            try:
+                st = os.stat(path)
+            except OSError:
+                return None
+            archived = True
     sig = (st.st_mtime_ns, st.st_size)
     held = _sizing_cache.get(str(path))
     if held is not None and held[0] == sig:
-        return held[1]
+        return held[1] if not archived or held[1]["status"] in _STOP_SIZINGS else None
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, ValueError):
@@ -357,7 +373,7 @@ def _sizing_info(root: Path, sizing: str) -> Optional[dict]:
         "delivery": delivery.group(1) if delivery else sizing,
     }
     _sizing_cache[str(path)] = (sig, info)
-    return info
+    return info if not archived or info["status"] in _STOP_SIZINGS else None
 
 
 def _gate_entries(root: Path, plan_rel: Optional[str], *, cleared: bool = False) -> list:
@@ -683,7 +699,7 @@ def _notify(repo: _Repo, now: float) -> list:
                 entry["sub"] = now
                 repo.touch_state()
         old = now - float(entry.get("ended", now)) > OLD_AFTER_S
-        legs = [("wake", entry.get("ses"))]
+        legs = [("wake", None if entry.get("hold") else entry.get("ses"))]
         if entry.get("own"):
             legs.append(("own_at", entry["own"] if entry["own"] != entry.get("ses") else None))
         for stamp, target in legs:
@@ -698,6 +714,8 @@ def _notify(repo: _Repo, now: float) -> list:
                 sent = _wake(str(target), entry)
                 if sent is not None:
                     entry[stamp] = now if sent else -1.0
+                    if sent and stamp == "own_at":
+                        entry["holder"] = target
                     repo.touch_state()
         if entry.get("gem") is None:
             em_legs = [entry.get("wake")] + ([entry.get("own_at")] if entry.get("own") else [])
@@ -710,6 +728,8 @@ def _notify(repo: _Repo, now: float) -> list:
                 sent: Optional[bool] = False
                 for target in (sid for sid in live_ems if sid not in skip):
                     sent = _wake(target, entry)
+                    if sent:
+                        entry["holder"] = target
                     if sent is not False:
                         break
                 if sent is None:
@@ -758,16 +778,20 @@ def _last_sent(entry: dict) -> float:
     )
 
 
+def _last_reminder_check(entry: dict) -> float:
+    return max(_last_sent(entry), float(entry.get("holder_checked_at") or 0.0))
+
+
 def _due(entry: dict, now: float) -> bool:
     """True when the submitter's spool notice and mailbox wake (and the chain owner's, when one is recorded) of the
     entry's last round were handled and `REMIND_EVERY_S` has passed. The Group EM leg is best-effort and never gates."""
-    if entry.get("sub") is None or entry.get("wake") is None:
+    if entry.get("cause") in ("refired", "budget-spent") or entry.get("sub") is None or entry.get("wake") is None:
         return False
     if entry.get("own") and entry.get("own_at") is None:
         return False
     if entry.get("hold") and entry.get("gem") is None:
         return False
-    last = _last_sent(entry)
+    last = _last_reminder_check(entry)
     return last > 0.0 and now - last >= REMIND_EVERY_S
 
 
@@ -861,7 +885,7 @@ def _enqueue_notice(
         "run": run_id, "cause": cause, "halted": halted, "line": line, "ses": submitter,
         "own": owner if owner != submitter else None, "wake": None, "own_at": None,
         "ended": _ended_at(summary), "sub": None, "gem": None, "since": since or _ended_at(summary),
-        "call": _resume_call(summary.get("sz"), run_id, summary.get("hk")), "rem": 0,
+        "call": _resume_call(None if cause == "no-sizing" else summary.get("sz"), run_id, summary.get("hk")), "rem": 0,
     }
     repo.touch_state()
 
@@ -907,8 +931,7 @@ def _fill_reason(repo: _Repo, entry: dict, text: str) -> str:
 
 
 def _rearm(repo: _Repo, entry: dict, now: float) -> None:
-    """Make a due entry deliverable again: the submitter when it is live and has read the last line, else the Group EM
-    naming the submitter."""
+    """Re-arm for a reading submitter, or let a same-repo EM take custody of an unchanged notice once."""
     from coordinator_core.ask_spool import notice
 
     count = int(entry.get("rem") or 0) + 1
@@ -916,6 +939,11 @@ def _rearm(repo: _Repo, entry: dict, now: float) -> None:
     live = bool(session) and _session_live(repo.root, session)
     unread = live and notice.halt_notice_unread(str(repo.root), session, entry["run"])
     to_submitter = live and not unread
+    holder_session = entry.get("holder")
+    if not to_submitter and holder_session and _session_live(repo.root, holder_session):
+        entry["holder_checked_at"] = now
+        repo.touch_state()
+        return
     base = entry.setdefault("base", entry["line"])
     if _NO_REASON in base:
         base = entry["base"] = _fill_reason(repo, entry, base)
@@ -927,6 +955,8 @@ def _rearm(repo: _Repo, entry: dict, now: float) -> None:
     entry["line"] = f"{holder}Reminder {count}, unresolved for {waited}: {base} Resume: {entry.get('call')}"
     entry["rem"] = count
     entry["hold"] = not to_submitter
+    entry.pop("holder", None)
+    entry.pop("holder_checked_at", None)
     entry["last"] = _last_sent(entry)
     entry["wake"] = entry["own_at"] = entry["em_at"] = None
     entry["sub"], entry["gem"] = (None, -1.0) if to_submitter else (-1.0, None)
@@ -950,8 +980,6 @@ def _cause_open(main: Path, entry: dict, summary: dict, flags: dict) -> Optional
     info = _sizing_info(main, sizing) if sizing else None
     if info is None:
         return False
-    if cause == "refired":
-        return True
     if cause == "pause":
         return True
     if cause == "gate":
@@ -1022,8 +1050,8 @@ def _remind(repo: _Repo, main: Path, now: float, flags: dict, tokens: list) -> N
     from coordinator_core.warm.live_runs import run_owner_holds, run_stage_live
 
     due = sorted(
-        ((k, e) for k, e in repo.notified.items() if e.get("cause") != "budget-spent" and _due(e, now)),
-        key=lambda kv: _last_sent(kv[1]),
+        ((k, e) for k, e in repo.notified.items() if _due(e, now)),
+        key=lambda kv: _last_reminder_check(kv[1]),
     )
     for key, entry in due[:EVAL_BUDGET]:
         run_id = entry["run"]
@@ -1055,7 +1083,10 @@ def _remind(repo: _Repo, main: Path, now: float, flags: dict, tokens: list) -> N
                 continue
             keep = holds
         if keep:
-            entry.setdefault("call", _resume_call(sizing, run_id, summary.get("hk")))
+            if entry.get("cause") == "no-sizing":
+                entry["call"] = _resume_call(None, run_id)
+            else:
+                entry.setdefault("call", _resume_call(sizing, run_id, summary.get("hk")))
             _rearm(repo, entry, now)
         else:
             del repo.notified[key]
@@ -1090,7 +1121,7 @@ def _tick(root: Path, now: float) -> list:
     if repo is None:
         repo = _repos[key] = _Repo(main)
     new_landed_window()
-    actions: list = _notify(repo, now)
+    actions: list = []
     _scan(repo, now)
     _settle_landed_stems(repo)
     newest, earlier = _group(repo)
@@ -1106,7 +1137,7 @@ def _tick(root: Path, now: float) -> list:
         cands.append((_ended_at(summary), run_id, gkey, kind))
     cands.sort()
 
-    sizings_spooled, ours_outstanding, _ = _spooled(main)
+    sizings_spooled, ours_outstanding, recovering = _spooled(main)
     flags = {f["run_id"]: f for f in pending_oracle.open_flags(main) if isinstance(f.get("run_id"), str)}
     tokens = run_token.held_records(main)
     _remind(repo, main, now, flags, tokens)
@@ -1120,6 +1151,14 @@ def _tick(root: Path, now: float) -> list:
         stem = Path(sizing).stem if sizing else run_id
         sstate = repo.sizings.setdefault(stem, {}) if sizing else {}
         halted, text = _kind_text(summary, kind, now)
+        missing_key = next((
+            key for key in (f"{stem}|{run_id}|no-sizing", f"{run_id}|{run_id}|no-sizing") if key in repo.notified
+        ), None)
+        if missing_key is not None:
+            if not sizing or _sizing_info(main, sizing) is None:
+                continue
+            del repo.notified[missing_key]
+            repo.touch_state()
         gate_wait = sstate.get("gate")
         if sizing and gate_wait and gate_wait.get("run") == run_id:
             plan = gate_wait.get("plan")
@@ -1131,8 +1170,6 @@ def _tick(root: Path, now: float) -> list:
                         gate_wait["gates"] = original
                         repo.touch_state()
                 continue
-        if f"{stem}|{run_id}|no-sizing" in repo.notified:
-            continue
         evaluated += 1
         stop = _fresh_stop(main, run_id, summary)
         if stop:
@@ -1295,10 +1332,20 @@ def _tick(root: Path, now: float) -> list:
             _enqueue_notice(repo, f"{stem}|{run_id}|refired", stem, run_id, "refired", "unlanded_ask_refired", line, summary)
             repo.notified[f"{stem}|{run_id}|refired"]["gem"] = -1.0
             sizings_spooled.add(sizing)
+            recovering.add(run_id)
             old_taken = old_taken or old
             ours_outstanding = ours_outstanding or old
             action = "resume" if pause_cause else "gate-refire" if gate_cleared else "refire"
             actions.append({"action": action, "run_id": run_id, "sizing": sizing, "attempt": attempt})
+    for notice_key, entry in list(repo.notified.items()):
+        run_id = entry["run"]
+        summary = repo.runs.get(run_id)
+        cause = entry.get("cause")
+        obsolete_refire = cause == "refired" and (entry.get("rem") or run_id not in recovering)
+        stopped = repo.settled.get(run_id) or (summary is not None and _ended_kind(summary) is None)
+        if obsolete_refire or (stopped and cause not in ("superseded", "budget-spent")):
+            del repo.notified[notice_key]
+            repo.touch_state()
     actions += _notify(repo, now) if repo.notified else []
     repo.save()
     return actions

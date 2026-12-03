@@ -19,8 +19,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-TERM_WAIT_S = 0.15
-KILL_WAIT_S = 0.15
+TERM_WAIT_S = 10.0
+KILL_WAIT_S = 5.0
 POLL_S = 0.01
 
 
@@ -98,16 +98,16 @@ def _stop_definition(ctx: Any, svc: Any) -> Optional[dict]:
     if svc.kind == "launchd":
         r = cut._spawn(ctx, ["launchctl", "bootout", f"{cut._domain(ctx)}/{svc.label}"])
         return {"kind": "launchd", "label": svc.label, "plist": svc.launch_definition,
-                "booted_out": bool(r and r.returncode == 0) or bool(svc.pids)}
+                "booted_out": bool(r and r.returncode == 0)}
     if svc.kind == "systemd":
         unit = Path(svc.launch_definition).name
         r = cut._spawn(ctx, ["systemctl", "--user", "stop", unit])
         return {"kind": "systemd", "unit": unit,
-                "booted_out": bool(r and r.returncode == 0) or bool(svc.pids)}
+                "booted_out": bool(r and r.returncode == 0)}
     if svc.kind == "schtask":
         r = cut._spawn(ctx, ["schtasks", "/End", "/TN", svc.launch_definition])
         return {"kind": "schtask", "task": svc.launch_definition,
-                "booted_out": bool(r and r.returncode == 0) or bool(svc.pids)}
+                "booted_out": bool(r and r.returncode == 0)}
     return None
 
 
@@ -123,12 +123,8 @@ def stop_owned(ctx: Any, journal: dict, services: list) -> None:
     cut = _cutover()
     agents = journal["agents"]
 
-    def known(entry: dict) -> bool:
-        key = entry.get("label") or entry.get("unit") or entry.get("task")
-        return any(
-            a["kind"] == entry["kind"] and (a.get("label") or a.get("unit") or a.get("task")) == key
-            for a in agents
-        )
+    def key_of(a: dict) -> tuple:
+        return a["kind"], a.get("label") or a.get("unit") or a.get("task")
 
     for svc in services:
         if svc.kind == "process":
@@ -136,18 +132,17 @@ def stop_owned(ctx: Any, journal: dict, services: list) -> None:
         entry = _stop_definition(ctx, svc)
         if entry is None:
             continue
-        if known(entry):
-            for a in agents:
-                if a["kind"] == entry["kind"] and (a.get("label") or a.get("unit") or a.get("task")) == (
-                    entry.get("label") or entry.get("unit") or entry.get("task")
-                ):
-                    a["owned"] = True
+        existing = [a for a in agents if key_of(a) == key_of(entry)]
+        if existing:
+            for a in existing:
+                a["owned"] = True
             continue
         entry["owned"] = True
         agents.append(entry)
     pids = _pids_of(services)
     for pid in pids:
-        agents.append({"kind": "process", "pid": pid, "booted_out": False, "owned": True})
+        if not any(a["kind"] == "process" and a.get("pid") == pid for a in agents):
+            agents.append({"kind": "process", "pid": pid, "booted_out": False, "owned": True})
     cut._save_journal(ctx, journal)
     live = _alive(ctx, pids) if pids else set()
     if live:

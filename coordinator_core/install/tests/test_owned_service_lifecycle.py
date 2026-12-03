@@ -137,7 +137,7 @@ def test_survivor_of_kill_raises_within_the_bound(tmp_path):
     with pytest.raises(CutoverError, match="survived"):
         lc.stop_owned(box.ctx, _journal(), _procs((5,), "p"))
     assert box.signals == [(5, "TERM"), (5, "KILL")]
-    assert box.now < 0.5
+    assert box.now <= lc.TERM_WAIT_S + lc.KILL_WAIT_S + 0.1
 
 
 def test_existing_quiesce_entry_is_marked_owned_not_duplicated(tmp_path):
