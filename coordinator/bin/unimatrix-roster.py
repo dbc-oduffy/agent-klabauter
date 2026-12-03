@@ -487,10 +487,17 @@ def grok_listening(d) -> bool | None:
     """False when a local grok face has no accepting agent-mail listener, True when it has, None for no verdict."""
     found = _local_router_peer(d, "grok")
     if found is None:
+        if (isinstance(d, dict) and d.get("vendor") == "grok" and not d.get("unimatrixRouterPid")
+                and not (d.get(FAR_SOCKET_FIELD) or d.get("unimatrixMirror") or d.get("unimatrixRemote"))):
+            return grok_name_listening(d.get("name"))
         return None
     _, row, target = found
     grok = _core_module("adapters.grok")
-    root = grok.inbox_root(row.get("grok_home") or grok.grok_home(), target)
+    return _grok_inbox_accepting(grok, grok.inbox_root(row.get("grok_home") or grok.grok_home(), target))
+
+
+def _grok_inbox_accepting(grok, root) -> bool:
+    """True when the inbox at `root` has a listener.json whose port accepts a connection."""
     info = grok._listener_info(root) if root else None
     if info is None:
         return False
@@ -499,6 +506,22 @@ def grok_listening(d) -> bool | None:
     except OSError:
         return False
     return True
+
+
+def grok_name_listening(name) -> bool | None:
+    """True/False: a live Grok registry session named `name` has/lacks an accepting listener; None when none carries the name."""
+    if not isinstance(name, str) or not name:
+        return None
+    grok = _core_module("adapters.grok")
+    home = grok.grok_home()
+    try:
+        peers = grok.discover_peers(home, pid_alive)
+    except Exception:
+        return None
+    peer = next((p for p in peers if name == p.get("name") or name in (p.get("aliases") or ())), None)
+    if peer is None:
+        return None
+    return _grok_inbox_accepting(grok, grok.inbox_root(home, peer["target"]))
 
 
 def agy_leg_listening(d) -> bool | None:

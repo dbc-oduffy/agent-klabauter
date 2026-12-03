@@ -2395,6 +2395,7 @@
     "coordinator/bin/tests/test_unimatrix_roster_dead_mirrors.py": "c259638b6d8e857feff0a6d84b0632fe752b3173",
     "coordinator/bin/tests/test_unimatrix_roster_far_engine_listed.py": "373d4405fb36ac8b7bbfbb58e2ad6a84228128f5",
     "coordinator/bin/tests/test_unimatrix_roster_far_native_rows.py": "cdf1a5caac0b0492c5d3622372bcbbe33244290d",
+    "coordinator/bin/tests/test_unimatrix_roster_grok_ready.py": "3ae7c7bfc904d594482553635916232b5a0b3bc2",
     "coordinator/bin/tests/test_unimatrix_roster_identity.py": "a2a9a601c904405aad7036f000010aed9a44b90c",
     "coordinator/bin/tests/test_unimatrix_roster_link_state.py": "d31afa64e59bc1cc57b94cf091e8b354fbd8eb2e",
     "coordinator/bin/tests/test_unimatrix_roster_listing.py": "65e91d69cc1b5333df933053d1839be9602809d7",
@@ -2412,6 +2413,7 @@
     "coordinator/bin/tests/test_unimatrix_router_sender_role.py": "7ed7775351fa646c7f899f01f098e4f1db31964a",
     "coordinator/bin/tests/test_unimatrix_scripts.py": "c0203ce766ea83c50abaa070a0fa9e92f8db86af",
     "coordinator/bin/tests/test_unimatrix_send.py": "e6916e0af085e55e4f3d1773b1e984ffa017ac9f",
+    "coordinator/bin/tests/test_unimatrix_send_grok_ack.py": "ae1151a33106fefc2119d352f8d4a8b5ffbceb84",
     "coordinator/bin/tests/test_unimatrix_send_ipv6_scope_fallthrough.py": "5bacffa254e0e7b5fdaa2ea87493bad51bfd41b1",
     "coordinator/bin/tests/test_unimatrix_send_live_pipe_resolve.py": "a6f0eb0d1c2308b180b0cc0fdc43c5513431a460",
     "coordinator/bin/tests/test_unimatrix_send_lookup.py": "19669f5f9584b057e9dfe9e06266fbc52d39302a",
@@ -2620,10 +2622,10 @@
     "coordinator/bin/unimatrix-roster-timing.py": "2bcdcd93cb2e95836b4161f2cf93bb94defdee18",
     "coordinator/bin/unimatrix-roster.cmd": "1a7aaad55917e1184e6cd333b085d36f9234a673",
     "coordinator/bin/unimatrix-roster.ps1": "63af28db1d49292f0d1932c4b3373561eb64d7ce",
-    "coordinator/bin/unimatrix-roster.py": "72f0c04b737a163b103a3ca9718ccaaa3f3490b7",
+    "coordinator/bin/unimatrix-roster.py": "a8d7089813cd0c16b14d24efc7f5dca2a125f975",
     "coordinator/bin/unimatrix-send.cmd": "845bfae1b294a767477c83f8fc45b509a58a481c",
     "coordinator/bin/unimatrix-send.ps1": "eb9a68458dbc50cc0095247ebc8776d25389d62a",
-    "coordinator/bin/unimatrix-send.py": "dfc00a3ff3cb3c2cbb7de5ca513980000238f7a2",
+    "coordinator/bin/unimatrix-send.py": "9bbefb3023e5a8448ad218e1629b762d7fa618b8",
     "coordinator/bin/unimatrix-tui-status-launch.cmd": "deaf2d0299879e624a12502dbce21dcffa138375",
     "coordinator/bin/unimatrix-tui-status-launch.ps1": "e0d97556625aa77e353e0c027a87afbbd3dccb37",
     "coordinator/bin/unimatrix-tui-status-launch.py": "5f01d46c778020560222f34329d7774745bfb21b",
@@ -2985,9 +2987,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "5165ee783eab00ea6114730f598f9fc61049aead",
-    "coordinator_core/_engine_source_head": "cf0bfc81cded6e9555e37fb90bee7e477040c343",
-    "coordinator_core/_engine_stamp": "cf0bfc81cded6e9555e37fb90bee7e477040c343",
+    "coordinator_core/_engine_published_at": "d244da7c927ee3e173b847263b01b19d3cb9442c",
+    "coordinator_core/_engine_source_head": "2b256832dba2df679cca9987263eceb4efe0f1f6",
+    "coordinator_core/_engine_stamp": "2b256832dba2df679cca9987263eceb4efe0f1f6",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -14859,5 +14861,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "c4fe7d642e20c9de175e5d046ba7f9c68a88fb1b"
+  "source_head": "81ad995371ac7913a3a0ecb63c2937fe98b0ace9"
 }

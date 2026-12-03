@@ -83,7 +83,7 @@ def _session_entries():
 # bridge writes its deliveries row only after that leg, so a shorter wait reports a cold leg as undelivered.
 RELAY_SETTLE_SECONDS = 35
 # A mirror row may lack its host (`unimatrixRemote`) yet still carry the far-socket field or a box label.
-_MIRROR_FIELDS = ("unimatrixRemote", "macSocketPath", "unimatrixBox")
+_MIRROR_FIELDS = ("unimatrixRemote", "macSocketPath", "unimatrixMirror")
 
 
 def _core_module(subname):
@@ -99,10 +99,12 @@ def _mirror_name(name, entries=None) -> str:
     """The live mirror entry's own name when `name` is that name or its far name, else ''.
 
     trap: the bridge keys its deliveries.jsonl row on the mirror's own name, never the bare far name.
+    trap: `unimatrixBox` is the box label every local session carries; it marks a mirror only beside `unimatrixFarName`.
     `entries` is a prior `_session_entries()` snapshot; None reads the sessions dir now."""
     contract = _core_module("protocol")
     return next((e["name"] for e in (_session_entries() if entries is None else entries)
-                 if any(e.get(f) for f in _MIRROR_FIELDS) and name in contract.mirror_addresses(e)), "")
+                 if (any(e.get(f) for f in _MIRROR_FIELDS) or (e.get("unimatrixBox") and e.get("unimatrixFarName")))
+                 and name in contract.mirror_addresses(e)), "")
 
 
 def _print_gem() -> int:
@@ -172,6 +174,17 @@ def relay_outcome(name, since, receipt, wait=None, sleep=time.sleep, now=time.mo
         if now() >= deadline:
             return None
         sleep(0.25)
+
+
+def _missing_evidence(mirror_name, receipt) -> str:
+    """Which evidence the far-ack wait lacked: the reply's identifiers, or a deliveries.jsonl row for the mirror name."""
+    msg_id, digest = receipt.get("msg_id"), receipt.get("wire_digest")
+    if not msg_id and not digest:
+        return "no receipt: the router reply carried neither a msg_id nor a wire digest to match"
+    if not digest:
+        return (f"no wire digest in the router reply, and no matching deliveries.jsonl row for mirror name "
+                f"{mirror_name} with msg_id {msg_id}")
+    return f"no matching deliveries.jsonl row for mirror name {mirror_name} with the wire digest"
 
 
 def enqueue_state(outcome) -> str:
@@ -288,8 +301,16 @@ def _agy_alive(name) -> str:
     return "-"
 
 
+def _grok_queued_only(name, row, owner) -> bool:
+    """True for a Grok row this box owns with no accepting agent-mail listener: mail queues in its inbox, not delivered live."""
+    if row.get("vendor") != "grok" or row.get("this_box") is not True or row.get("box") != owner:
+        return False
+    return _sibling("unimatrix-roster.py", "unimatrix_roster_send").grok_name_listening(name) is False
+
+
 LEGEND = ("STATE ready: the router holds the peer's leg and queues the text to its spool or turn hook, read at "
-          "the peer's next turn; session: a registered Claude session reached over its own socket as a next-priority "
+          "the peer's next turn; queued-only: a Grok session with no listener, mail waits in its inbox; "
+          "session: a registered Claude session reached over its own socket as a next-priority "
           "user message. ALIVE yes/no/unknown is process evidence on disk, never a read receipt.")
 
 
@@ -739,6 +760,7 @@ def main(argv=None) -> int:
                       "stale" if agents.get(name, {}).get("stale") is True
                       else "pending" if agents.get(name, {}).get("leg_mode") == "pending"
                       else "session" if agents.get(name, {}).get("vendor") == "mistral"  # STATE shows the row kind; the ALIVE column carries liveness
+                      else "queued-only" if name in peers and _grok_queued_only(name, agents.get(name, {}), owners[name])
                       else "ready" if name in peers
                       else "mirror-only" if agents.get(name, {}).get("mirror_only") is True else "session",
                       _alive_cell({"name": name, **agents.get(name, {})}),
@@ -775,7 +797,8 @@ def main(argv=None) -> int:
             to_mirror_name = resp["reached"]
         outcome = relay_outcome(to_mirror_name, started, resp) if to_mirror_name else {"ok": True}
         if outcome is None:
-            print(f"unconfirmed: {shown}: no far ingest ack within {RELAY_SETTLE_SECONDS}s; receiver enqueue: "
+            print(f"unconfirmed: {shown}: no far ingest ack within {RELAY_SETTLE_SECONDS}s "
+                  f"({_missing_evidence(to_mirror_name, resp)}); receiver enqueue: "
                   "unknown (a cold leg can outlast this wait). Ask the receiving box's relay: "
                   f"`receipts {shown.partition('.')[0]} {started - 60:.0f}` lists a row per message it enqueued "
                   f"for comparison with wire digest {resp.get('wire_digest') or 'unavailable'}; verify before resending",
