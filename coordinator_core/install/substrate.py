@@ -216,6 +216,8 @@ SETTINGS_HOME_WRITER_CARVE_OUT = (
     "gen_settings_hooks",
     "klabauter_freshness_apply",
     "plugin_cache_sessions",
+    "settings_home_cutover",
+    "settings_home_report",
     "uninstall_legs",
     "pruner_runner",
     "scripts/setup.py::write_klabauter_root_pointer",
@@ -271,6 +273,14 @@ MACHINE_MUTATION_SWITCH_CARVE_OUTS: dict[str, tuple[str, str]] = {
     "door_uninstall.py": (
         CARVE_OUT_INSTALL_PLANE,
         "reverses door_install's writes in the settings-home bin dir",
+    ),
+    "settings_home_report.py": (
+        CARVE_OUT_INSTALL_PLANE,
+        "creates the empty legacy-name settings directory on a fresh box that holds neither name",
+    ),
+    "settings_home_cutover.py": (
+        CARVE_OUT_INSTALL_PLANE,
+        "moves the settings home to its current default name and repoints the files and registrations that name it",
     ),
     "forwarder_self_heal.py": (
         CARVE_OUT_INSTALL_PLANE,
@@ -2196,8 +2206,8 @@ def _write_agent_forwarder(
 # writes one. Do not reintroduce a writer to round out that helper.
 
 
-# Names already installed by ml_family/ch_family/the coordinator-settings-home
-# and platform-localize install lines (all sourced from coordinator-content-repo's
+# Names already installed by ml_family/ch_family and platform-localize
+# install lines (sourced from coordinator-content-repo's
 # templates/bin or agent-klabauter's coordinator/lib/claude-home, NOT from
 # coordinator/bin/) — these run BEFORE the derived agent-helper forwarder
 # loop in _install_bin_resolvers, so a same-named entry surviving into the
@@ -2238,11 +2248,13 @@ def _write_agent_forwarder(
 # and shim stay). No cutover of either leg has shipped. See DR-365's
 # 2026-08-30 note for the full history (an attempted cutover was backed out
 # the same day) — do not re-derive it here.
+#
+# trap: re-reserving ``coordinator-settings-home`` reinstalls DoE's template,
+# which hardcodes the legacy home; agent-klabauter's ``coordinator/bin`` entry owns it.
 _AGENT_HELPER_RESERVED_NAMES = frozenset(
     {
         "machine-local",
         "resolve-coordinator-clone",
-        "coordinator-settings-home",
         "platform-localize",
     }
     | ({"claude-author"} if os.name == "nt" else set())
@@ -3034,7 +3046,7 @@ def _resolve_baked_python_bin() -> str:
     path here is a *machine-local absolute path for the platform that will
     never run the file*. Nothing correct can be baked from that side. A synced
     ``~/.claude`` makes this bite for real: a macOS install baked
-    ``/Users/<user>/.coordinator-claude-settings/.coordinator-venv/bin/python``
+    ``/Users/<user>/.agent-coordinator-settings/.coordinator-venv/bin/python``
     into every launcher in the ``coordinator/bin/``-derived forwarder set
     (see ``_derive_agent_helper_target_map`` for the current count) that only
     Windows executes, and every subsequent macOS install re-poisoned the ones
@@ -4195,6 +4207,30 @@ def _unlink_bare_leftover(bin_dst: Path, name: str) -> None:
         pass
 
 
+_SUPERSEDED_DOE_BIN_LAUNCHERS = (
+    "coordinator-settings-home.ps1",
+    "coordinator-settings-home.cmd",
+)
+_LEGACY_SETTINGS_HOME_SPELLING = b".coordinator-claude-settings"
+
+
+def _remove_superseded_doe_bin_launchers(bin_dst: Path, check_only: bool) -> None:
+    """Delete DoE's byte-copied `coordinator-settings-home` `.ps1`/`.cmd` twins
+    from `bin_dst`. The `.ps1` is removed unconditionally (nothing of agent-klabauter's
+    writes one); the `.cmd` only while it still names the legacy home, so a
+    agent-klabauter-generated `.cmd` is never touched."""
+    if check_only:
+        return
+    for name in _SUPERSEDED_DOE_BIN_LAUNCHERS:
+        path = bin_dst / name
+        try:
+            if name.endswith(".cmd") and _LEGACY_SETTINGS_HOME_SPELLING not in path.read_bytes():
+                continue
+            path.unlink()
+        except OSError:
+            pass
+
+
 def _retire_door_images(bin_dst: Path, names: "set[str]") -> None:
     """Drop the native-door leftovers for names the live-tree forwarder now
     owns: the Windows ``<name>.exe`` image and the manifest entry. On POSIX the
@@ -4586,6 +4622,7 @@ def _install_bin_resolvers(
     door_only_filenames = _write_static_family_door_only_images(
         bin_dst, engine_root, static_family_names, check_only,
     )
+    _remove_superseded_doe_bin_launchers(bin_dst, check_only)
     if not check_only:
         resolution_journal.record_resolution(
             _WRITER_ID, _CLAUSE_AGENT_HELPER_FORWARDERS, agent_helper_resolved,
@@ -5067,7 +5104,7 @@ def _install_agent_klabauter_seed_wiki_page(agent_klabauter_root: Path, settings
     _override_doc.py`) is a literal settings-root pointer that must resolve
     for a reader in ANY repo, and it must not itself name a repo --
     ``<settings-home>/agent-klabauter/...`` would make the pointer read
-    ``~/.coordinator-claude-settings/agent-klabauter/docs/reference/
+    ``~/.agent-coordinator-settings/agent-klabauter/docs/reference/
     guard-override-keys.md``, self-defeating the whole change. Landing the
     page under ``coordinator-claude/docs/wiki/`` -- the same directory
     ``_install_seed_wikis`` populates from DoE's own manifest -- is a

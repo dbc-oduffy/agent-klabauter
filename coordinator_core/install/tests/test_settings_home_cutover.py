@@ -625,3 +625,84 @@ def test_no_link_is_ever_left_at_the_old_path(tmp_path):
     populate(ctx)
     cut.apply(ctx)
     assert not os.path.lexists(ctx.old)
+
+
+def test_authorized_keys_ambiguous_reference_is_warned_and_left_untouched(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    keys = ctx.base / ".ssh" / "authorized_keys"
+    ambiguous = f'restrict,environment="X={ctx.old}/y",command="/bin/other.sh" {KEY_BODY}3 c@box\n'
+    keys.write_text(keys.read_text() + ambiguous)
+    assert cut.check(ctx, quiet=True) == cut.EXIT_UNMOVED
+    holders = cut.scan(ctx, "unmoved")
+    assert [h for h in holders if h.kind == "keys-ambiguous" and not h.owned]
+    assert "WARNING" in out(ctx)
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    assert ambiguous.replace(str(ctx.old), str(ctx.new)) not in keys.read_text()
+    assert ambiguous in keys.read_text()
+    assert OLD_NAME not in keys.read_text().splitlines()[1]
+
+
+def test_authorized_keys_is_backed_up_byte_exact_before_rewrite(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    keys = ctx.base / ".ssh" / "authorized_keys"
+    before = keys.read_bytes()
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    journal = json.loads((ctx.journal_dir / "journal.json").read_text())
+    entry = next(e for e in journal["files"] if e["fkind"] == "keys")
+    assert (ctx.journal_dir / "backups" / entry["backup"]).read_bytes() == before
+    assert keys.read_bytes() != before
+
+
+def test_default_scan_cap_covers_a_large_home_and_skips_data_trees(tmp_path):
+    assert cut._MAX_SCAN_FILES >= 250_000
+    assert {"index-clones", "addon-build", "engine-records"} <= cut._SKIP_DIRS
+    ctx = make_ctx(tmp_path)
+    (ctx.new / "index-clones" / "r").mkdir(parents=True)
+    (ctx.new / "index-clones" / "r" / "a.json").write_text(f'{{"p": "{ctx.old}"}}')
+    assert cut.check(ctx) == cut.EXIT_OK
+    assert not ctx.scan_capped
+
+
+def test_capped_scan_is_never_reported_clean(tmp_path, monkeypatch):
+    ctx = make_ctx(tmp_path)
+    (ctx.new / "bin").mkdir(parents=True)
+    for i in range(4):
+        (ctx.new / f"f{i}.txt").write_text("x")
+    monkeypatch.setattr(cut, "_MAX_SCAN_FILES", 1)
+    assert cut.check(ctx) == cut.EXIT_DIRTY
+    assert "clean" not in out(ctx).splitlines()
+
+
+def test_disabled_marker_and_group_em_home_move_with_the_home(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    (ctx.old / "DISABLED").write_text("disabled by operator\n")
+    (ctx.old / "group-em" / "state").mkdir(parents=True)
+    (ctx.old / "group-em" / "state" / "s.json").write_text(json.dumps({"home": f"{ctx.old}/group-em"}))
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    assert (ctx.new / "DISABLED").read_text() == "disabled by operator\n"
+    assert not (ctx.old / "DISABLED").exists()
+    moved = json.loads((ctx.new / "group-em" / "state" / "s.json").read_text())
+    assert moved["home"] == f"{ctx.new}/group-em"
+    assert not os.path.lexists(ctx.old)
+
+
+def test_apply_never_signals_a_live_holder(tmp_path, monkeypatch):
+    ps = f"  4242 Mon Nov 30 18:49:48 2026 /usr/bin/python3 {Path.home()}/{OLD_NAME}/router.py\n"
+    run = FakeRun(ps_out=ps)
+    ctx = make_ctx(tmp_path, run=run)
+    populate(ctx)
+    ctx.old.joinpath("router.py").write_text("x")
+
+    def _no_signal(*a, **k):
+        raise AssertionError(f"signal sent: {a}")
+
+    monkeypatch.setattr(os, "kill", _no_signal)
+    monkeypatch.setattr(os, "killpg", _no_signal, raising=False)
+    holders = cut.scan(ctx, "unmoved")
+    assert any(h.kind == "process" and not h.owned for h in holders)
+    cut.apply(ctx)
+    assert not [c for c in run.calls if c and c[0] in ("kill", "pkill", "killall", "taskkill", "taskkill.exe")]
+    assert not [c for c in run.calls if "-9" in c or "SIGKILL" in c or "/F" in c]

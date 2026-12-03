@@ -562,8 +562,8 @@ def _resolve_machine_local() -> str | None:
       2. ${COORDINATOR_SETTINGS_HOME}/bin/machine-local[.cmd] — primary post-migration
          settings-home location, checked explicitly in case PATH was not inherited by
          this subprocess's environment (e.g. mid-orchestrator, see F2).
-      3. ${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings/bin/machine-local[.cmd] —
-         same settings-home seam, CLAUDE_HOME/HOME-derived default.
+      3. ${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings/bin/machine-local[.cmd], then the
+         legacy .coordinator-claude-settings — same settings-home seam, CLAUDE_HOME/HOME-derived default.
       4. ${CLAUDE_HOME:-$HOME}/.claude/bin/machine-local[.cmd] — transitional compat
          forwarder location predating the settings-home migration.
     """
@@ -574,6 +574,7 @@ def _resolve_machine_local() -> str | None:
     home = os.environ.get("CLAUDE_HOME") or os.path.expanduser("~")
     candidate_dirs = [
         os.environ.get("COORDINATOR_SETTINGS_HOME", ""),
+        os.path.join(home, ".agent-coordinator-settings"),
         os.path.join(home, ".coordinator-claude-settings"),
         os.path.join(home, ".claude"),
     ]
@@ -954,7 +955,7 @@ _SETTINGS_HOME_COMPLETE_PROBE = "agent-klabauter.settings_home.complete"
 def _run_probe_settings_home_complete(agent_klabauter_root: Path | None) -> _ProbeResult:
     """Probe agent-klabauter.settings_home.complete — OPTIONAL (required=False); never gating.
 
-    Reports whether `<settings-home>` (`~/.coordinator-claude-settings`) is
+    Reports whether `<settings-home>` (`~/.agent-coordinator-settings`) is
     actually populated, per `coordinator_core.install.settings_home_report`
     — the same enumeration+check `scripts/setup.py :: install_verify_settings_home`
     uses, so a cold re-check here and the install-time report line share one
@@ -1024,13 +1025,18 @@ def _run_probe_settings_home_complete(agent_klabauter_root: Path | None) -> _Pro
         "forwarder_unverified_count": len(report.forwarder_unverified),
         "forwarder_derivation_error": report.forwarder_derivation_error,
     }
+    unmoved_data, unmoved_text = _unmoved_settings_home_note(agent_klabauter_root)
+    if unmoved_data is not None:
+        data["legacy_home"] = unmoved_data
+    unmoved_suffix = f" {unmoved_text}" if unmoved_text else ""
 
     if report.complete:
         return _ProbeResult(
             probe=_SETTINGS_HOME_COMPLETE_PROBE,
             status=_PASS,
             detail=f"Settings home complete at {settings_home_path} "
-                   f"({report.forwarder_present}/{report.forwarder_expected} bin/ forwarders verified).",
+                   f"({report.forwarder_present}/{report.forwarder_expected} bin/ forwarders verified)."
+                   + unmoved_suffix,
             remediation="—",
             required=False,
             data=data,
@@ -1054,12 +1060,36 @@ def _run_probe_settings_home_complete(agent_klabauter_root: Path | None) -> _Pro
     return _ProbeResult(
         probe=_SETTINGS_HOME_COMPLETE_PROBE,
         status=_DEGRADED,
-        detail=f"Settings home at {settings_home_path} is incomplete: " + "; ".join(problems),
+        detail=f"Settings home at {settings_home_path} is incomplete: " + "; ".join(problems) + unmoved_suffix,
         remediation="Re-run scripts/setup.py from agent-klabauter — its "
                      "'Install: settings-home completeness' step re-lands the missing members.",
         required=False,
         data=data,
     )
+
+
+def _unmoved_settings_home_note(agent_klabauter_root: Path) -> tuple[dict | None, str]:
+    """Report-only legacy-directory read shared with setup and doctor: (data, one sentence), (None, "") when clean or unreadable."""
+    try:
+        from coordinator_core.install.settings_home_report import (
+            format_legacy_home_lines,
+            legacy_home_report,
+        )
+
+        report = legacy_home_report(engine_root=agent_klabauter_root)
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None, ""
+    if report is None:
+        return None, ""
+    lines = format_legacy_home_lines(report)
+    data = {
+        "state": report.state,
+        "legacy": str(report.legacy),
+        "new": str(report.new),
+        "check_command": report.check_command,
+        "apply_command": report.apply_command,
+    }
+    return data, " ".join(line.strip() for line in lines)
 
 
 _ENTRYPOINTS_PATH_RESOLVED_PROBE = "agent-klabauter.entrypoints.path_resolved"

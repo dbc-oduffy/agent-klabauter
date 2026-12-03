@@ -467,11 +467,13 @@ def _listener_info(root):
     return {"port": port, "token": token}
 
 
-def post_agent_mail(home, session_id, text):
-    """Hand `text` to the session's listener. A missing listener is not delivery.
+def post_agent_mail(home, session_id, text) -> "dict | str":
+    """Hand `text` to the session's listener, or queue it durably when none accepts.
 
     The file is the message. The socket line is only the listener token and the id,
-    so a peer payload is never a user prompt and never a keystroke.
+    so a peer payload is never a user prompt and never a keystroke. The pending file is
+    never deleted here: no listener, a failed socket or a refusal return a queued receipt
+    and the next listener start drains the file.
     """
     root = inbox_root(home, session_id)
     if root is None:
@@ -479,14 +481,15 @@ def post_agent_mail(home, session_id, text):
     if not isinstance(text, str) or not text:
         return "delivery failed: empty peer message"
     info = _listener_info(root)
-    if info is None:
-        return NOT_LISTENING
     msg_id = uuid.uuid4().hex
     pending = root / "pending"
     pending.mkdir(parents=True, exist_ok=True)
     path = pending / f"{msg_id}.json"
     path.write_text(json.dumps({"msg_id": msg_id, "role": "agent", "text": text}, ensure_ascii=False),
                     encoding="utf-8")
+    queued = {"queued": True, "msg_id": msg_id, "custody": str(path), "delivers_on": "next-prompt"}
+    if info is None:
+        return queued
     try:
         with socket.create_connection(("127.0.0.1", info["port"]), timeout=2) as conn:
             conn.sendall(f"{info['token']} {msg_id}\n".encode())
@@ -498,12 +501,10 @@ def post_agent_mail(home, session_id, text):
                     break
                 ack += chunk
     except OSError:
-        path.unlink(missing_ok=True)
-        return NOT_LISTENING
+        return queued
     if ack.startswith(b"ok"):
         return {"written": True, "msg_id": msg_id, "channel": "agent-inbox"}
-    path.unlink(missing_ok=True)
-    return "delivery failed: grok session refused the agent message"
+    return queued
 
 
 class AgentInbox:
@@ -525,13 +526,15 @@ class AgentInbox:
         self._thread = None
         self._turns = queue.Queue()
 
-    def start(self):
+    def start(self) -> "AgentInbox":
         pending = self.root / "pending"
         pending.mkdir(parents=True, exist_ok=True)
         if self.on_text is not None:
             for path in sorted(pending.glob("*.json")):
                 self._turns.put(path)
             threading.Thread(target=self._run_turns, name="unimatrix-grok-turns", daemon=True).start()
+        else:
+            self._replay_pending(pending)
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.bind(("127.0.0.1", 0))
         sock.listen(16)
@@ -547,6 +550,22 @@ class AgentInbox:
         self._thread = threading.Thread(target=self._serve, name="unimatrix-grok-inbox", daemon=True)
         self._thread.start()
         return self
+
+    def _replay_pending(self, pending) -> None:
+        """Display each queued file through `on_line`; a file is removed only after it was shown."""
+        for path in sorted(pending.glob("*.json")):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            text = record.get("text") if isinstance(record, dict) else None
+            if not isinstance(text, str) or record.get("role") != "agent":
+                continue
+            shown = shown_line(text)
+            self.lines.append(shown)
+            if self.on_line is not None:
+                self.on_line(shown)
+            path.unlink(missing_ok=True)
 
     def _serve(self):
         while not self._stop.is_set():
@@ -701,7 +720,7 @@ async def deliver(session_id, cwd, text, timeout=TURN_TIMEOUT, binary=None, runn
 
     `grok -p` writes a user_message_chunk. TIOCSTI and osascript type into the
     user's composer and press Enter. Neither runs here. A session with no
-    listener is a failed delivery, not a queued user turn.
+    listener gets a queued receipt; its next listener start drains the mail.
     The unused parameters stay so existing callers keep a stable signature.
     """
     del timeout, binary, runner, registry, is_live_grok, submit, tty_of

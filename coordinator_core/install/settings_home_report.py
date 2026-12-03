@@ -65,6 +65,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core.install.write_surface import ShapedClause, WriteSurfaceDeclaration, WriteSurfaceEntry
 from coordinator_core.install.door_install import (
     BARE_FORWARDER_NAME,
     DOOR_INSTALLED_NAME,
@@ -765,6 +766,21 @@ def format_report_lines(report: SettingsHomeReport) -> list[str]:
     return lines
 
 
+WRITE_SURFACE = WriteSurfaceDeclaration(
+    writer_id="settings-home-report",
+    source_module="coordinator_core.install.settings_home_report",
+    clauses=(
+        ShapedClause(
+            discovered_by="ensure_settings_home_on_fresh_box (base param)",
+            entry_template=WriteSurfaceEntry(
+                kind="file-path",
+                path="<home>/.agent-coordinator-settings",
+                reason="creates the settings directory on a box that holds neither name",
+            ),
+        ),
+    ),
+)
+
 _CUTOVER_MODULE = "coordinator_core.install.settings_home_cutover"
 
 _REPORTED_STATES = ("unmoved", "both")
@@ -836,20 +852,19 @@ def format_legacy_home_lines(report: LegacyHomeReport) -> list[str]:
     ]
 
 
-def ensure_legacy_home_on_fresh_box(base: Optional[Path] = None) -> Optional[Path]:
-    """Create the legacy-name settings directory when `base` holds neither name; return it, else None.
+def ensure_settings_home_on_fresh_box(base: Optional[Path] = None) -> Optional[Path]:
+    """Create the settings directory when `base` holds neither name; return it, else None.
 
-    The target is LEGACY_SETTINGS_DIR_NAME by name, never settings_home() (which answers the new name when neither
-    exists), so a fresh box holds no new-name directory before the last box moves. A box holding either directory
-    is left alone. Skipped while COORDINATOR_SETTINGS_HOME names the home: an override creates nothing beside it.
+    A box holding either directory is left alone (the legacy one moves through settings_home_cutover). Skipped while
+    COORDINATOR_SETTINGS_HOME names the home: an override creates nothing beside it.
     """
     from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME, home_dir
 
     if os.environ.get("COORDINATOR_SETTINGS_HOME"):
         return None
     root = base if base is not None else home_dir()
-    legacy = root / LEGACY_SETTINGS_DIR_NAME
-    if legacy.exists() or (root / SETTINGS_DIR_NAME).exists():
+    target = root / SETTINGS_DIR_NAME
+    if target.exists() or (root / LEGACY_SETTINGS_DIR_NAME).exists():
         return None
-    legacy.mkdir(parents=True, exist_ok=True)
-    return legacy
+    target.mkdir(parents=True, exist_ok=True)
+    return target

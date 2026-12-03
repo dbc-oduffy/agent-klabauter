@@ -33,9 +33,49 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from coordinator_core._settings_home import SETTINGS_DIR_NAME, home_dir
+from coordinator_core.install.write_surface import ShapedClause, WriteSurfaceDeclaration, WriteSurfaceEntry
 
 SOURCE_DIR_NAME = ".coordinator-claude-settings"
 JOURNAL_DIR_NAME = ".settings-home-cutover"
+
+WRITE_SURFACE = WriteSurfaceDeclaration(
+    writer_id="settings-home-cutover",
+    source_module="coordinator_core.install.settings_home_cutover",
+    clauses=(
+        ShapedClause(
+            discovered_by="_rename / undo (Ctx.old, Ctx.new)",
+            entry_template=WriteSurfaceEntry(
+                kind="file-path",
+                path="<home>/" + SOURCE_DIR_NAME,
+                reason="apply renames the legacy settings directory to the new name; undo renames it back",
+            ),
+        ),
+        ShapedClause(
+            discovered_by="_save_journal / _backup_all (Ctx.journal_dir)",
+            entry_template=WriteSurfaceEntry(
+                kind="file-path",
+                path="<home>/" + JOURNAL_DIR_NAME,
+                reason="the cutover journal, byte-exact backups and set-aside copies undo restores from",
+            ),
+        ),
+        ShapedClause(
+            discovered_by="_rewrite (journal files)",
+            entry_template=WriteSurfaceEntry(
+                kind="file-path",
+                path="<each-holder-file-naming-the-legacy-path>",
+                reason="rewrites the legacy path component to the new name in every file that holds it",
+            ),
+        ),
+        ShapedClause(
+            discovered_by="_set_value (journal values)",
+            entry_template=WriteSurfaceEntry(
+                kind="os-env-var",
+                key="<each-env-value-naming-the-legacy-path>",
+                reason="launchctl setenv (macOS) or HKCU Environment (Windows) values naming the legacy path",
+            ),
+        ),
+    ),
+)
 
 EXIT_OK, EXIT_DIRTY, EXIT_REFUSED, EXIT_UNMOVED, EXIT_UNDONE, EXIT_STUCK = 0, 1, 2, 3, 4, 5
 
@@ -55,10 +95,11 @@ _TEXT_SUFFIXES = {
 _SKIP_DIRS = {
     "logs", "log", "backups", "backup", ".git", "node_modules", "__pycache__", ".coordinator-venv",
     "venv", ".venv", "indexes", "cache", "caches", "tmp", "scratch",
+    "index-clones", "addon-build", "engine-records",
 }
 _SKIP_NAME = re.compile(r"\.bak|\.log$|\.jsonl$|\.sqlite|\.db$|~$")
 _MAX_FILE_BYTES = 256 * 1024
-_MAX_SCAN_FILES = 5000
+_MAX_SCAN_FILES = 300_000
 _RC_NAMES = (".zshrc", ".zprofile", ".zshenv", ".bashrc", ".bash_profile", ".profile")
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _ENV_KEY = "Environment"
@@ -187,6 +228,13 @@ def _is_relay_command(command: str) -> bool:
     return any(s in command for s in _RELAY_SCRIPTS)
 
 
+def _rewrite_key_line(line: str) -> str:
+    parts = _split_key_line(line)
+    if parts and _is_relay_command(parts[1]) and _OLD.search(parts[1]):
+        return parts[0] + _swap_text(parts[1]) + parts[2]
+    return line
+
+
 def _rewrite_keys(data: bytes) -> bytes:
     """Replace the legacy component only inside the forced command of a relay line; verify the rest is byte-identical."""
     try:
@@ -194,12 +242,9 @@ def _rewrite_keys(data: bytes) -> bytes:
     except UnicodeDecodeError as exc:
         raise CutoverError(f"authorized_keys is not utf-8: {exc}") from exc
     before_lines = text.splitlines(keepends=True)
-    after_lines = []
-    for line in before_lines:
-        parts = None if line.lstrip().startswith("#") else _split_key_line(line)
-        if parts and _is_relay_command(parts[1]) and _OLD.search(parts[1]):
-            line = parts[0] + _swap_text(parts[1]) + parts[2]
-        after_lines.append(line)
+    after_lines = [
+        line if line.lstrip().startswith("#") else _rewrite_key_line(line) for line in before_lines
+    ]
     for b, a in zip(before_lines, after_lines):
         if a == b:
             continue
@@ -234,9 +279,19 @@ def _count_refs(kind: str, data: bytes) -> int:
     text = data.decode("utf-8", "surrogateescape")
     if kind == "keys":
         return sum(
-            len(_OLD.findall(line)) for line in text.splitlines() if not line.lstrip().startswith("#")
+            len(_OLD.findall(line)) - len(_OLD.findall(_rewrite_key_line(line)))
+            for line in text.splitlines(keepends=True) if not line.lstrip().startswith("#")
         )
     return len(_OLD.findall(text))
+
+
+def _ambiguous_key_refs(data: bytes) -> int:
+    """References in authorized_keys lines the rewrite would leave as they are (not a relay forced command)."""
+    text = data.decode("utf-8", "surrogateescape")
+    return sum(
+        len(_OLD.findall(_rewrite_key_line(line)))
+        for line in text.splitlines(keepends=True) if not line.lstrip().startswith("#")
+    )
 
 
 def _file_candidates(ctx: Ctx, root: Path) -> list:
@@ -292,6 +347,11 @@ def _scan_files(ctx: Ctx, root: Path) -> list:
         n = _count_refs(kind, data)
         if n:
             holders.append(Holder("file", str(path), f"{n} reference(s)", True, {"fkind": kind, "path": str(path)}))
+        if kind == "keys":
+            skipped = _ambiguous_key_refs(data)
+            if skipped:
+                ctx.say(f"WARNING: {path} has {skipped} legacy reference(s) outside a relay forced command; left untouched")
+                holders.append(Holder("keys-ambiguous", str(path), f"{skipped} reference(s) not rewritten", False))
     return holders
 
 
@@ -482,8 +542,10 @@ def check(ctx: Ctx, quiet: bool = False) -> int:
     if not quiet:
         ctx.say(f"state: {st}")
         _print_holders(ctx, holders)
-        if st == "moved" and not holders:
+        if st == "moved" and not holders and not ctx.scan_capped:
             ctx.say("clean")
+        elif ctx.scan_capped:
+            ctx.say("incomplete: the file scan hit its cap")
     if st in ("unmoved", "neither"):
         return EXIT_UNMOVED
     if ctx.scan_capped:

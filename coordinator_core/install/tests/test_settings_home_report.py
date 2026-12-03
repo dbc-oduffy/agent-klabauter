@@ -678,45 +678,113 @@ def test_a_moved_or_empty_box_reports_nothing(tmp_path: Path, agent_klabauter_ro
     assert legacy_home_report(_home_with(tmp_path, legacy=legacy, new=new), agent_klabauter_root) is None
 
 
-def test_a_fresh_box_gets_the_legacy_directory_and_never_the_new_one(
+def test_a_fresh_box_gets_the_new_directory_and_never_the_legacy_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from coordinator_core._settings_home import default_settings_home
-    from coordinator_core.install.settings_home_report import ensure_legacy_home_on_fresh_box
+    from coordinator_core.install.settings_home_report import ensure_settings_home_on_fresh_box
 
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     home = _home_with(tmp_path, legacy=False, new=False)
     assert default_settings_home(home) == home / _NEW
 
-    created = ensure_legacy_home_on_fresh_box(home)
+    created = ensure_settings_home_on_fresh_box(home)
 
-    assert created == home / _LEGACY and created.is_dir()
-    assert not (home / _NEW).exists()
-    assert default_settings_home(home) == home / _LEGACY
-    assert ensure_legacy_home_on_fresh_box(home) is None
+    assert created == home / _NEW and created.is_dir()
+    assert not (home / _LEGACY).exists()
+    assert default_settings_home(home) == home / _NEW
+    assert ensure_settings_home_on_fresh_box(home) is None
 
 
 @pytest.mark.parametrize("legacy,new", [(True, False), (False, True)])
 def test_a_box_holding_either_directory_gets_nothing_created(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool, new: bool
 ) -> None:
-    from coordinator_core.install.settings_home_report import ensure_legacy_home_on_fresh_box
+    from coordinator_core.install.settings_home_report import ensure_settings_home_on_fresh_box
 
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     home = _home_with(tmp_path, legacy=legacy, new=new)
     before = _tree(home)
 
-    assert ensure_legacy_home_on_fresh_box(home) is None
+    assert ensure_settings_home_on_fresh_box(home) is None
     assert _tree(home) == before
 
 
 def test_an_explicit_settings_home_override_creates_no_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from coordinator_core.install.settings_home_report import ensure_legacy_home_on_fresh_box
+    from coordinator_core.install.settings_home_report import ensure_settings_home_on_fresh_box
 
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "elsewhere"))
     home = _home_with(tmp_path, legacy=False, new=False)
 
-    assert ensure_legacy_home_on_fresh_box(home) is None
+    assert ensure_settings_home_on_fresh_box(home) is None
     assert not (home / _LEGACY).exists() and not (home / _NEW).exists()
+
+
+def test_doctor_probe_carries_the_unmoved_report_without_changing_its_verdict_or_the_box(
+    tmp_path: Path, agent_klabauter_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probe = _load_doctor_probe_module()
+    home = _home_with(tmp_path, legacy=True, new=False)
+    sh = home / _LEGACY
+    monkeypatch.setenv("CLAUDE_HOME", str(home))
+    monkeypatch.setattr("coordinator_core._settings_home.settings_home", lambda: sh, raising=True)
+    verdict_before = probe._run_probe_settings_home_complete(agent_klabauter_root)
+    before = _tree(home)
+
+    unmoved_data, sentence = probe._unmoved_settings_home_note(agent_klabauter_root)
+
+    assert unmoved_data["state"] == "unmoved"
+    assert "settings_home_cutover apply" in unmoved_data["apply_command"]
+    assert "settings home not moved" in sentence
+    assert verdict_before.data["legacy_home"] == unmoved_data
+    assert sentence.strip() in verdict_before.detail
+    assert _tree(home) == before
+
+    (home / _NEW).mkdir()
+    (sh / "marker").unlink()
+    sh.rmdir()
+    (home / _NEW / "marker").write_text("x")
+    assert probe._unmoved_settings_home_note(agent_klabauter_root) == (None, "")
+    assert "legacy_home" not in probe._run_probe_settings_home_complete(agent_klabauter_root).data
+
+
+_LAUNCHER = "coordinator-settings-home"
+
+
+def test_settings_home_launcher_is_not_reserved_and_is_derived_from_agent_klabauter_bin() -> None:
+    from coordinator_core.install import substrate
+
+    assert _LAUNCHER not in substrate._AGENT_HELPER_RESERVED_NAMES
+    derived = substrate._derive_agent_helper_target_map(_REPO_ROOT / "coordinator" / "bin")
+    assert derived[_LAUNCHER].endswith("coordinator-settings-home.py")
+
+
+def test_manifest_no_longer_ships_doe_settings_home_template() -> None:
+    from coordinator_core.install import substrate
+
+    manifest = substrate._load_bin_templates_manifest(_REPO_ROOT)
+    names = {e.name for e in manifest.all}
+    assert not {n for n in names if n.startswith(_LAUNCHER)}
+    assert _LAUNCHER not in substrate._static_bin_family_names(_REPO_ROOT)
+
+
+def test_install_removes_doe_ps1_and_legacy_cmd_but_keeps_a_agent_klabauter_cmd(tmp_path: Path) -> None:
+    from coordinator_core.install import substrate
+
+    bin_dst = tmp_path / "bin"
+    bin_dst.mkdir()
+    (bin_dst / f"{_LAUNCHER}.ps1").write_text("# DoE\n$h = '.coordinator-claude-settings'\n")
+    (bin_dst / f"{_LAUNCHER}.cmd").write_text("@echo off\nset H=%USERPROFILE%\\.coordinator-claude-settings\n")
+
+    substrate._remove_superseded_doe_bin_launchers(bin_dst, check_only=True)
+    assert (bin_dst / f"{_LAUNCHER}.ps1").exists() and (bin_dst / f"{_LAUNCHER}.cmd").exists()
+
+    substrate._remove_superseded_doe_bin_launchers(bin_dst, check_only=False)
+    assert not (bin_dst / f"{_LAUNCHER}.ps1").exists()
+    assert not (bin_dst / f"{_LAUNCHER}.cmd").exists()
+
+    (bin_dst / f"{_LAUNCHER}.cmd").write_text("@echo off\nrem agent-klabauter-generated\n")
+    substrate._remove_superseded_doe_bin_launchers(bin_dst, check_only=False)
+    assert (bin_dst / f"{_LAUNCHER}.cmd").exists()

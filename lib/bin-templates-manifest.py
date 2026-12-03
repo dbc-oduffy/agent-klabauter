@@ -71,9 +71,6 @@ ML_FAMILY_FILES: "tuple[BinTemplateEntry, ...]" = (
 
 # --- ml_explicit (former _ML_EXPLICIT_FILES, transcribed verbatim) ---
 ML_EXPLICIT_FILES: "tuple[BinTemplateEntry, ...]" = (
-    BinTemplateEntry("coordinator-settings-home", "code", True, True),
-    BinTemplateEntry("coordinator-settings-home.cmd", "code", False, True),
-    BinTemplateEntry("coordinator-settings-home.ps1", "code", False, True),
     BinTemplateEntry("claude_machine_local.py", "code", False, True),
     BinTemplateEntry("claude-machine-local.sh", "code", False, True),
     BinTemplateEntry("claude-machine-local.ps1", "code", False, True),

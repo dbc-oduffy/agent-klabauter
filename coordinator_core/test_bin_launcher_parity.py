@@ -642,6 +642,9 @@ LAUNCHER_PARITY_EXEMPTIONS: dict[str, str] = {
     # site resolves the settings-home copies instead. `test_no_parity_exemption_is_stale`
     # is what caught the row outliving its file -- the same staleness discipline
     # AC13 generalises to the POSIX-exec register.
+    # trap: `coordinator-settings-home` is no longer in `_AGENT_HELPER_RESERVED_NAMES`;
+    # `coordinator/bin/coordinator-settings-home.{py,cmd}` are live, parity-held
+    # entrypoints the install-derived forwarder loop installs.
     # code-reviewer (wfc-S2-launchers, Finding 2) flagged an apparent
     # contradiction between this "not on PATH" claim and the deleted forwarders'
     # own docstrings ("harness-injected plugin bin ... resolves on tool shells

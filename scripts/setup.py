@@ -5280,13 +5280,13 @@ def uninstall_engine(repo_root: Path, uninstall_argv: list[str]) -> int:
 
 
 def ensure_settings_home_step_on_fresh_box(agent_klabauter_root_resolved: Path) -> None:
-    """A box holding neither settings directory gets the legacy-name one (the move is a later, separate step)."""
+    """A box holding neither settings directory gets ~/.agent-coordinator-settings."""
     if str(agent_klabauter_root_resolved) not in sys.path:
         sys.path.insert(0, str(agent_klabauter_root_resolved))
-    from coordinator_core.install.settings_home_report import ensure_legacy_home_on_fresh_box
+    from coordinator_core.install.settings_home_report import ensure_settings_home_on_fresh_box
 
     try:
-        created = ensure_legacy_home_on_fresh_box()
+        created = ensure_settings_home_on_fresh_box()
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"[ADVISORY] settings home not created: {exc}", file=sys.stderr)
         return

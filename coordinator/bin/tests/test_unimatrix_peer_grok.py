@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+import threading
 import socket
 import subprocess
 import tempfile
@@ -205,7 +206,8 @@ def test_peer_text_is_not_typed_and_not_resumed_as_the_user(tmp_path: Path) -> N
 
     result = asyncio.run(pg.deliver(SID, str(tmp_path), "hello from peer", home=home, binary="grok",
                                     runner=runner, is_live_grok=lambda pid: pid == 4242, submit=submit))
-    assert result == pg.NOT_LISTENING
+    assert result["queued"] is True and result["delivers_on"] == "next-prompt"
+    assert Path(result["custody"]).is_file()
 
 
 def test_marked_session_is_not_resumed_as_the_user(tmp_path: Path) -> None:
@@ -221,7 +223,80 @@ def test_marked_session_is_not_resumed_as_the_user(tmp_path: Path) -> None:
 
     result = asyncio.run(pg.deliver(SID, cwd, "hello from peer", home=home, binary="grok",
                                     runner=runner, is_live_grok=lambda pid: pid == 4242, submit=submit))
-    assert result == pg.NOT_LISTENING
+    assert result["queued"] is True and Path(result["custody"]).is_file()
+
+
+def test_stale_listener_socket_failure_keeps_the_file_and_returns_queued(tmp_path: Path) -> None:
+    root = pg.inbox_root(tmp_path, SID)
+    root.mkdir(parents=True)
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    dead_port = probe.getsockname()[1]
+    probe.close()
+    (root / "listener.json").write_text(json.dumps({"port": dead_port, "token": "t"}), encoding="utf-8")
+    result = pg.post_agent_mail(tmp_path, SID, "survives a dead socket")
+    assert result["queued"] is True and result["msg_id"] and result["delivers_on"] == "next-prompt"
+    saved = json.loads(Path(result["custody"]).read_text(encoding="utf-8"))
+    assert saved["text"] == "survives a dead socket" and saved["role"] == "agent"
+
+
+def test_queued_file_drains_to_on_line_at_the_next_listener_start_and_is_never_deleted_before(tmp_path: Path) -> None:
+    queued = pg.post_agent_mail(tmp_path, SID, "queued while bare")
+    path = Path(queued["custody"])
+    assert pg.post_agent_mail(tmp_path, SID, "second")["queued"] is True and path.is_file()
+    seen = []
+    inbox = pg.AgentInbox(tmp_path, SID, on_line=seen.append)
+    inbox.start()
+    try:
+        assert sorted(seen) == sorted(["UNIMATRIX-AGENT-MAIL queued while bare", "UNIMATRIX-AGENT-MAIL second"])
+        assert list((pg.inbox_root(tmp_path, SID) / "pending").glob("*.json")) == []
+        assert pg.post_agent_mail(tmp_path, SID, "live")["written"] is True
+    finally:
+        inbox.stop()
+    assert seen[-1] == "UNIMATRIX-AGENT-MAIL live"
+
+
+def test_queued_file_drains_to_on_text_at_the_next_listener_start(tmp_path: Path) -> None:
+    import threading
+    pg.post_agent_mail(tmp_path, SID, "queued for a turn")
+    got, seen = threading.Event(), []
+    inbox = pg.AgentInbox(tmp_path, SID)
+    inbox.on_text = lambda text: (seen.append(text), got.set())
+    inbox.start()
+    try:
+        assert got.wait(20)
+    finally:
+        inbox.stop()
+    assert seen == ["queued for a turn"]
+
+
+def test_post_agent_mail_has_no_unlink_on_any_failure_path(tmp_path: Path, monkeypatch) -> None:
+    unlinked = []
+    real = Path.unlink
+    monkeypatch.setattr(Path, "unlink", lambda self, *a, **k: (unlinked.append(self), real(self, *a, **k))[1])
+    root = pg.inbox_root(tmp_path, SID)
+    root.mkdir(parents=True)
+    pg.post_agent_mail(tmp_path, SID, "no listener")
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def refuse():
+        conn, _ = listener.accept()
+        conn.recv(256)
+        conn.sendall(b"no\n")
+        conn.close()
+
+    t = threading.Thread(target=refuse, daemon=True)
+    t.start()
+    (root / "listener.json").write_text(
+        json.dumps({"port": listener.getsockname()[1], "token": "t"}), encoding="utf-8")
+    refused = pg.post_agent_mail(tmp_path, SID, "refused")
+    t.join(5)
+    listener.close()
+    assert refused["queued"] is True
+    assert unlinked == []
+    assert len(list((root / "pending").glob("*.json"))) == 2
 
 
 def test_listening_session_receives_agent_mail_without_a_user_turn(tmp_path: Path) -> None:
@@ -369,7 +444,6 @@ def test_record_launch_marks_the_session_the_stdout_names(tmp_path: Path) -> Non
     assert pg.record_launch(tmp_path, json.dumps({"sessionId": SID}), str(tmp_path)) == SID
     assert pg._resumable_path(tmp_path, SID).is_file()
     assert pg.record_launch(tmp_path, "{}", str(tmp_path)) is None
-
 
 
 def test_mail_is_acked_before_its_turn_runs_and_turns_run_one_at_a_time(tmp_path):
