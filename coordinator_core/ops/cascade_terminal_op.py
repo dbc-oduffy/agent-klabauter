@@ -75,6 +75,7 @@ from coordinator_core.ops.deliverable_cascade import (
     _predicate_refusal,
     _read_sizing_meta,
     _validate_fm,
+    drop_handoff_successors,
 )
 from coordinator_core.ops.fleet._common import main_worktree_root
 
@@ -341,6 +342,7 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         resolved_source = contained_path(absolute, [Path(record_homes.home_dir(str(worktree), "handoffs"))])
         if resolved_source is not None:
             handoffs = [c for c in handoffs if c["path"].resolve() != resolved_source]
+    handoffs = drop_handoff_successors(handoffs, source_kind, [source_path], worktree)
     plan_fk = ""
     plan_fk_unresolved = False
     if source_kind == "plan":

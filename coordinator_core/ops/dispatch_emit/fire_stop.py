@@ -75,15 +75,42 @@ def _depths(procs: list, root_pid: int, ps: Any) -> dict:
     return out
 
 
-def _end(ps: Any, procs: list) -> list:
-    """Terminate `procs`, then kill what outlives the shared grace; returns the survivors."""
+def _admitted(kids: list, root_pid: int, root_born: float, births: dict, ppids: dict, known: set = frozenset()) -> set:
+    """Pids of `kids` verifiably descended from the driver: born no earlier than it (and than their parent),
+    and a ppid chain through other admitted kids or `known` (already-admitted earlier passes) that ends at the
+    driver (or at an unreadable ppid)."""
+    ok: set = set()
+    for p in kids:
+        born = births.get(p.pid)
+        if born is None or born < root_born - BIRTH_TOLERANCE_S:
+            continue
+        ok.add(p.pid)
+    changed = True
+    while changed:
+        changed = False
+        for pid in list(ok):
+            parent = ppids.get(pid)
+            if parent is None or parent == root_pid:
+                continue
+            if (parent not in ok and parent not in known) or births.get(parent, 0) > births[pid] + BIRTH_TOLERANCE_S:
+                ok.discard(pid)
+                changed = True
+    return ok
+
+
+def _end(ps: Any, procs: list, ended: set) -> list:
+    """Terminate `procs`, then kill what outlives the shared grace; returns the survivors.
+    Adds to `ended` each pid that was running when this call signalled it."""
     for p in procs:
+        if not ps.pid_exists(p.pid):
+            continue
         try:
             p.terminate()
+            ended.add(p.pid)
         except ps.NoSuchProcess:
             pass
         except ps.AccessDenied:
-            pass
+            ended.add(p.pid)
     _, alive = ps.wait_procs(procs, timeout=GRACE_BUDGET_S)
     for p in alive:
         try:
@@ -122,23 +149,31 @@ def stop_fire(record_path: Path, record: dict, ps: Any = None) -> dict:
         out["skipped"] = "pid is not this fire's driver (creation time mismatch)"
         return out
     seen: set = set()
+    refused: set = set()
+    ended: set = set()
     births: dict = {pid: created}
     for _ in range(MAX_PASSES):
         try:
-            kids = [c for c in driver.children(recursive=True) if c.pid not in seen]
+            kids = [c for c in driver.children(recursive=True) if c.pid not in seen and c.pid not in refused]
         except (ps.NoSuchProcess, ps.AccessDenied):
             break
         if not kids:
             break
+        kid_births = {c.pid: _birth(ps, c) for c in kids}
+        ppids = {c.pid: _ppid(ps, c) for c in kids}
+        ok = _admitted(kids, pid, created, {**births, **kid_births}, ppids, seen)
+        refused.update(c.pid for c in kids if c.pid not in ok)
+        kids = [c for c in kids if c.pid in ok]
         for c in kids:
-            births.setdefault(c.pid, _birth(ps, c))
+            births.setdefault(c.pid, kid_births[c.pid])
         depth = _depths(kids, pid, ps)
         for level in sorted(set(depth.values()), reverse=True):
-            _end(ps, [c for c in kids if depth[c.pid] == level])
+            _end(ps, [c for c in kids if depth[c.pid] == level], ended)
             seen.update(c.pid for c in kids if depth[c.pid] == level)
-    _end(ps, [driver])
+    _end(ps, [driver], ended)
     out["survivors"] = sorted(p for p, b in births.items() if _alive(ps, p, b))
-    out["stopped"] = sorted(p for p in births if p not in out["survivors"])
+    out["stopped"] = sorted(p for p in ended if p not in out["survivors"])
+    out["refused"] = sorted(refused)
     return out
 
 

@@ -46,11 +46,17 @@ def test_antigravity_spawn_env_is_unshaped(tmp_path: Path, monkeypatch: pytest.M
     assert "SHAPED" not in env and shaped == []
 
 
-def test_codex_resume_env_is_shaped_but_keeps_the_inherited_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_codex_resume_env_is_shaped_and_stamped_with_the_worker_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     env, shaped, cwd = _run(tmp_path, monkeypatch, "codex", {"conversation": "c", "text": "t"})
     assert env["SHAPED"] == "1"
     assert shaped == [str(cwd)]
-    assert env == {"PATH": os.environ.get("PATH", ""), "SHAPED": "1"}
+    assert env == {
+        "PATH": os.environ.get("PATH", ""),
+        "SHAPED": "1",
+        "COORDINATOR_AGENT_PROVIDER": "codex",
+        "COORDINATOR_AGENT_VENDOR": "codex",
+        "COORDINATOR_AGENT_ROLE": "worker",
+    }
 
 
 def test_antigravity_resume_env_is_unshaped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

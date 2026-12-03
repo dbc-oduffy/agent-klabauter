@@ -517,6 +517,58 @@ def _drop_source_successors(
     return [c for c in candidates if str(c["path"]) not in dropped]
 
 
+def _predecessor_is_continued(predecessor: Any, worktree_root: Path) -> bool:
+    """True when `predecessor` (a path-ish frontmatter value) resolves, live or archived,
+    to a handoff whose `deployment_state` is `continued`."""
+    if not isinstance(predecessor, str) or not predecessor.strip():
+        return False
+    rel = Path(predecessor.strip().replace("\\", "/"))
+    if rel.is_absolute():
+        probes = [rel]
+    else:
+        probes = [worktree_root / rel, worktree_root / "archive" / "handoffs" / rel.name]
+    for probe in probes:
+        try:
+            if probe.is_file():
+                return str((_read_meta(str(probe)) or {}).get("deployment_state") or "").strip() == "continued"
+        except Exception:  # noqa: BLE001 -- an unreadable predecessor does not spare a candidate
+            continue
+    return False
+
+
+def drop_handoff_successors(
+    candidates: List[dict],
+    source_kind: str,
+    source_paths: List[str],
+    worktree_root: Path,
+) -> List[dict]:
+    """Drop the live continuation of a terminal handoff source from the cascade candidates.
+
+    Applies `_drop_source_successors` to the carried sources, then, for a handoff-kind
+    trigger, drops every candidate whose `predecessor` resolves to a `continued` handoff
+    (and its transitive successors), so a continued predecessor never makes its
+    successor terminal even when no source path names it."""
+    sources = [p for p in source_paths if p]
+    handoff_trigger = source_kind == "handoff" or any(_is_handoff_source(source_kind, p) for p in sources)
+    if sources and handoff_trigger:
+        candidates = _drop_source_successors(candidates, sources, worktree_root)
+    if not handoff_trigger:
+        return candidates
+    dropped_stems: set = set()
+    for c in candidates:
+        if _predecessor_is_continued(c["fm"].get("predecessor"), worktree_root):
+            dropped_stems.add(_stem(c["path"].name))
+    changed = bool(dropped_stems)
+    while changed:
+        changed = False
+        for c in candidates:
+            own = _stem(c["path"].name)
+            if own not in dropped_stems and _stem(c["fm"].get("predecessor")) in dropped_stems:
+                dropped_stems.add(own)
+                changed = True
+    return [c for c in candidates if _stem(c["path"].name) not in dropped_stems]
+
+
 def _iso_now() -> str:
     """UTC ISO-8601 timestamp with a literal 'Z' suffix (no external tz dependency)."""
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1526,9 +1578,9 @@ def cascade_terminal_sync(params: dict, repo_root: Optional[Path] = None) -> dic
         if resolved_source is not None:
             candidates = [c for c in candidates if c["path"].resolve() != resolved_source]
     extra_sources = [p for p in (params.get("source_paths") or []) if isinstance(p, str)]
-    if target_kind is _HANDOFF_KIND and (_is_handoff_source(source_kind, source_path) or extra_sources):
-        candidates = _drop_source_successors(
-            candidates, [p for p in [source_path, *extra_sources] if p], worktree_root
+    if target_kind is _HANDOFF_KIND:
+        candidates = drop_handoff_successors(
+            candidates, source_kind, [source_path, *extra_sources], worktree_root
         )
 
     advanced: List[dict] = []

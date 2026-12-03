@@ -39,7 +39,7 @@ def test_start_projects_caller_then_scrubs_at_both_boundaries(tmp_path: Path, mo
     assert all(k not in final for k in ("CODEX_THREAD_ID", "CLAUDE_SESSION_ID", "COORDINATOR_SESSION_ID", "COORDINATOR_AGENT_MODEL"))
 
 
-def test_existing_resume_keeps_identity_semantics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_existing_resume_scrubs_to_worker_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     current = {"CODEX_THREAD_ID": "existing-thread", "COORDINATOR_AGENT_ROLE": "em"}
     monkeypatch.setattr(relay.os, "environ", current)
     from coordinator_core.codex_runner import codex_spawn_env
@@ -49,4 +49,7 @@ def test_existing_resume_keeps_identity_semantics(tmp_path: Path, monkeypatch: p
     monkeypatch.setattr(relay.subprocess, "Popen", lambda *a, **kw: captured.append(kw) or child)
     adapter = SimpleNamespace(resume_argv=lambda *a: ["fake", "resume"], parse_line=lambda s: None)
     relay._relay(tmp_path, {"agent": "codex", "reply_to": "recipient", "conversation": "existing-thread", "text": "hi"}, adapter)
-    assert captured[0]["env"] == current
+    env = captured[0]["env"]
+    assert env["COORDINATOR_AGENT_ROLE"] == "worker"
+    assert env["COORDINATOR_AGENT_VENDOR"] == "codex"
+    assert "CODEX_THREAD_ID" not in env
