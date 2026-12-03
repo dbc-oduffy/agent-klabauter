@@ -1720,3 +1720,49 @@ def test_resume_call_names_the_revise_answer_for_a_decision_pause_and_none_for_a
     assert "workflow.revise run_id=r1" in unlanded_ask._resume_call(sizing, "r1", "room")
     assert unlanded_ask._resume_call(sizing, "r1", "targeted-tests-failed").startswith("none needed")
     assert unlanded_ask._resume_call(sizing, "r1").startswith("none needed")
+
+
+@pytest.mark.parametrize("match", ["ask-key", "register", "ambiguous"])
+def test_unlinked_notice_recovers_existing_routed_sizing(repo, gem, ended, match) -> None:
+    now = datetime(2026, 11, 19, 22, tzinfo=timezone.utc).timestamp()
+    run = f"ask-{_stamp(now - 7200, '8aba43')}"
+    record = _run(repo, run, now=now, stage="halted", sizing=None, marker={"status": "halted", "halted": "refusal"})
+    original = "Please recover the already routed sizing for this exact request."
+    (record / "ask.md").write_text(original, encoding="utf-8")
+    home = repo / "state/sizings/2026-11"
+    name = "2026-11-19-legacy-8aba43.yaml" if match == "ask-key" else "2026-11-19-legacy-80c4ea.yaml"
+    sizing = home / name
+    content = (
+        "status: routed\nintent: Different phrasing\nrequirement_register:\n  rows:\n"
+        f"  - source_text: {original}\n"
+    )
+    sizing.write_text(content, encoding="utf-8")
+    if match == "ambiguous":
+        (home / "2026-11-19-other-2b1b1b.yaml").write_text(content, encoding="utf-8")
+
+    unlanded_ask.tick(repo, now)
+
+    if match == "ambiguous":
+        assert "re-submit" in gem[0]
+    else:
+        expected = json.dumps({"sizing": sizing.relative_to(repo).as_posix()})
+        assert expected in gem[0] and "re-submit" not in gem[0]
+        assert _state_entry(repo)["call"].endswith(expected)
+    assert _refires(repo) == []
+
+
+def test_unlinked_reminder_replaces_previously_sent_resubmit_guidance(repo, gem, live) -> None:
+    now = datetime(2026, 11, 19, 22, tzinfo=timezone.utc).timestamp()
+    live.add("sess-1")
+    run = f"ask-{_stamp(now - 7200, '8aba43')}"
+    _run(repo, run, now=now, stage="halted", sizing=None, marker={"status": "halted", "halted": "refusal"})
+    unlanded_ask.tick(repo, now)
+    assert "re-submit" in _read(repo, "sess-1")[0]
+
+    sizing = repo / "state/sizings/2026-11/2026-11-19-existing-8aba43.yaml"
+    sizing.write_text("status: routed\n", encoding="utf-8")
+    unlanded_ask.tick(repo, now + REMIND + 120)
+
+    (line,) = _read(repo, "sess-1")
+    assert sizing.name in line and "re-submit" not in line
+    assert _refires(repo) == []

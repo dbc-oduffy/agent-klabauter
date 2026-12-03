@@ -675,6 +675,53 @@ def _fresh_stop(root: Path, run_id: str, summary: dict) -> Optional[str]:
     return None
 
 
+def _reconcile_unlinked_notices(repo: _Repo, now: float, flags: dict, tokens: list, spooled: set) -> None:
+    from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import recover_sizing
+
+    remaining = 4
+    for key, entry in list(repo.notified.items()):
+        if entry.get("cause") != "no-sizing":
+            continue
+        run_id = entry["run"]
+        summary = repo.runs.get(run_id) or {}
+        if not summary or summary.get("sz") or _ended_kind(summary) != "halted":
+            continue
+        sizing = entry.get("recovered_sizing")
+        if not sizing and now >= entry.get("recovery_checked_at", 0) + REMIND_EVERY_S and remaining:
+            remaining -= 1
+            sizing = recover_sizing(repo.root, run_id)
+            entry["recovery_checked_at"] = now
+            repo.touch_state()
+        if not sizing:
+            continue
+        info = _sizing_info(repo.root, sizing)
+        if (info and info["status"] in _STOP_SIZINGS) or sizing in spooled or _held_reason(
+            repo.root, run_id, flags, summary
+        ) or _successor_live(
+            repo, repo.root, run_id, {**summary, "sz": sizing}, now, tokens
+        ):
+            del repo.notified[key]
+            repo.touch_state()
+            continue
+        recovered = sizing if info and info["status"] == "routed" else None
+        if entry.get("recovered_sizing") == recovered:
+            continue
+        _, text = _kind_text(summary, "halted", now)
+        line = f"ask {run_id} ended without landing ({text})"
+        if recovered:
+            call = "Workflow coordinator:engine-ask " + json.dumps({"sizing": sizing})
+            line += f"; refire existing sizing with {call}."
+        else:
+            call = _resume_call(None, run_id)
+            line += f" and names no readable sizing. Instead: {call}."
+        sent = entry.get("wake") is not None and _last_sent(entry) > 0
+        entry.update(line=line, base=line, call=call, recovered_sizing=recovered)
+        if sent:
+            entry.pop("holder", None)
+            _rearm(repo, entry, now)
+        repo.touch_state()
+
+
 def _notify(repo: _Repo, now: float) -> list:
     """Hand each unsent notice to its recipient and stamp the recipient that took it. The submitter gets a halt
     notice and a wake, the chain owner a wake; when neither takes it, one live session in the run's repo is woken
@@ -1083,7 +1130,7 @@ def _remind(repo: _Repo, main: Path, now: float, flags: dict, tokens: list) -> N
                 continue
             keep = holds
         if keep:
-            if entry.get("cause") == "no-sizing":
+            if entry.get("cause") == "no-sizing" and not entry.get("recovered_sizing"):
                 entry["call"] = _resume_call(None, run_id)
             else:
                 entry.setdefault("call", _resume_call(sizing, run_id, summary.get("hk")))
@@ -1346,6 +1393,7 @@ def _tick(root: Path, now: float) -> list:
         if obsolete_refire or (stopped and cause not in ("superseded", "budget-spent")):
             del repo.notified[notice_key]
             repo.touch_state()
+    _reconcile_unlinked_notices(repo, now, flags, tokens, sizings_spooled)
     actions += _notify(repo, now) if repo.notified else []
     repo.save()
     return actions
