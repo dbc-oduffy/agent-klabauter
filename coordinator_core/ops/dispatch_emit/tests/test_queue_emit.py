@@ -308,6 +308,7 @@ def _expected_signature() -> inspect.Signature:
         review_roster_fragment: Optional[dict] = None,
         review_stage_schemas: Optional[dict] = None,
         stage_models: Optional[Mapping[str, str]] = None,
+        tagged_row_ids: Optional[frozenset[str]] = None,
     ) -> QueueEmission: ...
 
     return inspect.signature(emit_queue_script)
