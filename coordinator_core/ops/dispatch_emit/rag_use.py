@@ -594,7 +594,13 @@ def stage_rag_verdict(*, served: bool, rows: Optional[list[dict]]) -> dict:
         per_worker.append({"label": str(r.get("label") or ""), "agent_id": str(r.get("agent_id") or ""),
                            "rag_calls": n, "rag_failed": bad})
     if not per_worker:
-        return {"verdict": TRANSCRIPT_UNREADABLE, "rag_calls": 0, "per_worker": []}
+        # Name what was looked for: a bare unreadable envelope hid the mistral
+        # headless parity gap (a headless run's transcripts live in repo-local fire
+        # artifact dirs, never under the Claude projects root the discovery scans) -
+        # burned the 1f3e66 probe's gate leg with no reason to diagnose.
+        return {"verdict": TRANSCRIPT_UNREADABLE, "rag_calls": 0, "per_worker": [],
+                "reason": "no worker rows were read from the run's transcripts "
+                           f"({len(rows or [])} raw row(s) offered)"}
     if calls <= 0:
         verdict = RAG_NOT_USED
     elif failed >= calls:
