@@ -821,6 +821,14 @@ def _iso(epoch_seconds) -> Optional[str]:
         return None
 
 
+def _pair_iso_twin(record: dict) -> dict:
+    """Keep the recorded wall-clock string in sync with the observation epoch."""
+    observed_at = record.get("status_checked_at")
+    if observed_at is not None:
+        record["status_checked_at_iso"] = _iso(observed_at)
+    return record
+
+
 def _read_log_window(log_path: str) -> Optional[str]:
     """Head + tail of a child's log, each capped at
     ``_LOG_SCAN_WINDOW_BYTES``. Returns ``None`` if the log cannot be read.
@@ -1555,4 +1563,4 @@ def fire_status(fire_id: str, cwd: Optional[str] = None) -> Optional[dict]:
         return None
     from coordinator_core.ops.workflow_fire.notify import refresh_record
 
-    return refresh_record(path, record, observe_live=True)
+    return _pair_iso_twin(dict(refresh_record(path, record, observe_live=True)))

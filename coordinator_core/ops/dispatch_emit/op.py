@@ -295,6 +295,7 @@ from coordinator_core.ops.dispatch_emit.emission_receipt import (
     emission_receipt_path,
 )
 from coordinator_core.ops.dispatch_emit.emit import (
+    _AGENT_MODEL_GRAMMAR_RE,
     check_agent_types_resolve,
     NoReviewStageError,  # noqa: F401 -- re-exported for callers
     NoWavesError,
@@ -1524,9 +1525,6 @@ def _unknown_param_refusal(params: Any) -> Optional[dict]:
     return None
 
 
-_STAGE_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
-
-
 def _validated_stage_models(value: Any) -> Optional[dict]:
     """The queue route's ``stage_models`` mapping, or ValueError naming the bad key and the valid ones."""
     if not value:
@@ -1538,9 +1536,9 @@ def _validated_stage_models(value: Any) -> Optional[dict]:
     for kind, model in value.items():
         if kind not in STAGE_MODELS:
             raise ValueError(f"stage_models key {kind!r} is not a stage; valid keys: {valid}")
-        if not isinstance(model, str) or not _STAGE_MODEL_RE.match(model):
+        if not isinstance(model, str) or not _AGENT_MODEL_GRAMMAR_RE.fullmatch(model):
             raise ValueError(
-                f"stage_models[{kind!r}] = {model!r} is not a model name matching {_STAGE_MODEL_RE.pattern}"
+                f"stage_models[{kind!r}] = {model!r} is not a model name matching {_AGENT_MODEL_GRAMMAR_RE.pattern}"
             )
     return dict(value)
 

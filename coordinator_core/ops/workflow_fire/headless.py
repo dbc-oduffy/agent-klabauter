@@ -26,6 +26,7 @@ _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 
 
 def _save(path: Path, value: dict) -> None:
+    fire._pair_iso_twin(value)
     temporary = path.with_name(f'{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp')
     temporary.write_text(json.dumps(value, indent=2), encoding='utf-8')
     os.replace(temporary, path)

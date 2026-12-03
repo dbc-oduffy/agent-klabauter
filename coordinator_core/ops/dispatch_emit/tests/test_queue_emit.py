@@ -621,7 +621,22 @@ def test_stage_models_absent_script_is_unchanged(tmp_path: Path) -> None:
     assert a.script == b.script == c.script
 
 
-@pytest.mark.parametrize("bad", [{"nope": "haiku"}, {"triage": "ha iku"}, {"triage": "-x"}])
+def test_queue_emit_preserves_a_dotted_stage_model(tmp_path: Path) -> None:
+    repo_root, queue_dir, _run_dir = _setup_repo(tmp_path)
+    out = tmp_path / "queue-grind" / "emitted.mjs"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _dispatch_emit({
+        "queue": [str(queue_dir)], "profile": "fixture",
+        "profile_dir": str(_FIXTURE_PROFILE_DIR), "output_path": str(out),
+        "stage_models": {"triage": "gpt-6.2-sol"},
+    }, repo_root=repo_root)
+    script = out.read_text(encoding="utf-8")
+    assert re.search(r"label: 'triage'[^\n]*?model: 'gpt-6\.2-sol'", script)
+
+
+@pytest.mark.parametrize(
+    "bad", [{"nope": "haiku"}, {"triage": "ha iku"}, {"triage": "-x"}, {"triage": "gpt-6..2-sol"}]
+)
 def test_op_refuses_bad_stage_models_before_writing(tmp_path: Path, bad) -> None:
     repo_root, queue_dir, _run_dir = _setup_repo(tmp_path)
     out = tmp_path / "queue-grind" / "emitted.mjs"

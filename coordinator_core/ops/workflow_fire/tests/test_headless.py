@@ -654,3 +654,31 @@ def test_known_usage_survives_two_submissions_of_the_same_owner(owned_start, mon
         headless.start(str(fx.source), run_id=second, caller_session_id=SESSION)
     final = store.read(SESSION)
     assert final.usage == usage and final.run.run_id == second
+
+
+def test_headless_terminal_records_persist_the_iso_twin_with_the_epoch(owned_start) -> None:
+    fx = owned_start
+    fx.register(fx.owner)
+    record = _start(fx, caller_session_id=SESSION)
+    assert record['state'] == 'exited'
+    assert record['status_checked_at_iso'] == headless.fire._iso(record['status_checked_at'])
+
+    path = headless.fire._record_path(fx.registry, 'b' * 32)
+    headless._save(path, {'fire_id': path.stem, 'executor': 'headless', 'state': 'exited', 'reserved_at': 10.0,
+                          'status_checked_at': 1796334387.247, 'status_checked_at_iso': '2026-12-03T21:28:59+00:00'})
+    saved = json.loads(path.read_text())
+    assert saved['status_checked_at_iso'] == '2026-12-03T21:46:27+00:00'
+
+
+def test_fire_status_derives_the_iso_twin_from_the_epoch_for_an_already_persisted_record(owned_start, monkeypatch) -> None:
+    root = owned_start.tmp
+    monkeypatch.chdir(root)
+    path = headless.fire._record_path(headless.fire._registry_dir(str(root)), 'c' * 32)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stale = {'fire_id': path.stem, 'executor': 'headless', 'state': 'exited', 'exit_code': 0, 'outcome': 'clean',
+             'reserved_at': 1796333339.0, 'ended_at': 1796334387.247, 'status_checked_at': 1796334387.247,
+             'status_checked_at_iso': '2026-12-03T21:28:59+00:00', '_annotation_version': headless.fire._ANNOTATION_VERSION}
+    path.write_text(json.dumps(stale), encoding='utf-8')
+    seen = headless.fire.fire_status(path.stem, str(root))
+    assert seen['status_checked_at_iso'] == '2026-12-03T21:46:27+00:00'
+    assert seen['status_checked_at_iso'] == headless.fire._iso(seen['status_checked_at'])
