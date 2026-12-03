@@ -119,7 +119,8 @@ def test_two_providers_both_run_and_the_gate_runs_once(tmp_path: Path) -> None:
     assert [p["plugin"] for p in ops[0]["params"]["providers"]] == ["alpha", "beta"]
     assert out["halted"] is None
     assert "D1, D2" in out["basis"] and "D2" in out["basis"] and "G1" in out["basis"]
-    assert "example_retrieval_repo | grapple | Engine/X.h:1 :: uses a cable" in out["found"]
+    finding = _OK_GATE["findings"][0]
+    assert "{tool} | {query} | {cite} :: {summary}".format(**finding) in out["found"]
     assert out["report"]["thin"] == _OK_GATE["thin"]
 
 
