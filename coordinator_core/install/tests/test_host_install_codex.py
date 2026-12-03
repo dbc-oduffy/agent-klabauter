@@ -36,6 +36,7 @@ def test_fresh_home_writes_block_only(tmp_path: Path) -> None:
     text = _cfg(tmp_path).read_text()
     assert text == hic.render_block("http://127.0.0.1:8767/mcp")
     assert text.count("[mcp_servers.project-rag]") == 1
+    assert not (tmp_path / ".agent-coordinator-settings").exists()
     assert not (tmp_path / ".coordinator-claude-settings").exists()
     assert not hasattr(r, "fragment")
 
@@ -109,6 +110,7 @@ def test_check_mode_writes_nothing(tmp_path: Path) -> None:
     r = hic.apply(tmp_path, _env(tmp_path), check=True)
     assert r.mcp == hic.MCP_WOULD_WRITE
     assert not (tmp_path / ".codex").exists()
+    assert not (tmp_path / ".agent-coordinator-settings").exists()
     assert not (tmp_path / ".coordinator-claude-settings").exists()
 
 
@@ -161,3 +163,46 @@ def test_begin_marker_without_end_is_malformed_and_untouched(tmp_path: Path) -> 
     r = hic.apply(tmp_path, _env(tmp_path))
     assert r.mcp == hic.MCP_MALFORMED
     assert cfg.read_bytes() == body
+
+
+_DEAD = (
+    'model = "x"\n\n[mcp_servers."project-rag"]\n'
+    'command = "/nonexistent/old-home/example-retrieval-repo-mcp"\nargs = []\ntool_timeout_sec = 120\n\n[other]\nk = 1\n'
+)
+
+
+def test_dead_launcher_entry_is_replaced_with_backup(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    cfg.parent.mkdir(parents=True)
+    cfg.write_bytes(_DEAD.encode())
+    r = hic.apply(tmp_path, _env(tmp_path))
+    assert r.mcp == hic.MCP_REPLACED and r.notes
+    text = cfg.read_text()
+    assert "nonexistent" not in text and hic.render_block("http://127.0.0.1:8767/mcp") in text
+    assert 'model = "x"' in text and "[other]" in text
+    backups = list(cfg.parent.glob("config.toml.bak-*"))
+    assert len(backups) == 1 and backups[0].read_bytes() == _DEAD.encode()
+    assert hic.apply(tmp_path, _env(tmp_path)).mcp == hic.MCP_CURRENT
+
+
+def test_dead_launcher_entry_check_mode_writes_nothing(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    cfg.parent.mkdir(parents=True)
+    cfg.write_bytes(_DEAD.encode())
+    r = hic.apply(tmp_path, _env(tmp_path), check=True)
+    assert r.mcp == hic.MCP_WOULD_REPLACE and r.notes
+    assert cfg.read_bytes() == _DEAD.encode()
+    assert not list(cfg.parent.glob("config.toml.bak-*"))
+
+
+def test_live_launcher_entry_is_drift_untouched(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    cfg.parent.mkdir(parents=True)
+    launcher = tmp_path / "launcher"
+    launcher.write_text("#!/bin/sh\n")
+    original = f'[mcp_servers."project-rag"]\ncommand = "{launcher}"\nargs = []\n'
+    cfg.write_bytes(original.encode())
+    r = hic.apply(tmp_path, _env(tmp_path))
+    assert r.mcp == hic.MCP_DRIFT and r.notes
+    assert cfg.read_bytes() == original.encode()
+    assert not list(cfg.parent.glob("config.toml.bak-*"))

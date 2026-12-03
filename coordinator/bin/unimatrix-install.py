@@ -4043,11 +4043,22 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
         if config.exists():
             tomllib.loads(config.read_text(encoding="utf-8"))
         data = _load_hooks(hp)
-        drift = any([g for g in _codex_events(data, hp, event) if _codex_ours(g, dest)] != [want]
-                    for event, want in codex_hook_events(dest, str(root)).items())
+        hook_drift = []
+        for event, want in codex_hook_events(dest, str(root)).items():
+            ours = [g for g in _codex_events(data, hp, event) if _codex_ours(g, dest)]
+            if ours != [want]:
+                reason = ("no managed entry" if not ours else
+                          "duplicate managed entries" if len(ours) > 1 else
+                          "differs from the generated entry")
+                hook_drift.append((event, reason))
+        drift = bool(hook_drift)
         mcp = host_install_codex.apply(check=True)
         print(f"Codex runtime: hooks={'drift' if drift else 'current'} mcp={mcp.mcp}", file=out)
-        if mcp.mcp not in ("current", "present", "would-write"):
+        for event, reason in hook_drift:
+            print(f"Codex runtime: hook {event} drift in {hp}: {reason}", file=out)
+        for line in mcp.notes:
+            print(f"Codex runtime: {line}", file=out)
+        if mcp.mcp not in ("current", "present", "would-write", "would-replace", "drift"):
             return 7
         plugin_root = plugin_root or os.environ.get("CLAUDE_PLUGIN_ROOT")
         template = _peer_doctrine_template(plugin_root)
@@ -4063,6 +4074,10 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
                 print(f"Codex runtime: copied {len(copied)} runtime files into {dest}", file=out)
         if not copied:
             print(f"Codex runtime: runtime files current in {dest}", file=out)
+        if hook_drift and hp.is_file():
+            backup = hp.with_name(f"{hp.name}.bak-{time.strftime('%Y%m%dT%H%M%S')}")
+            shutil.copyfile(hp, backup)
+            print(f"Codex runtime: hooks drift converged to the managed form; prior {hp.name} saved as {backup.name}", file=out)
         state = seed_codex_hook(hp, dest, str(root))
         ok, note = trust_codex_hook(hp, dest_dir=dest)
         print(f"Codex runtime: hooks={state}; {note}", file=out)
@@ -4085,12 +4100,17 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
             return 7
         mcp = host_install_codex.apply()
         print(f"Codex runtime: example-retrieval-repo MCP {mcp.mcp}", file=out)
-        if mcp.mcp not in ("written", "current", "present"):
+        for line in mcp.notes:
+            print(f"Codex runtime: {line}", file=out)
+        if mcp.mcp == "drift":
+            print("Codex runtime: example-retrieval-repo MCP entry is operator-owned and left as found; confirm it reaches example-retrieval-repo", file=out)
+        if mcp.mcp not in ("written", "current", "present", "replaced", "drift"):
             return 7
+        foreign_left = mcp.mcp == "drift"
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"Codex runtime: {exc}", file=out)
         return 7
-    print("Codex runtime ready", file=out)
+    print("Codex runtime enrolled; example-retrieval-repo MCP entry unverified" if foreign_left else "Codex runtime ready", file=out)
     return 0
 
 

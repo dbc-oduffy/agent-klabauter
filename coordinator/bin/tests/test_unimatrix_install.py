@@ -1250,6 +1250,288 @@ def test_codex_hooks_detect_intervening_foreign_edit(tmp_path, monkeypatch, unin
     assert json.loads(hp.read_text()) == foreign
 
 
+def test_runtime_enrollment_names_each_drifted_hook_entry(runtime_box):
+    root, hp = runtime_box
+    assert ui.enroll_codex_runtime(root, consent=True) == 0
+    data = json.loads(hp.read_text())
+    data["hooks"]["SessionStart"] = [g for g in data["hooks"]["SessionStart"] if not ui._codex_ours(g, ui.settings_home() / "unimatrix")]
+    hp.write_text(json.dumps(data), encoding="utf-8")
+
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, check=True, out=out) == 0
+    lines = [l for l in out.getvalue().splitlines() if "hook SessionStart drift" in l]
+    assert len(lines) == 1 and str(hp) in lines[0] and "no managed entry" in lines[0]
+    assert not any("hook PreToolUse drift" in l for l in out.getvalue().splitlines())
+
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    assert "hook SessionStart drift" in out.getvalue()
+    assert "Codex runtime ready" in out.getvalue()
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    assert "drift in" not in out.getvalue()
+
+
+def test_runtime_enrollment_converges_stale_hook_and_dead_mcp_with_backups_and_keeps_foreign(runtime_box):
+    root, hp = runtime_box
+    assert ui.enroll_codex_runtime(root, consent=True) == 0
+    dest = ui.settings_home() / "unimatrix"
+    data = json.loads(hp.read_text())
+    foreign = {"matcher": "", "hooks": [{"type": "command", "command": "/opt/operator/own-hook.sh"}]}
+    owned = [g for g in data["hooks"]["PreToolUse"] if ui._codex_ours(g, dest)]
+    assert len(owned) == 1
+    stale = json.loads(json.dumps(owned[0]))
+    stale["hooks"][0]["command"] += " --stale-flag"
+    data["hooks"]["PreToolUse"] = [foreign, stale]
+    hp.write_text(json.dumps(data), encoding="utf-8")
+    config = hp.with_name("config.toml")
+    dead = str(root / "gone" / "example-retrieval-repo-mcp")
+    config.write_text(f'[mcp_servers."project-rag"]\ncommand = {json.dumps(dead)}\nargs = []\ntool_timeout_sec = 120\n', encoding="utf-8")
+
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    text = out.getvalue()
+    assert "Codex runtime: hooks=drift mcp=would-replace" in text
+    assert any("hook PreToolUse drift" in l and "differs from the generated entry" in l and str(hp) in l for l in text.splitlines())
+    assert any("missing launcher" in l and dead in l for l in text.splitlines())
+    assert text.rstrip().endswith("Codex runtime ready")
+    assert list(hp.parent.glob("hooks.json.bak-*")) and list(hp.parent.glob("config.toml.bak-*"))
+    after = json.loads(hp.read_text())["hooks"]["PreToolUse"]
+    assert foreign in after and stale not in after
+    assert len([g for g in after if ui._codex_ours(g, dest)]) == 1
+    assert "example-retrieval-repo-mcp" not in config.read_text() and "url =" in config.read_text()
+
+
+def test_runtime_enrollment_leaves_unprovable_foreign_hook_and_live_foreign_mcp_untouched(runtime_box):
+    root, hp = runtime_box
+    hp.parent.mkdir(parents=True, exist_ok=True)
+    foreign = {"matcher": "", "hooks": [{"type": "command", "command": "/opt/operator/own-hook.sh"}]}
+    hp.write_text(json.dumps({"hooks": {"SessionStart": [foreign]}}), encoding="utf-8")
+    config = hp.with_name("config.toml")
+    live = root / "live-launcher"
+    live.parent.mkdir(parents=True, exist_ok=True)
+    live.write_text("x")
+    body = f'[mcp_servers."project-rag"]\ncommand = {json.dumps(str(live))}\nargs = []\n'
+    config.write_text(body, encoding="utf-8")
+
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    assert out.getvalue().rstrip().endswith("Codex runtime enrolled; example-retrieval-repo MCP entry unverified")
+    assert "mcp=drift" in out.getvalue() and "not overwritten" in out.getvalue()
+    assert foreign in json.loads(hp.read_text())["hooks"]["SessionStart"]
+    assert body in config.read_text()
+    assert not list(hp.parent.glob("config.toml.bak-*"))
+
+
+def test_strict_host_reports_completed_operations_on_apply_repeat_and_failure(runtime_box, monkeypatch):
+    root, hooks = runtime_box
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    assert hooks.exists()
+    assert "hooks=created" in out.getvalue()
+    assert "exec rule created" in out.getvalue()
+    assert "example-retrieval-repo MCP written" in out.getvalue()
+
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    assert "hooks=present" in out.getvalue()
+    assert "exec rule present" in out.getvalue()
+    assert "example-retrieval-repo MCP current" in out.getvalue()
+
+    hooks.unlink()
+    monkeypatch.setattr(ui, "trust_codex_hook", lambda *a, **kw: (False, "trust failed"))
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 5
+    assert hooks.exists()
+    assert "hooks=created; trust failed" in out.getvalue()
+    assert "Codex runtime ready" not in out.getvalue()
+
+
+def test_runtime_check_is_read_only(runtime_box, monkeypatch):
+    root, hp = runtime_box
+    monkeypatch.setattr(ui, "install_scripts", lambda *a: pytest.fail("must not copy"))
+    monkeypatch.setattr(ui, "trust_codex_hook", lambda *a: pytest.fail("must not change trust"))
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, check=True, out=out) == 0
+    assert "read-only" in out.getvalue()
+    assert "runtime ready" not in out.getvalue()
+    assert not hp.parent.exists()
+
+
+@pytest.mark.parametrize("failure", ["missing", "empty", "conflict"])
+def test_runtime_skill_failure_withholds_ready_and_allows_retry(runtime_box, monkeypatch, failure):
+    root, hp = runtime_box
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", _REAL_SEED_STANDING_DOCTRINE)
+    source = root / "skills"
+    monkeypatch.setattr(ui, "SKILLS_ROOT", source)
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    dest = Path.home() / ".agents" / "skills"
+    if failure != "missing":
+        source.mkdir(parents=True)
+    if failure == "conflict":
+        (source / "one").mkdir()
+        (source / "one" / "SKILL.md").write_text("required")
+        (source / "codex-core-skills.txt").write_text("one\n")
+        (dest / "one").mkdir(parents=True)
+        (dest / "one" / "SKILL.md").write_text("foreign")
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 7
+    assert "incomplete" in out.getvalue() and "Codex runtime ready" not in out.getvalue()
+    if failure == "conflict":
+        assert (dest / "one" / "SKILL.md").read_text() == "foreign"
+        (dest / "one").rename(dest / "operator-one")
+    else:
+        (source / "one").mkdir(parents=True)
+        (source / "one" / "SKILL.md").write_text("required")
+        (source / "codex-core-skills.txt").write_text("one\n")
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    assert "Codex runtime ready" in out.getvalue()
+
+
+def _klabauter_layout(tmp_path, monkeypatch, with_skills):
+    """A klabauter-shaped engine: no <engine>/coordinator/skills; skills (when present) under templates/ beside it."""
+    klab = tmp_path / "klab"
+    monkeypatch.setattr(ui, "SKILLS_ROOT", klab / "coordinator" / "skills")
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    monkeypatch.setattr(ui, "_content_root_pointer", lambda: (None, []))
+    skills = klab / "templates" / "skills"
+    if with_skills:
+        (skills / "one").mkdir(parents=True)
+        (skills / "one" / "SKILL.md").write_text("required")
+        (skills / "codex-core-skills.txt").write_text("one\n")
+    return skills
+
+
+def test_codex_enrollment_without_plugin_root_finds_skills_beside_install(runtime_box, monkeypatch):
+    root, _ = runtime_box
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", _REAL_SEED_STANDING_DOCTRINE)
+    _klabauter_layout(runtime_box[0].parent, monkeypatch, with_skills=True)
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    assert (Path.home() / ".agents" / "skills" / "one" / "SKILL.md").exists()
+    assert "Codex runtime ready" in out.getvalue()
+
+
+def test_codex_enrollment_installs_skills_from_the_pointers_coordinator_skills_without_warn(runtime_box, monkeypatch):
+    root, _ = runtime_box
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", _REAL_SEED_STANDING_DOCTRINE)
+    _klabauter_layout(runtime_box[0].parent, monkeypatch, with_skills=False)
+    doe = runtime_box[0].parent / "doe"
+    (doe / "coordinator" / "skills" / "one").mkdir(parents=True)
+    (doe / "coordinator" / "skills" / "one" / "SKILL.md").write_text("required")
+    monkeypatch.setattr(ui, "_content_root_pointer", lambda: (str(doe), ["pointer-file"]))
+    monkeypatch.setattr(ui, "PLUGIN_ROOT", runtime_box[0].parent / "no-doctrine-beside-install")
+    out = io.StringIO()
+    assert ui._seed_standing_doctrine(out, True, False, root / "c-rules", root / "a-rules", Path.home() / ".agents" / "skills",
+                                      root / "skills.json") == ["codex coordinator doctrine"]
+    assert "skills not installed" not in out.getvalue()
+    assert (Path.home() / ".agents" / "skills" / "one" / "SKILL.md").exists()
+
+
+def test_skills_root_miss_names_every_candidate_and_a_named_plugin_root_is_unchanged(runtime_box, monkeypatch):
+    root, _ = runtime_box
+    skills = _klabauter_layout(runtime_box[0].parent, monkeypatch, with_skills=False)
+    found, detail = ui.resolve_skills_root()
+    assert found is None
+    assert str(skills) in detail and str(ui.SKILLS_ROOT) in detail and "pointer" in detail
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", _REAL_SEED_STANDING_DOCTRINE)
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 7
+    assert str(skills) in out.getvalue()
+    named = root / "named" / "plugin"
+    assert ui.resolve_skills_root(str(named)) == (named / "skills", f"--plugin-root {named}")
+
+
+@pytest.mark.parametrize("command", [
+    'echo "unimatrix-codex-hook-sessionstart.py"',
+    '"/foreign tool/echo" "unimatrix-host-guard.py"',
+    'python -c "print(123)" unimatrix-codex-hook-sessionstart.py',
+    'python foreign.py unimatrix-codex-hook-sessionstart.py',
+    'echo unimatrix-host-guard.py.backup',
+])
+def test_codex_hook_merge_and_uninstall_preserve_argument_mentions(tmp_path, command):
+    hp = tmp_path / "hooks.json"
+    foreign = {"matcher": "*", "operator": "retain", "hooks": [{"type": "command", "command": command}]}
+    owned = ui.codex_hook_events(tmp_path / "new path", "old-engine")["SessionStart"]
+    mixed = {**foreign, "hooks": foreign["hooks"] + owned["hooks"]}
+    hp.write_text(json.dumps({"operator": True, "hooks": {"SessionStart": [foreign, mixed]}}))
+    ui.seed_codex_hook(hp, tmp_path / "new path")
+    assert json.loads(hp.read_text())["hooks"]["SessionStart"][:2] == [foreign, foreign]
+    assert ui.seed_codex_hook(hp, tmp_path / "new path") == "present"
+    ui.seed_codex_hook(hp, tmp_path / "new path", "new-engine")
+    assert ui.unseed_codex_hook(hp, tmp_path / "new path") == "removed"
+    assert json.loads(hp.read_text()) == {"operator": True, "hooks": {"SessionStart": [foreign, foreign]}}
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_codex_hook_full_script_identity_preserves_foreign_groups(tmp_path, windows):
+    hp = tmp_path / "hooks.json"
+    dest = tmp_path / "installed path"
+    script = ui.CODEX_SESSIONSTART_SCRIPT
+    if windows:
+        foreign_command = f'"C:\\Python Home\\python.exe" "C:\\foreign path\\{script}"'
+    else:
+        foreign_command = f'python "/foreign path/{script}"'
+    foreign = {"matcher": "*", "operator": {"keep": True}, "hooks": [
+        {"type": "command", "command": foreign_command}]}
+    # Earlier installers emitted Windows backslashes and double-quoted script paths.
+    legacy = {"type": "command", "command": f'python "{str(dest / script).replace(chr(47), chr(92))}"'}
+    mixed = {**foreign, "hooks": [*foreign["hooks"], legacy]}
+    hp.write_text(json.dumps({"hooks": {"SessionStart": [foreign, mixed]}}))
+    ui.seed_codex_hook(hp, dest)
+    assert _hooks_file(hp)["hooks"]["SessionStart"][:2] == [foreign, foreign]
+    assert ui.seed_codex_hook(hp, dest) == "present"
+    assert len(ui._codex_expected_handlers(hp, dest)) == 11
+    assert ui.unseed_codex_hook(hp, dest) == "removed"
+    assert _hooks_file(hp) == {"hooks": {"SessionStart": [foreign, foreign]}}
+
+
+def test_codex_hook_windows_target_uses_full_case_insensitive_identity():
+    dest = r'C:\Users\Operator\Settings Home\unimatrix'
+    handler = {"command": r'"C:\Python Home\python.exe" -u "c:\users\operator\settings home\unimatrix\Unimatrix-Codex-Hook-SessionStart.PY"'}
+    assert ui._codex_handler_script(handler, dest) == ui.CODEX_SESSIONSTART_SCRIPT
+    handler["command"] = handler["command"].replace('settings home', 'foreign home')
+    assert ui._codex_handler_script(handler, dest) is None
+
+
+def test_codex_uninstall_unc_share_keeps_foreign_handler(tmp_path):
+    hp = tmp_path / "hooks.json"
+    dest = r"\\Fleet\Profiles\Settings Home\unimatrix"
+    owned = {"command": rf'python.exe "{dest.upper()}\{ui.CODEX_SESSIONSTART_SCRIPT.upper()}"'}
+    foreign = {"command": owned["command"].replace("PROFILES", "BACKUPS")}
+    hp.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [owned, foreign]}]}}))
+    assert ui.unseed_codex_hook(hp, dest) == "removed"
+    assert _hooks_file(hp)["hooks"]["SessionStart"] == [{"hooks": [foreign]}]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX path identity")
+def test_codex_double_slash_posix_destination_preserves_case():
+    dest = "//fleet/Profiles"
+    handler = {"command": f"python //fleet/profiles/{ui.CODEX_SESSIONSTART_SCRIPT}"}
+    assert ui._codex_handler_script(handler, dest) is None
+
+
+@pytest.mark.parametrize("uninstall", [False, True])
+def test_codex_hooks_detect_intervening_foreign_edit(tmp_path, monkeypatch, uninstall):
+    hp = tmp_path / "hooks.json"
+    ui.seed_codex_hook(hp, tmp_path / "initial")
+    original = ui._codex_ours
+    foreign = {"hooks": {"SessionStart": [{"hooks": [{"command": "foreign edit"}]}]}}
+
+    def edited(group, dest_dir=None):
+        hp.write_text(json.dumps(foreign))
+        return original(group, dest_dir)
+
+    monkeypatch.setattr(ui, "_codex_ours", edited)
+    with pytest.raises(ValueError, match="drift"):
+        if uninstall:
+            ui.unseed_codex_hook(hp, tmp_path / "initial")
+        else:
+            ui.seed_codex_hook(hp, tmp_path / "new")
+    assert json.loads(hp.read_text()) == foreign
+
+
 def test_runtime_enrollment_uses_selected_homes_and_leaves_defaults(runtime_box, monkeypatch):
     root, hp = runtime_box
     default = Path.home() / ".codex"
@@ -1275,7 +1557,7 @@ def test_runtime_enrollment_uses_selected_homes_and_leaves_defaults(runtime_box,
     assert list(default_settings.iterdir()) == [settings_sentinel]
 
 
-@pytest.mark.parametrize("failure", ["absent", "lifecycle", "trust", "doctrine", "malformed", "mcp-drift"])
+@pytest.mark.parametrize("failure", ["absent", "lifecycle", "trust", "doctrine", "malformed"])
 def test_runtime_readiness_failure_is_nonzero(runtime_box, monkeypatch, failure):
     root, hp = runtime_box
     if failure == "absent":
@@ -1288,9 +1570,9 @@ def test_runtime_readiness_failure_is_nonzero(runtime_box, monkeypatch, failure)
         monkeypatch.setattr(ui, "_seed_standing_doctrine", lambda *a: ["doctrine"])
     else:
         hp.parent.mkdir()
-        hp.with_name("config.toml").write_text("[broken" if failure == "malformed" else '[mcp_servers.project-rag]\nurl = "foreign"\n', encoding="utf-8")
+        hp.with_name("config.toml").write_text("[broken", encoding="utf-8")
     assert ui.enroll_codex_runtime(root, consent=True) != 0
-    if failure in ("absent", "lifecycle", "malformed", "mcp-drift"):
+    if failure in ("absent", "lifecycle", "malformed"):
         assert not hp.exists()
 
 
@@ -6750,3 +7032,33 @@ def test_install_on_win32_rewrites_the_admin_authorized_keys_file(monkeypatch, t
     assert seen == [user_keys]
     assert str(stale) not in admin_keys.read_text(encoding="utf-8")
     assert not user_keys.exists()
+
+
+def _codex_config(runtime_box_home, body):
+    cfg = runtime_box_home / "codex" / "config.toml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(body, encoding="utf-8")
+    return cfg
+
+
+def test_codex_enrollment_replaces_dead_foreign_example_retrieval_repo_entry(runtime_box):
+    root, _ = runtime_box
+    cfg = _codex_config(root.parent, '[mcp_servers."project-rag"]\ncommand = "/nonexistent/old/example-retrieval-repo-mcp"\nargs = []\ntool_timeout_sec = 120\n')
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    text = out.getvalue()
+    assert text.rstrip().endswith("Codex runtime ready") and "missing launcher" in text
+    assert "http://127.0.0.1:8767/mcp" in cfg.read_text() and "nonexistent" not in cfg.read_text()
+    assert list(cfg.parent.glob("config.toml.bak-*"))
+
+
+def test_codex_enrollment_leaves_live_foreign_example_retrieval_repo_entry_and_reports(runtime_box):
+    root, _ = runtime_box
+    original = '[mcp_servers."project-rag"]\nurl = "http://elsewhere:1/mcp"\n'
+    cfg = _codex_config(root.parent, original)
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    text = out.getvalue()
+    assert text.rstrip().endswith("Codex runtime enrolled; example-retrieval-repo MCP entry unverified") and "not overwritten" in text
+    assert "Codex runtime ready" not in text
+    assert original in cfg.read_text() and not list(cfg.parent.glob("config.toml.bak-*"))
