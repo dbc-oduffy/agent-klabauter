@@ -222,7 +222,7 @@ def _engine_root_for_catalogue() -> Optional[Path]:
     return None
 
 
-def _mistral_launch_args(extra: list[str], environ) -> list[str]:
+def _mistral_launch_args(extra: list[str], child_env: dict[str, str]) -> list[str]:
     """`--model <em model> --thinking <em effort>` unless the caller already set them.
 
     Mirrors coordinator/bin/vibe-coordinator.py `_plan_flags`: EM-role model and thinking
@@ -230,8 +230,7 @@ def _mistral_launch_args(extra: list[str], environ) -> list[str]:
     is high); a copy of this file launched outside the repo keeps the CLI default rather
     than inventing an id. The model is the table pin (deterministic headless spawn); the
     interactive shim alone auto-upgrades through the vibe catalog. Mistral's headless
-    binary is `vibe`; the spawn here is direct like codex/agy/grok, not via the
-    interactive shim.
+    binary is `vibe`. Apply the resolved EM tier's depth settings to its child environment.
     """
     import sys as _sys
 
@@ -242,9 +241,13 @@ def _mistral_launch_args(extra: list[str], environ) -> list[str]:
         from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, effort_for_role, resolve
     except Exception:
         return []
+    from coordinator_core.agent_pipe.start_context import depth_reduction_env, profile_for
+
+    tier, model = resolve("mistral", LAUNCH_TIERS["em"])
+    child_env.update(depth_reduction_env("mistral", profile_for(None), tier))
     flags: list[str] = []
     if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
-        flags += ["--model", resolve("mistral", LAUNCH_TIERS["em"])[1]]
+        flags += ["--model", model]
     if not any(a == "--thinking" or a.startswith("--thinking=") for a in extra):
         flags += ["--thinking", effort_for_role("mistral", "em")]
     return flags
@@ -645,6 +648,7 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
         for key, value in config.items():
             flags.extend(["-c", f"shell_environment_policy.set.{key}={json.dumps(value)}"])
         extra = [extra[0], *flags, *extra[1:]]
+    child = {SESSION_ENV: sid, HEADLESS_EM_TOKEN_ENV: token, PROVIDER_ENV: family}
     if family == "codex":
         cmd = [cli, *_codex_writable_dirs(extra, cwd)]
     elif family == "grok":
@@ -659,12 +663,11 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
     elif family == "claude":
         cmd = [cli, "--bg", *(["--resume", resume] if resume else ["-n", name] if name else []), *extra]
     elif family == "mistral":
-        cmd = [cli, *_mistral_launch_args(extra, environ), *extra]
+        cmd = [cli, *_mistral_launch_args(extra, child), *extra]
     elif family == "muse":
         cmd = [cli, *_muse_launch_args(extra, environ), *extra]
     else:
         cmd = [cli, *extra]
-    child = {SESSION_ENV: sid, HEADLESS_EM_TOKEN_ENV: token, PROVIDER_ENV: family}
     if family == "codex":
         # A restricted child can read the physical engine but lack traversal of its launcher-side alias.
         for key in ("COORDINATOR_ENGINE_ROOT", "COORDINATOR_DOOR_ENGINE_ROOT"):

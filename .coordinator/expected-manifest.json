@@ -754,7 +754,7 @@
     "coordinator/bin/harvest-exit-interviews.py": "b292413b58b4f6e682fc4580eb3972fcaee5153c",
     "coordinator/bin/headless-em-launch.cmd": "8720dad07650766ecaf75e89597bc495efef556f",
     "coordinator/bin/headless-em-launch.ps1": "e0a3889a7cf47b18de0ff4b7c1bd9f48c09caeaf",
-    "coordinator/bin/headless-em-launch.py": "58b133da5b6bcbf2a5e523e8598f59d01cc9d7de",
+    "coordinator/bin/headless-em-launch.py": "d5b6610c1ed359898aa0dd5f2ef8715d697057fd",
     "coordinator/bin/hollow-completion-record-sweep.cmd": "8bc0699583b47d0e2204fc27f3b9cc79e0dd1318",
     "coordinator/bin/hollow-completion-record-sweep.py": "00939d0ef372f6fab4461bec7a51b18fe88fb642",
     "coordinator/bin/hook-run.cmd": "75bb4d199ebece78da3f77a96aa9add299e7a641",
@@ -1823,7 +1823,7 @@
     "coordinator/bin/tests/test_harvest_deferrals_evidence_scan_hoisted.py": "ad9c054fb66e4689a339b6a1a2395da4d153238a",
     "coordinator/bin/tests/test_harvest_deferrals_timeout_isolation.py": "6bcaa1dfc94e52ba722b9f6d2dc57d511d74e356",
     "coordinator/bin/tests/test_harvest_idempotency_env_override.py": "2da2bece3d94bda1ef6c650c7e4f94881b459836",
-    "coordinator/bin/tests/test_headless_em_launch.py": "9125eb6e0cf8cd7a72cac6e53713847f06b0eb90",
+    "coordinator/bin/tests/test_headless_em_launch.py": "06a9c042274319b457840bfc1c3cf697d34e03b3",
     "coordinator/bin/tests/test_hook_run_advisory_flag.py": "b15d0b9465441d8bf6e3fc3ca91bf744d283b9df",
     "coordinator/bin/tests/test_hook_run_engine_down_passes_loudly.py": "e38676595dfac57bb1f2582ba4186c714f0ccc81",
     "coordinator/bin/tests/test_hook_run_forwards_caller_env.py": "c62d6c9df3a7cd047e25357ff67eb6231f98ec81",
@@ -2992,9 +2992,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "df19bdcac40c61cc868c30c5ddd024da0ec1a1cb",
-    "coordinator_core/_engine_source_head": "0df6dab62632d434768ed8e704a761f738fc4421",
-    "coordinator_core/_engine_stamp": "0df6dab62632d434768ed8e704a761f738fc4421",
+    "coordinator_core/_engine_published_at": "e9a00b6a69aee946f0c0d39b6674a5999b9ef8c0",
+    "coordinator_core/_engine_source_head": "180ce909ce5360a5ce10e04eb47442fd324db56f",
+    "coordinator_core/_engine_stamp": "180ce909ce5360a5ce10e04eb47442fd324db56f",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -14880,5 +14880,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "f627cd96e352ec783d68c20cf29e9765a78407b4"
+  "source_head": "a798cdfa07cec530ccea3e9f62f58f2cc62f337d"
 }

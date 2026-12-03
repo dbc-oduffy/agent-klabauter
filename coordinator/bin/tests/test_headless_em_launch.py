@@ -124,6 +124,8 @@ def test_launched_em_passes_require_fire_authority(family, monkeypatch: pytest.M
             "mistral": ["--thinking", "high"], "muse": ["exec", "--contributor-mode", "off", "--reasoning-effort", "high"]}.get(family, [])
     cli = f"/bin/{_CLI_NAME.get(family, family)}"
     assert calls == [(cli, [cli, *head, "-m", "x"])]
+    depth = {key: env.get(key) for key in ("VIBE_ENABLE_BACKGROUND_PROCESSES", "VIBE_INCLUDE_COMMIT_SIGNATURE")}
+    assert set(depth.values()) == ({"false"} if family == "mistral" else {None})
     assert g.headless_em_grant_matches(env, env[hel.SESSION_ENV], family)
     caller = _fire(monkeypatch, env)
     assert caller.session_id == env[hel.SESSION_ENV]
@@ -201,7 +203,11 @@ def test_windows_native_exe_on_path_used_as_is(family, capsys: pytest.CaptureFix
         ["--model", "zai-glm-5-3", "--thinking", "high"] if family == "mistral" else \
         ["exec", "--contributor-mode", "off", "--model", "muse-wonder-1.0", "--reasoning-effort", "high"] \
         if family == "muse" else []
-    assert rc == 0 and json.loads(out.out)["argv"] == [f"pathbin/{_CLI_NAME.get(family, family)}.exe", *tail]
+    plan = json.loads(out.out)
+    assert rc == 0 and plan["argv"] == [f"pathbin/{_CLI_NAME.get(family, family)}.exe", *tail]
+    depth = [plan["environment"].get(key) for key in ("VIBE_ENABLE_BACKGROUND_PROCESSES",
+                                                       "VIBE_INCLUDE_COMMIT_SIGNATURE")]
+    assert depth == (["false", "false"] if family == "mistral" else [None, None])
 
 
 def test_windows_codex_cmd_shim_maps_to_native_exe(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
