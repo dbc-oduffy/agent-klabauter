@@ -12,6 +12,7 @@ leaves the run inline rather than guessing its text.
 from __future__ import annotations
 
 import functools
+import hashlib
 import re
 from typing import Callable
 
@@ -29,6 +30,7 @@ _ESC = re.compile(r"\\(.)", re.S)
 _JOIN = " + "
 
 Stager = Callable[[str, str], str]
+_PROMPT_TAIL = ".md in full and follow it as the rest of this brief.\n"
 
 
 def stage(name: str, text: str, sink: dict[str, str], *, record_dir: str) -> str:
@@ -42,13 +44,33 @@ def stage(name: str, text: str, sink: dict[str, str], *, record_dir: str) -> str
     committed composer keeps the portable `python -m coordinator_core...` form, but the agent reading
     the file may not have that `python` or an importable `coordinator_core`.
     """
-    text = bind_engine_commands(text)
+    _record_prompt(name, bind_engine_commands(text), sink)
+    return _js_string_literal(f"Read {record_dir}/{PROMPTS_DIR}/{name}{_PROMPT_TAIL}")
+
+
+def _record_prompt(name: str, text: str, sink: dict[str, str]) -> None:
     if sink.get(name, text) != text:
         raise ValueError(f"staged prompt {name!r} already recorded with different text")
     sink[name] = text
-    return _js_string_literal(
-        f"Read {record_dir}/{PROMPTS_DIR}/{name}.md in full and follow it as the rest of this brief.\n"
-    )
+
+
+def compact_staging(sink: dict[str, str], record_dir: str) -> tuple[Stager, str]:
+    """Share one path builder and one file per delivered body, including pointers inside templates."""
+    fn = "_readStagedPrompt"
+    names: dict[str, str] = {}
+
+    def staged(_name: str, text: str) -> str:
+        name = names.get(text)
+        if name is None:
+            body = bind_engine_commands(text)
+            name = "p-" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+            _record_prompt(name, body, sink)
+            names[text] = name
+        return f"{fn}({_js_string_literal(name)})"
+
+    prefix = _js_string_literal(f"Read {record_dir}/{PROMPTS_DIR}/")
+    tail = _js_string_literal(_PROMPT_TAIL)
+    return staged, f"const {fn} = (n) => {prefix} + n + {tail};"
 
 
 @functools.lru_cache(maxsize=4096)

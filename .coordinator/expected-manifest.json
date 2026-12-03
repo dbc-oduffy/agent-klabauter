@@ -2992,9 +2992,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "4bebb3c420ac98b311787aacf6c21f62a9dc996b",
-    "coordinator_core/_engine_source_head": "1856fd4d8b975bc04c736ee4837054b274aef95c",
-    "coordinator_core/_engine_stamp": "1856fd4d8b975bc04c736ee4837054b274aef95c",
+    "coordinator_core/_engine_published_at": "86eaffb4756758cab8cb31971a5d51c835d3fffc",
+    "coordinator_core/_engine_source_head": "da2365d67d5d109887d177428c1792189716a41d",
+    "coordinator_core/_engine_stamp": "da2365d67d5d109887d177428c1792189716a41d",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -6985,7 +6985,7 @@
     "coordinator_core/ops/dispatch_emit/agent_sidecar.py": "b3b976a4730dfafbfa8cefc42b3fe8e0d85b9fe6",
     "coordinator_core/ops/dispatch_emit/always_run_guards.py": "74c7b24e6aafc69d4f619313db4e27b936978e22",
     "coordinator_core/ops/dispatch_emit/ask_brief.py": "7617f7e6a1ceee495e43f8542df67663f356c49e",
-    "coordinator_core/ops/dispatch_emit/ask_compose.py": "b3658d7310c23ef5352636eae5e4409aae747643",
+    "coordinator_core/ops/dispatch_emit/ask_compose.py": "c80f41e71d3438b89e4f6a34548b6fcfba03925f",
     "coordinator_core/ops/dispatch_emit/ask_contract.py": "80667117c230b7f57d4c3b66add4ebcd1268902b",
     "coordinator_core/ops/dispatch_emit/ask_exclusions.py": "b6b0fc7a2d6f2233ad4d60977c9cff49bb165c0d",
     "coordinator_core/ops/dispatch_emit/ask_fanout.py": "dc326c4a88b487fcc16cb8ebe40680e934539037",
@@ -7000,7 +7000,7 @@
     "coordinator_core/ops/dispatch_emit/ask_stage_budget.py": "06ce83aa901754683f400f8592f3108b57732c3e",
     "coordinator_core/ops/dispatch_emit/ask_stage_plan.py": "776ce9639197c204ee0826d97739b83c1f2beb97",
     "coordinator_core/ops/dispatch_emit/ask_stage_receipt.py": "d76504440262ff9ebad347e214c042ed07c37cf9",
-    "coordinator_core/ops/dispatch_emit/ask_staged_prompts.py": "fd5b2249ac2c0aa7b164e69959e9eaeb900b42c0",
+    "coordinator_core/ops/dispatch_emit/ask_staged_prompts.py": "f3cbfece7373ebea1b9bf7a241fa25f3c7b83627",
     "coordinator_core/ops/dispatch_emit/baseline_reds.py": "cc4309a1618683742b497c3b8f2d8fa39fdda5f9",
     "coordinator_core/ops/dispatch_emit/bg_isolation.py": "34d760ef546b5df58a54187784fc25eb0ec16757",
     "coordinator_core/ops/dispatch_emit/blocker_check.py": "15558c9699f620e13ec3489028a6bc2050107b0c",
@@ -7569,7 +7569,7 @@
     "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_no_silent_end.py": "591868e98285c4c45e4cb014bd1bd7f01323e9ef",
     "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_objective_legs.py": "5a2536fdcbc2ae6b9f564089826f3e35e7c22411",
     "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_ok_review_pull_no_replan.py": "01bb1d03fbdea58371986eb8f4ef4447cf750166",
-    "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_over_cap_externalizes.py": "121056c9cc0786129d25358c80fa3fe72a7ade77",
+    "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_over_cap_externalizes.py": "db864538cea5baac863fb909ddb7036b6dadaa35",
     "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_parked_after_plan.py": "9c766a97fa2088a6e1c4dd5feff2989511a1e815",
     "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_pending_rulings_render.py": "c8cefc059f16ded5cffb36bc4d2b5a90b3847201",
     "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_phase_resume.py": "23d2e69f4823038aa1a563de5fce7cd357133740",
@@ -14909,5 +14909,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "4f4508126f4e69b02cc3b1ca347d2204d769bf08"
+  "source_head": "effd903504076f22efd67a4f82d689fbc56b72c8"
 }

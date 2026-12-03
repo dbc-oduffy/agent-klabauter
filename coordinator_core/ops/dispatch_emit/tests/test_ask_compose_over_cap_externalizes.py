@@ -72,7 +72,7 @@ def test_over_cap_compose_stages_more_bodies_under_the_cap(_production_inputs, m
     script = _compose_shape(second)
 
     assert _bytes(script) <= cap
-    assert len(second) > len(first)
+    assert len(set(second.values())) > len(set(first.values()))
     prompts_dir = f"{_REPO_ROOT}/{ask_compose.RECORD_DIR_ROOT}/{_RUN_ID}/prompts/"
     before = set(_pointer_paths(first_script))
     assert before and all(path.startswith(prompts_dir) for path in before)
@@ -119,4 +119,42 @@ def test_cap_between_the_two_floors_steps_to_the_lower_floor(_production_inputs,
 
     assert script == low_script
     assert sink == low_sink
-    assert len(sink) > len(high_sink)
+    assert len(set(sink.values())) > len(set(high_sink.values()))
+
+
+def test_compact_staging_reuses_one_body_across_prompt_and_template_sites():
+    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import compact_staging, stage_literal_runs
+
+    sink: dict[str, str] = {}
+    stager, decl = compact_staging(sink, "/repo/state/warp/run")
+    body = "Preserve each verbatim requirement. " * 15
+    literal = stage_literal_runs(repr(body), "a-leg", stager, floor=150)
+    template = stage_literal_runs(f"`{body}`", "another-leg", stager, floor=150)
+
+    assert len(sink) == 1
+    name, staged_body = next(iter(sink.items()))
+    assert staged_body == body
+    assert "Read /repo/state/warp/run/prompts/" in decl
+    assert literal == f"_readStagedPrompt({name!r})"
+    assert template == "`${" + literal + "}`"
+    assert stager("a-leg", body + "More.") != literal
+    assert len(sink) == 2
+
+
+@pytest.mark.parametrize("last_refused", [False, True])
+def test_overflow_keeps_the_smallest_usable_script_and_its_files(monkeypatch, last_refused):
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_STAGE_FLOORS", (300, 150))
+
+    @ask_compose._overflow_tier
+    def compose(*, staged_out):
+        floor = ask_compose._STAGE_FLOOR.get()
+        staged_out[str(floor)] = "prompt"
+        if floor == 600:
+            raise ask_compose._OverCap("try for headroom", (19, "// usable\n" + " " * 9))
+        if floor == 300 or last_refused:
+            raise ask_compose._OverCap("over the hard cap")
+        return "// larger but usable\n"
+
+    sink = {"existing": "keep"}
+    assert compose(staged_out=sink) == "// usable\n" + " " * 9
+    assert sink == {"existing": "keep", "600": "prompt"}

@@ -41,6 +41,7 @@ from coordinator_core.ops.dispatch_emit.ask_staged_prompts import (
     Stager,
     MIN_STAGE_BYTES,
     PROMPTS_DIR,
+    compact_staging,
     deliver_script,
     decode_literal as _decode_literal,
     literal_runs,
@@ -605,7 +606,11 @@ _OVERFLOW_STAGE_FLOORS = (300, 150)
 
 
 class _OverCap(AskComposeRefused):
-    """The composed script is over the runner cap; `compose_ask_script` may recompose it with a lower staging floor."""
+    """A script exceeded the preferred size or the hard runner cap."""
+
+    def __init__(self, message: str, usable: tuple[int, str] | None = None) -> None:
+        super().__init__(message)
+        self.usable = usable
 
 
 def _unique_stager(stager: Stager, sink: dict) -> Stager:
@@ -654,17 +659,31 @@ def _overflow_tier(fn: Callable[..., str]) -> Callable[..., str]:
             return fn(*args, **kwargs)
         before = dict(sink)
         floor = _STAGE_FLOOR.get()
+        floors = (floor, *(f for f in _OVERFLOW_STAGE_FLOORS if f < floor))
+        best: tuple[int, str, dict] | None = None
         token = _STAGE_FLOOR.set(floor)
         try:
-            for next_floor in (floor, *(f for f in _OVERFLOW_STAGE_FLOORS if f < floor)):
+            for next_floor in floors:
                 _STAGE_FLOOR.set(next_floor)
                 try:
-                    return fn(*args, **kwargs)
-                except _OverCap:
+                    script = fn(*args, **kwargs)
+                except _OverCap as exc:
+                    if exc.usable is not None:
+                        size, script = exc.usable
+                        if best is None or size < best[0]:
+                            best = (size, script, dict(sink))
                     sink.clear()
                     sink.update(before)
-                    if not any(f < next_floor for f in _OVERFLOW_STAGE_FLOORS):
+                    if next_floor != floors[-1]:
+                        continue
+                    if best is None:
                         raise
+                else:
+                    if best is None or len(deliver_script(script).encode("utf-8")) <= best[0]:
+                        return script
+                sink.clear()
+                sink.update(best[2])
+                return best[1]
         finally:
             _STAGE_FLOOR.reset(token)
 
@@ -6925,15 +6944,21 @@ def compose_ask_script(
     repo_root_abs = Path(repo_root).as_posix()
     record_abs = f"{repo_root_abs}/{record_dir}"
     run_abs = f"{repo_root_abs}/{run_dir}"
-    stager: Optional[Stager] = (
-        None
-        if staged_out is None
-        else _unique_stager(lambda name, text: _stage_prompt(name, text, staged_out, record_dir=record_abs), staged_out)
-    )
-    _ACTIVE_STAGER.set(stager)
-    if stager is not None:
-        blitz_fn = _stage_expr(blitz_fn, "plan-blitz", stager)
-        rb_fn = _stage_expr(rb_fn, "roadmap-blitz", stager)
+    stager: Optional[Stager] = None
+    prompt_stager: Optional[Stager] = None
+    compact_prompt_decl = ""
+    if staged_out is not None:
+        stager = _unique_stager(
+            lambda name, text: _stage_prompt(name, text, staged_out, record_dir=record_abs), staged_out
+        )
+        if _STAGE_FLOOR.get() < MIN_STAGE_BYTES:
+            prompt_stager, compact_prompt_decl = compact_staging(staged_out, record_abs)
+        else:
+            prompt_stager = stager
+    _ACTIVE_STAGER.set(prompt_stager)
+    if prompt_stager is not None:
+        blitz_fn = _stage_expr(blitz_fn, "plan-blitz", prompt_stager)
+        rb_fn = _stage_expr(rb_fn, "roadmap-blitz", prompt_stager)
     parent_copy = run_parent_copy_rel(run_id)
     manifest_rel = f"{record_dir}/manifest.json"
     anchor = _ANCHOR_CLAUSE.format(root=repo_root)
@@ -7035,7 +7060,7 @@ def compose_ask_script(
     )
     judged = judge_brief is not None
 
-    b: list[str] = []
+    b: list[str] = [compact_prompt_decl] if compact_prompt_decl else []
     b.append("  if (typeof log === 'undefined') globalThis.log = () => {};")
     b.append(f"  const REPO_ROOT = {_lit(repo_root)};")
     b.append(f"  const _runId = {_lit(run_id)};")
@@ -7104,7 +7129,9 @@ def compose_ask_script(
             head=head, anchor=anchor, script_path=script_path, repo_root=repo_root, run_id=run_id,
         ))
     b.append("  let _ledger = null;")
-    b.append(f"  const _reqText = {json.dumps(_req_text_by_row(repo_root, sizing_rel, run_id))};")
+    # The ledger reference already supplies the diagnostic fallback for compact scripts and staged twins.
+    req_text = {} if launcher_child or compact_prompt_decl else _req_text_by_row(repo_root, sizing_rel, run_id)
+    b.append(f"  const _reqText = {json.dumps(req_text)};")
     b.append(f"  const _RUN_FILES = {json.dumps({'requirements': ledger_rel, 'resume': f'{record_dir}/{RESUME_FILE}'})};")
     b.append(f"  {UNMET_ROWS_DETAIL_JS}")
     b.append(f"  {COMMIT_LEDGER_DETAIL_JS}")
@@ -7321,7 +7348,7 @@ def compose_ask_script(
             prompt_of(_pipeline_compose._RAG_PREFETCH_TASK + _prefetch_work),
             label=_pipeline_compose.RAG_PREFETCH_PHASE, phase=_pipeline_compose.RAG_PREFETCH_PHASE,
             agent_type=_pipeline_compose.RAG_PREFETCH_AGENT_TYPE, schema=_RAG_PREFETCH_SCHEMA,
-            run_id=run_id, stage_as="rag-prefetch", stager=stager,
+            run_id=run_id, stage_as="rag-prefetch", stager=prompt_stager,
         )
         b.append(f"  phase({_lit(_pipeline_compose.RAG_PREFETCH_PHASE)});")
         b.append(
@@ -7543,7 +7570,7 @@ def compose_ask_script(
             f"&& {json.dumps(_SCOUT_ARRAY_FIELDS)}.every((k) => Array.isArray(r[k]));"
         )
         b.append(
-            f"  const _scoutedFirst = await {_agent(scout_prompt, host_prompt_expr=host_scout_prompt, label='size', phase='size', agent_type=SIZING_SCOUT_AGENT_TYPE, schema=_ASK_SCOUT_STAGED_SCHEMA if fold_stage else _ASK_SCOUT_SCHEMA, run_id=run_id, stage_as='scout', stager=stager)};"
+            f"  const _scoutedFirst = await {_agent(scout_prompt, host_prompt_expr=host_scout_prompt, label='size', phase='size', agent_type=SIZING_SCOUT_AGENT_TYPE, schema=_ASK_SCOUT_STAGED_SCHEMA if fold_stage else _ASK_SCOUT_SCHEMA, run_id=run_id, stage_as='scout', stager=prompt_stager)};"
         )
         # Trap: the engine op is the fallback when the scout's own exec is unproven or declined; only the op's
         # observed exit_code may reach a halt as a tool exit, and an op failure halts exec_refused, never a scout exit.
@@ -7586,7 +7613,7 @@ def compose_ask_script(
         )
         b.append(
             "  " + ("" if launcher_child else "const ") + "_scouted = _engineAsm ? _engineMerge(_engineAsm) : (_assembleProven(_scoutedFirst) || _execDeclined(_scoutedFirst) || _execHalt) ? _scoutedFirst : { ..._scoutedFirst, ...(await "
-            f"{_agent(scout_prompt + ' + (_scoutHasValues(_scoutedFirst) ? (' + values_retry + ') : ' + _lit(SCOUT_DID_NOT_ASSEMBLE_RETRY) + ')', host_prompt_expr=host_scout_prompt + ' + (_scoutHasValues(_scoutedFirst) ? (' + host_values_retry + ') : ' + _lit(SCOUT_DID_NOT_ASSEMBLE_RETRY) + ')', label='size-retry', phase='size', agent_type=SIZING_SCOUT_AGENT_TYPE, schema=_ASK_SCOUT_STAGED_SCHEMA if fold_stage else _ASK_SCOUT_SCHEMA, run_id=run_id, stage_as='scout', stager=stager)}) }};"
+            f"{_agent(scout_prompt + ' + (_scoutHasValues(_scoutedFirst) ? (' + values_retry + ') : ' + _lit(SCOUT_DID_NOT_ASSEMBLE_RETRY) + ')', host_prompt_expr=host_scout_prompt + ' + (_scoutHasValues(_scoutedFirst) ? (' + host_values_retry + ') : ' + _lit(SCOUT_DID_NOT_ASSEMBLE_RETRY) + ')', label='size-retry', phase='size', agent_type=SIZING_SCOUT_AGENT_TYPE, schema=_ASK_SCOUT_STAGED_SCHEMA if fold_stage else _ASK_SCOUT_SCHEMA, run_id=run_id, stage_as='scout', stager=prompt_stager)}) }};"
         )
         # Trap: a retry reply can carry the scout's values for the first time and still decline its own exec; the
         # engine op then assembles over the merged fields, and a failure halts exec_refused like the first attempt.
@@ -7678,7 +7705,7 @@ def compose_ask_script(
         b.append("    const _asmFields = { ..._scouted, exit_criterion: '<your reworded exit_criterion>' };")
         b.append("    const _reassembleCmd = _reassembleCmdOf(_asmFields, _sizingPath);")
         b.append(
-            f"    const _reworded = await {_agent(reword_prompt, host_prompt_expr=host_reword_prompt, label='size-reword', phase='size', agent_type=SIZING_SCOUT_AGENT_TYPE, schema=_REWORD_SCHEMA, run_id=run_id, stage_as='reword', stager=stager)};"
+            f"    const _reworded = await {_agent(reword_prompt, host_prompt_expr=host_reword_prompt, label='size-reword', phase='size', agent_type=SIZING_SCOUT_AGENT_TYPE, schema=_REWORD_SCHEMA, run_id=run_id, stage_as='reword', stager=prompt_stager)};"
         )
         # Trap: a declined reword exec carries no observed exit; the engine op re-assembles over the reworded
         # criterion and only its exit_code reaches `_scouted`, an op failure halting exec_refused with both texts.
@@ -7953,7 +7980,7 @@ def compose_ask_script(
             accept_schema = {**accept_schema, "properties": {**accept_schema["properties"], **_STAGE_REPLY_PROP}}
         apm_call = _agent(
             apm_prompt, label="accept", phase="accept", agent_type=APM_RULING_AGENT_TYPE,
-            schema=accept_schema, effort=_XL_EXIT_EFFORT, run_id=run_id, stage_as="accept", stager=stager,
+            schema=accept_schema, effort=_XL_EXIT_EFFORT, run_id=run_id, stage_as="accept", stager=prompt_stager,
         )
         xl_prompt = _cat(
             f"{head}\n\n{anchor}\n\n",
@@ -7997,7 +8024,7 @@ def compose_ask_script(
         )
         xl_call = _agent(
             xl_prompt, label="xl-exit", phase="xl-exit", agent_type=APM_RULING_AGENT_TYPE,
-            schema=_ruling_schema(_XL_SCHEMA), effort=_XL_EXIT_EFFORT, run_id=run_id, stage_as="xl-exit", stager=stager,
+            schema=_ruling_schema(_XL_SCHEMA), effort=_XL_EXIT_EFFORT, run_id=run_id, stage_as="xl-exit", stager=prompt_stager,
         )
         # A record writes neither estimate.tshirt nor route, so both carry over from the first gate.
         take_gate = "_gate = { ..._gate, arm: %s.arm, halt: %s.halt, baton: %s.baton ?? null, resume_plan: %s.resume_plan ?? null, resume_rows: %s.resume_rows ?? null, resume_ledger: %s.resume_ledger ?? null, pending_rulings: %s.pending_rulings ?? null, resume_ready: %s.resume_ready ?? null, resume_phases: %s.resume_phases ?? null, spine_plan: %s.spine_plan ?? null, design_route: %s.design_route ?? _gate.design_route ?? null, chain_emit: %s.chain_emit ?? null };"
@@ -9469,7 +9496,7 @@ def compose_ask_script(
     b.append(_out_of_footprint_demand_js(repo_root))
     b.append(
         _review_recover_js(
-            head=head, anchor=anchor, session_tail=session_tail, record_dir=record_abs, run_id=run_id, stager=stager,
+            head=head, anchor=anchor, session_tail=session_tail, record_dir=record_abs, run_id=run_id, stager=prompt_stager,
             run_dir=run_dir, notes_block=notes_block, repo_root=repo_root, agent_type_host=agent_type_host,
             run_base_sha=run_base_sha, admit_agent_type=gate_wait_type, admit_agent_model=gate_wait_model,
         )
@@ -9640,14 +9667,14 @@ def compose_ask_script(
         judged=judged,
         schema=verify_schema,
         run_id=run_id,
-        stager=stager,
+        stager=prompt_stager,
         test_result_var=_VERIFY_TEST_RESULT_VAR,
         test_evidence_var=_VERIFY_TEST_EVIDENCE_VAR,
         late_fold=True,
         probe_js=first_halt_probe,
     )
     verify_tests_call = _verify_tests_call(
-        head=head, anchor=anchor, run_id=run_id, stager=stager, agent_type_host=agent_type_host,
+        head=head, anchor=anchor, run_id=run_id, stager=prompt_stager, agent_type_host=agent_type_host,
         repo_root=repo_root, out_path=f"{record_abs}/test-leg.json", base_sha=run_base_sha,
         judged=judged_identity, late_fold=True,
         test_js=_test_instruction_js(
@@ -9697,7 +9724,7 @@ def compose_ask_script(
         f"    {VERIFY_OWED_IDS_JS} {VERIFY_ITEMS_SCHEMA_JS}",
         f"    let _vNudge = ''; let _vMissing = ''; let _vRe = false; const _vAsk = () => {verify_call};",
         _verify_test_evidence_resolver_js(
-            _verify_sidecar_read_call(run_id=run_id, stager=stager, agent_type_host=agent_type_host)
+            _verify_sidecar_read_call(run_id=run_id, stager=prompt_stager, agent_type_host=agent_type_host)
         ),
         f"    const _runTests = async () => {{ try {{ {_VERIFY_TEST_RESULT_VAR} = await {verify_tests_call}; }} {_verify_tests_catch_js()} _lateFoldTake({_VERIFY_TEST_RESULT_VAR}); await {_VERIFY_EVIDENCE_RESOLVE_FN}(); }};",
         # A fold-read id the run has not served: one bounded re-plan and executor leg, then the legs that ran re-run once.
@@ -9788,13 +9815,13 @@ def compose_ask_script(
     remaining_call = _agent(
         remaining_prompt, label="ledger-remaining", phase=ASK_VERIFY_PHASE,
         agent_type=_emit._EXECUTOR_AGENT_TYPE, schema=_obj(["summary"], {"summary": _STR}),
-        run_id=run_id, stage_as="ledger-remaining", stager=stager,
+        run_id=run_id, stage_as="ledger-remaining", stager=prompt_stager,
     )
     fixer_call = _fixer_leg_call(
-        head=head, anchor=anchor, session_tail=session_tail, run_id=run_id, ledger_abs=ledger_abs, stager=stager,
+        head=head, anchor=anchor, session_tail=session_tail, run_id=run_id, ledger_abs=ledger_abs, stager=prompt_stager,
     )
     owed_run_call = _owed_run_leg_call(
-        head=head, anchor=anchor, session_tail=session_tail, run_id=run_id, repo_root=repo_root, stager=stager,
+        head=head, anchor=anchor, session_tail=session_tail, run_id=run_id, repo_root=repo_root, stager=prompt_stager,
     )
     verify_lines[2:2] = [
         f"    const _reviseNoted = _resumeLedger && ({_rl}.{RESUME_LEDGER_NOTES_FIELD} ?? []).length > 0;\n"
@@ -9817,7 +9844,7 @@ def compose_ask_script(
             _acceptance_decls_js(
                 accept_rows,
                 _acceptance_call(
-                    head=head, anchor=anchor, run_id=run_id, repo_root=repo_root, stager=stager,
+                    head=head, anchor=anchor, run_id=run_id, repo_root=repo_root, stager=prompt_stager,
                     agent_type_host=agent_type_host,
                 ),
             )
@@ -9943,7 +9970,7 @@ def compose_ask_script(
         b.append(
             _ledger_recover_js(
                 head=head, anchor=anchor, session_tail=session_tail, record_dir=record_abs, ledger_rel=ledger_abs,
-                run_id=run_id, judged=judged, test_var=_emit._TEST_RESULT_VAR, stager=stager,
+                run_id=run_id, judged=judged, test_var=_emit._TEST_RESULT_VAR, stager=prompt_stager,
                 notes_block=notes_block, repo_root=repo_root,
             )
         )
@@ -11646,40 +11673,6 @@ def _share_repo_root(script: str, roots: Sequence[str]) -> str:
     return body[:at] + decls + body[at:]
 
 
-_STAGED_PROMPT_SUFFIX = r".md in full and follow it as the rest of this brief.\n'"
-_STAGED_PROMPT_FN = "_readStagedPrompt"
-
-
-def _share_staged_prompt_paths(script: str) -> str:
-    paths: dict[str, list[tuple[int, int, str]]] = {}
-    for start, end in _prompt_fragments._scan_literals(script):
-        literal = script[start:end]
-        if not literal.startswith("'Read ") or not literal.endswith(_STAGED_PROMPT_SUFFIX):
-            continue
-        prefix, marker, name = literal[:-len(_STAGED_PROMPT_SUFFIX)].rpartition(f"/{PROMPTS_DIR}/")
-        if marker and re.fullmatch(r"[A-Za-z0-9._~-]+", name):
-            paths.setdefault(prefix + marker, []).append((start, end, name))
-    edits = []
-    declarations = []
-    for prefix, pointers in paths.items():
-        if len(pointers) < 3:
-            continue
-        fn = f"{_STAGED_PROMPT_FN}{len(declarations)}"
-        declarations.append(f"const {fn} = (n) => {prefix}' + n + '{_STAGED_PROMPT_SUFFIX};\n")
-        edits.extend((a, b, f"{fn}({_lit(name)})") for a, b, name in pointers)
-    if not edits:
-        return script
-    parts = []
-    last = 0
-    for start, end, value in sorted(edits):
-        parts.extend((script[last:start], value))
-        last = end
-    parts.append(script[last:])
-    script = "".join(parts)
-    at = script.rfind("\n", 0, script.index(ASK_MANIFEST_MARKER)) + 1
-    return script[:at] + "".join(declarations) + script[at:]
-
-
 def _finish_script(
     b: list[str],
     manifest_rel: str,
@@ -11709,8 +11702,6 @@ def _finish_script(
     script = _share_sidecar_dir(script)
     script = _share_chain_params(script)
     script = _share_review_wave_list(script)
-    if _STAGE_FLOOR.get() < MIN_STAGE_BYTES:
-        script = _share_staged_prompt_paths(script)
     script = _share_repo_root(script, repo_roots)
     script = _share_brief_precedence(script)
     script = _share_agent_head(script)
@@ -11726,11 +11717,10 @@ def _finish_script(
     cap = _emit._WORKFLOW_SCRIPT_BYTE_CAP
     total = len(deliver_script(script).encode("utf-8"))
     can_stage_more = _ACTIVE_STAGER.get() is not None and any(f < _STAGE_FLOOR.get() for f in _OVERFLOW_STAGE_FLOORS)
-    if (
-        (total > cap and _emit.runner_byte_cap() is not None)
-        or (can_stage_more and total > min(cap, _compose_size.ASK_SCRIPT_CEILING_BYTES))
-    ):
-        raise _OverCap(_compose_size.cap_refusal(total, cap, _body_components(meta, b)))
+    exceeds_runner = total > cap and _emit.runner_byte_cap() is not None
+    if exceeds_runner or (can_stage_more and total > min(cap, _compose_size.ASK_SCRIPT_CEILING_BYTES)):
+        usable = None if exceeds_runner else (total, script)
+        raise _OverCap(_compose_size.cap_refusal(total, cap, _body_components(meta, b)), usable)
     return script
 
 
