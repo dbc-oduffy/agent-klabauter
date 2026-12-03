@@ -147,6 +147,12 @@ REGISTER: tuple[LegDecl, ...] = (
         "ledger; absorbed the criterion-judge, docs and ledger-check legs and the reviewer rows' verdict-write",
     ),
     _earns("ask", "verify-tests", "runs the manifest's scoped tests on a haiku test-runner and reports raw evidence; the verify agent rules on it"),
+    _earns(
+        "ask",
+        "verify-tests-sidecar",
+        "reads the pointed sidecar of a pointer-shaped tests-leg reply verbatim at prompt assembly, so the "
+        "verify brief embeds resolved evidence and never a literal null beside the run-nothing instruction",
+    ),
     _earns("ask", "overlay-verify", "runs the clean-overlay verify producer on a haiku test-runner and relays its exit code"),
     _earns("ask", "live-measure", "waits for the run's G-EM slot, restarts the serve on this tree and runs an owed live-measure row's measure command on a haiku test-runner; relays the stage's reply"),
     _earns("ask", "footprint", "reads the baton for an XS sizing's write footprint when the sizing carries none"),

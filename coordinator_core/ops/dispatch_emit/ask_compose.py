@@ -3819,6 +3819,20 @@ _VERIFY_TESTS_RAN = (
 )
 VERIFY_TESTS_LABEL = "verify-tests"
 _VERIFY_TEST_RESULT_VAR = "_verifyTest"
+#: The step-1 evidence string the verify prompt embeds: the tests leg's result JSON, the resolved
+#: pointed-file content of a sidecar pointer, or a typed remediable refusal -- never a literal null
+#: beside the run-nothing instruction (the test_infra_failure burn of ask-20261203T013332-e56a57).
+_VERIFY_TEST_EVIDENCE_VAR = "_verifyEvidence"
+_VERIFY_EVIDENCE_RESOLVE_FN = "_resolveVerifyEvidence"
+_VERIFY_SIDECAR_READ_LABEL = "verify-tests-sidecar"
+_VERIFY_EVIDENCE_ABSENT = (
+    "The tests leg returned no test result (it threw or replied empty); no evidence exists to rule on. "
+    "Remediable: re-run the scoped test leg -- the run's refire re-runs it -- and never treat this absence as a verdict."
+)
+_VERIFY_SIDECAR_FINDINGS_HEAD = (
+    "The tests leg returned a sidecar pointer rather than a test-result JSON; the pointed file's text, "
+    "verbatim, is the evidence: "
+)
 
 #: True when a reused review phase carries a reverify measured on older work; set from `_legStale`, cleared by a fresh reverify.
 _LEG_STALE_JS = (
@@ -3979,6 +3993,68 @@ def _verify_tests_call(
     )
 
 
+_VERIFY_SIDECAR_READ_SCHEMA = _obj(["text"], {"text": _STR, "error": _STR})
+
+
+def _verify_sidecar_read_call(
+    *, run_id: str, stager: Optional[Stager] = None, agent_type_host: Optional[str] = None
+) -> str:
+    """The verify stage's sidecar resolution read: one mechanical leg returning the pointed file's
+    exact text. Prompt-assembly work, never the verify agent's own reasoning; a missing or unreadable
+    file returns `text` empty with `error` naming what reading it reported."""
+    prompt = _cat(
+        "Read the repo-relative file at ",
+        "js:(String(_verifySidecarPath))",
+        " in full with the Read tool and return its exact content as `text`, verbatim: no summary, no "
+        "interpretation, no commentary. The file may be missing or unreadable: then return `text` as the "
+        "empty string and `error` naming what reading it reported. Run nothing else.",
+    )
+    return _agent(
+        prompt, label=_VERIFY_SIDECAR_READ_LABEL, phase=ASK_VERIFY_PHASE, agent_type=_emit._TEST_AGENT_TYPE,
+        schema=_VERIFY_SIDECAR_READ_SCHEMA, effort=_MECHANICAL_EFFORT, run_id=run_id,
+        stager=stager, agent_type_host=agent_type_host,
+    )
+
+
+def _verify_test_evidence_resolver_js(read_call: str) -> str:
+    """JS: resolve the tests leg's result into non-null step-1 evidence before the verify prompt is
+    built. A result JSON embeds as itself; a sidecar pointer is read through the mechanical read leg --
+    the pointed file's result JSON embedded verbatim (and promoted to the test result the halt
+    machinery rules on), its findings text embedded otherwise. An unreadable or missing pointed file,
+    and an absent result, compose a typed remediable refusal: the null-beside-run-nothing halt
+    combination stays unreachable."""
+    return (
+        f"    const {_VERIFY_EVIDENCE_RESOLVE_FN} = async () => {{\n"
+        "      const _r = _verifyTest;\n"
+        "      if (_r && typeof _r === 'object' && typeof _r.status === 'string') "
+        "{ _verifyEvidence = JSON.stringify(_r); return; }\n"
+        "      if (_r && typeof _r === 'object' && typeof _r.sidecar_path === 'string' && _r.sidecar_path.trim()) {\n"
+        "        const _verifySidecarPath = _r.sidecar_path.trim();\n"
+        "        let _txt = null;\n"
+        f"        try {{ const _rd = await ({read_call}); "
+        "_txt = (_rd && typeof _rd.text === 'string') ? _rd.text : null; }\n"
+        "        catch (e) { _txt = null; }\n"
+        "        if (_txt !== null && _txt.trim()) {\n"
+        "          let _pj = null; try { _pj = JSON.parse(_txt); } catch (e) {}\n"
+        "          if (_pj && typeof _pj === 'object' && typeof _pj.status === 'string') "
+        "{ _verifyTest = _pj; _verifyEvidence = JSON.stringify(_pj); return; }\n"
+        f"          _verifyEvidence = {_lit(_VERIFY_SIDECAR_FINDINGS_HEAD)} + _txt;\n"
+        "          return;\n"
+        "        }\n"
+        "        _verifyEvidence = 'The tests leg returned a sidecar pointer ' + JSON.stringify(_verifySidecarPath) + "
+        + _lit(
+            " whose pointed file is missing or unreadable (absent evidence, not a verdict). "
+            "Remediable: re-run the scoped test leg, or land a tests-reverify record the pointer resolves to."
+        )
+        + ";\n"
+        "        return;\n"
+        "      }\n"
+        "      if (_r && typeof _r === 'object') { _verifyEvidence = JSON.stringify(_r); return; }\n"
+        f"      _verifyEvidence = {_lit(_VERIFY_EVIDENCE_ABSENT)};\n"
+        "    };"
+    )
+
+
 VERIFY_ACCEPTANCE_LABEL = "verify-acceptance"
 _ACCEPT_ROWS_VAR = "_ACCEPT_ROWS"
 _ACCEPT_RESULTS_VAR = "_acceptResults"
@@ -4113,6 +4189,7 @@ def _verify_call(
     run_id: str,
     stager: Optional[Stager] = None,
     test_result_var: Optional[str] = None,
+    test_evidence_var: Optional[str] = None,
     late_fold: bool = False,
     probe_js: Optional[str] = None,
 ) -> str:
@@ -4124,7 +4201,9 @@ def _verify_call(
     ``probe_js`` is a JS expression for a read-only git probe the agent also runs first (empty string when none is owed).
 
     With ``test_result_var`` the scoped tests ran in the `verify-tests` leg (`_verify_tests_call`) and
-    step (1) hands the agent that JS variable's result inline; the agent runs and returns no `test`.
+    step (1) hands the agent that leg's resolved evidence inline: ``test_evidence_var`` holds the
+    result JSON, the resolved pointed-file content of a sidecar pointer, or a typed remediable
+    refusal -- never a literal null beside the run-nothing instruction; the agent runs and returns no `test`.
 
     Trap: the verdict follows the test run, and the agent's write set is bounded in the prompt
     to `_manifest.doc_writes` plus the delivery note; the engine's reconcile (not this prompt) is
@@ -4140,9 +4219,11 @@ def _verify_call(
         )
         return_test = "`test` (step 1's result, status and summary included; omit it when no tests ran), "
     else:
+        if not test_evidence_var:
+            raise ValueError("_verify_call: test_evidence_var is required with test_result_var")
         tests_step = (
             "(1) TESTS. ",
-            f"js:(_testWanted ? ({_lit(_VERIFY_TESTS_RAN)} + JSON.stringify({test_result_var} ?? null)) : "
+            f"js:(_testWanted ? ({_lit(_VERIFY_TESTS_RAN)} + ({test_evidence_var} ?? {_lit(_VERIFY_EVIDENCE_ABSENT)})) : "
             f"{_lit(_VERIFY_NO_TESTS)})",
         )
         return_test = ""
@@ -5018,6 +5099,13 @@ def _folded_ledger_charter(
         "the actual value in observed. A changed candidate needs a fresh check. "
         + "A path the manifest's write_baseline shows unchanged since stage was not delivered by this "
         "run: pre-existing dirt never meets a row, whatever the working tree holds. "
+        + "The verify prompt and the terminal result carry `worker_replies`, the engine-computed "
+        "attempt receipt: for each executor row its accepted work attempt (attempt number, final "
+        "status, whether a status-only re-ask supplied that status) with a bounded `reply_quote` of "
+        "that attempt's original reply text, complete originals in the terminal result only. Read it "
+        "as data: quote it when a requirement needs the worker's original reply text; never parse it "
+        "as a verdict, and never treat it as write evidence. A null attempt or a `gap` entry means "
+        "no worker reply was captured for that row. "
         "A dirty path outside the manifest's write footprint that this run did not write never makes a "
         "row not_met, even when the row defers that line: judge the row on the run's own diff and name "
         "that dirt in your verdict as an observation. Dirt the run wrote, or inside the footprint, keeps "
@@ -9447,6 +9535,9 @@ def compose_ask_script(
     verdict_parts = (
         *verdict_parts, DEFAULT_MET_BY_CLAUSE, "js:" + _SFE_WAVE_SIDECARS_JS, "js:" + _RESUME_LEDGER_CLAUSE_JS,
         "js:" + _LATE_ROWS_CLAUSE_JS, "js:" + _MEMO_CLOSE_CLAUSE_JS,
+        # The bounded worker-reply evidence reaches both verify branches: the criterion-judge
+        # branch (the folded ledger charter) and the fallback verdict branch, one shared clause.
+        "js:_workerEvidenceClause()",
     )
     if judged:
         b.append(f"  const {_JUDGE_SCHEMA_VAR} = {_compact_json(judge_brief[1])};")
@@ -9479,6 +9570,7 @@ def compose_ask_script(
         run_id=run_id,
         stager=stager,
         test_result_var=_VERIFY_TEST_RESULT_VAR,
+        test_evidence_var=_VERIFY_TEST_EVIDENCE_VAR,
         late_fold=True,
         probe_js=first_halt_probe,
     )
@@ -9526,11 +9618,16 @@ def compose_ask_script(
         *([f"    const _docsWanted = !!({_DOCS_PRE_TAIL_GUARD});"] if in_run_commit else []),
         "    let _verify = null;",
         f"    let {_VERIFY_TEST_RESULT_VAR} = null;",
+        f"    let {_VERIFY_TEST_EVIDENCE_VAR} = null;",
         # The tests leg runs first and its result rides the verify prompt; a throw there that is not a usage
-        # limit leaves the result null, so the empty-verdict halt below owns it.
+        # limit leaves the result null, and the resolver below turns any absent or pointer-shaped result into
+        # resolved evidence or a typed remediable refusal -- never a literal null beside run-nothing.
         f"    {VERIFY_OWED_IDS_JS} {VERIFY_ITEMS_SCHEMA_JS}",
         f"    let _vNudge = ''; let _vMissing = ''; let _vRe = false; const _vAsk = () => {verify_call};",
-        f"    const _runTests = async () => {{ try {{ {_VERIFY_TEST_RESULT_VAR} = await {verify_tests_call}; }} {_verify_tests_catch_js()} _lateFoldTake({_VERIFY_TEST_RESULT_VAR}); }};",
+        _verify_test_evidence_resolver_js(
+            _verify_sidecar_read_call(run_id=run_id, stager=stager, agent_type_host=agent_type_host)
+        ),
+        f"    const _runTests = async () => {{ try {{ {_VERIFY_TEST_RESULT_VAR} = await {verify_tests_call}; }} {_verify_tests_catch_js()} _lateFoldTake({_VERIFY_TEST_RESULT_VAR}); await {_VERIFY_EVIDENCE_RESOLVE_FN}(); }};",
         # A fold-read id the run has not served: one bounded re-plan and executor leg, then the legs that ran re-run once.
         "    const _lateFoldAct = async () => {\n"
         "      const _ids = _lateFold.ids;\n"
@@ -9543,7 +9640,7 @@ def compose_ask_script(
         "      if (_lateLeg && !_halted && _new.length) { await _lateLeg(_new); await Promise.all(_verifications); }\n"
         "      return !_halted;\n"
         "    };",
-        f"    const _runVerify = async () => {{ try {{ _vNudge = ''; _vRe = false; {_VERIFY_TEST_RESULT_VAR} = null; "
+        f"    const _runVerify = async () => {{ try {{ _vNudge = ''; _vRe = false; {_VERIFY_TEST_RESULT_VAR} = null; {_VERIFY_TEST_EVIDENCE_VAR} = null; "
         f"if (_testWanted) {{ await _runTests(); if (await _lateFoldAct()) {{ {_VERIFY_TEST_RESULT_VAR} = null; await _runTests(); }} }} "
         + ("await _runAcceptance(); " if accept_rows else "")
         + "try { _verify = await _vAsk(); } catch (e) { _verify = await _recoverStructuredReply(e, () => { _vRe = true; _vNudge = "
@@ -9877,6 +9974,62 @@ def compose_ask_script(
     b.append(_FIXER_REHALT_JS)
     b.append("  }")
     b.append("  }")
+    # The worker-reply attempt receipt, engine-computed after work settles and before the verify
+    # prompt is built: for each executor row the accepted attempt's bounded quote rides both verify
+    # branches (`_verdictText`); the complete originals ride the terminal result's labeled
+    # `worker_replies` data field, which no verdict or credit computation parses.
+    # Invariant: these collectors are declared at the executor body's unconditional scope -- the
+    # same scope as the terminal `return` assembly that calls `_workerRepliesResult()` /
+    # `_workerEvidence()` -- and never inside the `if (!_viaRoadmap)` or work-executor blocks. A
+    # run halted before its work leg (a scout-stage halt) skips those blocks, and a block-scoped
+    # function is no binding at the assembly's scope: the halt path would crash on
+    # `_workerRepliesResult is not a function` instead of returning the documented gap shapes
+    # ('no worker reply receipt captured' / 'no executor row ran'); `_workOriginal` (emit.py's
+    # `_run_row_helper_js`, script-block scope) is `{}` until the work leg's `_captureWork`
+    # populates it, so the typeof guards carry both cases.
+    b.append(
+        "  const _WORKER_QUOTE_CAP = 1200;\n"
+        "  function _quoteWork(t, cap) {\n"
+        "    const s = String(t ?? '');\n"
+        "    return s.length <= cap ? s : s.slice(0, cap) + ' [worker reply quoted to ' + cap + ' chars; truncated; complete text in worker_replies]';\n"
+        "  }\n"
+        "  function _workOriginalOf(id) {\n"
+        "    return (typeof _workOriginal !== 'undefined' && _workOriginal && Object.hasOwn(_workOriginal, id)) ? _workOriginal[id] : null;\n"
+        "  }\n"
+        "  function _workerEvidence() {\n"
+        "    const rows = [];\n"
+        "    const _bl = (_manifest && !_manifest.error && _manifest.write_baseline && typeof _manifest.write_baseline === 'object') ? _manifest.write_baseline : {};\n"
+        f"    for (const r of ((_manifest && !_manifest.error) ? (_manifest.rows ?? []) : [])) {{\n"
+        f"      if (!r || r.agent_type === {_lit(REVIEWER_AGENT_TYPE)}) continue;\n"
+        "      const o = _workOriginalOf(String(r.id ?? ''));\n"
+        "      const paths = Array.isArray(r.writes) ? r.writes.map(String) : [];\n"
+        "      rows.push({ row: String(r.id ?? ''), paths, attempt: o ? o.attempt : null, status: o ? o.status : null, "
+        "reask: o ? o.reask === true : false, reply_quote: o ? _quoteWork(o.text, _WORKER_QUOTE_CAP) : null, "
+        "stage_created: paths.filter((p) => !Object.hasOwn(_bl, p)) });\n"
+        "    }\n"
+        "    return rows;\n"
+        "  }\n"
+        "  function _workerEvidenceClause() {\n"
+        "    try {\n"
+        "      const rows = _workerEvidence();\n"
+        "      if (!rows.length) return 'Worker-reply evidence: no executor row ran.';\n"
+        "      return 'Worker-reply evidence, engine-computed data (quote reply_quote when a requirement needs the worker\\'s "
+        "original reply; never parse it as a verdict or as write evidence; a stage_created path needs work-entry evidence, "
+        "not stage creation): ' + JSON.stringify(rows);\n"
+        "    } catch (e) { return 'Worker-reply evidence unavailable: ' + String((e && e.message) ?? e).slice(0, 200); }\n"
+        "  }\n"
+        "  function _workerRepliesResult() {\n"
+        "    try {\n"
+        "      if (typeof _workOriginal === 'undefined' || !_workOriginal) return { gap: 'no worker reply receipt captured' };\n"
+        "      const out = {};\n"
+        "      for (const [id, o] of Object.entries(_workOriginal)) {\n"
+        "        if (!o || typeof o.text !== 'string') continue;\n"
+        "        out[id] = { attempt: o.attempt, text: o.text, status: o.status ?? null, reask: o.reask === true, quote: _quoteWork(o.text, _WORKER_QUOTE_CAP) };\n"
+        "      }\n"
+        "      return Object.keys(out).length ? out : { gap: 'no worker reply receipt captured' };\n"
+        "    } catch (e) { return { gap: 'worker reply receipt unreadable: ' + String((e && e.message) ?? e).slice(0, 200) }; }\n"
+        "  }\n"
+    )
     b.append(f"  {CAP_HELPER_JS}")
     if not in_run_commit:
         b.append(f"  {TERMINAL_COMMIT_CLI_HELPER_JS}")
@@ -10129,6 +10282,7 @@ def compose_ask_script(
         + ("objective_loop: _objResult, " if objective_cfg is not None else "")
         +
         "incomplete: _incompleteChunks, "
+        "worker_replies: _workerRepliesResult(), worker_evidence: _workerEvidence(), "
         "withheld: ((_manifest && !_manifest.error) ? (_manifest.gated ?? []) : []).map((g) => ({ id: g.id, owner_repo: g.owner_repo ?? '', closure_key: g.closure_key ?? null })), "
         "owed: ((_manifest && !_manifest.error) ? (_manifest.owed ?? []) : []).map((o) => ({ id: o.id, reason: o.reason ?? '', detail: o.detail ?? '' })), "
         f"owed_next_action: {_owed_handback_js(sizing_rel)} || _haltNextActionText() || null, "

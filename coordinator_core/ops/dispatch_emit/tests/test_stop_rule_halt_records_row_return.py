@@ -124,3 +124,19 @@ def test_without_the_stopped_marker_a_returned_row_is_kept_as_finished(tmp_path:
     (tmp_path / "rec").mkdir()
     hrc._record_kept(tmp_path, "rec", {}, {}, {"halted": "usage_limit"}, [], consumed_returns={"C1": "DONE: ok"})
     assert "C1" in k.read(tmp_path / "rec")["chunks"]
+
+
+def test_a_halted_run_keeps_the_complete_original_beside_the_capped_projection(tmp_path: Path) -> None:
+    (tmp_path / ".git" / "objects").mkdir(parents=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (tmp_path / "rec").mkdir()
+    halted = {"halted": "stop_rule", "reason": "stop rule fired on C1: BLOCKED", "stopped_rows": ["C1"]}
+    hrc._record_kept(tmp_path, "rec", {}, {}, halted, [], consumed_returns={"C1": "BLOCKED: seam"})
+    original = "BLOCKED: seam\n" + "line of reply\n" * (row_returns.RETURN_CAP_CHARS // 14)
+    assert len(original) > row_returns.RETURN_CAP_CHARS
+    assert row_returns.write_worker_replies(tmp_path / "rec", {"C1": {"attempt": 1, "text": original}}) is not None
+    receipt = row_returns.read_worker_replies(tmp_path / "rec")["C1"]
+    assert receipt["text"] == original and receipt["sha256"] == row_returns.digest(original)
+    assert "truncated" in receipt["quote"]
+    # The projection keeps its own landing rules; the complete original lives beside it, uncut.
+    assert row_returns.read(tmp_path / "rec")["C1"]["text"] == "BLOCKED: seam"

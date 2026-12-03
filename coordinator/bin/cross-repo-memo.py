@@ -4672,6 +4672,14 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # external-constraint: redirected cp1252 stdout on Windows raises
+    # UnicodeEncodeError on non-ASCII help/reply prose (Machine-a 3065: U+2264 at
+    # argparse print_help, exit 1 with no output) - same class unimatrix-send fixed.
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from raw_cmdline_recovery import UnsoundRawCmdlineTransport, recover_windows_argv
 

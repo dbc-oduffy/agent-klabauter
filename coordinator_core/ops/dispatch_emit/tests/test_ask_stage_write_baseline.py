@@ -469,3 +469,55 @@ def test_adopts_stranded_flag_is_deterministic() -> None:
     assert not f({"authorization": {"source": "pm", "rationale": "stranded"}})
     assert not f({"title": "adopt stranded work"})
     assert not f(None)
+
+
+def test_preimages_freeze_the_pre_mutation_view_for_fresh_paths(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("pre-mutation\n", encoding="utf-8", newline="\n")
+    frozen = ask_stage._freeze_write_preimages(tmp_path, None, None, ["a.py", "new.py"])
+    # stage-owned mutations after the freeze: a rewrite of a pre-existing path, a creation
+    (tmp_path / "a.py").write_text("stage rewrote it\n", encoding="utf-8", newline="\n")
+    (tmp_path / "new.py").write_text("stage created it\n", encoding="utf-8", newline="\n")
+    rows = [ManifestRow("C1", "executor", "sonnet", "b.md", ("a.py", "new.py"), 0)]
+    assert ask_stage._stage_write_baseline(tmp_path, rows, preimages=frozen) == {
+        "a.py": blob_sha(b"pre-mutation\n"), "new.py": None,
+    }
+
+
+def test_preimages_never_override_the_refire_run_base(tmp_path: Path, base_repo) -> None:
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "extra.py").write_text("first fire output\n", encoding="utf-8", newline="\n")
+    rec = _halt(tmp_path, "r1", {"pkg/a.py": None}, BASE)
+    rows = [ManifestRow("C1", "executor", "sonnet", "b.md", ("pkg/extra.py",), 0)]
+    preimages = {"pkg/extra.py": fingerprint(tmp_path, "pkg/extra.py")}  # the post-mutation view
+    assert ask_stage._stage_write_baseline(tmp_path, rows, rec, preimages=preimages) == {"pkg/extra.py": BASE_EXTRA}
+
+
+def test_preimages_never_override_a_taken_over_runs_recorded_baseline(tmp_path: Path) -> None:
+    rec = ask_stage.record_dir(tmp_path, "r1")
+    rec.mkdir(parents=True)
+    (rec / "manifest.json").write_text(json.dumps({"write_baseline": {"a.py": "0" * 40}}), encoding="utf-8")
+    (rec / "takeover.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "a.py").write_text("live tree\n", encoding="utf-8", newline="\n")
+    rows = [ManifestRow("C1", "executor", "sonnet", "b.md", ("a.py",), 0)]
+    preimages = {"a.py": fingerprint(tmp_path, "a.py")}
+    assert ask_stage._stage_write_baseline(tmp_path, rows, rec, preimages=preimages) == {"a.py": "0" * 40}
+
+
+def test_stage_freezes_the_preimage_of_a_path_the_stage_itself_creates(tmp_path: Path) -> None:
+    """The N1 seam: the stage's own brief write to a declared path must not become that path's
+    baseline. The manifest keeps the pre-freeze view (absent -> null) and carries the stage-created
+    state separately at work entry, so stage creation alone supplies zero worker credit."""
+    _sizing(tmp_path)
+    brief = "scratch/warp/r1/briefs/X1.md"
+    m = stage(tmp_path, run_id="r1", sizing_rel=SIZING_REL, writes=[brief])
+    assert m.write_baseline[brief] is None
+    assert (tmp_path / brief).is_file()  # the stage owned this creation
+    manifest = json.loads((tmp_path / "state" / "warp" / "r1" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["write_baseline"][brief] is None
+    assert manifest["write_entry_baseline"][brief] == fingerprint(tmp_path, brief)
+
+
+def test_stage_without_preimages_keeps_the_live_tree_capture(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("x\n", encoding="utf-8", newline="\n")
+    rows = [ManifestRow("C1", "executor", "sonnet", "b.md", ("a.py",), 0)]
+    assert ask_stage._stage_write_baseline(tmp_path, rows, preimages=None) == {"a.py": fingerprint(tmp_path, "a.py")}

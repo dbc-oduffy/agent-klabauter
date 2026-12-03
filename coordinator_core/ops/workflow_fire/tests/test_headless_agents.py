@@ -949,6 +949,19 @@ def test_ordinary_stderr_is_no_policy_denial(tmp_path):
     assert headless_agents.policy_denial(tmp_path) is None
 
 
+def test_provider_stream_interruption_is_retryable_and_other_errors_are_not() -> None:
+    """The 1110 class (fires 5b7a42c3, 02230946: two run-killing provider blips in one
+    night) names a transient interruption; any other nonzero-exit stderr does not."""
+    prod = ("Error: Mistral stream error (1110): The model stream was interrupted "
+            "before it completed.\n")
+    assert headless_agents._PROVIDER_STREAM_ERR.search(prod)
+    assert headless_agents._PROVIDER_STREAM_ERR.search(
+        "Mistral stream error (400): The model stream was interrupted before it completed")
+    assert not headless_agents._PROVIDER_STREAM_ERR.search("Error: bad request (400)\n")
+    assert not headless_agents._PROVIDER_STREAM_ERR.search("")
+    assert headless_agents._PROVIDER_STREAM_RETRIES == 2
+
+
 def test_vibe_harness_denial_is_a_policy_denial(tmp_path):
     """The vibe harness refusal text (probe 021b24c8, agent 18) types as a policy denial,
     not a schema-validity failure: a reask cannot fix a refused tool call."""

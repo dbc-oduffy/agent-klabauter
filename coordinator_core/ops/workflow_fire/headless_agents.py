@@ -47,6 +47,15 @@ class AgentPolicyDenied(AgentFailed):
 _DENIAL = re.compile(r"permission required: (?P<tool>\w+) `(?P<command>.*?)`? (?P<decision>was not run, as a headless "
                      r"run cannot ask for approval)", re.DOTALL)
 
+#: Provider-stream interruption (vibe CLI stderr: "Mistral stream error (1110): The model
+#: stream was interrupted before it completed") is transient: the stage's work is recoverable
+#: by respawning the same worker. Two provider blips in one night killed the split-lifecycle
+#: ask twice before any code ran (fires 5b7a42c3, 02230946), so the respawn is bounded and
+#: the prior attempt's evidence is kept beside the current one.
+_PROVIDER_STREAM_RETRIES = 2
+_PROVIDER_STREAM_ERR = re.compile(
+    r"stream error \(\d+\): The model stream was interrupted before it completed")
+
 #: The vibe harness denial, printed to the child's stderr per refused tool call
 #: (probe 021b24c8, agent 18: the commit leg's reads were refused and the reply
 #: prose quoted them, misread as a schema failure without this pattern).
@@ -534,12 +543,30 @@ def run_agent(
     else:
         raise AgentFailed(f"unknown agent backend: {backend}")
     try:
-        with (artifact_dir / "stdout.jsonl").open("wb") as out, (artifact_dir / "stderr.txt").open("wb") as err:
-            proc = _run_admitted(
-                argv, full_prompt, env=env, repo_root=repo_root, artifact_dir=artifact_dir,
-                backend=backend, options=options, parent_session_id=parent_session_id,
-                timeout_s=timeout_s, on_spawn=on_spawn, stdout=out, stderr=err,
-            )
+        attempt = 0
+        while True:
+            with (artifact_dir / "stdout.jsonl").open("wb") as out, (artifact_dir / "stderr.txt").open("wb") as err:
+                proc = _run_admitted(
+                    argv, full_prompt, env=env, repo_root=repo_root, artifact_dir=artifact_dir,
+                    backend=backend, options=options, parent_session_id=parent_session_id,
+                    timeout_s=timeout_s, on_spawn=on_spawn, stdout=out, stderr=err,
+                )
+            if proc.returncode == 0 or attempt >= _PROVIDER_STREAM_RETRIES:
+                break
+            keep = f".attempt{attempt + 1}"
+            try:
+                prior = (artifact_dir / "stderr.txt").read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                prior = ""
+            if not _PROVIDER_STREAM_ERR.search(prior):
+                break
+            for name in ("stdout.jsonl", "stderr.txt"):
+                src, dst = artifact_dir / name, artifact_dir / (name + keep)
+                try:
+                    dst.write_bytes(src.read_bytes())
+                except OSError:
+                    pass
+            attempt += 1
     except subprocess.TimeoutExpired as exc:
         raise AgentFailed(f"{backend} agent timed out after {timeout_s}s") from exc
     except OSError as exc:

@@ -121,6 +121,21 @@ def _unauthored_cause(root: Path, run_id: str, row_id: str, path: str) -> Option
     return None
 
 
+def _witnessed_rewrite(root: Path, run_id: str, row_id: str, path: str) -> Optional[dict]:
+    """The verified identical-byte witness from the row's ACTIVE (latest-`ended_at`) invocation
+    record; None when there is no record, none carries state observations, or `witness` refuses.
+    Only the active attempt answers: an identical rewrite an earlier attempt made is superseded
+    evidence once a newer attempt exists, and a newer attempt never borrows an older one's witness."""
+    from coordinator_core.ops.dispatch_emit import family_invoke_record as rec_mod
+
+    records = rec_mod.read(root, run_id, row_id)
+    if not records:
+        return None
+    active = records[-1]
+    wit, _ = rec_mod.witness(root, run_id, row_id, rec_mod.receipt(active, path), active_attempt=active.get("stage"))
+    return wit
+
+
 def credit(root: Path, run_id: str, paths: Iterable[str], message: str = "") -> tuple[frozenset[str], dict[str, str]]:
     """``(credited, why)``: the ``paths`` an all-OK family row of ``run_id`` changed since its start, and
     ``{path: reason}`` for each path a family row declares but this does not credit. Never raises."""
@@ -149,7 +164,12 @@ def credit(root: Path, run_id: str, paths: Iterable[str], message: str = "") -> 
                 if not isinstance(snap, dict) or path not in snap:
                     why.setdefault(path, f"declared by family row {row_id}, but the row recorded no start snapshot")
                 elif write_baseline.fingerprint(root, path) == snap[path]:
-                    why[path] = f"declared by family row {row_id}, but unchanged since the row started: not the row's write"
+                    if _witnessed_rewrite(root, run_id, row_id, path) is None:
+                        why[path] = f"declared by family row {row_id}, but unchanged since the row started: not the row's write"
+                    else:
+                        credited.add(path)
+                        why.pop(path, None)
+                        break
                 else:
                     cause = _unauthored_cause(root, run_id, row_id, path)
                     if cause:

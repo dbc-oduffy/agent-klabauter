@@ -193,9 +193,11 @@ def invoke(
     """Run the vendor CLI for one family stage; return the family result dict.
 
     `family_authored` is true only when the CLI exited 0 and, for a `write` stage, at least one declared
-    path's post fingerprint differs from its pre (both taken here, never reported by the runner). The diff is
-    attributed by time window, not by writer: a concurrent edit to a declared path while the CLI runs
-    (timeout up to 3600s) is credited as CLI-authored. `runner`
+    path's post fingerprint differs from its pre (both taken here, never reported by the runner) or its
+    rewrite is verified by `family_invoke_record.witness` from this capture: an in-window identical-byte
+    rewrite (the post identity's mtime moved inside the CLI's own window) counts as write evidence. The
+    diff is attributed by time window, not by writer: a concurrent edit to a declared path while the CLI
+    runs (timeout up to 3600s) is credited as CLI-authored. `runner`
     replaces the CLI spawn: called as `runner(prompt, backend=, repo_root=, artifact_dir=, parent_session_id=)`
     (`resolve_session_id`: `session_id`, else env, else the run's recorded launcher), it returns None
     or a dict with `argv`, `exit_code` and `error`. The invocation record is written even when the spawn
@@ -211,6 +213,7 @@ def invoke(
         (artifact_dir / name).unlink(missing_ok=True)
     started = _now()
     pre = {p: rec_mod.fingerprint(root, p) for p in paths}
+    pre_state = rec_mod.observe(root, paths)
     argv: list = []
     exit_code = 1
     error: Optional[str] = None
@@ -241,19 +244,22 @@ def invoke(
         raised = True
     finally:
         post = {p: rec_mod.fingerprint(root, p) for p in paths}
+        post_state = rec_mod.observe(root, paths)
         _capture(artifact_dir / "stdout.jsonl", out_path)
         _capture(artifact_dir / "stderr.txt", err_path)
         model = _vendor_model(artifact_dir, family)
         record = {
             "family": family, "stage": stage, "argv": argv, "exit_code": exit_code, "started_at": started,
-            "ended_at": _now(), stage_family.VENDOR_MODEL_KEY: model, "pre": pre, "post": post, "error": error,
+            "ended_at": _now(), stage_family.VENDOR_MODEL_KEY: model, "pre": pre, "post": post,
+            rec_mod.PRE_STATE_KEY: pre_state, rec_mod.POST_STATE_KEY: post_state, "error": error,
         }
         replace_text(rpath, json.dumps(record, indent=1))
     changed = rec_mod.authored_paths(record)
+    witnessed = rec_mod.witnessed_paths(root, run_id, row, record, paths) if exit_code == 0 else frozenset()
     reason = error
-    if exit_code == 0 and stage == "write" and not changed:
+    if exit_code == 0 and stage == "write" and not changed and not witnessed:
         reason = _UNCHANGED
-    authored = exit_code == 0 and (stage != "write" or bool(changed))
+    authored = exit_code == 0 and (stage != "write" or bool(changed) or bool(witnessed))
     result: dict = {
         "family": family, "stage": stage, "exit_code": exit_code, "output_path": out_path.relative_to(root).as_posix(),
         "verdict": "OK" if authored else "FAILED" if exit_code else "BLOCKED",

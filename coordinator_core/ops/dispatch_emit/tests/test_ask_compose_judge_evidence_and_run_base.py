@@ -63,3 +63,105 @@ def test_a_caller_run_base_is_the_only_base(monkeypatch: pytest.MonkeyPatch) -> 
     script = _script(monkeypatch, run_base_sha="a" * 40)
     assert "a" * 40 in script
     assert "h" * 40 not in script
+
+
+def test_the_worker_reply_receipt_reaches_every_dispatch_and_the_terminal_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    script = _script(monkeypatch)
+    # Every actual dispatch inside _runRowInner captures the returned original before checkpoint
+    # handling, reroute, scope widening, family normalization or status re-ask can replace it.
+    assert script.count("result = _captureWork(id, await run());") == 3  # initial, continuation, widened retry
+    assert script.count("result = _captureWork(id, await reroute());") == 1  # reroute after refusal
+    # A status-only re-ask updates the status of its originating work attempt; the empty/BLOCKED
+    # re-ask fallback grades PARTIAL on the same attempt; the final status binds it otherwise.
+    assert script.count("_bindWorkStatus(id, _re, true);") == 1
+    assert script.count("_bindWorkStatus(id, result, true);") == 1
+    assert script.count("_bindWorkStatus(id, result, false);") == 1
+    # The terminal result carries the labeled data field no verdict or credit computation parses.
+    assert script.count("worker_replies: _workerRepliesResult()") == 1
+    assert script.count("worker_evidence: _workerEvidence()") == 1
+    assert "reply_quote" in script and "stage_created" in script
+    assert script.count("no worker reply receipt captured") == 2  # undefined map and empty map
+    # The folded ledger charter documents how to read the receipt.
+    assert "attempt receipt" in script
+    # The bounded evidence clause rides the shared verify prompt (criterion-judge and fallback).
+    assert "Worker-reply evidence, engine-computed data" in script
+    assert "Worker-reply evidence: no executor row ran." in script
+
+
+def _fn_slice(script: str, start: int) -> str:
+    """The function declaration at ``start``, brace-balanced; quotes are honoured."""
+    depth = 0
+    i = script.index("{", start)
+    j = i
+    in_str: str | None = None
+    while True:
+        c = script[j]
+        if in_str:
+            if c == "\\":
+                j += 2
+                continue
+            if c == in_str:
+                in_str = None
+        elif c in "'\"":
+            in_str = c
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return script[start : j + 1]
+        j += 1
+
+
+@pytest.mark.spawns_process
+def test_capture_and_reask_bind_run_in_node(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import shutil
+    import subprocess
+
+    from coordinator_core.win_portability import no_console_creationflags
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    script = _script(monkeypatch)
+    cap_at = script.index("function _captureWork(id, v) {")
+    bind_at = script.index("function _bindWorkStatus(id, result, reask) {")
+    cap_fn, bind_fn = _fn_slice(script, cap_at), _fn_slice(script, bind_at)
+    prog = (
+        "const _attemptN = {};\n"
+        "const _workOriginal = {};\n"
+        f"{cap_fn}\n{bind_fn}\n"
+        "const out = {};\n"
+        "_captureWork('C1', 'DONE: work\\nsecond line');\n"
+        "out.first = JSON.parse(JSON.stringify(_workOriginal['C1']));\n"
+        "_captureWork('C1', 'DONE: retry reply');\n"
+        "out.second = JSON.parse(JSON.stringify(_workOriginal['C1']));\n"
+        "_captureWork('C1', { family: true });\n"
+        "out.third = JSON.parse(JSON.stringify(_workOriginal['C1']));\n"
+        "_bindWorkStatus('C1', 'PARTIAL: the re-ask replaced the status only', true);\n"
+        "out.reask = JSON.parse(JSON.stringify(_workOriginal['C1']));\n"
+        "_bindWorkStatus('C1', 'DONE: a later status must not overwrite the bound attempt', false);\n"
+        "out.after = JSON.parse(JSON.stringify(_workOriginal['C1']));\n"
+        "_captureWork('C2', 'no status line in this reply');\n"
+        "_bindWorkStatus('C2', 'no status line in this reply', false);\n"
+        "out.nostatus = JSON.parse(JSON.stringify(_workOriginal['C2']));\n"
+        "console.log(JSON.stringify(out));\n"
+    )
+    proc = subprocess.run([node, "-e", prog], capture_output=True, text=True, encoding="utf-8", timeout=60, **no_console_creationflags())
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.splitlines()[-1])
+    # The original is captured before anything can replace it.
+    assert out["first"] == {"row": "C1", "attempt": 1, "text": "DONE: work\nsecond line", "status": None, "reask": False}
+    # Each further dispatch (continuation, reroute, widened retry) replaces the attempt whole:
+    # a newer attempt never borrows a superseded attempt's text or evidence.
+    assert out["second"]["attempt"] == 2 and out["second"]["text"] == "DONE: retry reply"
+    # A family result captures its native final text at the invocation boundary, pre-normalization.
+    assert out["third"]["attempt"] == 3 and out["third"]["text"] == '{"family":true}'
+    # A status-only re-ask updates the status of its originating attempt; the original text stands.
+    assert out["reask"]["attempt"] == 3 and out["reask"]["text"] == '{"family":true}'
+    assert out["reask"]["status"] == "PARTIAL" and out["reask"]["reask"] is True
+    # The final bind never rewrites an attempt a re-ask already owns.
+    assert out["after"] == out["reask"]
+    # A reply with no status line binds no status.
+    assert out["nostatus"]["status"] is None and out["nostatus"]["reask"] is False

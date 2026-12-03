@@ -2040,6 +2040,12 @@ def stage(
     except ValueError as exc:
         raise AskStageError(str(exc)) from exc
 
+    # Frozen before the stage's first colliding mutation of a declared path (restore, mint, briefs):
+    # a path the stage itself goes on to create reads absent here, never as its created bytes.
+    preimages: dict[str, Optional[str]] = {}
+    if sizing_rel:
+        preimages = _freeze_write_preimages(root, sizing_rel, record, writes)
+
     from coordinator_core.ops.dispatch_emit.halt_tree_evict import EVICTED_FILE, restore_own_delta
 
     prior = _refire_prior(record, None)
@@ -2176,6 +2182,13 @@ def stage(
         rows, routes, _route_notes = route_rows(rows, root)
     except (RouteAdmissionError, RouteTableError) as exc:
         raise AskStageError(f"route: {exc}") from exc
+    # Plan route: the declared set is the parsed rows' writes; freeze before the first stage-owned
+    # write below (pm-intent, briefs, the commit-request marker) can collide with one of them.
+    # Row-only writes (absent from the sizing freeze) are frozen here too, not skipped: a partial
+    # first freeze must not leave them captured live after a stage-owned collision.
+    preimages.update(_freeze_write_preimages(
+        root, run_sizing_rel, record, [w for r in rows for w in r.writes if w not in preimages]
+    ))
     # Split, not refuse: runtime_cap is CPU-dependent and a refusal would halt hands-off runs.
     with leg("waves"):
         order = run_order.read_for_sizing(root, run_id, run_sizing_rel) if run_sizing_rel else []
@@ -2715,7 +2728,7 @@ def stage(
         if test_targets:
             em_owed = None
     with leg("baseline"):
-        write_baseline = _stage_write_baseline(root, manifest_rows, record, run_sizing_rel)
+        write_baseline = _stage_write_baseline(root, manifest_rows, record, run_sizing_rel, preimages=preimages)
         foreign_at_baseline = _stage_foreign_at_baseline(root, record, write_baseline)
     manifest = StageManifest(
         run_dir=_rel(root, run_dir),
@@ -2750,8 +2763,12 @@ def stage(
     )
     if dropped_rows:
         _record_staging_drops(record, run_id, dropped_rows)
+    # Work-entry state, after every stage-owned write and before the manifest is published: the view
+    # work delivery is compared against beside the pre-stage baseline, so a path the stage itself
+    # created (a null baseline) supplies zero worker credit until a worker actually changes it.
+    write_entry_baseline = {p: _write_baseline.fingerprint(root, p) for p in write_baseline}
     with leg("manifest"):
-        payload = manifest_payload(root, manifest, run_id)
+        payload = manifest_payload(root, manifest, run_id, write_entry_baseline=write_entry_baseline)
         reply_sidecar.write_reply(root, record / "manifest.json", payload)
     from coordinator_core.ops.dispatch_emit import stage_dirt_snapshot
 
@@ -3230,8 +3247,42 @@ def _recorded_misses_resume_rows(record: Path, only_rows) -> bool:
     return any(str(i) not in covered for i in only_rows)
 
 
+def _baselined_write_paths(root: Path, rows: Sequence[ManifestRow]) -> list[str]:
+    """Every non-adopting row's declared file write (directories and globs are skipped), deduped in
+    declared order: the path set `_stage_write_baseline` answers for and the preimage freeze covers."""
+    paths: list[str] = []
+    root_s = str(root)
+    for r in rows:
+        if r.adopts_stranded:
+            continue
+        for w in r.writes:
+            if any(ch in w for ch in "*?[") or w.endswith("/") or os.path.isdir(os.path.join(root_s, w)):
+                continue
+            paths.append(w)
+    return _dedupe_preserve_order(paths)
+
+
+def _freeze_write_preimages(
+    root: Path, sizing_rel: Optional[str], record: Optional[Path], paths: Sequence[str]
+) -> dict[str, Optional[str]]:
+    """The declared file-write paths' pre-mutation view (`write_baseline.stage_preimages`), frozen
+    before the stage's first colliding mutation of them: a stage-owned creation after the freeze
+    reads as absent (explicit null) in the baseline, never as its created bytes. Empty on no paths."""
+    file_paths = [
+        w for w in paths
+        if isinstance(w, str) and w and not any(ch in w for ch in "*?[") and not w.endswith("/")
+        and not os.path.isdir(os.path.join(str(root), w))
+    ]
+    if not file_paths:
+        return {}
+    return _write_baseline.stage_preimages(
+        root, _dedupe_preserve_order(file_paths), sizing_rel, record.name if record is not None else ""
+    )
+
+
 def _stage_write_baseline(
-    root: Path, rows: Sequence[ManifestRow], record: Optional[Path] = None, sizing_rel: Optional[str] = None
+    root: Path, rows: Sequence[ManifestRow], record: Optional[Path] = None, sizing_rel: Optional[str] = None,
+    preimages: Optional[Mapping[str, Optional[str]]] = None,
 ) -> dict:
     """Fingerprint every non-adopting row's declared file write (absent -> None); directories and globs are skipped.
     Spawn-free; runs at stage, before any executor.
@@ -3243,7 +3294,12 @@ def _stage_write_baseline(
     fire's output. A refire never reads the live tree: a path the prior manifest never baselined (or
     a manifest that is absent, unreadable or lacks `write_baseline`) takes its blob at the run base,
     an in-process object read (one `git cat-file --batch --filters` only for conversions it cannot
-    reproduce); a failed lookup raises `RefireBaselineError`."""
+    reproduce); a failed lookup raises `RefireBaselineError`.
+    Trap: `preimages` (frozen at stage entry, before the stage's first colliding mutation of a
+    declared path) supply the pre-mutation view for every fresh path they cover: a path the stage
+    itself created after the freeze carries an explicit null, so a worker's identical rewrite of it
+    cannot read unchanged-since-stage. Prior-manifest and run-base precedence govern refire and
+    takeover paths first; a preimage never overrides either."""
     from coordinator_core.ops.dispatch_emit import resume_gate
 
     prior: Mapping = {}
@@ -3257,23 +3313,18 @@ def _stage_write_baseline(
         recorded = (_recorded_manifest(record) or {}).get("write_baseline")
         if isinstance(recorded, Mapping):
             prior = recorded
-    paths: list[str] = []
-    root_s = str(root)
-    for r in rows:
-        if r.adopts_stranded:
-            continue
-        for w in r.writes:
-            if any(ch in w for ch in "*?[") or w.endswith("/") or os.path.isdir(os.path.join(root_s, w)):
-                continue
-            paths.append(w)
-    wanted = _dedupe_preserve_order(paths)
+    wanted = _baselined_write_paths(root, rows)
+    frozen = preimages if isinstance(preimages, Mapping) else {}
     missing = [p for p in wanted if p not in prior]
     if base:
         fresh = _run_base_blobs(root, base, missing)
     else:
-        fresh = _write_baseline.exclude_halted_withheld(
-            root, _write_baseline.capture(root, missing), sizing_rel, record.name if record is not None else ""
-        )
+        fresh = {p: frozen[p] for p in missing if p in frozen}
+        rest = [p for p in missing if p not in fresh]
+        if rest:
+            fresh.update(_write_baseline.exclude_halted_withheld(
+                root, _write_baseline.capture(root, rest), sizing_rel, record.name if record is not None else ""
+            ))
     return {p: prior[p] if p in prior else fresh[p] for p in wanted if p in prior or p in fresh}
 
 
@@ -3521,12 +3572,22 @@ def _checkout_convert(root: Path, rel: str, data: bytes) -> Optional[bytes]:
     return None
 
 
-def manifest_payload(root: Path, manifest: StageManifest, run_id: Optional[str] = None) -> dict:
+def manifest_payload(
+    root: Path, manifest: StageManifest, run_id: Optional[str] = None,
+    write_entry_baseline: Optional[Mapping[str, Optional[str]]] = None,
+) -> dict:
     """`manifest.to_json()` plus `head_sha`: the execute-start HEAD (stage commits nothing), None when unresolvable.
 
     Adds `outside_credited` (`[{id, sha}]`) when a dropped row was credited as landed outside the executor,
-    so the stage reply names each credited row and sha beside the one notes line."""
+    so the stage reply names each credited row and sha beside the one notes line.
+    Adds `write_entry_baseline` (`{declared write path: kept_work.fingerprint at work entry}`, taken
+    after every stage-owned write) when given and non-empty: the manifest's `write_baseline` is the
+    pre-stage view (a stage-created path holds null there), this map the state work actually starts
+    from, so a stage-owned creation alone cannot read as worker delivery by differing from the
+    pre-stage blob."""
     payload = {**manifest.to_json(), "head_sha": read_head_sha(root)}
+    if write_entry_baseline:
+        payload["write_entry_baseline"] = dict(write_entry_baseline)
     if run_id:
         from coordinator_core.ops.dispatch_emit import ask_fanout_contract
 

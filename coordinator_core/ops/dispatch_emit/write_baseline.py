@@ -70,6 +70,18 @@ def capture(root: Path, paths: Iterable[str]) -> dict[str, Optional[str]]:
     return out
 
 
+def stage_preimages(
+    root: Path, paths: Iterable[str], sizing_rel: Optional[str], run_name: str
+) -> dict[str, Optional[str]]:
+    """The pre-mutation view of each declared file-write path, frozen before the stage's first
+    colliding mutation of it: `capture` (raw-bytes fingerprint, absent -> None, raw blob persisted)
+    adjusted by `exclude_halted_withheld`, exactly as the stage's fresh baseline capture is. A path
+    the stage itself goes on to create after the freeze keeps its explicit None here — unknown at
+    stage, never a blob equal to the created bytes — so a worker's identical rewrite of it can no
+    longer read unchanged-since-stage against the manifest baseline. Spawn-free."""
+    return exclude_halted_withheld(root, capture(root, paths), sizing_rel, run_name)
+
+
 def foreign_at_baseline(root: Path, baseline: Mapping[str, Optional[str]]) -> dict[str, str]:
     """`{path: baseline blob sha}` for each baselined path already dirty against HEAD when the baseline
     was captured: its checkin form differs from the HEAD blob, or HEAD lacks it. Another run's dirt, by

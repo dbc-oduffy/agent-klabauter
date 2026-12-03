@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
@@ -96,6 +97,91 @@ def read(record_dir: Path, *, bounded: bool = False) -> dict[str, dict]:
 def persisted_path(record_dir_rel: str) -> str:
     """Repo-relative POSIX path to ``returns.json`` under the record dir."""
     return f"{str(record_dir_rel).replace(chr(92), '/').rstrip('/')}/{RETURNS_FILE}"
+
+
+#: Machine-local artifact holding the complete original worker replies; never a commit candidate.
+WORKER_REPLIES_FILE = "worker-replies.json"
+#: Bound for a digest-side quote of an original reply; the receipt keeps the complete text.
+WORKER_QUOTE_CAP_CHARS = 1200
+
+
+def quote(text: str, cap: int = WORKER_QUOTE_CAP_CHARS) -> str:
+    """Bounded quote of an original worker reply, marking truncation; the receipt keeps the whole text."""
+    if len(text) <= cap:
+        return text
+    return text[:cap] + f" [worker reply quoted to {cap} chars; truncated; complete text in the receipt]"
+
+
+def worker_reply_receipt(originals: object) -> dict[str, dict]:
+    """``{row: {"attempt", "text", "sha256", "status", "reask", "quote"}}`` from a run result's
+    ``worker_replies`` map; malformed rows and a gap map read as ``{}``.
+
+    Each entry digests the complete original text of the row's accepted work attempt; ``quote`` is
+    the bounded form a digest reads.
+    """
+    if not isinstance(originals, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for row, o in originals.items():
+        if not isinstance(row, str) or not row or not isinstance(o, dict) or not isinstance(o.get("text"), str):
+            continue
+        out[row] = {
+            "attempt": o.get("attempt"),
+            "text": o["text"],
+            "sha256": digest(o["text"]),
+            "status": o.get("status"),
+            "reask": o.get("reask") is True,
+            "quote": quote(o["text"]),
+        }
+    return out
+
+
+def write_worker_replies(record_dir: Path, originals: object) -> Optional[Path]:
+    """Atomically write the attempt receipt (``worker-replies.json``: complete originals plus their
+    digests, UTF-8, LF, sorted keys); tmp-then-replace per writer so simultaneous rows never
+    observe a torn file. None and no file when nothing eligible. The artifact is machine-local run
+    data: it is never declared as a run write, so it stays outside commit candidates and payloads.
+
+    Speculative until an engine caller names it: no production code calls this yet — the run
+    result's ``worker_replies`` field is the current delivery route — so the beside-the-record
+    artifact R1 asks for exists only as this seam plus its tests.
+    """
+    entries = worker_reply_receipt(originals)
+    if not entries:
+        return None
+    path = Path(record_dir) / WORKER_REPLIES_FILE
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(entries, sort_keys=True, indent=2) + "\n")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return None
+    return path
+
+
+def read_worker_replies(record_dir: Path) -> dict[str, dict]:
+    """``{row: receipt}`` from ``worker-replies.json``; absent, malformed or sha-mismatched entries dropped (``{}``)."""
+    try:
+        raw = (Path(record_dir) / WORKER_REPLIES_FILE).read_bytes()
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for row, o in data.items():
+        if not isinstance(row, str) or not isinstance(o, dict):
+            continue
+        text, sha = o.get("text"), o.get("sha256")
+        if isinstance(text, str) and isinstance(sha, str) and digest(text) == sha:
+            out[row] = o
+    return out
 
 
 _STATUS_RE = re.compile(r"^(DONE|PARTIAL|BLOCKED|CHECKPOINT)\b", re.IGNORECASE | re.MULTILINE)
