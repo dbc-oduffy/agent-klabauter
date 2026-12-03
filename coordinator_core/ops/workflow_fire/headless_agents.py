@@ -20,6 +20,7 @@ from typing import Any, Callable
 import jsonschema
 
 from coordinator_core import tenant_priority
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.agent_pipe.start_context import reduction
 from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child, writeback_codex_auth
 from coordinator_core.codex_runner.resolve import codex_family_stage_argv, preflight_auth, resolve_codex
@@ -38,8 +39,32 @@ CLAUDE_WORKER_RAG_TOOLS: tuple[str, ...] = tuple(
         "project_referencers", "project_trace", "project_symbol_callers", "project_symbol_references",
         "project_symbol_source", "project_symbol_brief", "project_dependencies",
         "project_subsystem_profile", "project_staleness_check",
+        "project_engine_document_symbols", "project_engine_examples", "project_engine_list_modules",
+        "project_engine_symbol_graph", "project_engine_type_hierarchy", "project_cpp_symbol",
+        "example_retrieval_repo_blended_query", "example_retrieval_repo_instructions", "project_lsp_definition", "project_lsp_hover",
     )
 )
+
+# external-constraint: a headless `claude -p` worker cannot answer an approval prompt, so every
+# `coordinator-invoke` op the engine chains from it (dispatch.land_run, dispatch.emit, ...) needs this one grant.
+CLAUDE_WORKER_INVOKE_TOOLS_POSIX: tuple[str, ...] = ("Bash(coordinator-invoke:*)",)
+CLAUDE_WORKER_INVOKE_TOOLS_NT: tuple[str, ...] = ("PowerShell(coordinator-invoke:*)",)
+
+
+def _host_os_name() -> str:
+    return os.name
+
+
+def claude_worker_invoke_tools(os_name: str) -> tuple[str, ...]:
+    """The `--allowedTools` entries admitting `coordinator-invoke` and nothing wider, in the host shell's form.
+
+    POSIX admits the bare command word and the quoted settings-home launcher path; Windows admits the
+    bare word under the PowerShell tool (the form the Windows prompt renders).
+    """
+    if os_name == "nt":
+        return CLAUDE_WORKER_INVOKE_TOOLS_NT
+    launcher = f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/coordinator-invoke"'
+    return (*CLAUDE_WORKER_INVOKE_TOOLS_POSIX, f"Bash({launcher}:*)")
 
 
 class AgentFailed(RuntimeError):
@@ -547,7 +572,8 @@ def run_agent(
         executable = shutil.which("claude", path=env.get("PATH"))
         if not executable:
             raise AgentFailed("claude executable unavailable")
-        argv = [executable, "-p", "--output-format", "json", "--allowedTools", *CLAUDE_WORKER_RAG_TOOLS]
+        argv = [executable, "-p", "--output-format", "json", "--allowedTools",
+                *CLAUDE_WORKER_RAG_TOOLS, *claude_worker_invoke_tools(_host_os_name())]
         if schema is not None:
             argv += ["--json-schema", json.dumps(schema)]
         if options.get("model"):

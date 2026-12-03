@@ -5,14 +5,12 @@ its waiter's record stays `started: false`. The warm idle tick calls `on_idle_ti
 
 - every blocker cleared: the record starts and `run_token._resume_stage_waiter` runs its `resume_action`
   (`refire`, `close_landed` at the landed-marker sha, `notify`), stamped `resumed_by: engine`, `session: null`.
-- a halted owner (`live` with a sizing): the OWNER's `engine-ask` refire is spooled (`pending_oracle.spool_refire`,
-  source `stranded-wait`), at most `MAX_STRANDED_REFIRES` per owner, once none is outstanding.
-- a dead blocker, a spent refire cap, or a halt undriven past `UNDRIVEN_HALT_AGE_S` with no refire spooled:
+- a halted owner with a verified cleared dependency: shared recovery admission queues its successor.
+- a dead blocker or a halt undriven past `UNDRIVEN_HALT_AGE_S` with no refire spooled:
   `on_blocker_dead: surface` holds the park (`status: attention`, never `proceeded_without`) and tells the waiter's
   repo EM through one bridge message (the waiter's own session, else a live session of the repo); no PM flag is
   written. Deleting the engine-owned `<waiter>.hold` marker proceeds without the blocker, `resumed_by: pm`; the
-  blocker turning cleared ends the hold on its own. `proceed` refires a dead owner up to the cap, then records it
-  under `proceeded_without` and drops it, so the wait always ends.
+  blocker turning cleared ends the hold on its own. `proceed` drops a dead blocker with no recovery sizing.
 - a halted owner whose work is landed (`unlanded_ask.landed_work`) is not refired: its blocker is dropped as cleared,
   or a `close_landed` waiter is held for the PM.
 
@@ -30,14 +28,11 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from coordinator_core.atomic_replace import atomic_write_bytes
-from coordinator_core.ops.dispatch_emit import blocker_check, pending_oracle, refire_budget, run_token, stage_wait
+from coordinator_core.ops.dispatch_emit import blocker_check, pending_oracle, run_token, stage_wait
 
 SOURCE = "stranded-wait"
 
-#: Owner refires per waiter before the waiter proceeds without the owner.
-MAX_STRANDED_REFIRES = pending_oracle.MAX_AUTO_REFIRES
-
-#: Seconds an owner refire may sit unconsumed (owner still halted, marker untouched) before the next attempt.
+#: Interval used by unlanded-ask reconciliation.
 REFIRE_COOLDOWN_S = 900.0
 
 STATUS_ATTENTION = "attention"
@@ -58,12 +53,6 @@ _log = logging.getLogger(__name__)
 # engine is long-lived, so a steady idle tick opens no record file: an open costs ~1.4ms on a loaded
 # Windows box, which over 50 records broke the 50ms tick budget.
 _RECORDS: dict = {}
-
-
-def _cooling(record: dict, owner: str, marker_mtime: float, now: float) -> bool:
-    """True while `owner`'s last refire for this waiter is unconsumed and inside the cooldown."""
-    last = (record.get("owner_refire_at") or {}).get(owner)
-    return last is not None and marker_mtime <= float(last) and now - float(last) < REFIRE_COOLDOWN_S
 
 
 def _cached_records(root: Path, directory: Path) -> list:
@@ -127,7 +116,9 @@ def _verdict(root: Path, blocker: dict, memo: dict, home: Optional[Path]) -> blo
 def _drop_and_start(root: Path, path: Path, record: dict, cleared: set, proceeded: set) -> Optional[dict]:
     """With the record locked: drop the `(kind, ref)` pairs in `cleared` and `proceeded` (the latter recorded under
     `proceeded_without`) and start the record when no blocker is left. The started record, else None."""
-    left = [b for b in stage_wait.typed_blockers(record) if (b["kind"], b["ref"]) not in (cleared | proceeded)]
+    typed = stage_wait.typed_blockers(record)
+    record.setdefault("recovery_blockers", typed)
+    left = [b for b in typed if (b["kind"], b["ref"]) not in (cleared | proceeded)]
     record["typed_blockers"] = left
     record["blockers"] = sorted({b["ref"] for b in left})
     if proceeded:
@@ -135,13 +126,7 @@ def _drop_and_start(root: Path, path: Path, record: dict, cleared: set, proceede
     if left:
         stage_wait._write_quiet(path, record)
         return None
-    if not stage_wait._claim_start(path):
-        return None
-    stage_wait._notify_started(root, record)
-    record["started"] = True
-    record["started_at"] = time.time()
-    stage_wait._write_quiet(path, record)
-    return record
+    return stage_wait._start_cleared(root, path, record)
 
 
 def _apply_drop(root: Path, path: Path, cleared: set, proceeded: set) -> Optional[dict]:
@@ -404,31 +389,17 @@ def _attention_tick(
         actions.append({"waiter": path.stem, "owner": held.get("ref"), "action": "pm-resolved"})
 
 
-def _cap_branch(root: Path, path: Path, record: dict, owner: str) -> dict:
-    """With the record locked and no refire left for `owner`: `action: cap` under a surface policy, else drop
-    the owner and start the record when nothing else blocks it."""
-    if record.get("on_blocker_dead", stage_wait.ON_BLOCKER_DEAD[0]) != "proceed":
-        return {"waiter": path.stem, "owner": owner, "action": "cap"}
-    gone = {(b["kind"], b["ref"]) for b in stage_wait.typed_blockers(record) if b["ref"] == owner}
-    woken = _drop_and_start(root, path, record, set(), gone)
-    return {"waiter": path.stem, "owner": owner, "action": "proceed-without-owner", "woken": woken}
-
-
 def _owner_refire(
-    root: Path, path: Path, owner: str, sizing_rel: str, marker_mtime: float, now: float,
+    root: Path, path: Path, owner: str, sizing_rel: str, halt_kind: Optional[str],
 ) -> Optional[dict]:
-    """Spool one refire of `owner` for the waiter record at `path`, or end its wait on the owner past the cap.
-
-    Returns the action dict, plus `woken` when the record started; `action: cap` when the cap is spent under a
-    surface policy (the caller holds the waiter for the PM); None when a refire is still outstanding, or when
-    this sweep's one uncached `landed_work` verdict is spent (the owner is looked at again next sweep).
-
-    An owner whose work is landed at HEAD (`unlanded_ask.landed_work`) is never refired: its blocker is dropped as
-    cleared, or the waiter is held for the PM when its `resume_action` is `close_landed` (no sha to ship at)."""
+    """Admit a cleared owner or release the waiter when the owner's work has landed."""
     from coordinator_core.ops.dispatch_emit import unlanded_ask
 
     landed = unlanded_ask.landed_work(root, owner, (unlanded_ask._sizing_info(root, sizing_rel) or {}).get("plan"))
     if landed is None:
+        return None
+    witness = None if landed else stage_wait._holder_witness(root, owner, halt_kind)
+    if not landed and witness is None:
         return None
     with stage_wait._lock, stage_wait._record_lock(path):
         record = stage_wait.read(root, path.stem)
@@ -436,26 +407,19 @@ def _owner_refire(
             return None
         if landed:
             if record.get("resume_action") == "close_landed":
-                return {"waiter": path.stem, "owner": owner, "action": "cap"}
+                return {"waiter": path.stem, "owner": owner, "action": "landed-sha-needed"}
             gone = {(b["kind"], b["ref"]) for b in stage_wait.typed_blockers(record) if b["ref"] == owner}
             woken = _drop_and_start(root, path, record, gone, set())
             return {"waiter": path.stem, "owner": owner, "action": "owner-landed", "woken": woken}
         counts = dict(record.get("owner_refires") or {})
-        stamps = dict(record.get("owner_refire_at") or {})
-        done = int(counts.get(owner, 0))
-        if _cooling(record, owner, marker_mtime, now):
+        attempt = int(counts.get(owner, 0)) + 1
+        if not stage_wait._spool_holder_recovery(
+            root, owner, sizing_rel, attempt, source=SOURCE, reason="stranded-wait: owner dependencies cleared",
+            witness=witness,
+        ):
             return None
-        if done >= MAX_STRANDED_REFIRES:
-            return _cap_branch(root, path, record, owner)
-        attempt = done + 1
-        spooled = pending_oracle.spool_refire(
-            root, owner, sizing_rel, attempt, source=SOURCE, reason="stranded-wait: owner halted",
-        )
-        if not spooled and refire_budget.spent(root, sizing_rel):
-            return _cap_branch(root, path, record, owner)
         counts[owner] = attempt
-        stamps[owner] = now
-        record["owner_refires"], record["owner_refire_at"] = counts, stamps
+        record["owner_refires"] = counts
         stage_wait._write_quiet(path, record)
         return {"waiter": path.stem, "owner": owner, "action": "owner-refire", "attempt": attempt}
 
@@ -490,15 +454,11 @@ def _tick_record(
         return
     proceeded: set = set()
     for blocker, payload in dead:
-        if payload.get("sizing_rel"):
-            refire.append((blocker, payload))
-        else:
+        if not payload.get("sizing_rel"):
             proceeded.add((blocker["kind"], blocker["ref"]))
     for blocker, payload in refire:
-        owner, mtime = blocker["ref"], payload.get("marker_mtime", 0.0)
-        acted = None
-        if not _cooling(record, owner, mtime, now):
-            acted = _owner_refire(root, path, owner, payload["sizing_rel"], mtime, now)
+        owner = blocker["ref"]
+        acted = _owner_refire(root, path, owner, payload["sizing_rel"], payload.get("halted"))
         if acted is None:
             if surface and float(payload.get("undriven_s") or 0.0) >= UNDRIVEN_HALT_AGE_S:
                 acted = _surface(root, path, blocker, payload, now)
@@ -507,7 +467,7 @@ def _tick_record(
             actions.append(acted)
             continue
         woken = acted.pop("woken", None)
-        if acted["action"] == "cap":
+        if acted["action"] == "landed-sha-needed":
             acted = _surface(root, path, blocker, payload, now)
             if acted is None:
                 continue

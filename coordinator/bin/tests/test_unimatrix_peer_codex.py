@@ -364,6 +364,70 @@ def test_held_queue_uses_only_a_correlated_native_enqueue_or_legacy_fallback(tmp
 
 
 @posix_only
+@pytest.mark.parametrize("state", ["active", "idle", "ambiguous"])
+def test_local_codex_delivery_uses_the_recipient_private_socket(monkeypatch, state):
+    calls = []
+    enqueued = []
+    closed = []
+
+    class Socket:
+        @classmethod
+        async def connect(cls, endpoint, *, path):
+            assert path == "/rpc"
+            calls.append(("connect", endpoint))
+            return cls()
+
+        @property
+        def writer(self):
+            return self
+
+        def close(self):
+            closed.append(True)
+
+        async def call(self, method, params):
+            calls.append((method, params))
+            if method == "thread/turns/list":
+                return {"data": [] if state == "idle" else [{"id": "turn-1", "status": "inProgress"}]}
+            assert method == "turn/steer"
+            return {"turnId": "other-turn" if state == "ambiguous" else "turn-1"}
+
+    async def initialize(_socket):
+        return None
+
+    async def queue(thread_id, text, timeout, *, on_queued, on_echoed, sock):
+        calls.append(("queue", (thread_id, text, sock)))
+        on_queued()
+        return pcx.NO_REPLY
+
+    monkeypatch.setattr(pcx, "_native_sender_thread", lambda text: "local-sender")
+    monkeypatch.setattr(pcx, "_private_session_socket", lambda thread_id: "/recipient")
+    monkeypatch.setattr(pcx, "_initialize_native", initialize)
+    monkeypatch.setattr(pcx, "WsClient", Socket)
+    monkeypatch.setattr(pcx, "queue_turn", queue)
+
+    def deliver():
+        return asyncio.run(pcx.codex_turn(
+            "/shared", "recipient", "probe", tui_held=True, on_queued=lambda: enqueued.append(True),
+        ))
+
+    if state == "ambiguous":
+        with pytest.raises(RuntimeError, match="delivery is uncertain"):
+            deliver()
+    elif state == "idle":
+        assert deliver() == pcx.NO_REPLY
+        assert calls[-1] == ("queue", ("recipient", "probe", "/recipient"))
+    else:
+        assert "accepted by active turn turn-1" in deliver()
+        assert calls[-1] == ("turn/steer", {
+            "threadId": "recipient", "expectedTurnId": "turn-1",
+            "input": [{"type": "text", "text": "probe"}],
+        })
+    assert calls[0] == ("connect", "/recipient")
+    assert sum(method == "queue" for method, _ in calls) == int(state == "idle")
+    assert closed == [True] and len(enqueued) == int(state != "ambiguous")
+
+
+@posix_only
 def test_turn_returns_final_agent_message_and_follows_protocol_order(tmp_path):
     out, calls = run_against(tmp_path, lambda s: pcx.codex_turn(s, "thr-1", "ping"))
     assert out == "pong:ping"

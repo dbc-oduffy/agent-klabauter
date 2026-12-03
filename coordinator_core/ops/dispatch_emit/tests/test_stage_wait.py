@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 
@@ -24,6 +25,96 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _notices(root, session):
     return notice.consume_notices(str(root), session)
+
+
+def test_halted_holder_requires_all_typed_blockers_to_clear(repo, monkeypatch):
+    from coordinator_core.ask_spool import record as spool
+    from coordinator_core.ops.dispatch_emit import halt_pauses, pending_oracle, stranded_wait
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    holder, predecessor = "holder", "predecessor"
+    sizing = "state/sizings/holder.yaml"
+    delivery = "dlv-holder"
+    (repo / sizing).parent.mkdir(parents=True)
+    (repo / sizing).write_text(f"deliverable_id: {delivery}\n", encoding="utf-8")
+    marker = record_dir(repo, holder) / "halted.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text(json.dumps({"status": "halted", "halted": "parked", "sizing_rel": sizing}), encoding="utf-8")
+    pause = halt_pauses.Pause(holder, "parked", sizing, "", "2026-12-03T00:00:00Z")
+    monkeypatch.setattr(halt_pauses, "open_pauses", lambda root: [pause])
+    stage_wait.park(repo, "waiter", [holder], [])
+    run_token._stamp_resume(repo, "waiter", {"holder_refires": {holder: 4}})
+    stage_wait.park(repo, holder, [
+        {"kind": "run_landed", "ref": predecessor},
+        {"kind": "file_state", "ref": "ready"},
+    ], [])
+    calls = []
+    real_spool = pending_oracle.spool_refire
+
+    def publish(root, run_id, sizing_rel, attempt, **kwargs):
+        calls.append(kwargs["recovery_event"])
+        return real_spool(root, run_id, sizing_rel, attempt, **kwargs)
+
+    monkeypatch.setattr(pending_oracle, "spool_refire", publish)
+    assert stage_wait.resume_halted_holders(repo) == []
+    landed = record_dir(repo, predecessor) / "halted.json"
+    landed.parent.mkdir(parents=True)
+    sha = "b" * 40
+    landed.write_text(json.dumps({"status": "landed", "sha": sha}), encoding="utf-8")
+    assert stage_wait.resume_halted_holders(repo) == []
+    assert calls == []
+
+    (repo / "ready").touch()
+    assert [(a["action"], a["attempt"]) for a in stage_wait.resume_halted_holders(repo)] == [("holder-resume", 5)]
+    path = stage_wait._path(repo, "waiter")
+    assert stranded_wait._owner_refire(repo, path, holder, sizing, "parked") is None
+    assert stage_wait.resume_halted_holders(repo) == []
+    first, other_caller, repeated = calls
+    assert other_caller == repeated == first
+    assert calls[0] == {
+        "repo": str(repo.resolve()), "delivery_id": delivery,
+        "clearing_witness": {"kind": "stage_wait_cleared", "ref": holder, "blockers": [
+            {"blocker": {"kind": "file_state", "ref": "ready"}},
+            {"blocker": {"kind": "run_landed", "ref": predecessor}, "sha": sha},
+        ]},
+    }
+    (entry,) = spool.list_pending(str(repo))
+    header, _ = spool.read_entry(spool.entry_path(str(repo), entry))
+    assert header["queued"] and header["recovery_event"] == calls[0]
+    assert stage_wait.sweep_terminal(repo) == []
+    assert spool.list_pending(str(repo)) == [entry]
+    (repo / "ready").unlink()
+    assert pending_oracle.recovery_identity(repo, holder, sizing, header["recovery_event"]) is None
+
+
+def test_halted_holder_can_recover_with_only_a_file_blocker(repo):
+    from coordinator_core.ops.dispatch_emit import pending_oracle
+
+    sizing = "sizing.yaml"
+    (repo / sizing).write_text("deliverable_id: dlv-holder\n", encoding="utf-8")
+    stage_wait.park(repo, "holder", [{"kind": "file_state", "ref": "ready"}], [])
+    assert stage_wait._holder_witness(repo, "holder", "parked") is None
+    (repo / "ready").touch()
+    witness = stage_wait._holder_witness(repo, "holder", "parked")
+    assert witness == {"kind": "stage_wait_cleared", "ref": "holder", "blockers": [
+        {"blocker": {"kind": "file_state", "ref": "ready"}},
+    ]}
+    event = {"repo": str(repo.resolve()), "delivery_id": "dlv-holder", "clearing_witness": witness}
+    assert pending_oracle.spool_refire(repo, "holder", sizing, 5, recovery_event=event)
+
+
+def test_single_landed_dependency_is_submitted_as_a_landing_receipt(repo):
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    stage_wait.park(repo, "holder", [{"kind": "run_landed", "ref": "predecessor"}], [])
+    assert stage_wait._holder_witness(repo, "holder", "parked") is None
+    marker = record_dir(repo, "predecessor") / "halted.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text(json.dumps({"status": "landed", "sha": "b" * 40}), encoding="utf-8")
+
+    assert stage_wait._holder_witness(repo, "holder", "parked") == {
+        "kind": "run_landed", "ref": "predecessor", "sha": "b" * 40,
+    }
 
 
 def test_park_writes_one_record_with_deadline(repo) -> None:

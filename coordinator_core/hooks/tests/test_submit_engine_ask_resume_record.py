@@ -86,19 +86,26 @@ def test_matching_fingerprint_emits_the_stored_script(tmp_path: Path, seams) -> 
     assert spawned == [] and emitted == []
 
 
-@pytest.mark.parametrize("changed", ["sizing", "plan", "head"])
+@pytest.mark.parametrize("changed", ["sizing", "plan", "head", "session"])
 def test_stale_fingerprint_spawns_recompose_and_starts_via_launcher(tmp_path: Path, seams, changed) -> None:
     spawned, emitted, emit = seams
     root = _repo(tmp_path)
+    payload = _payload(root)
     if changed == "sizing":
         (root / SIZING_REL).write_text("schema: sizing-object\nname: edited\n", encoding="utf-8")
     elif changed == "plan":
         (root / PLAN_REL).write_text("# edited\n", encoding="utf-8")
+    elif changed == "session":
+        payload["session_id"] = "00000000-0000-4000-8000-000000000001"
+        (root / RECORD_DIR_ROOT / HALTED_ID / "run-stage.json").write_text(
+            json.dumps({"stage": "halted", "session_id": payload["session_id"]}),
+            encoding="utf-8",
+        )
     else:
         rd = root / RECORD_DIR_ROOT / HALTED_ID
         marker = rd / "halted.json"  # a re-halt keeps the first base, so move it in the record itself
         marker.write_text(marker.read_text(encoding="utf-8").replace(HEAD, "b" * 40), encoding="utf-8")
-    env = mod.evaluate(_payload(root), emit=emit)
+    env = mod.evaluate(payload, emit=emit)
     assert _hso(env)["permissionDecision"] == "allow"
     launcher = Path(_hso(env)["updatedInput"]["scriptPath"])
     assert launcher != root / STORED_REL and HALTED_ID in launcher.read_text(encoding="utf-8")

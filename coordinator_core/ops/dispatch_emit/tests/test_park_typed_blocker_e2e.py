@@ -158,21 +158,24 @@ def _pm_flags(root: Path) -> list[Path]:
     return sorted(flags.glob("*.json")) if flags.is_dir() else []
 
 
-def test_halted_dependents_unstarted_blocker_is_refired_to_the_cap_then_proceeded_never_a_pm_flag(repo: Path) -> None:
+def test_halted_dependents_unstarted_blocker_stays_visible_without_a_clearance(repo: Path) -> None:
+    sizing = repo / SIZING_B
+    sizing.parent.mkdir(parents=True, exist_ok=True)
+    sizing.write_text("status: routed\ndeliverable_id: dlv-blocker\n", encoding="utf-8")
     _park(repo, [B])
     _marker(repo, B, status="halted", halted=HALT_DEPENDENTS_UNSTARTED, sizing_rel=SIZING_B)
     moment = time.time()
     spaced = stranded_wait.REFIRE_COOLDOWN_S + 1
-    for n in range(stranded_wait.MAX_STRANDED_REFIRES + 2):
+    for n in range(6):
         stranded_wait.sweep(repo, now=moment + n * spaced)
 
     reply = _status(repo, A)
-    assert (reply["status"], reply["resumed_by"], reply["session"], reply["flag"]) == ("resumed", "engine", None, None)
+    assert reply["status"] in ("waiting", "attention") and reply["flag"] is None
     record = stage_wait.read(repo, A)
-    assert record["proceeded_without"] == [B] and record["started"] is True
+    assert not record.get("proceeded_without") and not record["started"]
     assert _pm_flags(repo) == []
     owner_refires = [a for a in _spooled(repo) if a[RESUME_RUN_ID_ARG] == B]
-    assert len(owner_refires) == stranded_wait.MAX_STRANDED_REFIRES
+    assert owner_refires == []
 
 
 def test_an_engine_halt_never_writes_a_pm_flag_for_the_status_op_to_report(repo: Path) -> None:
@@ -232,7 +235,7 @@ def test_remote_run_blocker_whose_far_run_halted_is_proceeded_past_with_no_pm_fl
     assert _far_check(repo, "halted", now=1000.0) == 1
     moment = time.time()
     spaced = stranded_wait.REFIRE_COOLDOWN_S + 1
-    for n in range(stranded_wait.MAX_STRANDED_REFIRES + 2):
+    for n in range(6):
         stranded_wait.sweep(repo, now=moment + n * spaced)
     assert _status(repo, A)["status"] == "resumed" and {a[RESUME_RUN_ID_ARG] for a in _spooled(repo)} <= {A}
     assert stage_wait.read(repo, A)["proceeded_without"] == [B]

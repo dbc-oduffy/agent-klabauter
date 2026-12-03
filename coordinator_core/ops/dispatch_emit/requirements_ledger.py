@@ -4658,6 +4658,10 @@ def _run_driven(root: Path, run_id: str, sizing_rel: Optional[str], halted: bool
         return False
     if live_runs.run_is_live(root, run_id):
         return True
+    from coordinator_core import warp_live
+
+    if warp_live._fire_hosts_run(root, run_id):
+        return True
     if run_token.is_live(root, run_id) and not _token_not_a_runner(root, run_id):
         return True
     if not sizing_rel:

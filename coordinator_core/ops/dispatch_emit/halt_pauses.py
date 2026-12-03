@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import NamedTuple, Optional
@@ -31,6 +32,7 @@ RESUME_PAUSED_OP = "dispatch.resume_paused"
 HEADER = "PAUSED RUNS (resume each):"
 UNREADABLE_KIND = "unreadable-halt-record"
 UNKNOWN_KIND = "unknown"
+_FIRE_ID = re.compile(r"[0-9a-f]{32}")
 
 
 class Pause(NamedTuple):
@@ -41,6 +43,155 @@ class Pause(NamedTuple):
     sizing_rel: Optional[str]
     resume_command: str
     halted_at: str
+
+
+class QuotaWait(NamedTuple):
+    """Launcher-owned quota wait and its optional verified clearance."""
+
+    owner: str
+    cause: str
+    evidence: str
+    witness: Optional[dict]
+
+
+def quota_wait(root: Path, run_id: str, fire_id: object, *, marked: bool = False,
+               refresh: bool = False) -> Optional[QuotaWait]:
+    """Read the bound workflow-fire receipt. Only a correlated recovery record clears its refusal."""
+    from coordinator_core.ops.workflow_fire import fire
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    try:
+        path = fire._record_path(fire._registry_dir(str(root)), fire_id) if (
+            isinstance(fire_id, str) and _FIRE_ID.fullmatch(fire_id)
+        ) else None
+        if path is None:
+            row = None
+        else:
+            with path.open("rb") as receipt:
+                raw = receipt.read(128 * 1024 + 1)
+            row = json.loads(raw) if len(raw) <= 128 * 1024 else None
+        repo = row.get("repo_root") if isinstance(row, dict) else None
+        bound = (
+            isinstance(repo, str) and Path(repo).resolve() == root.resolve()
+            and row.get("fire_id") == fire_id and row.get("run_id") == run_id
+            and (read_run_stage(root, run_id) or {}).get("fire_id") == fire_id
+        )
+    except (OSError, RuntimeError, ValueError):
+        bound = False
+    if bound and refresh:
+        row = fire.refresh_bound_quota(path, row)
+    refusal = row.get("quota_limit") if bound else None
+    refusal_id = refusal.get("id") if isinstance(refusal, dict) else None
+    if not fire._quota_id(refusal_id) or refusal.get("status") != "rejected":
+        if not marked:
+            return None
+        evidence = (record_dir(root, run_id) / halted_run.HALTED_FILE).as_posix()
+        return QuotaWait("workflow-fire launcher", "quota clearance unverified", evidence, None)
+
+    evidence = path.as_posix()
+    pid = row.get("pid")
+    exited = (row.get("executor") != "headless" and row.get("state") == "exited"
+              and type(row.get("exit_code")) is int)
+    gone = not exited and type(pid) is int and pid > 0 and not fire._pid_alive(pid)
+    if row.get("execution_started") is not True or not (exited or gone):
+        return QuotaWait(f"workflow-fire {fire_id}", "driver release unverified", evidence, None)
+    cleared = row.get("quota_clear")
+    clear_id = cleared.get("id") if isinstance(cleared, dict) else None
+    scope, provider = refusal.get("scope"), refusal.get("provider")
+    binding = {"repo_root": repo, "fire_id": fire_id, "scope": scope, "provider": provider}
+    if (not fire._quota_id(scope) or provider not in ("claude", "codex")
+            or not fire._quota_id(clear_id) or cleared.get("status") != "cleared"
+            or cleared.get("refusal_id") != refusal_id
+            or any(refusal.get(key) != value or cleared.get(key) != value for key, value in binding.items())):
+        return QuotaWait("workflow-fire launcher", "quota clearance unverified", evidence, None)
+    blocked = _quota_recovery_blocker(root, run_id)
+    if blocked:
+        return blocked
+    witness = {"kind": "quota_clear", "ref": fire_id, "id": clear_id, "refusal_id": refusal_id, "scope": scope}
+    return QuotaWait("workflow-fire launcher", "quota cleared", evidence, witness)
+
+
+def _quota_recovery_blocker(root: Path, run_id: str) -> Optional[QuotaWait]:
+    """Recheck independent wait predicates when minting or draining a quota recovery."""
+    from coordinator_core.ops.dispatch_emit import stage_wait, unlanded_ask
+
+    wait = stage_wait.read(root, run_id)
+    if wait:
+        blockers = stage_wait.recovery_blockers(wait)
+        if blockers and not stage_wait.recovery_witness(root, run_id, blockers):
+            return QuotaWait("dispatch", "stage wait still blocked", str(record_dir(root, run_id)), None)
+    sizing = unlanded_ask._read_json(record_dir(root, run_id) / "run.json").get("sizing_rel")
+    if isinstance(sizing, str) and (root / sizing).resolve().is_relative_to(root.resolve()):
+        plan = (unlanded_ask._sizing_info(root, sizing) or {}).get("plan")
+        if plan and not (root / plan).resolve().is_relative_to(root.resolve()):
+            return QuotaWait("dispatch", "plan binding unverified", str(root / sizing), None)
+        gates = unlanded_ask._gate_entries(root, plan)
+        if gates:
+            owners = ", ".join(dict.fromkeys(gate.split(": ", 1)[0] for gate in gates))
+            return QuotaWait(owners, "; ".join(gates), str(root / plan), None)
+    return None
+
+
+def halt_clearance(root: Path, run_id: str, kind: Optional[str]) -> Optional[dict]:
+    """Return the current durable evidence for a typed non-quota halt."""
+    from coordinator_core.ops.dispatch_emit import pause_resume
+    from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
+
+    if kind is None:
+        from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+        from coordinator_core.session import liveness
+
+        stage = read_run_stage(root, run_id) or {}
+        if stage.get("stage") == STATUS_HALTED and not stage.get("fire_id"):
+            return {"kind": "run_ended", "ref": run_id}
+        session = stage.get("session_id")
+        if stage.get("stage") not in (None, "complete", "landed") and not stage.get("fire_id") and isinstance(session, str):
+            live, basis = liveness.session_live_with_basis(session, cwd=str(root))
+            if live is False and basis in ("stable-pid", "harness-registry-superseded", "host-gone"):
+                return {"kind": "host_gone", "ref": run_id, "session_id": session, "basis": basis}
+        return None
+    if kind != "review_blocked" and (kind not in CAUSE_CLEARED or kind == "usage_limit"):
+        return None
+    try:
+        marker = halted_run.read_strict(record_dir(root, run_id))
+    except ValueError:
+        return None
+    if not marker or marker.get("status") != STATUS_HALTED:
+        return None
+    from coordinator_core.ops.dispatch_emit.halt_remedy_class import review_blocked_kind
+
+    marker_kind = marker.get("halted")
+    current_kind = review_blocked_kind(marker) if marker_kind == "review_blocked" else marker_kind
+    if kind not in (current_kind, marker_kind):
+        return None
+    predicate = CAUSE_CLEARED.get(current_kind)
+    if not predicate:
+        return None
+    if predicate == "human-answer-recorded":
+        revision = marker.get(halted_run.REVISED_AT_FIELD)
+        if isinstance(revision, str) and revision and revision != marker.get(halted_run.REVISED_CONSUMED_FIELD):
+            return {"kind": "halt_revised", "ref": run_id, "revision": revision}
+        return None
+    head = pause_resume.git_state.head_sha(root)
+    if not head:
+        return None
+    if predicate == "retest-green":
+        try:
+            leg = json.loads((record_dir(root, run_id) / pause_resume.TEST_LEG_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if (not isinstance(leg, dict) or leg.get("status") not in ("pass", "pass-with-skips")
+                or leg.get("tests_failed") != 0 or type(leg.get("tests_run")) is not int
+                or leg["tests_run"] <= 0 or leg.get("head_sha") != head):
+            return None
+    elif not marker.get(halted_run.HALT_RUN_BASE_FIELD) or marker[halted_run.HALT_RUN_BASE_FIELD] == head:
+        return None
+    elif predicate == "co-tenant-gone":
+        refused = marker.get(halted_run.HALT_REFUSED_PATHS_FIELD)
+        paths = [row.get("path") if isinstance(row, dict) else row for row in refused] if isinstance(refused, list) else []
+        if not pause_resume.wait_released(root, run_id, paths):
+            return None
+    return {"kind": predicate.replace("-", "_"), "ref": run_id, "sha": head}
 
 
 def resume_command_for(run_id: str) -> str:
@@ -157,9 +308,50 @@ def _root_of(repo_root) -> Path:
 
 
 def paused_runs(root) -> dict:
-    """`{exit_code, applied: false, count, pauses: [{run_id, halt_kind, sizing_rel, resume_command, halted_at}]}`."""
-    rows = open_pauses(root)
-    return {"exit_code": 0, "applied": False, "count": len(rows), "pauses": [r._asdict() for r in rows]}
+    """Return active waits with their owner, cause and evidence path."""
+    from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
+    from coordinator_core.ops.dispatch_emit.unlanded_ask import _spooled
+    from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_DIR, STATE_FILE
+
+    base = Path(root)
+    try:
+        state = json.loads((base / STATE_DIR / STATE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    entries = state.get("notified", {}) if isinstance(state, dict) else {}
+    settled = state.get("settled") if isinstance(state, dict) else None
+    inactive = set(settled) if isinstance(settled, dict) else set()
+    waits = {}
+    _, _, queued = _spooled(base, include_minted=True)
+    for entry in entries.values() if isinstance(entries, dict) else ():
+        run = entry.get("run") if isinstance(entry, dict) else None
+        if not isinstance(run, str) or not safe_id(run):
+            continue
+        if entry.get("cause") == "refired":
+            queued.add(run)
+        if isinstance(entry.get("status"), dict):
+            waits[run] = entry["status"]
+    rows = {}
+    for pause in open_pauses(base):
+        run = pause.run_id
+        if run in queued or run in inactive:
+            continue
+        cause = CAUSE_CLEARED.get(pause.halt_kind, pause.halt_kind)
+        if pause.halt_kind == "usage_limit":
+            cause = "quota clearance unverified"
+        rows[run] = {
+            **pause._asdict(), "cause": cause,
+            "owner": "workflow-fire launcher" if pause.halt_kind == "usage_limit" else "dispatch",
+            "evidence": (record_dir(base, run) / halted_run.HALTED_FILE).as_posix(),
+        }
+    for run, details in waits.items():
+        if run not in queued and run not in inactive:
+            rows[run] = {
+                "run_id": run, "halted_at": "", "resume_command": resume_command_for(run),
+                **rows.get(run, {}), **details,
+            }
+    pauses = sorted(rows.values(), key=lambda row: (row["halted_at"], row["run_id"]))
+    return {"exit_code": 0, "applied": False, "count": len(pauses), "pauses": pauses}
 
 
 def resume_paused(params: dict, root) -> dict:

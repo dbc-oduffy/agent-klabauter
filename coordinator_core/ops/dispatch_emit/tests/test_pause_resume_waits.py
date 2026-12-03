@@ -10,7 +10,7 @@ import yaml
 
 from coordinator_core.ask_spool import record as spool
 from coordinator_core.ops.dispatch_emit import (
-    ask_compose, blocker_check, halted_run, pause_resume, pending_oracle, refire_budget, stage_wait, stranded_wait,
+    ask_compose, blocker_check, halt_pauses, halted_run, pause_resume, pending_oracle, stage_wait, stranded_wait,
 )
 from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG, record_dir
 
@@ -72,13 +72,15 @@ def _flags(repo: Path) -> list[Path]:
 
 
 def _open_live_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The holder keeps a live token: `blocker_check` reads it `live` with no sizing, so only `stage_wait` acts."""
-    monkeypatch.setattr(blocker_check, "_run_end", lambda root, owner, home=None: blocker_check.Verdict(blocker_check.LIVE, {}))
+    monkeypatch.setattr(blocker_check, "_run_end", lambda *args, **kw: blocker_check.Verdict(
+        blocker_check.LIVE, {"sizing_rel": REL},
+    ))
 
 
 def test_co_tenant_dependency_holder_whose_cause_cleared_is_resumed_uncharged(repo, monkeypatch) -> None:
     _halt_holder(repo, "co_tenant_dependency", refused_paths=PEER)
     monkeypatch.setattr(pause_resume.git_state, "head_sha", lambda root, **kw: MOVED)
+    _no_owner(monkeypatch)
     _open_live_verdict(monkeypatch)
     _park(repo)
 
@@ -87,40 +89,23 @@ def test_co_tenant_dependency_holder_whose_cause_cleared_is_resumed_uncharged(re
     assert [(a["action"], a["owner"]) for a in acts] == [("holder-resume", HOLDER)]
     (args,) = _holder_refires(repo)
     assert args["sizing"] == REL
-    assert not refire_budget._path(repo, REL).exists()
+    assert not (repo / ".coordinator-local/refire-budget" / f"{Path(REL).stem}.json").exists()
     assert stage_wait.read(repo, WAITER)["started"] is False
     assert stage_wait.resume_halted_holders(repo, now=1001.0) == []
     assert len(_holder_refires(repo)) == 1
 
 
-def test_waiter_behind_an_uncleared_halted_holder_refires_it_then_proceeds_past_it(repo, monkeypatch) -> None:
+def test_waiter_behind_an_uncleared_holder_stays_parked_across_ticks(repo, monkeypatch) -> None:
     _halt_holder(repo, "co_tenant_dependency")
     _open_live_verdict(monkeypatch)
     _park(repo)
-    moment = 1000.0
-    cooldown = stage_wait.HOLDER_COOLDOWN_S + 1
 
-    for attempt in range(pending_oracle.MAX_AUTO_REFIRES):
-        acts = stage_wait.resume_halted_holders(repo, now=moment + attempt * cooldown)
-        assert [(a["action"], a["attempt"]) for a in acts] == [("holder-refire", attempt + 1)]
-        assert stage_wait.read(repo, WAITER)["started"] is False
-    final = stage_wait.resume_halted_holders(repo, now=moment + 10 * cooldown)
-
-    assert [(a["action"], a["owner"]) for a in final] == [("proceed-without-holder", HOLDER)]
-    assert final[0]["woken"]["run_id"] == WAITER
-    record = stage_wait.read(repo, WAITER)
-    assert record["started"] is True and record["proceeded_without"] == [HOLDER] and record["blockers"] == []
-    assert _flags(repo) == []
+    for step in range(5):
+        assert stage_wait.resume_halted_holders(repo, now=1000.0 + 600 * step) == []
+    assert stage_wait.read(repo, WAITER)["started"] is False
+    assert _holder_refires(repo) == [] and _flags(repo) == []
 
 
-def test_a_refire_inside_the_cooldown_waits(repo, monkeypatch) -> None:
-    _halt_holder(repo, "co_tenant_dependency")
-    _open_live_verdict(monkeypatch)
-    _park(repo)
-    assert len(stage_wait.resume_halted_holders(repo, now=1000.0)) == 1
-
-    assert stage_wait.resume_halted_holders(repo, now=1000.0 + stage_wait.HOLDER_COOLDOWN_S - 1) == []
-    assert len(_holder_refires(repo)) == 1
 
 
 def test_a_decision_pause_holder_keeps_its_dependents_parked(repo, monkeypatch) -> None:
@@ -128,7 +113,7 @@ def test_a_decision_pause_holder_keeps_its_dependents_parked(repo, monkeypatch) 
     _open_live_verdict(monkeypatch)
     _park(repo)
 
-    assert stage_wait.resume_halted_holders(repo, now=1000.0 + 100 * stage_wait.HOLDER_COOLDOWN_S) == []
+    assert stage_wait.resume_halted_holders(repo, now=60000.0) == []
     assert _holder_refires(repo) == []
     assert stage_wait.read(repo, WAITER)["started"] is False
 
@@ -142,24 +127,16 @@ def test_a_holder_stranded_wait_already_refires_is_left_to_it_until_its_cause_cl
     assert [a["action"] for a in stage_wait.resume_halted_holders(repo, now=1000.0)] == ["holder-resume"]
 
 
-def test_the_idle_tick_resumes_the_holder_and_starts_a_dropped_waiter(repo, monkeypatch) -> None:
+def test_the_idle_tick_leaves_an_unchanged_holder_and_waiter_parked(repo, monkeypatch) -> None:
     _halt_holder(repo, "co_tenant_dependency")
     _open_live_verdict(monkeypatch)
     _park(repo)
-    resumed: list = []
-    from coordinator_core.ops.dispatch_emit import run_token
-
-    monkeypatch.setattr(run_token, "_resume_stage_waiter", lambda root, waiter, sha=None: resumed.append(waiter["run_id"]))
     monkeypatch.setattr(pending_oracle, "_last_tick", {})
-    cooldown = stage_wait.HOLDER_COOLDOWN_S + 1
 
-    assert pending_oracle.on_idle_tick([repo], now=1000.0) is True
-    for step in range(1, pending_oracle.MAX_AUTO_REFIRES + 1):
-        assert pending_oracle.on_idle_tick([repo], now=1000.0 + step * max(cooldown, pending_oracle.TICK_INTERVAL_S)) is True
-
-    assert len(_holder_refires(repo)) == pending_oracle.MAX_AUTO_REFIRES
-    assert resumed == [WAITER]
-    assert stage_wait.read(repo, WAITER)["started"] is True
+    for step in range(5):
+        pending_oracle.on_idle_tick([repo], now=1000.0 + step * pending_oracle.TICK_INTERVAL_S)
+    assert _holder_refires(repo) == []
+    assert stage_wait.read(repo, WAITER)["started"] is False
 
 
 def test_a_predecessor_halt_leaves_the_dependent_parked_and_its_landing_resumes_it(repo) -> None:
@@ -193,22 +170,14 @@ def test_a_dead_remote_predecessor_is_dropped_with_no_pm_flag_under_every_policy
     assert _flags(repo) == [] and pending_oracle.open_flags(repo) == []
 
 
-def test_a_dead_owner_is_refired_then_dropped_at_the_cap_with_no_pm_flag(repo) -> None:
-    run_dir = repo / "state" / "warp" / "ask-20261201T204100-0bac9d"
-    run_dir.mkdir(parents=True)
-    (run_dir / "halted.json").write_text(
-        json.dumps({"status": "halted", "sizing_rel": REL, "halted": "dependents_unstarted"}), encoding="utf-8"
-    )
-    stage_wait.park(repo, WAITER, ["ask-20261201T204100-0bac9d"], [], session_id="s1", sizing_rel=WAITER_REL, on_blocker_dead="surface")
-    moment = 1000.0
-    step = stranded_wait.REFIRE_COOLDOWN_S + 1
+def test_a_terminal_dead_owner_releases_the_waiter_without_a_retry_count(repo, monkeypatch) -> None:
+    owner = "ask-20261201T204100-0bac9d"
+    stage_wait.park(repo, WAITER, [owner], [], session_id="s1", sizing_rel=WAITER_REL)
+    monkeypatch.setattr(blocker_check, "_run_end", lambda *args, **kw: blocker_check.Verdict(blocker_check.DEAD, {}))
 
-    for n in range(stranded_wait.MAX_STRANDED_REFIRES):
-        assert [a["action"] for a in stranded_wait.sweep(repo, now=moment + n * step)] == ["owner-refire"]
-    final = stranded_wait.sweep(repo, now=moment + 10 * step)
-
-    assert [a["action"] for a in final] == ["proceed-without-owner"]
+    assert [a["action"] for a in stranded_wait.sweep(repo, now=1000.0)] == ["proceed-without-owner"]
     assert stage_wait.read(repo, WAITER)["started"] is True
+    assert [args[RESUME_RUN_ID_ARG] for args in _spooled(repo)] == [WAITER]
     assert _flags(repo) == []
 
 
@@ -275,7 +244,7 @@ def test_a_co_tenant_wait_whose_writes_a_live_peer_holds_stays_parked(repo, monk
 
     acts = stage_wait.resume_halted_holders(repo, now=1000.0)
 
-    assert [a["action"] for a in acts] == ["holder-refire"]
+    assert acts == [] and _holder_refires(repo) == []
     assert stage_wait.read(repo, WAITER)["started"] is False
 
 
@@ -306,3 +275,27 @@ def test_wait_released_refuses_empty_writes_and_a_failed_lookup(repo, monkeypatc
     assert pause_resume.wait_released(repo, WAITER, []) is False
     monkeypatch.setattr(co_tenant_owner, "owner_of", lambda *a, **k: (_ for _ in ()).throw(OSError("lookup failed")))
     assert pause_resume.wait_released(repo, WAITER, ["a.py"]) is False
+
+
+def test_warm_clearance_requires_green_retest_at_current_head(repo, monkeypatch) -> None:
+    _halt_holder(repo, "targeted-tests-failed")
+    monkeypatch.setattr(pause_resume.git_state, "head_sha", lambda root, **kw: MOVED)
+    assert halt_pauses.halt_clearance(repo, HOLDER, "targeted-tests-failed") is None
+    leg = record_dir(repo, HOLDER) / pause_resume.TEST_LEG_FILE
+    record = {"status": "pass", "tests_run": 1, "tests_failed": 0, "head_sha": BASE}
+    leg.write_text(json.dumps(record), encoding="utf-8")
+    assert halt_pauses.halt_clearance(repo, HOLDER, "targeted-tests-failed") is None
+    leg.write_text(json.dumps({**record, "head_sha": MOVED}), encoding="utf-8")
+    assert halt_pauses.halt_clearance(repo, HOLDER, "targeted-tests-failed") == {
+        "kind": "retest_green", "ref": HOLDER, "sha": MOVED,
+    }
+
+
+def test_quota_recovery_rechecks_a_stage_wait(repo):
+    stage_wait.park(repo, WAITER, [{"kind": "run_landed", "ref": HOLDER}], [], sizing_rel=WAITER_REL)
+    blocked = halt_pauses._quota_recovery_blocker(repo, WAITER)
+    assert blocked.cause == "stage wait still blocked" and blocked.witness is None
+    rd = record_dir(repo, HOLDER)
+    rd.mkdir(parents=True, exist_ok=True)
+    (rd / "halted.json").write_text(json.dumps({"status": "landed", "sha": MOVED}), encoding="utf-8")
+    assert halt_pauses._quota_recovery_blocker(repo, WAITER) is None

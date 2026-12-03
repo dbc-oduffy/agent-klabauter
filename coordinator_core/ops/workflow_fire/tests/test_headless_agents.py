@@ -257,6 +257,68 @@ def test_claude_worker_grant_is_read_only_rag_tools_and_nothing_wider() -> None:
     assert not any(w in t for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS for w in ("write", "edit", "reindex", "Bash"))
 
 
+def _grant_admits(rule: str, command: str) -> bool:
+    """A Claude `Tool(prefix:*)` allow rule matches a command that is the prefix, or the prefix and a space onward."""
+    tool, _, rest = rule.partition("(")
+    prefix = rest[:-len(":*)")]
+    return rule.endswith(":*)") and (command == prefix or command.startswith(prefix + " "))
+
+
+def _invoke_grants(argv: list[str]) -> list[str]:
+    return [t for t in argv[argv.index("--allowedTools") + 1:] if not t.startswith("mcp__") and "(" in t]
+
+
+_CHAINED_OPS = (
+    "coordinator-invoke dispatch.land_run '{\"run_id\":\"r\"}'",
+    "coordinator-invoke dispatch.emit '{\"plan\":\"p\"}'",
+)
+
+
+def test_claude_worker_rag_grant_covers_every_tool_the_prefetch_prompt_names() -> None:
+    from coordinator_core.ops.dispatch_emit import pipeline_compose
+
+    named = set(headless_agents.re.findall(r"project_[a-z_]+", pipeline_compose._RAG_PREFETCH_TASK))
+    granted = {t.removeprefix("mcp__project-rag__") for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS}
+    assert named and named <= granted
+    assert {"project_engine_document_symbols", "project_engine_examples", "project_engine_list_modules",
+            "project_engine_symbol_graph", "project_engine_type_hierarchy", "project_cpp_symbol"} <= granted
+
+
+def test_claude_worker_argv_grants_coordinator_invoke_in_posix_bash_form(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(headless_agents, "_host_os_name", lambda: "posix")
+    grants = _invoke_grants(_claude_argv(tmp_path, monkeypatch, "claude"))
+    assert grants and all(g.startswith("Bash(") for g in grants)
+    assert tuple(grants) == headless_agents.claude_worker_invoke_tools("posix")
+    for command in _CHAINED_OPS:
+        assert any(_grant_admits(g, command) for g in grants)
+    quoted = [g for g in grants if "/bin/coordinator-invoke" in g]
+    assert quoted
+    for command in _CHAINED_OPS:
+        spelled = command.replace("coordinator-invoke", quoted[0][len("Bash("):-len(":*)")], 1)
+        assert _grant_admits(quoted[0], spelled)
+
+
+def test_claude_worker_argv_grants_coordinator_invoke_in_windows_powershell_form(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(headless_agents, "_host_os_name", lambda: "nt")
+    grants = _invoke_grants(_claude_argv(tmp_path, monkeypatch, "claude"))
+    assert grants == ["PowerShell(coordinator-invoke:*)"]
+    for command in _CHAINED_OPS:
+        assert _grant_admits(grants[0], command)
+
+
+def test_claude_worker_invoke_grant_is_scoped_to_coordinator_invoke_and_nothing_wider() -> None:
+    for os_name in ("posix", "nt"):
+        for rule in headless_agents.claude_worker_invoke_tools(os_name):
+            assert rule.endswith(":*)")
+            assert not _grant_admits(rule, "rm -rf /")
+            assert not _grant_admits(rule, "coordinator-invoker dispatch.emit '{}'")
+            assert not _grant_admits(rule, "python -c 'print(1)'")
+    assert all(r.startswith(("Bash(", "PowerShell(")) and "coordinator-invoke" in r
+               for os_name in ("posix", "nt") for r in headless_agents.claude_worker_invoke_tools(os_name))
+
+
 def test_codex_worker_argv_carries_no_allowed_tools_grant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[list[str]] = []
     monkeypatch.setattr(headless_agents, "preflight_auth", lambda **_k: None)

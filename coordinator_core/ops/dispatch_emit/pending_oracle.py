@@ -3,14 +3,13 @@
 A relayed row whose closing evidence is owned outside the run is held open, never met: an entry names an
 `owner`, a `closing_check` and a `requester_citation`. `accepted_partial` is not a state anywhere. Entry
 writes one PM-facing flag record per (run, row); the run stays halted and is refired through an ask carrying
-`resume_run_id`, never closed while a row is pending; each refusal spools that refire (`spool_refire`, which
-draws on the sizing's `refire_budget` of `MAX_AUTO_REFIRES`, while the periodic `refire_closed` tick spools the
-one refire past it once a closing check passes).
+`resume_run_id` once a closing check passes.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -29,9 +28,6 @@ ACCEPTED_PARTIAL_REFUSAL = "accepted_partial is not a state"
 #: One check runs per pending row per call, so a hung oracle must not hold the op past the 500ms
 #: brightline; a timeout leaves the row pending.
 CLOSING_CHECK_TIMEOUT_S = 0.5
-
-#: Automatic refires spooled per run while a row stays pending; past it the PM flag is the only owner.
-MAX_AUTO_REFIRES = 3
 
 #: PM-facing flag records, one file per (run, row), under the main worktree.
 PM_FLAGS_DIR = "state/pm-flags"
@@ -102,6 +98,10 @@ def flag_path(root: Path, run_id: str, row: str) -> Path:
     return main_worktree_root(Path(root)) / PM_FLAGS_DIR / f"{run_id}.{row}.json"
 
 
+def _closure_path(root: Path, run_id: str, row: str) -> Path:
+    return flag_path(root, run_id, row).with_suffix(".cleared")
+
+
 def write_pm_flag(root: Path, run_id: str, row: str, entry: Mapping[str, Any]) -> Path:
     """Write the PM flag record for (run_id, row) and return its path; a repeat call writes nothing.
 
@@ -149,53 +149,137 @@ def is_engine_served_root(root: Path) -> bool:
 
 def spool_refire(
     root: Path, run_id: str, sizing_rel: str, attempt: int, *, source: str = "pending-oracle", reason: str = "",
-    charge: bool = True, queued: bool = False, prior: int = 0,
+    charge: bool = True, queued: bool = False, prior: int = 0, recovery_event: Optional[dict] = None,
 ) -> bool:
-    """Spool the `engine-ask {sizing, resume_run_id}` refire of *run_id*; True when a new entry was written.
-
-    Enqueue only: no drain, mint or spawn runs here; the warm server's drain mints it. *attempt* keys the
-    spool id, so a repeat call for the same attempt writes nothing. *source* names the caller and prefixes the
-    spool id, so two callers refiring one run never dedupe each other. A new entry draws one refire from the
-    sizing's `refire_budget` (seeded with *prior*); a spent budget writes nothing. `charge=False` is for a
-    refire an external event cleared. *queued* writes a held entry (session id `pending-oracle`, blocked on
-    the sizing file existing) that the idle `held_tick` drains with no session. Never raises."""
+    """Publish one held entry for a verified recovery event. Never raises."""
     try:
-        from coordinator_core.ops.dispatch_emit import refire_budget
+        root = Path(main_worktree_root(Path(root))).resolve()
+        if recovery_event is None or not safe_id(run_id) or not is_engine_served_root(root):
+            return False
+        from coordinator_core.ask_spool.drain import recovery_obstruction
 
-        if not is_engine_served_root(root):
+        if recovery_obstruction(root, run_id, sizing_rel):
             return False
-        if charge and not refire_budget.charge(root, sizing_rel, prior):
-            return False
-        created = False
-        try:
-            created = _spool_entry(root, run_id, sizing_rel, attempt, source=source, reason=reason, queued=queued)
-        finally:
-            if charge and not created:
-                refire_budget.refund(root, sizing_rel)
-        return created
+        return _spool_entry(root, run_id, sizing_rel, reason=reason, recovery_event=recovery_event)
     except Exception:  # noqa: BLE001 -- the PM flag and the refusal still carry the refire ask
         return False
 
 
+def recovery_identity(root: Path, run_id: str, sizing_rel: str, event: dict) -> Optional[str]:
+    """Verify a recovery receipt and return its caller-independent key."""
+    from coordinator_core.ops.dispatch_emit import blocker_check, halt_pauses, halted_run, stage_wait, unlanded_ask
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if not isinstance(event, dict) or event.get("repo") != str(root):
+        return None
+    delivery, witness = event.get("delivery_id"), event.get("clearing_witness")
+    if not isinstance(delivery, str) or not delivery or not isinstance(witness, dict):
+        return None
+    sizing_path = (root / sizing_rel).resolve()
+    if not sizing_path.is_relative_to(root):
+        return None
+    sizing = unlanded_ask._sizing_info(root, sizing_rel)
+    if sizing is None or sizing["delivery"] != delivery:
+        return None
+    kind, ref = witness.get("kind"), witness.get("ref")
+    if not isinstance(ref, str) or not isinstance(kind, str):
+        return None
+    identity = [os.path.normcase(str(root)), delivery]
+    wait = stage_wait.read(root, run_id)
+    if kind == "stage_wait_cleared":
+        if wait is None or ref != run_id:
+            return None
+        blockers = stage_wait.recovery_blockers(wait)
+        verified = stage_wait.recovery_witness(root, run_id, blockers)
+        if verified != witness:
+            return None
+        if len(blockers) == 1 and blockers[0]["kind"] == "run_landed":
+            return json.dumps([*identity, "predecessor", blockers[0]["ref"]])
+        return json.dumps([*identity, kind, ref, witness["blockers"]], sort_keys=True)
+    if wait is not None and kind in ("run_ended", "host_gone"):
+        return None
+    if kind == "run_landed" and safe_id(ref):
+        if wait is not None and stage_wait.recovery_blockers(wait) != [{"kind": kind, "ref": ref}]:
+            return None
+        verdict = blocker_check.evaluate(root, {"kind": kind, "ref": ref})
+        sha = verdict.payload.get("sha")
+        if verdict.cleared and isinstance(sha, str) and sha and sha == witness.get("sha"):
+            return json.dumps([*identity, "predecessor", ref])
+        return None
+    if kind == "quota_clear":
+        quota = halt_pauses.quota_wait(root, run_id, ref)
+        verified = quota.witness if quota and quota.witness == witness else None
+    else:
+        marker = halted_run.read_strict(record_dir(root, run_id)) or {}
+        verified = _verified_halt_witness(root, run_id, sizing, marker, witness)
+    if not verified:
+        return None
+    if kind == "run_ended":
+        return json.dumps([*identity, "predecessor", ref])
+    return json.dumps([*identity, verified], sort_keys=True)
+
+
+def _verified_halt_witness(root: Path, run_id: str, sizing: dict, marker: dict, witness: dict) -> Optional[dict]:
+    from coordinator_core.ops.dispatch_emit import halt_pauses, unlanded_ask
+    from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED, SAME_REASON_REHALT
+    from coordinator_core.ops.dispatch_emit.halted_run_landed import MET_BY_ORACLE_FIELD, PENDING_ORACLE_FIELD
+
+    kind, ref = witness["kind"], witness["ref"]
+    if kind == "external_gate_cleared":
+        plan = (root / ref).resolve()
+        gates = witness.get("gates")
+        if (
+            sizing["plan"] == ref and witness.get("run_id") == run_id and plan.is_relative_to(root)
+            and plan.is_file() and isinstance(gates, list) and gates
+            and all(isinstance(gate, str) for gate in gates)
+            and not unlanded_ask._gate_entries(root, ref)
+            and set(gates).issubset(unlanded_ask._gate_entries(root, ref, cleared=True))
+        ):
+            return witness
+        return None
+    if ref != run_id:
+        return None
+    if kind == "oracle_closed":
+        rows = witness.get("rows")
+        if isinstance(rows, list) and rows and all(isinstance(row, str) and safe_id(row) for row in rows):
+            pending = marker.get(PENDING_ORACLE_FIELD, {})
+            required = set(pending) or set(rows)
+            if set(rows) <= required and all(
+                row in marker.get(MET_BY_ORACLE_FIELD, {}) or _closure_path(root, run_id, row).is_file()
+                for row in required
+            ):
+                return {"kind": kind, "ref": run_id, "rows": sorted(required)}
+        return None
+    halt_kind = marker.get("halted")
+    if (
+        kind == "run_ended" and marker.get("status") == "halted"
+        and halt_kind not in CAUSE_CLEARED
+        and halt_kind not in ("usage_limit", "review_blocked", SAME_REASON_REHALT)
+    ):
+        return witness
+    actual = halt_pauses.halt_clearance(root, run_id, marker.get("halted"))
+    return actual if actual == witness else None
+
+
 def _spool_entry(
-    root: Path, run_id: str, sizing_rel: str, attempt: int, *, source: str, reason: str, queued: bool
+    root: Path, run_id: str, sizing_rel: str, *, reason: str, recovery_event: dict,
+    accept_existing: bool = False,
 ) -> bool:
     """Write the refire entry; True when it is new."""
     from coordinator_core.ask_spool import record as spool
     from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
 
-    repo = str(Path(main_worktree_root(Path(root))).resolve())
-    tool_use_id = f"{source}-{run_id}-{attempt}"
-    session = "pending-oracle" if queued else source
-    extra = (
-        {
-            "queued": True,
-            "held_at": time.time(),
-            "typed_blockers": [{"kind": "file_state", "ref": sizing_rel, "expect": "exists"}],
-        }
-        if queued
-        else None
-    )
+    repo = str(root)
+    tool_use_id = recovery_identity(root, run_id, sizing_rel, recovery_event)
+    if tool_use_id is None:
+        return False
+    session = "pending-oracle"
+    extra = {
+        "queued": True,
+        "held_at": time.time(),
+        "typed_blockers": [{"kind": "file_state", "ref": sizing_rel, "expect": "exists"}],
+        "recovery_event": recovery_event,
+    }
     payload = {
         "tool_name": "Workflow",
         "tool_input": {
@@ -205,12 +289,18 @@ def _spool_entry(
         "session_id": session,
         "tool_use_id": tool_use_id,
     }
-    _, created = spool.spool_ask(
-        repo, json.dumps(payload, sort_keys=True).encode("utf-8"),
-        session_id=session, tool_use_id=tool_use_id, reason=reason or "pending-oracle: row still open",
-        header_extra=extra,
-    )
-    return created
+    encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
+    from coordinator_core.locked_write import held_lock
+
+    sid = spool.spool_id_for(session, tool_use_id, encoded)
+    with held_lock(Path(spool.entry_path(repo, sid)), timeout=0.05):
+        for suffix in (spool.PENDING_SUFFIX, spool.CLAIMED_SUFFIX, spool.MINTED_SUFFIX, spool.WITHDRAWN_SUFFIX):
+            if Path(spool.entry_path(repo, sid, suffix)).exists():
+                return accept_existing
+        return spool.spool_ask(
+            repo, encoded, session_id=session, tool_use_id=tool_use_id,
+            reason=reason or "verified dispatch recovery", header_extra=extra,
+        )[1]
 
 
 def open_flags(root: Path) -> list:
@@ -253,27 +343,40 @@ def refire_closed(root: Path) -> list:
 
     Returns the `(run_id, row)` pairs refired. A passed row is marked closed beside its flag, so the next
     tick spawns nothing for it. Enqueue only (`spool_refire`); never raises."""
+    from coordinator_core.ask_spool.drain import recovery_obstruction
+    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, halted_run_landed, unlanded_ask
+
+    root = Path(main_worktree_root(root)).resolve()
     refired: list = []
     for flag in open_flags(root):
         run_id, row = flag.get("run_id"), flag.get("row")
         if not (isinstance(run_id, str) and isinstance(row, str) and safe_id(run_id) and safe_id(row)):
             continue
-        if not closing_check_passes(root, flag.get("closing_check") or {}):
-            continue
         try:
-            from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, halted_run_landed
-
             marker = halted_run._read(ask_contract.record_dir(root, run_id)) or {}
             sizing = halted_run_landed._resume_sizing(root, run_id, marker)
+            info = unlanded_ask._sizing_info(root, sizing) if sizing else None
+            if not info or not info["delivery"] or not is_engine_served_root(root):
+                continue
+            clearance = _closure_path(root, run_id, row)
+            if not clearance.is_file():
+                if not closing_check_passes(root, flag.get("closing_check") or {}):
+                    continue
+                atomic_write_bytes(clearance, b"cleared\n")
+            event = {
+                "repo": str(root), "delivery_id": info["delivery"],
+                "clearing_witness": {"kind": "oracle_closed", "ref": run_id, "rows": [row]},
+            }
+            obstruction = recovery_obstruction(root, run_id, sizing)
+            if obstruction and obstruction[0] != "terminal":
+                continue
+            if not obstruction and not _spool_entry(
+                root, run_id, sizing, reason="pending-oracle: checks passed", recovery_event=event,
+                accept_existing=True,
+            ):
+                continue
+            atomic_write_bytes(flag_path(root, run_id, row).with_suffix(_CLOSED_SUFFIX), b"closed\n")
         except Exception:  # noqa: BLE001 -- an unreadable run keeps its flag open for the next tick
-            continue
-        if not sizing:
-            continue
-        spool_refire(root, run_id, sizing, MAX_AUTO_REFIRES + 1, charge=False)
-        path = flag_path(root, run_id, row)
-        try:
-            atomic_write_bytes(path.with_name(path.name[: -len(".json")] + _CLOSED_SUFFIX), b"closed\n")
-        except OSError:
             continue
         refired.append((run_id, row))
     return refired

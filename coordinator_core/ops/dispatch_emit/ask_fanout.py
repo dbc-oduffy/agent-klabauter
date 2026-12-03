@@ -398,6 +398,26 @@ def _parent_rows(sizing: Mapping) -> list[dict]:
     return [r for r in rows or [] if isinstance(r, Mapping) and r.get(rr.ROW_ID)]
 
 
+def _empty_child_refusal(
+    parent_rows: Optional[Mapping[str, dict]], slices: Sequence[contract.AskSlice]
+) -> Optional[str]:
+    """Refusal text naming every slice whose projected child register is empty under a nonempty
+    parent register, else None. A slice's projection is its claimed rows; the seam-pass slice
+    carries its carrier's, so a no-carrier seam pass projects empty rows too."""
+    if not parent_rows:
+        return None
+    empty = [sl.label for sl in slices if not sl.rows]
+    if not empty:
+        return None
+    who = ", ".join(empty)
+    one = len(empty) == 1
+    return (
+        f"Empty child register; slice{'' if one else 's'} {who} project{'s' if one else ''} no "
+        f"requirement rows from a parent register with {len(parent_rows)} rows: every child sizing "
+        "carries at least one projected row."
+    )
+
+
 def _verbatim_turns(parent: Optional[Mapping], sid: Optional[str], cwd: str) -> tuple[list[dict], list[dict]]:
     """(parent_turns, recorded): the parent sizing's own PM verbatims, else every recorded session
     turn, newest first. Read only for the slices arm or a pm item."""
@@ -1076,6 +1096,10 @@ def _fanout(
     else:
         run_ids = [f"ask-{stamp}-{uuid.uuid4().hex[:6]}" for _ in slices]
         edges = contract.after_edges(slices)
+
+    empty_projection = _empty_child_refusal(parent_rows, slices)
+    if empty_projection:
+        raise _Refused(empty_projection)
 
     relay = _relay_fields(params, len(slices))
     route_prefs = _route_fields(params, len(slices))

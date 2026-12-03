@@ -19,6 +19,7 @@ from coordinator_core.ops.workflow_fire import headless
 
 BLOCKER = {"kind": "run_end", "ref": "ask-20261104T090000-aaaaaa"}
 PRINCIPAL = {"session_id": "sess1", "role": "em", "grant_verified": False}
+_evaluate_blocker = blocker_check.evaluate
 
 
 @pytest.fixture(autouse=True)
@@ -251,6 +252,270 @@ def test_a_spawn_indeterminate_is_reconciled_against_the_fire_registry_before_an
     monkeypatch.setattr(fire_registry, "_list_records", lambda directory: [registered])
     drain.run(str(tmp_path), evaluate=Engine(tmp_path), now=moment + 31.0)
     assert len(start.calls) == 1 and _read(tmp_path, sid, record.MINTED_SUFFIX)["fired"] == "reg1"
+
+
+@pytest.fixture
+def recovery_entry(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import pending_oracle
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    root = tmp_path.resolve()
+    (root / ".git").mkdir()
+    sizing = "sizing.yaml"
+    (root / sizing).write_text("deliverable_id: delivery\n", encoding="utf-8")
+    monkeypatch.setattr(blocker_check, "evaluate", lambda root, blocker: blocker_check.Verdict(
+        blocker_check.CLEARED, {"sha": "a" * 40},
+    ))
+    event = {"repo": str(root), "delivery_id": "delivery",
+             "clearing_witness": {"kind": "run_landed", "ref": BLOCKER["ref"], "sha": "a" * 40}}
+    predecessor = "ask-20261104T090000-bbbbbb"
+    assert pending_oracle.spool_refire(root, predecessor, sizing, 5, prior=4, recovery_event=event)
+    (sid,) = record.list_pending(str(root))
+    return root, sid, record_dir(root, predecessor)
+
+
+@pytest.mark.parametrize("witness", ["no-spawn", "ended-launch", "unknown", "old-refusal"])
+def test_restart_reconciles_the_same_recovery_event_across_the_spawn_boundary(recovery_entry, monkeypatch, witness):
+    root, sid, _ = recovery_entry
+    engine = Engine(root)
+    launches = []
+    registry = []
+    monkeypatch.setattr(fire_registry, "_registry_dir", lambda cwd=None: root)
+    monkeypatch.setattr(fire_registry, "_list_records", lambda directory: list(registry))
+
+    def fire(repo, run_id):
+        script = repo / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
+        launch = {"fire_id": "fire", "script_path": str(script), "state": "running",
+                  "sha256": hashlib.sha256(script.read_bytes()).hexdigest(), "execution_started": True}
+        launches.append(launch)
+        return launch
+
+    def interrupted(repo, run_id):
+        script = repo / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
+        if witness == "ended-launch":
+            registry.append({**fire(repo, run_id), "state": "exited"})
+        elif witness in ("no-spawn", "old-refusal"):
+            registry.append({
+                "fire_id": "refused", "script_path": str(script), "state": "exited",
+                "sha256": hashlib.sha256(script.read_bytes()).hexdigest(), "execution_started": False,
+                "reserved_at": time.time() if witness == "no-spawn" else 1.0,
+            })
+        raise SystemExit("drain interrupted")
+
+    with pytest.raises(SystemExit):
+        drain.run(str(root), evaluate=engine, fire=interrupted)
+    assert _read(root, sid, record.MINTED_SUFFIX)["recovery_launch_claim"]
+    drain.run(str(root), evaluate=engine, fire=fire)
+    drain.run(str(root), evaluate=engine, fire=fire)
+    header = _read(root, sid, record.MINTED_SUFFIX)
+    assert engine.calls == 1
+    if witness in ("unknown", "old-refusal"):
+        assert launches == [] and not header.get("fired")
+        assert header["recovery_wait"]["owner"] == header["run_id"]
+        assert "unconfirmed" in header["recovery_wait"]["cause"]
+    else:
+        assert len(launches) == 1
+        assert header["fired"] == "fire"
+
+
+@pytest.mark.parametrize("change", ["owner", "cancelled", "landed", "external-gate"])
+def test_recovery_rechecks_ownership_and_terminal_state_after_launch_claim(recovery_entry, monkeypatch, change):
+    from coordinator_core.ops.dispatch_emit import run_cancel
+    from coordinator_core.warm import live_runs
+
+    root, sid, predecessor = recovery_entry
+    rewrite = drain._rewrite
+    changed = []
+
+    def obstruct_after_claim(path, header, payload):
+        rewrite(path, header, payload)
+        if not header.get("recovery_launch_claim") or changed:
+            return
+        changed.append(header["recovery_launch_claim"])
+        if change == "owner":
+            monkeypatch.setattr(live_runs, "run_owner_holds", lambda root, run_id: run_id == predecessor.name)
+        elif change == "external-gate":
+            (root / "sizing.yaml").write_text("deliverable_id: delivery\nplan: plan.md\n", encoding="utf-8")
+            (root / "plan.md").write_text(
+                "## Tasks\n\n```yaml plan-tasks\n- id: C1\n  disposition: open\n"
+                "  external_gate: {owner_repo: producer, condition: source ready}\n```\n", encoding="utf-8",
+            )
+        else:
+            predecessor.mkdir(parents=True, exist_ok=True)
+            marker = {"status": "landed", "sha": "a" * 40}
+            if change == "cancelled":
+                marker = {"status": "halted", "halted": run_cancel.CANCELLED}
+            (predecessor / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
+
+    def unexpected_fire(repo, run_id):
+        raise AssertionError(f"launched after {change}: {run_id}")
+
+    monkeypatch.setattr(drain, "_rewrite", obstruct_after_claim)
+    drain.run(str(root), evaluate=Engine(root), fire=unexpected_fire)
+    assert changed
+    header = _read(root, sid, record.MINTED_SUFFIX)
+    assert not header.get("fired")
+    if change == "owner":
+        assert header["recovery_wait"]["owner"] == predecessor.name
+        assert "owner" in header["recovery_wait"]["cause"]
+    elif change == "external-gate":
+        assert header["recovery_wait"]["owner"] == "producer"
+        assert "source ready" in header["recovery_wait"]["cause"]
+    else:
+        assert header["recovery_retired"] == (run_cancel.CANCELLED if change == "cancelled" else "landed")
+
+
+def test_restart_uses_durable_launch_receipt_before_acknowledgement(recovery_entry, monkeypatch):
+    root, sid, _ = recovery_entry
+    engine = Engine(root)
+    calls = []
+    rewrite = drain._rewrite
+
+    def fire(repo, run_id):
+        calls.append(run_id)
+        return {"fire_id": "launched", "state": "running", "execution_started": True}
+
+    def interrupt_ack(path, header, payload):
+        if header.get("fired"):
+            raise SystemExit("interrupted before queue acknowledgement")
+        rewrite(path, header, payload)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(drain, "_rewrite", interrupt_ack)
+        with pytest.raises(SystemExit):
+            drain.run(str(root), evaluate=engine, fire=fire)
+    assert not _read(root, sid, record.MINTED_SUFFIX).get("fired")
+    drain.run(str(root), evaluate=engine, fire=fire)
+    assert len(calls) == engine.calls == 1
+    assert _read(root, sid, record.MINTED_SUFFIX)["fired"] == "launched"
+
+
+def test_delivery_between_enqueue_and_launch_retires_the_recovery_event(recovery_entry):
+    root, sid, predecessor = recovery_entry
+    engine = Engine(root)
+
+    def mint_and_deliver(payload):
+        result = engine(payload)
+        predecessor.mkdir(parents=True, exist_ok=True)
+        (predecessor / "halted.json").write_text('{"status":"landed","sha":"a"}', encoding="utf-8")
+        return result
+
+    def unexpected_fire(repo, run_id):
+        pytest.fail(f"launched after delivery: {run_id}")
+
+    drain.run(str(root), evaluate=mint_and_deliver, fire=unexpected_fire)
+    assert engine.calls == 1
+    assert _read(root, sid, record.MINTED_SUFFIX)["recovery_retired"] == "landed"
+
+
+@pytest.mark.parametrize("reopens_after_mint", [False, True])
+def test_reopened_stage_wait_prevents_mint_or_launch(tmp_path, monkeypatch, reopens_after_mint):
+    from coordinator_core.ops.dispatch_emit import pending_oracle, stage_wait
+
+    root = tmp_path.resolve()
+    (root / ".git").mkdir()
+    sizing = "sizing.yaml"
+    (root / sizing).write_text("deliverable_id: delivery\n", encoding="utf-8")
+    monkeypatch.setattr(blocker_check, "evaluate", _evaluate_blocker)
+    run_id = "ask-20261104T090000-bbbbbb"
+    blockers = [{"kind": "file_state", "ref": name} for name in ("a.ready", "b.ready")]
+    stage_wait.park(root, run_id, blockers, [], sizing_rel=sizing)
+    for blocker in blockers:
+        (root / blocker["ref"]).touch()
+    event = {"repo": str(root), "delivery_id": "delivery",
+             "clearing_witness": stage_wait.recovery_witness(root, run_id, blockers)}
+    assert pending_oracle.spool_refire(root, run_id, sizing, 5, recovery_event=event)
+    reopened = root / "b.ready"
+    engine = Engine(root)
+    launches = []
+    now = time.time()
+
+    def mint(payload):
+        result = engine(payload)
+        reopened.unlink()
+        return result
+
+    def fire(repo, successor):
+        launches.append(successor)
+        return {"fire_id": "fire", "state": "running"}
+
+    if not reopens_after_mint:
+        reopened.unlink()
+    drain.run(str(root), evaluate=mint, fire=fire, now=now)
+    assert engine.calls == int(reopens_after_mint) and launches == []
+
+    reopened.touch()
+    drain.run(str(root), evaluate=engine, fire=fire, now=now + drain.FIRE_RETRY_FIRST_S)
+    assert engine.calls == len(launches) == 1
+
+
+def test_live_owner_after_mint_holds_the_same_recovery_until_release(recovery_entry, monkeypatch):
+    from coordinator_core.warm import live_runs
+
+    root, sid, predecessor = recovery_entry
+    engine = Engine(root)
+    live = False
+    launches = []
+    monkeypatch.setattr(live_runs, "run_owner_holds", lambda repo, run_id: live and run_id == predecessor.name)
+    moment = time.time()
+
+    def mint_and_acquire(payload):
+        nonlocal live
+        result = engine(payload)
+        live = True
+        return result
+
+    def fire(repo, run_id):
+        launches.append(run_id)
+        return {"fire_id": "fire", "state": "running"}
+
+    drain.run(str(root), evaluate=mint_and_acquire, fire=fire, now=moment)
+    assert launches == []
+    assert _read(root, sid, record.MINTED_SUFFIX)["recovery_wait"]["cause"] == f"owner: {predecessor.name}"
+
+    live = False
+    drain.run(str(root), evaluate=engine, fire=fire, now=moment + drain.FIRE_RETRY_FIRST_S)
+    header = _read(root, sid, record.MINTED_SUFFIX)
+    assert engine.calls == 1 and launches == [header["run_id"]] and header["fired"] == "fire"
+
+
+def test_interrupted_mint_acknowledgement_adopts_the_same_successor(recovery_entry, monkeypatch):
+    root, sid, _ = recovery_entry
+    engine = Engine(root)
+    launches = []
+
+    def interrupted(payload):
+        engine(payload)
+        raise SystemExit("interrupted after mint")
+
+    with pytest.raises(SystemExit):
+        drain.run(str(root), evaluate=interrupted)
+    assert Path(record.entry_path(str(root), sid, record.CLAIMED_SUFFIX)).is_file()
+    monkeypatch.setattr(record, "_holder_dead", lambda repo, spool_id: True)
+
+    def fire(repo, run_id):
+        launches.append(run_id)
+        return {"fire_id": "recovered", "state": "running"}
+
+    drain.run(str(root), evaluate=engine, stale_after_s=0, fire=fire)
+    assert engine.calls == 1
+    header = _read(root, sid, record.MINTED_SUFFIX)
+    assert header["fired"] == "recovered" and launches == [header["run_id"]]
+
+
+def test_legacy_refire_is_retired_without_a_launch(tmp_path, gate):
+    engine = Engine(tmp_path)
+    key = f"unlanded-ask-{_RUN}-4"
+    payload = {
+        "tool_name": "Workflow", "session_id": "pending-oracle", "tool_use_id": key,
+        "tool_input": {"name": "coordinator:engine-ask", "args": {"resume_run_id": _RUN}},
+    }
+    sid = held.hold(tmp_path, payload, [BLOCKER], session_id="pending-oracle", tool_use_id=key)
+    results = []
+    drain.held_tick([tmp_path], lambda root: results.append(drain.run(str(root), evaluate=engine)))
+    assert results[0]["withdrawn"] == 1
+    assert engine.calls == 0
+    assert "fresh recovery evidence" in _read(tmp_path, sid, record.WITHDRAWN_SUFFIX)["withdraw_reason"]
 
 
 def test_a_retrying_entry_whose_run_was_halted_returns_to_pending_and_mints_afresh(tmp_path, gate, monkeypatch):
@@ -504,3 +769,18 @@ def test_a_refused_refire_with_no_owner_still_notifies_a_g_em_serving_the_spools
     _tick_refused(tmp_path, "LockTimeout: engine busy")
     (note,) = _notices(tmp_path, "gem-sess")
     assert note["spool_id"] == sid and note["status"] == "failed"
+
+
+def test_recovery_gate_retires_a_malformed_entry_instead_of_raising(tmp_path):
+    from coordinator_core.ask_spool import drain
+
+    assert drain._recovery_gate(tmp_path, {"recovery_event": {}}, {"tool_input": {}}) == (
+        "terminal", "malformed recovery entry")
+    assert drain._recovery_gate(tmp_path, {}, {}) == ("terminal", "malformed recovery entry")
+
+
+def test_legacy_payload_unparsable_is_retired_but_valid_non_legacy_is_kept():
+    from coordinator_core.ask_spool import drain
+
+    assert drain._legacy_payload({"session_id": "x"}, "{not json") is True
+    assert drain._legacy_payload({"session_id": "x"}, '{"tool_use_id": "zzz"}') is False

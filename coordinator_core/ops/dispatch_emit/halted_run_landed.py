@@ -17,8 +17,7 @@ requester_citation}}``; a row held open for an external oracle: stamped on the h
 entry, a row also in ``met_by`` refused, ``accepted_partial`` refused; each stamped row's closing check runs once per
 call before the gate, and a pass stamps ``met_by_oracle`` and credits the row like ``met_by``; any row still pending
 refuses ``pending external oracle`` with ``{ok: false, error, pending_oracle_rows, refire: {resume_run_id}}`` and the
-marker stays ``halted`` and refirable, never landed; each such refusal spools the ``resume_run_id`` refire when the run names a
-sizing, at most ``pending_oracle.MAX_AUTO_REFIRES`` times, and sets ``refire.spooled``),
+marker stays ``halted`` and refirable. Verified closure can queue one ``resume_run_id`` refire for the delivery),
 a marker whose ``blocking`` rows lack a ``met_by`` credit refuses ``halt reason stands``, and a marker whose
 reason starts ``completion gate:`` refuses unless the run-outcome ``inline_review`` leaves ``completion_blockers`` empty,
 ``keep_open`` (bool, optional: with ``met_by``, credit those rows on a ``halted`` run's marker, merged into
@@ -98,8 +97,6 @@ MET_BY_FIELD = "met_by"
 PENDING_ORACLE_FIELD = "pending_oracle"
 #: Halt-marker key: ``{row id: {owner}}`` for each pending row whose closing check has passed.
 MET_BY_ORACLE_FIELD = "met_by_oracle"
-#: Halt-marker key: automatic refires spooled so far for the run's still-pending rows.
-ORACLE_REFIRES_FIELD = "oracle_refires"
 #: Reply and halt-marker key: ``{row id: {command, output}}`` for each ``met_by`` row whose command re-ran green.
 MET_BY_WIRED_FIELD = "met_by_wired"
 #: Reply key: ``{row id: reason}`` for each ``met_by`` row that credited nothing.
@@ -1795,6 +1792,14 @@ def _pending_oracle_param(params: dict, met_by: dict) -> tuple[dict, Optional[st
     return dict(raw), None
 
 
+def _oracle_clearance(run_id: str, marker: dict) -> Optional[dict]:
+    """Return the clearance recorded for the current set of oracle checks."""
+    stamped, credited = marker.get(PENDING_ORACLE_FIELD), marker.get(MET_BY_ORACLE_FIELD)
+    if not isinstance(stamped, dict) or not stamped or not isinstance(credited, dict) or stamped.keys() - credited.keys():
+        return None
+    return {"kind": "oracle_closed", "ref": run_id, "rows": sorted(stamped)}
+
+
 def _oracle_gate(
     root: Path, run_id: str, entries: dict, met_by: dict,
 ) -> tuple[dict, Optional[dict]]:
@@ -1803,9 +1808,10 @@ def _oracle_gate(
     Stamps new *entries* on the halt marker, writes one PM flag per new entry, then runs each stamped
     pending row's closing check once (a row *met_by* credits this call is skipped). A passing check stamps
     ``met_by_oracle`` on the marker; the credited rows (this and earlier calls) are returned for the gate.
-    A row whose check does not pass yields a refusal that leaves the marker ``halted`` and the run refirable.
+    An open row leaves the run halted with its recorded owner. Closing checks that pass can
+    admit a successor when other ledger work remains.
     """
-    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, pending_oracle
+    from coordinator_core.ops.dispatch_emit import ask_contract, blocker_check, halted_run, pending_oracle, stage_wait
 
     record_dir = ask_contract.record_dir(root, run_id)
     marker = halted_run._read(record_dir)
@@ -1824,6 +1830,7 @@ def _oracle_gate(
     new = {row: e for row, e in entries.items() if stamped.get(row) != e}
     stamped.update(new)
     for row, entry in new.items():
+        credited.pop(row, None)
         pending_oracle.write_pm_flag(root, run_id, row, entry)
     open_rows: list = []
     deadline = time.monotonic() + pending_oracle.CLOSING_CHECK_TIMEOUT_S
@@ -1834,30 +1841,30 @@ def _oracle_gate(
             credited[row] = {"owner": entry.get("owner")}
         else:
             open_rows.append(row)
-    refires = marker.get(ORACLE_REFIRES_FIELD)
-    refires = refires if isinstance(refires, int) and refires >= 0 else 0
-    spooled = False
-    if open_rows and refires < pending_oracle.MAX_AUTO_REFIRES:
-        sizing = _resume_sizing(root, run_id, marker)
-        if sizing and pending_oracle.spool_refire(root, run_id, sizing, refires):
-            spooled = True
-            refires += 1
-    if new or spooled or credited != marker.get(MET_BY_ORACLE_FIELD, {}):
-        halted_run._write(
-            record_dir,
-            {**marker, PENDING_ORACLE_FIELD: stamped, MET_BY_ORACLE_FIELD: credited, ORACLE_REFIRES_FIELD: refires},
-        )
+    updated = {**marker, PENDING_ORACLE_FIELD: stamped, MET_BY_ORACLE_FIELD: credited}
+    if new or credited != marker.get(MET_BY_ORACLE_FIELD, {}):
+        halted_run._write(record_dir, updated)
     if not open_rows:
+        witness = _oracle_clearance(run_id, updated)
+        if (witness and set(blocking) - met_by.keys() - credited.keys()
+                and marker.get("status") == halted_run.STATUS_HALTED
+                and marker.get("halted") != ask_contract.SAME_REASON_REHALT):
+            sizing = _resume_sizing(root, run_id, marker)
+            owner = blocker_check._run_end(root, run_id) if sizing else None
+            if owner and owner.state == blocker_check.LIVE and owner.payload.get("sizing_rel"):
+                witness = stage_wait._holder_witness(root, run_id, marker.get("halted"))
+                if witness:
+                    stage_wait._spool_holder_recovery(
+                        root, run_id, sizing, 1, source="pending-oracle", reason="pending-oracle: checks passed",
+                        witness=witness,
+                    )
         return credited, None
     owners = ", ".join(f"{r} owned by {stamped[r].get('owner')}" for r in open_rows)
-    refire: dict = {"resume_run_id": run_id}
-    if spooled:
-        refire["spooled"] = True
     return credited, {
         "ok": False,
         "error": f"pending external oracle: {owners}; run stays halted and refirable (resume_run_id: {run_id})",
         "pending_oracle_rows": open_rows,
-        "refire": refire,
+        "refire": {"resume_run_id": run_id},
     }
 
 

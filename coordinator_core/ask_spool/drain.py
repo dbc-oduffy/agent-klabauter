@@ -81,6 +81,7 @@ _SESSION_REPO_NAMED = re.compile(r"(this session's repo )\S.*?( nor a registered
 #: Engine-written refire entries (`pending_oracle.spool_refire`, `stranded_wait.SOURCE`) carry their source label as the
 #: session id, so no session reads their notices.
 _REFIRE_SESSIONS = frozenset({"stranded-wait", "pending-oracle"})
+_LEGACY_RECOVERY_SOURCES = ("pending-oracle", "stranded-wait", "stage-wait-holder", "unlanded-ask")
 #: trap: a launcher or deferred submission names a run whose `scratch/warp` dir only the launcher Workflow writes, which a
 #: headless drain never runs, so each retry re-mints a fresh script and still finds no dir. Terminal after `FIRE_ATTEMPT_CAP`.
 _NO_RUN_DIR = "has no run dir"
@@ -261,8 +262,10 @@ def _find_run(
             return run_id, False
         if tool_use_id and session and sub.get("session_id") == session and sub.get("tool_use_id") == tool_use_id:
             return run_id, False
-        if by_sizing is None and sizing_rel and str(sub.get("sizing_rel") or "").replace("\\", "/") == sizing_rel:
+        if "recovery_event" not in header and by_sizing is None and sizing_rel and str(sub.get("sizing_rel") or "").replace("\\", "/") == sizing_rel:
             by_sizing = run_id
+    if "recovery_event" in header:
+        return None, False
     if by_sizing:
         return by_sizing, True
     live = _live_token_run(root, sizing_key, taken)
@@ -280,6 +283,99 @@ def _find_run(
 def _existing_run(root: Path, header: dict, tool_use_id: Optional[str], taken: set) -> Optional[str]:
     """The run already minted for this entry, or None. Stamp first, then the original dispatch key."""
     return _find_run(root, header, tool_use_id, taken)[0]
+
+
+def recovery_obstruction(root: Path, predecessor: str, sizing: str, *, successor: Optional[str] = None) -> Optional[tuple]:
+    """Re-read the predecessor's terminal state and the sizing's current owner."""
+    from coordinator_core.ops.dispatch_emit import halted_run, run_cancel, unlanded_ask
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.warm.live_runs import run_owner_holds
+
+    marker = halted_run.read_strict(record_dir(root, predecessor)) or {}
+    stop = unlanded_ask._fresh_stop(root, predecessor, {})
+    if stop and stop not in ("abandoned", "retracted"):
+        return "terminal", stop
+    if marker.get("halted") == run_cancel.CANCELLED:
+        return "terminal", run_cancel.CANCELLED
+    info = unlanded_ask._sizing_info(root, sizing)
+    if info and info["status"] in unlanded_ask._STOP_SIZINGS:
+        return "terminal", info["status"]
+    if successor and successor != predecessor:
+        stop = unlanded_ask._fresh_stop(root, successor, {})
+        if stop:
+            return "terminal", stop
+    key = "sizing:" + sizing
+    closed = _stale_reason(root, key)
+    if closed:
+        return "terminal", closed
+    if predecessor != successor and (run_owner_holds(root, predecessor) or halted_run.fire_live(root, predecessor)):
+        return "owner", predecessor
+    live = _live_token_run(root, key, {successor} if successor else set())
+    if live:
+        return "owner", live
+    gates = unlanded_ask._gate_entries(root, info.get("plan")) if info else []
+    if gates:
+        owners = ", ".join(dict.fromkeys(gate.split(": ", 1)[0] for gate in gates))
+        return "; ".join(gates), owners
+    return None
+
+
+def _legacy_recovery(header: dict, payload: dict) -> bool:
+    """Identify the old automatic entries by their producer's encoded key."""
+    key = payload.get("tool_use_id")
+    return (
+        "recovery_event" not in header
+        and header.get("session_id") in _LEGACY_RECOVERY_SOURCES
+        and isinstance(key, str)
+        and key.startswith(tuple(f"{source}-" for source in _LEGACY_RECOVERY_SOURCES))
+    )
+
+
+def _legacy_payload(header: dict, payload: str | bytes) -> bool:
+    try:
+        parsed = json.loads(payload)
+    except (ValueError, UnicodeError):
+        return True
+    return not isinstance(parsed, dict) or _legacy_recovery(header, parsed)
+
+
+def _legacy_held_entry(root: str, sid: str, header: dict) -> bool:
+    if "recovery_event" in header or header.get("session_id") not in _LEGACY_RECOVERY_SOURCES:
+        return False
+    try:
+        _, payload = record.read_entry(record.entry_path(root, sid))
+        return _legacy_payload(header, payload)
+    except (OSError, ValueError):
+        return False
+
+
+def _recovery_gate(root: Path, header: dict, parsed: dict, *, successor: Optional[str] = None) -> Optional[tuple]:
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import pending_oracle, stage_wait
+    from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
+
+    try:
+        args = parsed["tool_input"]["args"]
+        predecessor, sizing = args[RESUME_RUN_ID_ARG], args["sizing"]
+        event = header["recovery_event"]
+    except (KeyError, TypeError):
+        return "terminal", "malformed recovery entry"
+    if not isinstance(predecessor, str) or not safe_id(predecessor) or not isinstance(sizing, str) or not isinstance(event, dict):
+        return "terminal", "malformed recovery entry"
+    if not (root / sizing).resolve().is_relative_to(root.resolve()):
+        return "terminal", "malformed recovery entry"
+    obstruction = recovery_obstruction(root, predecessor, sizing, successor=successor)
+    if obstruction:
+        return obstruction
+    key = pending_oracle.recovery_identity(root.resolve(), predecessor, sizing, event)
+    if key is None or key != parsed.get("tool_use_id"):
+        return "recovery witness no longer verifies", predecessor
+    if event["clearing_witness"]["kind"] not in ("stage_wait_cleared", "quota_clear"):
+        wait = stage_wait.read(root, predecessor)
+        blockers = stage_wait.recovery_blockers(wait) if wait else []
+        if blockers and not stage_wait.recovery_witness(root, predecessor, blockers):
+            return "stage wait still blocked", predecessor
+    return None
 
 
 def _stale_reason(root: Path, key: str) -> Optional[str]:
@@ -457,6 +553,8 @@ def _notify(root: str, header: dict, fields: dict) -> bool:
 
 def _reclaim_stale(root: str, stale_after_s: float, now: float) -> None:
     """Return claims whose drainer died back to pending."""
+    from coordinator_core.locked_write import LockTimeout, held_lock
+
     try:
         names = os.listdir(record.spool_dir(root))
     except FileNotFoundError:
@@ -466,9 +564,17 @@ def _reclaim_stale(root: str, stale_after_s: float, now: float) -> None:
             continue
         sid = name[: -len(record.CLAIMED_SUFFIX)]
         try:
-            if now - os.stat(record.entry_path(root, sid, record.CLAIMED_SUFFIX)).st_mtime >= stale_after_s:
+            path = record.entry_path(root, sid, record.CLAIMED_SUFFIX)
+            if now - os.stat(path).st_mtime < stale_after_s:
+                continue
+            header, _ = record.read_entry(path)
+            if "recovery_event" in header:
+                with held_lock(Path(record.entry_path(root, sid)), timeout=0.05):
+                    if os.path.isfile(path) and record._holder_dead(root, sid):
+                        record.release(root, sid)
+            else:
                 record.release(root, sid)
-        except OSError:
+        except (OSError, ValueError, LockTimeout):
             continue
 
 
@@ -622,11 +728,14 @@ def _owed_fires(root: str) -> dict:
 def _held_waiting(root: str, sid: str, now: float) -> bool:
     """True when pending entry `sid` is queued and must stay unclaimed: its next attempt is not due, or a blocker stands."""
     try:
-        header, _ = record.read_entry(record.entry_path(root, sid))
+        header, payload = record.read_entry(record.entry_path(root, sid))
     except (OSError, ValueError):
         return False
     if not header.get("queued"):
         return False
+    if "recovery_event" not in header and header.get("session_id") in _LEGACY_RECOVERY_SOURCES:
+        if _legacy_payload(header, payload):
+            return False
     if float(header.get("next_attempt_at") or 0.0) > now:
         return True
     from coordinator_core.ask_spool import held
@@ -887,12 +996,19 @@ def _fire_minted(repo_root: str, fire: Optional[Callable[[Path, str], dict]], no
             spec = header.get("fire") if isinstance(header.get("fire"), dict) else None
             if not (header.get("minted_here") and isinstance(run_id, str) and _SAFE_NAME.match(run_id)):
                 continue
-            if header.get("fired") or (spec is not None and spec.get("start") is False):
+            if header.get("fired") or header.get("recovery_retired") or (spec is not None and spec.get("start") is False):
                 _clear_owed_fire(repo_root, sid)
                 continue
             if queued and float(header.get("next_attempt_at") or 0.0) > now:
                 continue
             if not queued and int(header.get("fire_attempts") or 0) >= FIRE_ATTEMPT_CAP:
+                continue
+            if "recovery_event" in header:
+                _fire_recovery(root, sid, path, do_fire, now)
+                continue
+            if header.get("session_id") in _LEGACY_RECOVERY_SOURCES and _legacy_payload(header, payload):
+                _rewrite(path, {**header, "recovery_retired": "legacy entry requires fresh recovery evidence"}, payload)
+                _clear_owed_fire(repo_root, sid)
                 continue
             disposition = notice.run_disposition(repo_root, run_id, sid)
             script = root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
@@ -937,6 +1053,97 @@ def _fire_minted(repo_root: str, fire: Optional[Callable[[Path, str], dict]], no
             _rewrite(path, header, payload)
         except Exception:  # noqa: BLE001 - one unreadable entry never blocks the rest
             continue
+
+
+def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str], dict], now: float) -> None:
+    """Resolve one held recovery launch, including an interrupted acknowledgement."""
+    import hashlib
+
+    from coordinator_core.locked_write import held_lock
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
+    from coordinator_core.ops.workflow_fire.fire import (
+        ChildSpawnFailedError, ConcurrencyCapExceededError, PluginDirResolutionError,
+    )
+
+    repo = str(root)
+    with held_lock(Path(path), timeout=0.05):
+        header, payload = record.read_entry(path)
+        if header.get("fired") or header.get("recovery_retired") or float(header.get("next_attempt_at") or 0) > now:
+            return
+        run_id = header["run_id"]
+        receipt_path = record_dir(root, run_id) / "recovery-launch.jsonl"
+        owner = run_id
+        try:
+            receipt = _read_json_file(receipt_path)
+            handle = receipt if receipt.get("recovery_event") == header["recovery_event"] else None
+            if handle is None and header.get("recovery_launch_claim"):
+                handle = _reconciled_fire(root, header, strict=True, include_failed=True)
+                if handle is None:
+                    raise _Ambiguous("workflow launch unconfirmed; awaiting a matching registry receipt")
+                if handle.get("state") == "exited" and handle.get("execution_started") is False:
+                    handle = None
+                    del header["recovery_launch_claim"]
+            if handle is None:
+                script = root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
+                header["recovery_launch_sha256"] = hashlib.sha256(script.read_bytes()).hexdigest()
+                header["recovery_claimed_at"] = time.time()
+                header["recovery_launch_claim"] = run_id
+                _rewrite(path, header, payload)
+
+                # A crash after the claim can leave the spawn outcome indeterminate.
+                # Recheck after the write and clear the claim when we know no spawn occurred.
+                try:
+                    obstruction = _recovery_gate(root, header, json.loads(payload), successor=run_id)
+                    disposition = notice.run_disposition(repo, run_id, sid)
+                except Exception:
+                    header.pop("recovery_launch_claim", None)
+                    raise
+                if disposition in ("complete", "landed"):
+                    obstruction = ("terminal", disposition)
+                elif disposition not in (None, "minted") and not obstruction:
+                    obstruction = (f"launch state: {disposition}", run_id)
+                if obstruction:
+                    header.pop("recovery_launch_claim", None)
+                if obstruction and obstruction[0] == "terminal":
+                    _rewrite(path, {**header, "recovery_retired": obstruction[1]}, payload)
+                    _clear_owed_fire(repo, sid)
+                    return
+                if obstruction:
+                    owner = obstruction[1]
+                    raise _Ambiguous(f"{obstruction[0]}: {obstruction[1]}")
+                try:
+                    handle = _fire_entry(root, header, run_id, do_fire, payload)
+                except (ChildSpawnFailedError, ConcurrencyCapExceededError, PluginDirResolutionError):
+                    header.pop("recovery_launch_claim", None)
+                    raise
+            if handle.get("state") == "exited" and handle.get("execution_started") is False:
+                header.pop("recovery_launch_claim", None)
+            if handle is not receipt and (
+                handle.get("state") == "pending"
+                or handle.get("execution_started", handle.get("state") == "running") is not True
+            ):
+                raise _Ambiguous(f"workflow fire {handle.get('fire_id')} has unconfirmed execution")
+            fire_id = handle.get("fire_id")
+            if not fire_id:
+                raise _Ambiguous("launch returned no fire ID")
+            if handle is not receipt:
+                _write_json_file(receipt_path, {
+                    "fire_id": fire_id, "recovery_event": header["recovery_event"],
+                    "script_path": handle.get("script_path") or str(root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"),
+                    "launched_at": handle.get("started_at") or now,
+                })
+            header["fired"] = fire_id
+            for field in ("recovery_wait", "next_attempt_at", "fire_indeterminate"):
+                header.pop(field, None)
+            _rewrite(path, header, payload)
+            _clear_owed_fire(repo, sid)
+        except Exception as exc:
+            if type(exc).__name__ == "SpawnIndeterminate":
+                header["fire_indeterminate"] = True
+            header["recovery_wait"] = {"owner": owner, "cause": str(exc)[:200]}
+            header["next_attempt_at"] = now + FIRE_RETRY_FIRST_S
+            _rewrite(path, header, payload)
+            _owe_fire(repo, sid, header["next_attempt_at"])
 
 
 def _revoke_grant(header: dict) -> None:
@@ -998,10 +1205,8 @@ def _fire_entry(
     return op._fire_authorized(params, root, principal)
 
 
-def _reconciled_fire(root: Path, header: dict) -> Optional[dict]:
-    """The registry record of a fire an indeterminate spawn may have made for this entry's script, else None.
-
-    A record that exited with `execution_started` false is not a launch."""
+def _reconciled_fire(root: Path, header: dict, *, strict: bool = False, include_failed: bool = False) -> Optional[dict]:
+    """Find a matching launch, or a refusal for the current claim when requested."""
     import hashlib
 
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
@@ -1010,14 +1215,22 @@ def _reconciled_fire(root: Path, header: dict) -> Optional[dict]:
     run_id = header.get("run_id")
     script = Path(header.get("script_path") or root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs")
     try:
-        digest = header.get("sha256") or hashlib.sha256(script.read_bytes()).hexdigest()
+        digest = header.get("recovery_launch_sha256") or header.get("sha256") or hashlib.sha256(script.read_bytes()).hexdigest()
+        refused = None
         for found in fire_registry._list_records(fire_registry._registry_dir(str(root))):
-            if found.get("sha256") == digest and found.get("script_path") == str(script) and not (
-                found.get("state") == "exited" and found.get("execution_started") is False
-            ):
-                return found
+            if found.get("sha256") == digest and found.get("script_path") == str(script):
+                if found.get("state") == "exited" and found.get("execution_started") is False:
+                    if include_failed:
+                        reserved_at = found.get("reserved_at")
+                        if isinstance(reserved_at, (int, float)) and reserved_at >= header.get("recovery_claimed_at", float("inf")):
+                            refused = found
+                else:
+                    return found
+        if include_failed:
+            return refused
     except (OSError, RuntimeError):
-        return None
+        if strict:
+            raise
     return None
 
 
@@ -1587,6 +1800,9 @@ def held_tick(repos: Iterable[object], kick: Callable[[Path], None], now: Option
                 _refresh_commits_in_background(root)
             due = False
             for sid, header in entries:
+                if _legacy_held_entry(root, sid, header):
+                    due = True
+                    continue
                 verdict = held.evaluate(root, {**header, "spool_id": sid})
                 busy = busy or verdict != held.DEAD
                 due = due or (verdict == held.READY and float(header.get("next_attempt_at") or 0.0) <= moment)
@@ -1658,7 +1874,22 @@ def run(
                 _fire_continuation(repo_root, sid, header, parsed["continuation"], counts, attempted)
                 continue
             key = record.coalesce_key(parsed)
-            why = _stale_reason(root, key) if key else None
+            recovered = None
+            if "recovery_event" in header:
+                recovered, _ = _find_run(root, header, parsed.get("tool_use_id"), taken)
+                obstruction = _recovery_gate(root, header, parsed, successor=recovered)
+                if obstruction and obstruction[0] != "terminal":
+                    _rewrite(path, {
+                        **header, "next_attempt_at": clock + FIRE_RETRY_FIRST_S,
+                        "recovery_wait": {"owner": obstruction[1], "cause": obstruction[0]},
+                    }, payload)
+                    record.release(repo_root, sid)
+                    continue
+                why = obstruction[1] if obstruction else None
+            elif _legacy_recovery(header, parsed):
+                why = "legacy entry requires fresh recovery evidence"
+            else:
+                why = _stale_reason(root, key) if key else None
             if why:
                 if not record.withdraw(repo_root, sid, "stale: " + why, by="drain")["withdrawn"]:
                     raise RuntimeError("the stale entry could not be withdrawn")
@@ -1668,12 +1899,13 @@ def run(
                     from coordinator_core.ops.dispatch_emit.extant_work import normalized_ask_hash
 
                     ask_hash = normalized_ask_hash(_raw_ask_text(parsed))
-                run_id = by_key.get(key) if key else by_ask.get(ask_hash)
-                coalesced = run_id is not None
+                run_id = recovered if "recovery_event" in header else (by_key.get(key) if key else by_ask.get(ask_hash))
+                coalesced = recovered is None and run_id is not None
                 if run_id is None:
-                    run_id, coalesced = _find_run(
-                        root, header, parsed.get("tool_use_id"), taken, key, None if key else _raw_ask_text(parsed)
-                    )
+                    if "recovery_event" not in header:
+                        run_id, coalesced = _find_run(
+                            root, header, parsed.get("tool_use_id"), taken, key, None if key else _raw_ask_text(parsed)
+                        )
                 if key and coalesced and key not in by_key:
                     superseded = _live_token_run(root, key, set())
                 elif run_id is None and not key and _raw_ask_text(parsed):
@@ -1720,7 +1952,7 @@ def run(
         elif ask_hash and ask_hash not in by_ask:
             by_ask[ask_hash] = run_id
         stamped = {**header, "run_id": run_id, "minted_at": time.time()}
-        if minted_now and not coalesced:
+        if (minted_now or "recovery_event" in header) and not coalesced:
             spec = header.get("fire") if isinstance(header.get("fire"), dict) else {}
             stamped.update(reply)
             if spec.get("start") is not False:

@@ -112,10 +112,13 @@ def test_render_lists_one_line_per_run_under_the_header_and_nothing_when_empty(r
 
 
 def test_paused_runs_op_returns_rows_for_every_halted_marker(repo: Path) -> None:
-    _halt(repo)
+    rd = _halt(repo)
     reply = halt_pauses._paused_runs_handler({}, repo / ".git")
     assert reply["exit_code"] == 0 and reply["count"] == 1
-    assert set(reply["pauses"][0]) == {"run_id", "halt_kind", "sizing_rel", "resume_command", "halted_at"}
+    (pause,) = reply["pauses"]
+    assert pause["run_id"] == RUN and pause["halt_kind"] == "criterion_not_met"
+    assert pause["cause"] == "criterion_not_met" and pause["owner"] == "dispatch"
+    assert Path(pause["evidence"]) == rd / "halted.json"
 
 
 def test_resume_paused_returns_the_composed_script_path_without_launching_or_resuming(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -245,3 +248,26 @@ def test_verify_read_with_a_late_leg_leaves_no_pause(repo: Path) -> None:
     _unstarted_run(repo, "  _lateLeg = async (_ids) => {}\n")
     assert rl._late_rows_handler({"run_id": RUN, "verify_read": True}, repo_root=repo)["late_rows"]
     assert _listed(repo) == {}
+
+
+def test_bound_quota_clear_still_requires_driver_release(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_stage, stamp_run_fire
+    from coordinator_core.ops.workflow_fire import fire
+
+    fire_id = "a" * 32
+    stamp_run_stage(repo, RUN, "minted")
+    assert stamp_run_fire(repo, RUN, fire_id)
+    registry = fire._registry_dir(str(repo))
+    binding = {"repo_root": str(repo), "fire_id": fire_id, "scope": "account-weekly", "provider": "claude"}
+    record = {"repo_root": str(repo), "fire_id": fire_id, "run_id": RUN, "pid": 1234,
+              "execution_started": True, "state": "running",
+              "quota_limit": {**binding, "status": "rejected", "id": "refusal"},
+              "quota_clear": {**binding, "status": "cleared", "id": "clear", "refusal_id": "refusal"}}
+    fire._write_record(fire._record_path(registry, fire_id), record)
+    monkeypatch.setattr(fire, "_pid_alive", lambda pid: True)
+    assert halt_pauses.quota_wait(repo, RUN, fire_id).cause == "driver release unverified"
+    assert halt_pauses.quota_wait(repo, RUN, fire_id).witness is None
+    monkeypatch.setattr(fire, "_pid_alive", lambda pid: False)
+    assert halt_pauses.quota_wait(repo, RUN, fire_id).witness["id"] == "clear"
+    assert stamp_run_fire(repo, RUN, "b" * 32)
+    assert halt_pauses.quota_wait(repo, RUN, fire_id) is None

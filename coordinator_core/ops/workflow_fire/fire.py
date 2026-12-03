@@ -99,6 +99,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -856,14 +857,12 @@ def _read_log_window(log_path: str) -> Optional[str]:
 
 
 def _terminal_envelope(text: str) -> Optional[dict]:
-    """The child's own ``--output-format json`` result envelope, or ``None``.
+    """The Claude driver's own JSON terminal envelope."""
+    return next(_native_results(text, "claude"), None)
 
-    Its presence is the child's last act, and the only in-band evidence that
-    the driver reached its own end rather than being killed mid-run. Its
-    ``session_id`` is the one field lifted onto the record (see
-    ``_annotate_record``) -- every other field in it describes the DRIVER,
-    which is exactly the thing a reader must not mistake for the workflow.
-    """
+
+def _native_results(text: str, provider: str):
+    kinds = {"claude": ("result",), "codex": ("turn.failed",)}.get(provider, ())
     for line in text.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -872,9 +871,89 @@ def _terminal_envelope(text: str) -> Optional[dict]:
             parsed = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(parsed, dict) and parsed.get("type") == "result":
-            return parsed
-    return None
+        if isinstance(parsed, dict) and parsed.get("type") in kinds:
+            yield parsed
+
+
+_QUOTA_MESSAGE = re.compile(
+    r"(?i)^(?:you(?:'ve| have) hit your (?:weekly |session |usage )?limit|usage limit reached)\b"
+)
+
+
+def _apply_quota_result(record: dict, result: dict, provider: str) -> None:
+    """Apply quota evidence from the native driver envelope, never the workflow return value."""
+    fire_id, repo, run_id = record.get("fire_id"), record.get("repo_root"), record.get("run_id")
+    if not all(isinstance(value, str) and value for value in (fire_id, repo, run_id)):
+        return
+    quota = result.get("quotaLimits")
+    quota = quota if isinstance(quota, dict) else {}
+    refusal = record.get("quota_limit")
+    if quota.get("status") == "allowed":
+        scope, event_id = quota.get("scopeId"), quota.get("eventId")
+        if (result.get("type") == "result" and result.get("is_error") is False
+                and result.get("apiErrorStatus") != 429
+                and isinstance(refusal, dict) and not record.get("quota_clear")
+                and refusal.get("status") == "rejected" and refusal.get("provider") == provider
+                and _quota_id(scope) and scope == refusal.get("scope")
+                and _quota_id(event_id) and quota.get("refusalId") == refusal.get("id")
+                and quota.get("repoRoot") == repo and quota.get("fireId") == fire_id):
+            record["quota_clear"] = {
+                "status": "cleared", "id": event_id, "refusal_id": refusal["id"],
+                "scope": scope, "provider": provider, "repo_root": repo, "fire_id": fire_id,
+            }
+        return
+    detail = result.get("error") if provider == "codex" else result.get("result")
+    message = detail.get("message") if isinstance(detail, dict) else detail
+    typed = quota.get("status") == "rejected" and (
+        result.get("apiErrorStatus") == 429 or result.get("error") == "rate_limit"
+    )
+    terminal_error = result.get("is_error") is True or result.get("type") == "turn.failed"
+    if refusal or not (typed or terminal_error and isinstance(message, str) and _QUOTA_MESSAGE.match(message)):
+        return
+    if quota.get("repoRoot", repo) != repo or quota.get("fireId", fire_id) != fire_id:
+        return
+    scope, refusal_id = quota.get("scopeId"), quota.get("refusalId")
+    record["quota_limit"] = {
+        "status": "rejected", "id": refusal_id if _quota_id(refusal_id) else fire_id,
+        "scope": scope if typed and _quota_id(scope) and _quota_id(refusal_id) else None,
+        "provider": provider, "repo_root": repo, "fire_id": fire_id,
+    }
+
+
+def _quota_id(value: object) -> bool:
+    return isinstance(value, str) and value not in (".", "..") and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", value) is not None
+
+
+def _observe_quota_log(record: dict, path: str, provider: str) -> None:
+    """Read the launcher's bounded native result log and apply results in order."""
+    if provider not in ("claude", "codex"):
+        return
+    text = _read_log_window(path)
+    if text is not None:
+        for result in _native_results(text, provider):
+            _apply_quota_result(record, result, provider)
+
+
+def refresh_bound_quota(path: Path, record: dict) -> dict:
+    """Refresh native driver evidence after the warm dispatcher verifies the fire binding."""
+    from coordinator_core.locked_write import LockTimeout, held_lock
+
+    try:
+        if (record.get("executor") == "headless" or record.get("quota_clear")
+                or _log_size_bytes(record.get("log_path", "")) == record.get("_quota_log_size")):
+            return record
+        with held_lock(path.resolve(), timeout=0, holder_label="workflow.fire quota evidence"):
+            current = _read_record(path)
+            if isinstance(current, dict) and all(
+                current.get(key) == record.get(key) for key in ("repo_root", "run_id", "fire_id")
+            ):
+                updated = _refresh_record_state(current)
+                if updated is not current:
+                    return _write_record(path, updated)
+                return current
+    except (OSError, RuntimeError, ValueError, LockTimeout):
+        pass
+    return record
 
 
 _NOT_ENDED_BASIS = "the run has not been observed to end"
@@ -1006,6 +1085,11 @@ def _annotate_record(record: dict) -> dict:
     single re-classification a ``_ANNOTATION_VERSION`` bump forces.
     """
     annotated = dict(record)
+    if (record.get("executor") != "headless" and record.get("run_id")
+            and record.get("state") != "pending" and not record.get("quota_clear")
+            and record.get("log_size_bytes") != record.get("_quota_log_size")):
+        _observe_quota_log(annotated, record.get("log_path", ""), "claude")
+        annotated["_quota_log_size"] = record.get("log_size_bytes")
     annotated["_readme"] = _STALENESS_NOTE
     annotated["status_checked_at_iso"] = _iso(
         record.get("status_checked_at", record.get("reserved_at"))
@@ -1361,6 +1445,11 @@ def fire_workflow(
         raise ChildSpawnFailedError(f"workflow.fire: failed to spawn {claude_bin!r}: {exc}") from exc
     finally:
         log_handle.close()
+
+    if run_id:
+        from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_fire
+
+        stamp_run_fire(Path(resolved_cwd), run_id, fire_id)
 
     exit_code = None
     for _ in range(_LIVENESS_POLL_ATTEMPTS):

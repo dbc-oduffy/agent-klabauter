@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -26,6 +27,7 @@ COMMITS: list = []
 @pytest.fixture(autouse=True)
 def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.setattr(halted_run, "_schedule_resume_build", lambda *_a, **_k: None)
     monkeypatch.setattr(halted_run, "find_split_trees", lambda *_a, **_k: [])
     monkeypatch.setattr(fire, "_registry_dir", lambda cwd=None: tmp_path / "fires")
@@ -250,6 +252,71 @@ def test_fire_workflow_without_a_recorded_submitter_sets_no_notify_to(tmp_path: 
     script = _patch_fire(tmp_path, monkeypatch)
     out = fire.fire_workflow(str(script), cwd=str(tmp_path), run_id=RUN, wait=True)
     assert "notify_to" not in out
+
+
+@pytest.mark.spawns_process
+def test_native_quota_exit_persists_a_bound_unverified_refusal(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+
+    _stage(tmp_path)
+    script = _patch_fire(tmp_path, monkeypatch)
+    envelope = {"type": "result", "is_error": True, "result": "You've hit your weekly limit"}
+    monkeypatch.setattr(fire, "build_fire_command", lambda *a, **k: [
+        sys.executable, "-c", "import sys; print(sys.argv[1])", json.dumps(envelope),
+    ])
+    launched = fire.fire_workflow(str(script), cwd=str(tmp_path), run_id=RUN, wait=True)
+    assert launched["quota_limit"]["status"] == "rejected"
+    assert launched["quota_limit"]["provider"] == "claude"
+    assert not launched["quota_limit"]["scope"]
+    assert "quota_clear" not in launched
+    assert not list(tmp_path.rglob("journal.jsonl"))
+    assert halt_pauses.quota_wait(tmp_path, RUN, launched["fire_id"]).cause == "quota clearance unverified"
+    assert fire.fire_status(launched["fire_id"], str(tmp_path))["quota_limit"] == launched["quota_limit"]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.skipif(not shutil.which("node"), reason="headless workflow runtime unavailable")
+@pytest.mark.parametrize("native_clear", [False, True])
+def test_headless_uses_native_quota_results_instead_of_workflow_values(tmp_path, monkeypatch, native_clear):
+    from coordinator_core.ops.workflow_fire import headless
+    from coordinator_core.ops.workflow_fire.tests.test_headless import record
+
+    path = record(tmp_path, 'try { await agent("reject", {}); } catch {} return await agent("check", {});')
+    fire_id = "f" * 32
+    bound = {**fire._read_record(path), "fire_id": fire_id, "run_id": RUN, "backend": "claude",
+             "executor": "headless", "state": "running"}
+    fire._write_record(path, bound)
+    monkeypatch.setattr(headless, "_halt_failed_fire", lambda *args: None)
+    _stage(tmp_path, fire_id=fire_id)
+
+    def provider(prompt, options, *, artifact_dir, **kwargs):
+        artifact_dir.mkdir(parents=True)
+        native = artifact_dir / "stdout.jsonl"
+        quota = {"scopeId": "account-weekly", "refusalId": "refusal-1"}
+        if prompt == "reject":
+            result = {"type": "result", "is_error": True, "apiErrorStatus": 429,
+                      "quotaLimits": {**quota, "status": "rejected"}}
+            native.write_text(json.dumps(result), encoding="utf-8")
+            raise RuntimeError("provider rejected this request")
+        result = {"type": "result", "is_error": False, "quotaLimits": {
+            **quota, "status": "allowed", "fireId": fire_id, "repoRoot": str(tmp_path), "eventId": "clear-1",
+        }}
+        output = result if native_clear else {"type": "result", "is_error": False, "structured_output": result}
+        native.write_text(json.dumps(output), encoding="utf-8")
+        return result
+
+    recorded = headless.execute(path, agent_runner=provider)
+    saved = fire._read_record(path)
+    assert saved["quota_limit"] == recorded["quota_limit"] == {
+        "status": "rejected", "scope": "account-weekly", "id": "refusal-1", "provider": "claude",
+        "repo_root": str(tmp_path), "fire_id": fire_id,
+    }
+    assert saved["state"] == "exited"
+    if native_clear:
+        assert saved["quota_clear"] == recorded["quota_clear"]
+        assert saved["quota_clear"]["refusal_id"] == saved["quota_limit"]["id"]
+    else:
+        assert "quota_clear" not in saved
 
 
 def test_a_commit_retry_stops_at_the_attempt_cap() -> None:

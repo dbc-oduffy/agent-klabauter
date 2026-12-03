@@ -12,7 +12,7 @@ import pytest
 
 from coordinator_core.ask_spool import record as spool
 from coordinator_core.ops.dispatch_emit import (
-    blocker_check, pending_oracle, refire_budget, run_token, stage_wait, stranded_wait,
+    blocker_check, run_token, stage_wait, stranded_wait,
 )
 from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
 
@@ -62,27 +62,26 @@ def _owner_refires(root: Path) -> list[dict]:
     ],
     ids=["halted", "superseded-proceed", "launcherless"],
 )
-def test_dead_owner_gets_its_refire_spooled_and_the_waiter_keeps_waiting(repo, marker, policy) -> None:
+def test_unchanged_owner_leaves_the_waiter_parked(repo, marker, policy) -> None:
     _marker(repo, OWNER, **marker)
     _park(repo, on_blocker_dead=policy)
 
     acts = stranded_wait.sweep(repo, now=1000.0)
 
-    assert [(a["action"], a["owner"], a["attempt"]) for a in acts] == [("owner-refire", OWNER, 1)]
-    (args,) = _owner_refires(repo)
-    assert args["sizing"] == OWNER_SIZING
+    assert acts == []
+    assert _owner_refires(repo) == []
     assert stage_wait.read(repo, WAITER)["started"] is False
     assert [a for a in _spooled(repo) if a[RESUME_RUN_ID_ARG] == WAITER] == []
 
 
-def test_second_tick_spools_nothing_while_the_refire_is_outstanding(repo) -> None:
+def test_repeated_ticks_spool_nothing_while_the_owner_cause_is_unchanged(repo) -> None:
     _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
     _park(repo)
     stranded_wait.sweep(repo, now=time.time() + 10)
 
     assert stranded_wait.sweep(repo, now=time.time() + 20) == []
-    assert len(_owner_refires(repo)) == 1
-    assert stage_wait.read(repo, WAITER)["owner_refires"] == {OWNER: 1}
+    assert _owner_refires(repo) == []
+    assert not stage_wait.read(repo, WAITER).get("owner_refires")
 
 
 def test_owner_landed_wakes_the_waiter_and_spools_its_refire_once(repo) -> None:
@@ -97,6 +96,68 @@ def test_owner_landed_wakes_the_waiter_and_spools_its_refire_once(repo) -> None:
     (args,) = _spooled(repo)
     assert args[RESUME_RUN_ID_ARG] == WAITER and args["sizing"] == WAITER_SIZING
     assert stage_wait.read(repo, WAITER)["started"] is True
+
+
+@pytest.mark.parametrize(
+    ("kind", "lands_first"),
+    [("run_end", False), ("run_end", True), ("run_landed", True)],
+    ids=["ended-then-landed", "landed-then-ended", "landed-only"],
+)
+def test_halted_waiter_uses_held_recovery_after_predecessor_clears(repo, kind, lands_first) -> None:
+    from coordinator_core.ask_spool import drain
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
+
+    sizing = repo / WAITER_SIZING
+    sizing.parent.mkdir(parents=True)
+    sizing.write_text("deliverable_id: dlv-waiter\n", encoding="utf-8")
+    _marker(repo, WAITER, status="halted", halted="parked", sizing_rel=WAITER_SIZING)
+    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
+    stage_wait.park(repo, WAITER, [{"kind": kind, "ref": OWNER}], [], sizing_rel=WAITER_SIZING)
+
+    stranded_wait.sweep(repo)
+    assert spool.list_pending(str(repo)) == []
+
+    if lands_first:
+        _marker(repo, OWNER, status="landed", sha="b" * 40)
+    else:
+        (repo / "state" / "warp" / OWNER / "halted.json").unlink()
+    stranded_wait.sweep(repo)
+    if not lands_first:
+        _marker(repo, OWNER, status="landed", sha="b" * 40)
+    stranded_wait._RECORDS.clear()
+    stranded_wait.sweep(repo)
+
+    (entry,) = spool.list_pending(str(repo))
+    header, _ = spool.read_entry(spool.entry_path(str(repo), entry))
+    assert header["queued"] and header["recovery_event"]["delivery_id"] == "dlv-waiter"
+    witness = header["recovery_event"]["clearing_witness"]
+    if kind == "run_end":
+        assert witness["blockers"] == [{"blocker": {"kind": "run_end", "ref": OWNER}}]
+    else:
+        assert witness == {"kind": "run_landed", "ref": OWNER, "sha": "b" * 40}
+
+    successor = "ask-20261203T000000-cccccc"
+    script = repo / RUN_DIR_ROOT / f"{successor}.workflow.mjs"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.touch()
+    assert spool.claim(str(repo), entry)
+    minted = spool.mark_minted(str(repo), entry)
+    header, payload = spool.read_entry(minted)
+    drain._rewrite(minted, {**header, "run_id": successor}, payload)
+    launches = []
+
+    def fire(root, run_id):
+        launches.append((root, run_id))
+        return {"fire_id": "successor-fire", "state": "running", "execution_started": True}
+
+    drain._fire_recovery(repo, entry, minted, fire, time.time())
+    stranded_wait._RECORDS.clear()
+    stranded_wait.sweep(repo)
+    drain._fire_recovery(repo, entry, minted, fire, time.time())
+    assert launches == [(repo, successor)]
+    receipt = record_dir(repo, successor) / "recovery-launch.jsonl"
+    assert len(receipt.read_text(encoding="utf-8").splitlines()) == 1
+    assert spool.list_pending(str(repo)) == []
 
 
 def test_owner_with_no_marker_no_longer_holds_the_path(repo) -> None:
@@ -124,7 +185,7 @@ def test_live_owner_with_launcher_is_left_alone(repo, monkeypatch) -> None:
     assert _spooled(repo) == []
 
 
-def test_live_launcherless_halted_owner_is_refired(repo, monkeypatch) -> None:
+def test_launcherless_halt_alone_does_not_clear_the_owner_cause(repo, monkeypatch) -> None:
     _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
     _park(repo)
     monkeypatch.setattr(run_token, "is_live", lambda _root, _run: True)
@@ -132,8 +193,8 @@ def test_live_launcherless_halted_owner_is_refired(repo, monkeypatch) -> None:
 
     acts = stranded_wait.sweep(repo, now=1000.0)
 
-    assert [a["action"] for a in acts] == ["owner-refire"]
-    assert len(_spooled(repo)) == 1
+    assert acts == []
+    assert _spooled(repo) == []
 
 
 def test_resumed_owner_is_left_alone(repo) -> None:
@@ -144,36 +205,26 @@ def test_resumed_owner_is_left_alone(repo) -> None:
     assert _spooled(repo) == []
 
 
-def test_past_the_cap_the_waiter_proceeds_without_the_owner_under_proceed_policy(repo) -> None:
+def test_legacy_attempts_do_not_drop_a_waiters_blocker(repo) -> None:
     _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
     _park(repo, on_blocker_dead="proceed")
-    moment = time.time()
-    for n in range(stranded_wait.MAX_STRANDED_REFIRES):
-        acts = stranded_wait.sweep(repo, now=moment + n * (stranded_wait.REFIRE_COOLDOWN_S + 1))
-        assert [a["attempt"] for a in acts] == [n + 1]
-    assert len(_owner_refires(repo)) == stranded_wait.MAX_STRANDED_REFIRES
-
-    final = stranded_wait.sweep(repo, now=moment + 10 * (stranded_wait.REFIRE_COOLDOWN_S + 1))
-
-    assert [a["action"] for a in final] == ["proceed-without-owner"]
+    run_token._stamp_resume(repo, WAITER, {"owner_refires": {OWNER: 4}})
+    assert stranded_wait.sweep(repo, now=1000.0) == []
     record = stage_wait.read(repo, WAITER)
-    assert record["proceeded_without"] == [OWNER] and record["blockers"] == [] and record["started"] is True
-    assert [a for a in _spooled(repo) if a[RESUME_RUN_ID_ARG] == WAITER] != []
-    assert stranded_wait.sweep(repo, now=moment + 99999) == []
+    assert "proceeded_without" not in record and record["blockers"] == [OWNER] and not record["started"]
 
 
-def test_owner_that_rehalted_after_the_refire_is_refired_without_the_cooldown(repo) -> None:
+def test_rewriting_the_same_halt_does_not_prove_clearance(repo) -> None:
     _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
     _park(repo)
     moment = time.time()
     stranded_wait.sweep(repo, now=moment)
     assert stranded_wait.sweep(repo, now=moment + 1) == []
-    time.sleep(0.05)
     _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
 
     acts = stranded_wait.sweep(repo, now=moment + 5)
 
-    assert [a["attempt"] for a in acts] == [2]
+    assert acts == []
 
 
 def test_on_idle_tick_reports_whether_it_acted_and_never_raises(repo, monkeypatch) -> None:
@@ -186,22 +237,13 @@ def test_on_idle_tick_reports_whether_it_acted_and_never_raises(repo, monkeypatc
     assert stranded_wait.on_idle_tick([repo]) is False
 
 
-def test_spool_refire_default_source_ids_are_unchanged_and_a_new_source_never_dedupes(repo) -> None:
-    assert pending_oracle.spool_refire(repo, OWNER, OWNER_SIZING, 1) is True
-    assert pending_oracle.spool_refire(repo, OWNER, OWNER_SIZING, 1) is False
-    ids = spool.list_pending(str(repo))
-    assert len(ids) == 1
-    assert pending_oracle.spool_refire(repo, OWNER, OWNER_SIZING, 1, source="stranded-wait", reason="r") is True
-    assert len(spool.list_pending(str(repo))) == 2
-
-
 def test_fifty_record_tick_is_cheap_and_spawns_nothing(repo, monkeypatch) -> None:
     for n in range(50):
         owner = f"ask-20261123T084702-{n:06x}"
         _marker(repo, owner, status="halted", sizing_rel=OWNER_SIZING)
         _park(repo, run_id=f"ask-20261124T000000-{n:06x}", owner=owner)
     moment = time.time()
-    assert len(stranded_wait.sweep(repo, now=moment)) == 50
+    assert stranded_wait.sweep(repo, now=moment) == []
 
     def _no_spawn(*_a, **_k):
         raise AssertionError("sweep spawned a process")
@@ -414,15 +456,15 @@ def test_no_live_session_stamps_the_notice_pending_and_retries_next_sweep(repo, 
     assert stranded_wait.sweep(repo, now=1002.0) == [] and len(em["sent"]) == 1
 
 
-def test_a_cap_spent_blocker_notices_the_waiter_em_with_no_pm_flag(repo, em) -> None:
+def test_a_legacy_count_alone_does_not_notice_the_waiter_em(repo, em) -> None:
     _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
     _park(repo)
-    _spend_budget(repo)
+    run_token._stamp_resume(repo, WAITER, {"owner_refires": {OWNER: 4}})
 
     acts = stranded_wait.sweep(repo, now=1000.0)
 
-    assert [a["action"] for a in acts] == ["attention"]
-    assert [t for t, _, _ in em["sent"]] == ["s1"] and _flags(repo) == []
+    assert acts == []
+    assert em["sent"] == [] and _flags(repo) == []
 
 
 def test_deleting_the_hold_marker_drops_the_blocker_and_starts_the_waiter(repo, em) -> None:
@@ -465,34 +507,24 @@ def _undriven_halt(repo, em, undriven_s: float, monkeypatch) -> None:
     monkeypatch.setattr(blocker_check, "_run_end", run_end)
 
 
-def test_a_cooling_refire_on_a_halt_undriven_past_the_age_notices_the_waiter_em(repo, em, monkeypatch) -> None:
+def test_a_halt_undriven_past_the_age_notices_the_waiter_em_once(repo, em, monkeypatch) -> None:
     _undriven_halt(repo, em, stranded_wait.UNDRIVEN_HALT_AGE_S, monkeypatch)
     moment = time.time()
-    assert [a["action"] for a in stranded_wait.sweep(repo, now=moment)] == ["owner-refire"]
-    assert em["sent"] == []
-
-    acts = stranded_wait.sweep(repo, now=moment + 10)
+    acts = stranded_wait.sweep(repo, now=moment)
 
     assert [a["action"] for a in acts] == ["attention"]
     assert [t for t, _, _ in em["sent"]] == ["s1"] and "undriven" in em["sent"][0][1]
-    assert _flags(repo) == [] and len(_owner_refires(repo)) == 1
+    assert stranded_wait.sweep(repo, now=moment + 10) == []
+    assert _flags(repo) == [] and _owner_refires(repo) == []
 
 
-def test_a_cooling_refire_on_a_halt_undriven_under_the_age_sends_nothing(repo, em, monkeypatch) -> None:
+def test_a_halt_undriven_under_the_age_sends_nothing(repo, em, monkeypatch) -> None:
     _undriven_halt(repo, em, stranded_wait.UNDRIVEN_HALT_AGE_S - 1, monkeypatch)
     moment = time.time()
     stranded_wait.sweep(repo, now=moment)
 
     assert stranded_wait.sweep(repo, now=moment + 10) == []
     assert em["sent"] == [] and stage_wait.read(repo, WAITER).get("status") is None
-
-
-def test_a_spooled_refire_sends_no_notice_even_past_the_age(repo, em, monkeypatch) -> None:
-    _undriven_halt(repo, em, stranded_wait.UNDRIVEN_HALT_AGE_S * 2, monkeypatch)
-
-    acts = stranded_wait.sweep(repo, now=time.time())
-
-    assert [a["action"] for a in acts] == ["owner-refire"] and em["sent"] == []
 
 
 def test_a_deleted_hold_marker_resumes_without_the_blocker_recorded_as_pm(repo, em) -> None:
@@ -510,19 +542,6 @@ def test_a_deleted_hold_marker_resumes_without_the_blocker_recorded_as_pm(repo, 
     )
     assert len(_waiter_refires(repo)) == 1
     assert stranded_wait.sweep(repo, now=1002.0) == []
-
-
-def test_surface_policy_at_the_refire_cap_holds_for_the_waiter_em_instead_of_proceeding(repo, em) -> None:
-    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
-    _park(repo)
-    moment = time.time()
-    for n in range(stranded_wait.MAX_STRANDED_REFIRES):
-        stranded_wait.sweep(repo, now=moment + n * (stranded_wait.REFIRE_COOLDOWN_S + 1))
-
-    final = stranded_wait.sweep(repo, now=moment + 10 * (stranded_wait.REFIRE_COOLDOWN_S + 1))
-
-    assert [a["action"] for a in final] == ["attention"]
-    assert "proceeded_without" not in stage_wait.read(repo, WAITER)
 
 
 def test_dead_remote_blocker_under_proceed_is_dropped_and_recorded(repo) -> None:
@@ -582,44 +601,6 @@ def test_a_chain_of_parked_runs_unblocks_in_sequence_as_each_run_ends(repo) -> N
     run_token.consume(repo, second)
     assert stage_wait.read(repo, third)["started"] is True
     assert stranded_wait.sweep(repo, now=1001.0) == []
-
-
-def _spend_budget(root: Path) -> None:
-    for _ in range(pending_oracle.MAX_AUTO_REFIRES):
-        assert refire_budget.charge(root, OWNER_SIZING)
-
-
-def test_a_spent_sizing_budget_takes_the_cap_branch_and_holds_the_waiter_for_its_em(repo, em) -> None:
-    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
-    _park(repo, on_blocker_dead="surface")
-    _spend_budget(repo)
-
-    acts = stranded_wait.sweep(repo, now=1000.0)
-
-    assert [a["action"] for a in acts] == ["attention"]
-    assert _owner_refires(repo) == []
-    assert stage_wait.read(repo, WAITER).get("owner_refires") in (None, {})
-
-
-def test_a_spent_sizing_budget_under_proceed_policy_ends_the_wait_without_the_owner(repo) -> None:
-    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
-    _park(repo, on_blocker_dead="proceed")
-    _spend_budget(repo)
-
-    acts = stranded_wait.sweep(repo, now=1000.0)
-
-    assert [a["action"] for a in acts] == ["proceed-without-owner"]
-    assert _owner_refires(repo) == []
-    assert stage_wait.read(repo, WAITER)["started"] is True
-
-
-def test_an_unspent_budget_still_refires_and_draws_from_it(repo) -> None:
-    _marker(repo, OWNER, status="halted", sizing_rel=OWNER_SIZING)
-    _park(repo)
-
-    assert [a["action"] for a in stranded_wait.sweep(repo, now=1000.0)] == ["owner-refire"]
-    assert refire_budget.charge(repo, OWNER_SIZING) and refire_budget.charge(repo, OWNER_SIZING)
-    assert not refire_budget.charge(repo, OWNER_SIZING)
 
 
 @pytest.fixture
@@ -710,13 +691,13 @@ def test_a_halted_owner_whose_work_is_landed_is_not_refired_and_its_blocker_is_d
     assert record["started"] is True and record["typed_blockers"] == []
 
 
-def test_a_halted_owner_whose_work_is_not_landed_is_still_refired(repo, monkeypatch) -> None:
+def test_a_halted_owner_whose_work_is_not_landed_waits_for_a_clear(repo, monkeypatch) -> None:
     _landed_owner(repo, monkeypatch, False)
     _park(repo)
 
     acts = stranded_wait.sweep(repo, now=1000.0)
 
-    assert [a["action"] for a in acts] == ["owner-refire"] and len(_owner_refires(repo)) == 1
+    assert acts == [] and _owner_refires(repo) == []
 
 
 def test_a_close_landed_waiter_behind_a_landed_owner_is_held_for_the_pm(repo, monkeypatch) -> None:

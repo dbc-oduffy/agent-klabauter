@@ -1413,6 +1413,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
     except Exception as exc:
         return _preflight_failed(record_path, record, exc)
     journal_lock, input_lock = threading.Lock(), threading.Lock()
+    quota_lock = threading.Lock()
     def journal(event) -> None:
         with journal_lock, (artifacts / 'journal.jsonl').open('a', encoding='utf-8') as stream:
             stream.write(json.dumps({'at': time.time(), **_journal_event(event)}) + '\n')
@@ -1717,6 +1718,11 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                                     reply['result'] = {'committed': False, 'sha': None,
                                                        'refused': 'halt-commit-unverified'}
                         finally:
+                            with quota_lock:
+                                previous = (record.get('quota_limit'), record.get('quota_clear'))
+                                fire._observe_quota_log(record, str(agent_dir / 'stdout.jsonl'), record['backend'])
+                                if previous != (record.get('quota_limit'), record.get('quota_clear')):
+                                    _save(record_path, record)
                             if print_tailer is not None:
                                 print_tailer.stop()
                             if reply_stream is not None:

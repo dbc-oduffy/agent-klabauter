@@ -4551,8 +4551,7 @@ def _darwin_non_bundle_executable(base_executable: str, dest_dir: Path) -> Optio
     executable lives in an application bundle. A framework `bin/pythonX.Y` is a
     stub that execs `Resources/Python.app/Contents/MacOS/Python`, so every
     interpreter reachable from `sys.executable` ends in the bundle; the Mach-O
-    links the framework dylib by absolute path, so a copy elsewhere runs
-    identically and crashes under its own path. The copy is refreshed when the
+    links the framework dylib by absolute path. The copy is refreshed when the
     source's size or mtime differs and replaced atomically.
 
     Negative-spec:
@@ -4566,6 +4565,9 @@ def _darwin_non_bundle_executable(base_executable: str, dest_dir: Path) -> Optio
         if real.parent.name != "bin":
             return None
         source = version_dir / "Resources" / "Python.app" / "Contents" / "MacOS" / "Python"
+        # trap: macOS rejects a copied executable whose signature seals the bundle's Info.plist.
+        if (source.parent.parent / "Info.plist").is_file():
+            return None
         if not source.is_file():
             return None
         target = Path(dest_dir) / "python-worker"

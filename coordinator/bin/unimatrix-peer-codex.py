@@ -927,12 +927,66 @@ async def queue_or_exec(thread_id, text, timeout, on_queued=None, on_echoed=None
         return await exec_turn(thread_id, text, timeout)
 
 
+def _private_session_socket(thread_id) -> str | None:
+    try:
+        from coordinator_core.codex_status.session_server import read_record
+    except ImportError:
+        from _unimatrix.hook_roots import HookRootsError, hook_engine_root
+
+        try:
+            root = str(hook_engine_root(__file__))
+        except HookRootsError:
+            return None
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from coordinator_core.codex_status.session_server import read_record
+
+    record = read_record(thread_id)
+    return record["sock"] if record else None
+
+
+async def _steer_active_turn(sock, thread_id, text) -> str | None:
+    ws = None
+    try:
+        try:
+            async with asyncio.timeout(0.4):
+                ws = await WsClient.connect(sock, path="/rpc")
+                await _initialize_native(ws)
+                listed = await ws.call("thread/turns/list", {
+                    "threadId": thread_id, "limit": 1, "sortDirection": "desc", "itemsView": "summary",
+                })
+        except (OSError, EOFError, ValueError, RuntimeError, TimeoutError):
+            return None
+        turn_id = next(
+            (turn.get("id") for turn in listed.get("data", []) if turn.get("status") == "inProgress"),
+            None,
+        )
+        if not turn_id:
+            return None
+        try:
+            receipt = await asyncio.wait_for(ws.call("turn/steer", {
+                "threadId": thread_id, "expectedTurnId": turn_id,
+                "input": [{"type": "text", "text": text}],
+            }), 0.4)
+        except RpcError as exc:
+            if exc.code in (-32601, -32602):
+                return None
+            raise
+        if not isinstance(receipt, dict) or receipt.get("turnId") != turn_id:
+            raise RuntimeError("Codex steering receipt did not identify the active turn; delivery is uncertain")
+        return f"[unimatrix-peer-codex] accepted by active turn {turn_id}; application reply pending"
+    finally:
+        if ws is not None:
+            ws.writer.close()
+
+
 async def codex_turn(sock, thread_id, text, timeout=TURN_TIMEOUT, tui_held=False, on_queued=None,
                      on_echoed=None) -> str:
     """One user turn into the live thread; returns the agent's text.
 
-    A thread a TUI holds (`tui_held`) is always queued with `codex queue` and read from the
-    rollout. Otherwise a fleet envelope whose sender is itself a codex thread with a connected
+    A TUI-held thread with a live private session server accepts local Codex messages into its
+    active turn; idle private sessions and other TUI-held threads use the queue. A thread not held
+    by a TUI can use the native slot when the sender is a Codex thread with a connected
     TUI registration on this app-server is first offered the native send_message_to_thread
     slot (`attempt_native_slot`); every miss keeps the socket route below: the turn goes
     through the app-server socket, falling back to the queue when the socket is absent or
@@ -941,6 +995,15 @@ async def codex_turn(sock, thread_id, text, timeout=TURN_TIMEOUT, tui_held=False
     `timeout` bounds each wait for the next server message, not the whole turn.
     """
     if tui_held:
+        if sys.platform != "win32" and _native_sender_thread(text):
+            private = _private_session_socket(thread_id)
+            if private:
+                sock = private
+                steered = await _steer_active_turn(sock, thread_id, text)
+                if steered is not None:
+                    if on_queued is not None:
+                        on_queued()
+                    return steered
         return await queue_turn(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed, sock=sock)
     if sys.platform == "win32":
         return await queue_or_exec(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed)

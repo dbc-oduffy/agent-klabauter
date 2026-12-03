@@ -66,6 +66,16 @@ def test_no_framework_bundle_keeps_the_executable(tmp_path: Path) -> None:
     assert not (tmp_path / "svc").exists()
 
 
+def test_framework_with_plist_keeps_the_bundle_executable(tmp_path: Path) -> None:
+    stub, bundle_exe = _fake_framework(tmp_path / "fw")
+    (bundle_exe.parent.parent / "Info.plist").write_text("<plist/>")
+    dest = tmp_path / "svc" / "worker-exe"
+    dest.mkdir(parents=True)
+    (dest / "python-worker").write_bytes(bundle_exe.read_bytes())
+
+    assert server._darwin_non_bundle_executable(str(stub), dest) is None
+
+
 def test_darwin_selection_sets_the_copy(monkeypatch, tmp_path: Path) -> None:
     stub, _ = _fake_framework(tmp_path / "fw")
     recorded: list[str] = []
@@ -136,7 +146,12 @@ def _real_framework_stub() -> str | None:
 @pytest.mark.skipif(_real_framework_stub() is None, reason="needs a macOS framework Python")
 def test_a_real_crash_runs_outside_a_bundle_and_keeps_its_fatal_record(tmp_path: Path) -> None:
     chosen = server._darwin_non_bundle_executable(_real_framework_stub(), tmp_path / "worker-exe")
-    assert chosen is not None
+    if chosen is None:
+        done = subprocess.run(
+            [_real_framework_stub(), "-c", "import multiprocessing"], capture_output=True, timeout=2
+        )
+        assert done.returncode == 0, done.stderr
+        return
     log = tmp_path / "crash.log"
     code = (
         "import faulthandler, os, signal, subprocess, sys;"

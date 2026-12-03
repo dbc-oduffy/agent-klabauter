@@ -1,4 +1,4 @@
-"""End to end on the 0bac9d shape: a waiter parked co-tenant-wait behind a superseded, launcherless owner is refired by the idle tick, owner first."""
+"""A parked co-tenant waiter recovers a halted, launcherless owner before resuming."""
 from __future__ import annotations
 
 import json
@@ -29,6 +29,9 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     root = tmp_path / "repo"
     (root / ".git").mkdir(parents=True)
+    sizing = root / OWNER_SIZING
+    sizing.parent.mkdir(parents=True)
+    sizing.write_text("status: routed\ndeliverable_id: dlv-owner\n", encoding="utf-8")
     return root
 
 
@@ -53,7 +56,7 @@ def _halt_owner_at_commit(root: Path) -> None:
     run_dir = root / "state" / "warp" / OWNER
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "halted.json").write_text(json.dumps({
-        "status": "superseded",
+        "status": "halted",
         "sizing_rel": OWNER_SIZING,
         "halted": "halted at commit: verify-overlay red",
         "run_artifacts": {"withheld": {PEER: "kept"}},
@@ -67,7 +70,7 @@ def _timed_tick(root: Path, now: float) -> tuple[list[dict], float]:
     return acts, (time.process_time() - start) * 1000
 
 
-def test_idle_tick_refires_the_superseded_owner_first_then_the_waiter_once_the_owner_lands(repo, monkeypatch) -> None:
+def test_idle_tick_refires_the_halted_owner_first_then_the_waiter_once_the_owner_lands(repo, monkeypatch) -> None:
     run_token.mint(repo, WAITER, "w.mjs", marker=True, session_id="waiter-sess", sizing_rel=WAITER_SIZING)
     stage_wait.park(
         repo, WAITER, [OWNER], [PEER], session_id="waiter-sess", sizing_rel=WAITER_SIZING, reason="co-tenant-wait",
@@ -95,7 +98,7 @@ def test_idle_tick_refires_the_superseded_owner_first_then_the_waiter_once_the_o
     idle, idle_ms = _timed_tick(repo, now + 5)
     assert idle == [] and len(_spooled(repo)) == 1
 
-    _stage(repo, LANDED_REFIRE, "landed")
+    _marker(repo, OWNER, status="landed", sha="a" * 40)
 
     second, second_ms = _timed_tick(repo, now + 10)
     assert [(a["action"], a["owner"], a["waiter"]) for a in second] == [("wake", OWNER, WAITER)]
@@ -115,7 +118,7 @@ def test_idle_tick_refires_the_superseded_owner_first_then_the_waiter_once_the_o
     assert spawns == []
 
 
-def test_owner_that_never_lands_ends_the_wait_by_proceeding_without_it(repo) -> None:
+def test_owner_that_has_not_landed_keeps_the_waiter_parked_without_duplicate_refires(repo) -> None:
     run_token.mint(repo, WAITER, "w.mjs", marker=True, session_id="waiter-sess", sizing_rel=WAITER_SIZING)
     stage_wait.park(
         repo, WAITER, [OWNER], [PEER], session_id="waiter-sess", sizing_rel=WAITER_SIZING, reason="co-tenant-wait",
@@ -123,17 +126,13 @@ def test_owner_that_never_lands_ends_the_wait_by_proceeding_without_it(repo) -> 
     )
     _halt_owner_at_commit(repo)
     moment = time.time()
-    for n in range(stranded_wait.MAX_STRANDED_REFIRES):
-        acts = stranded_wait.sweep(repo, now=moment + n * (stranded_wait.REFIRE_COOLDOWN_S + 1))
-        assert [a["action"] for a in acts] == ["owner-refire"]
-        assert _refires_of(repo, WAITER) == []
-
-    final = stranded_wait.sweep(repo, now=moment + 10 * (stranded_wait.REFIRE_COOLDOWN_S + 1))
-
-    assert [a["action"] for a in final] == ["proceed-without-owner"]
-    assert stage_wait.read(repo, WAITER)["proceeded_without"] == [OWNER]
-    assert len(_refires_of(repo, WAITER)) == 1
-    assert co_tenant_owner._proceeded_without(repo, WAITER) == frozenset({OWNER})
+    assert [a["action"] for a in stranded_wait.sweep(repo, now=moment)] == ["owner-refire"]
+    for n in range(1, 7):
+        assert stranded_wait.sweep(repo, now=moment + n * (stranded_wait.REFIRE_COOLDOWN_S + 1)) == []
+    assert len(_refires_of(repo, OWNER)) == 1
+    assert _refires_of(repo, WAITER) == []
+    assert not stage_wait.read(repo, WAITER)["started"]
+    assert co_tenant_owner._proceeded_without(repo, WAITER) == frozenset()
 
 
 def _marker(root: Path, run_id: str, **fields: object) -> None:
@@ -226,11 +225,9 @@ def _undriven_halted_owner(root: Path, undriven_s: float) -> None:
     os.utime(root / "state" / "warp" / OWNER / "halted.json", (aged, aged))
 
 
-def _drive_to_the_refire_cap(root: Path, moment: float) -> float:
-    for n in range(stranded_wait.MAX_STRANDED_REFIRES):
-        moment += stranded_wait.REFIRE_COOLDOWN_S + 1
-        assert stranded_wait.on_idle_tick([root], now=moment) is True
-        assert len(_refires_of(root, OWNER)) == n + 1
+def _admit_owner_recovery(root: Path, moment: float) -> float:
+    assert stranded_wait.on_idle_tick([root], now=moment) is True
+    assert len(_refires_of(root, OWNER)) == 1
     return moment + stranded_wait.REFIRE_COOLDOWN_S + 1
 
 
@@ -265,13 +262,13 @@ def test_a_recency_window_witness_never_wakes_the_waiter(repo, hosts) -> None:
     assert stage_wait.read(repo, WAITER)["started"] is False and _refires_of(repo, WAITER) == []
 
 
-def test_undriven_halt_past_the_age_is_refired_then_the_waiter_session_is_told_once_at_the_cap(repo, hosts, surface_policy) -> None:
+def test_undriven_halt_surfaces_to_the_waiter_once_after_recovery_is_queued(repo, hosts, surface_policy) -> None:
     from coordinator_core.ops.dispatch_emit import halt_pauses
 
     _park_waiter(repo)
     _undriven_halted_owner(repo, blocker_check.UNDRIVEN_HALT_AGE_S * 2)
 
-    moment = _drive_to_the_refire_cap(repo, time.time())
+    moment = _admit_owner_recovery(repo, time.time())
     assert hosts["sent"] == [] and _pm_flags(repo) == []
 
     assert stranded_wait.on_idle_tick([repo], now=moment) is True
@@ -282,7 +279,7 @@ def test_undriven_halt_past_the_age_is_refired_then_the_waiter_session_is_told_o
     assert _pm_flags(repo) == [] and hosts["gem"] == []
     record = stage_wait.read(repo, WAITER)
     assert record["status"] == "attention" and record["em_notice"]["target"] == WAITER_SESSION
-    assert len(_refires_of(repo, OWNER)) == stranded_wait.MAX_STRANDED_REFIRES
+    assert len(_refires_of(repo, OWNER)) == 1
 
     assert stranded_wait.on_idle_tick([repo], now=moment + 5) is False and len(hosts["sent"]) == 1
 
@@ -293,7 +290,7 @@ def test_waiter_session_ended_notice_goes_to_a_live_repo_em_never_the_group_em(r
     hosts["ended"].add(WAITER_SESSION)
     hosts["live_repo"].append(REPO_EM)
 
-    moment = _drive_to_the_refire_cap(repo, time.time())
+    moment = _admit_owner_recovery(repo, time.time())
     assert stranded_wait.on_idle_tick([repo], now=moment) is True
 
     ((target, text),) = hosts["sent"]
@@ -307,7 +304,7 @@ def test_waiter_whose_own_ask_landed_is_retired_and_raises_no_notice_or_flag(rep
     _marker(repo, WAITER, status="landed", sha="c" * 40)
     _undriven_halted_owner(repo, blocker_check.UNDRIVEN_HALT_AGE_S * 2)
 
-    moment = _drive_to_the_refire_cap(repo, time.time())
+    moment = _admit_owner_recovery(repo, time.time())
     assert stranded_wait.on_idle_tick([repo], now=moment) is True
 
     record = stage_wait.read(repo, WAITER)
@@ -332,7 +329,7 @@ def test_minted_never_ran_waiter_whose_ask_landed_under_a_sibling_retires_withou
     _undriven_halted_owner(repo, blocker_check.UNDRIVEN_HALT_AGE_S * 2)
     assert co_tenant_owner._halted_marker(repo, never_ran) is None
 
-    moment = _drive_to_the_refire_cap(repo, time.time())
+    moment = _admit_owner_recovery(repo, time.time())
     assert stranded_wait.on_idle_tick([repo], now=moment) is True
 
     record = stage_wait.read(repo, never_ran)

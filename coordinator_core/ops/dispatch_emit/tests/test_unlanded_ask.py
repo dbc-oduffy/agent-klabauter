@@ -16,7 +16,6 @@ from coordinator_core.ops.dispatch_emit import (
     halt_split_tree,
     halted_run,
     pending_oracle,
-    refire_budget,
     run_token,
     stage_wait,
     stranded_wait,
@@ -29,7 +28,6 @@ pytestmark = pytest.mark.complete
 SIZING = "state/sizings/2026-11/2026-11-30-thing-aaaaaa.yaml"
 PLAN = "docs/plans/2026-11/thing.md"
 DAY = 86400.0
-CAP = pending_oracle.MAX_AUTO_REFIRES
 
 
 def _iso(epoch: float) -> str:
@@ -47,6 +45,11 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / ".git").mkdir(parents=True)
     (root / SIZING).parent.mkdir(parents=True)
     (root / SIZING).write_text(f"status: routed  # draft | routed | shipped\nplan: \"{PLAN}\"\n", encoding="utf-8")
+    (root / PLAN).parent.mkdir(parents=True)
+    (root / PLAN).write_text("# Plan\n", encoding="utf-8")
+    from coordinator_core.session import liveness
+
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda *args, **kwargs: (False, "host-gone"))
     unlanded_ask.reset()
     return root
 
@@ -126,6 +129,38 @@ def _now() -> float:
     return time.time()
 
 
+@pytest.mark.parametrize("first", ["holder", "unlanded"])
+def test_stage_holder_and_unlanded_watchers_publish_once_across_restart(repo, first) -> None:
+    now = _now()
+    holder = f"ask-{_stamp(now - 7200)}"
+    predecessor = f"ask-{_stamp(now - 7300, 'bbbbbb')}"
+    holder_dir = _run(repo, holder, now=now, stage="halted")
+    halted_run._write(holder_dir, {"status": "halted", "halted": "parked", "sizing_rel": SIZING})
+    landed = _run(repo, predecessor, now=now, stage="landed", sizing=None)
+    (landed / "halted.json").write_text(json.dumps({"status": "landed", "sha": "b" * 40}), encoding="utf-8")
+    stage_wait.park(repo, "waiter", [holder], [])
+    stage_wait.park(repo, holder, [{"kind": "run_landed", "ref": predecessor}], [], sizing_rel=SIZING)
+
+    if first == "unlanded":
+        unlanded_ask.tick(repo, now)
+        assert not spool.list_pending(str(repo))
+    stage_wait.sweep_terminal(repo)
+    assert stage_wait.read(repo, holder)["started"] is True
+    if first == "holder":
+        unlanded_ask.tick(repo, now)
+    (entry,) = spool.list_pending(str(repo))
+    assert spool.claim(str(repo), entry)
+    minted = spool.mark_minted(str(repo), entry)
+    header, _ = spool.read_entry(minted)
+    assert header["recovery_event"]["clearing_witness"] == {
+        "kind": "run_landed", "ref": predecessor, "sha": "b" * 40,
+    }
+    unlanded_ask.reset()
+    unlanded_ask.tick(repo, now + 300)
+    assert stage_wait.resume_halted_holders(repo) == []
+    assert spool.list_pending(str(repo)) == []
+
+
 def test_a_halted_run_is_refired_with_no_request_and_an_idle_spool(repo) -> None:
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"
@@ -136,7 +171,7 @@ def test_a_halted_run_is_refired_with_no_request_and_an_idle_spool(repo) -> None
     assert [(a["action"], a["run_id"]) for a in acts] == [("refire", run)]
     ((header, body),) = _entries(repo)
     assert body["tool_input"]["args"] == {"sizing": SIZING, "resume_run_id": run, "repo": str(repo.resolve())}
-    assert body["tool_use_id"] == f"unlanded-ask-{run}-1"
+    assert header["recovery_event"]["clearing_witness"] == {"kind": "run_ended", "ref": run}
     assert header["queued"] is True
     assert header["typed_blockers"] == [{"kind": "file_state", "ref": SIZING, "expect": "exists"}]
     assert "minted_without_dispatch" in header["reason"] and "never dispatched" in header["reason"]
@@ -168,6 +203,17 @@ def test_minted_with_no_phase_is_refired(repo) -> None:
     _run(repo, run, now=now, stage="minted")
 
     assert [a["action"] for a in unlanded_ask.tick(repo, now)] == ["refire"]
+
+
+def test_stale_ownership_without_a_positive_death_witness_does_not_refire(repo, monkeypatch) -> None:
+    from coordinator_core.session import liveness
+
+    now = _now()
+    _run(repo, f"ask-{_stamp(now - 7200)}", now=now, stage="minted")
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda *args, **kw: (False, "stale"))
+
+    assert unlanded_ask.tick(repo, now) == []
+    assert not _entries(repo)
 
 
 def test_a_parent_whose_run_stage_records_a_warp_run_is_refired(repo) -> None:
@@ -297,17 +343,17 @@ def test_only_the_newest_run_of_a_sizing_is_a_candidate(repo) -> None:
     assert unlanded_ask.tick(repo, now) == []
 
 
-def test_earlier_ended_runs_of_a_sizing_count_against_its_budget(repo, gem, ended) -> None:
+def test_earlier_ended_runs_do_not_exhaust_recovery(repo, gem, ended) -> None:
     now = _now()
-    for i in range(CAP):
+    for i in range(4):
         _run(repo, f"ask-{_stamp(now - 90000 - i * 100, f'a{i:05d}')}", now=now, quiet=90000.0 + i * 100, stage="halted", marker={"status": "halted", "halted": "x"})
     newest = f"ask-{_stamp(now - 7200, 'bbbbbb')}"
     _run(repo, newest, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
 
     acts = unlanded_ask.tick(repo, now)
 
-    assert _refires(repo) == []
-    assert [a["action"] for a in acts] == ["message"] and newest in gem[0]
+    assert _refires(repo) == [newest]
+    assert [(a["action"], a["run_id"]) for a in acts] == [("refire", newest)]
 
 
 def test_a_chain_parent_is_not_an_earlier_run(repo) -> None:
@@ -318,7 +364,7 @@ def test_a_chain_parent_is_not_an_earlier_run(repo) -> None:
     _run(repo, child, now=now, stage="minted", extra_run={"chain_parent": parent})
 
     assert [(a["action"], a["run_id"]) for a in unlanded_ask.tick(repo, now)] == [("refire", child)]
-    assert refire_budget.spent(repo, SIZING) is False
+    assert _refires(repo) == [child]
 
 
 def test_an_outstanding_spool_entry_for_the_sizing_blocks_a_second_refire(repo) -> None:
@@ -333,13 +379,14 @@ def test_an_outstanding_spool_entry_for_the_sizing_blocks_a_second_refire(repo) 
 def test_a_foreign_outstanding_entry_for_the_sizing_blocks_the_refire(repo) -> None:
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"
-    _run(repo, run, now=now, stage="minted")
-    assert pending_oracle.spool_refire(repo, run, SIZING, 1, source="stranded-wait") is True
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted"})
+    event = {"repo": str(repo.resolve()), "delivery_id": SIZING, "clearing_witness": {"kind": "run_ended", "ref": run}}
+    assert pending_oracle.spool_refire(repo, run, SIZING, 1, source="stranded-wait", recovery_event=event)
 
     assert unlanded_ask.tick(repo, now) == []
 
 
-def test_the_cooldown_holds_a_sizing_whose_entry_was_withdrawn(repo) -> None:
+def test_withdrawn_entry_for_same_witness_is_not_republished(repo) -> None:
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"
     _run(repo, run, now=now, stage="minted")
@@ -348,8 +395,8 @@ def test_the_cooldown_holds_a_sizing_whose_entry_was_withdrawn(repo) -> None:
         os.unlink(spool.entry_path(str(repo), sid))
 
     assert unlanded_ask.tick(repo, now + 120) == []
-    assert [a["action"] for a in unlanded_ask.tick(repo, now + stranded_wait.REFIRE_COOLDOWN_S + 120)] == ["refire"]
-    assert [b["tool_use_id"] for _, b in _entries(repo)] == [f"unlanded-ask-{run}-2"]
+    assert unlanded_ask.tick(repo, now + stranded_wait.REFIRE_COOLDOWN_S + 120) == []
+    assert not _entries(repo)
 
 
 def test_an_unstarted_stage_wait_record_owns_the_run(repo) -> None:
@@ -407,36 +454,29 @@ def test_new_runs_are_not_paced(repo) -> None:
     assert [a["action"] for a in unlanded_ask.tick(repo, now)] == ["refire"] * 3
 
 
-def _spend(root: Path) -> None:
-    for _ in range(CAP):
-        refire_budget.charge(root, SIZING)
-
-
-def test_a_spent_budget_messages_the_submitter_and_the_group_em_once_per_run_and_cause(repo, gem, ended) -> None:
+def test_a_quota_pause_messages_the_submitter_and_the_group_em_once_per_run_and_cause(repo, gem, ended) -> None:
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"
-    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x", "reason": "boom"})
-    _spend(repo)
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "usage_limit", "reason": "boom"})
 
     acts = unlanded_ask.tick(repo, now)
     again = unlanded_ask.tick(repo, now + 120)
 
     assert [a["action"] for a in acts] == ["message"] and again == []
     assert _refires(repo) == []
-    assert len(gem) == 1 and run in gem[0] and "budget" in gem[0]
+    assert len(gem) == 1 and run in gem[0] and "quota clearance unverified" in gem[0]
     notices = (repo / ".coordinator-local" / "ask-spool" / "notices").glob("*")
     text = "".join(p.read_text() for p in notices)
-    assert run in text and "unlanded_ask_budget_spent" in text
+    assert run in text and "unlanded_ask_pause" in text
 
 
 def test_a_later_manual_run_that_ends_is_loud_again(repo, gem, ended) -> None:
     now = _now()
     first = f"ask-{_stamp(now - 9000)}"
-    _run(repo, first, now=now, quiet=9000.0, stage="halted", marker={"status": "halted", "halted": "x"})
-    _spend(repo)
+    _run(repo, first, now=now, quiet=9000.0, stage="halted", marker={"status": "halted", "halted": "usage_limit"})
     unlanded_ask.tick(repo, now)
     second = f"ask-{_stamp(now - 7200, 'bbbbbb')}"
-    _run(repo, second, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
+    _run(repo, second, now=now, stage="halted", marker={"status": "halted", "halted": "usage_limit"})
 
     unlanded_ask.tick(repo, now + 120)
 
@@ -445,8 +485,7 @@ def test_a_later_manual_run_that_ends_is_loud_again(repo, gem, ended) -> None:
 
 def test_an_unknown_submitter_messages_the_group_em_alone(repo, gem) -> None:
     now = _now()
-    _run(repo, f"ask-{_stamp(now - 7200)}", now=now, stage="halted", marker={"status": "halted", "halted": "x"}, session=None)
-    _spend(repo)
+    _run(repo, f"ask-{_stamp(now - 7200)}", now=now, stage="halted", marker={"status": "halted", "halted": "usage_limit"}, session=None)
 
     unlanded_ask.tick(repo, now)
 
@@ -457,8 +496,7 @@ def test_an_unknown_submitter_messages_the_group_em_alone(repo, gem) -> None:
 def test_a_missing_group_em_is_retried_without_repeating_the_submitters_notice(repo, monkeypatch, ended) -> None:
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"
-    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
-    _spend(repo)
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "usage_limit"})
     sent: list = []
     live = {"up": False}
     monkeypatch.setattr(halt_split_tree, "send_live_gem", lambda root, text: sent.append(text) or live["up"])
@@ -477,9 +515,7 @@ def test_one_group_em_send_carries_every_new_line(repo, gem, ended) -> None:
     for i in range(3):
         sizing = f"state/sizings/2026-11/s{i}.yaml"
         (repo / sizing).write_text("status: routed\n", encoding="utf-8")
-        _run(repo, f"ask-{_stamp(now - 7200 - i, f'e{i:05d}')}", now=now, stage="halted", marker={"status": "halted", "halted": "x"}, sizing=sizing)
-        for _ in range(CAP):
-            refire_budget.charge(repo, sizing)
+        _run(repo, f"ask-{_stamp(now - 7200 - i, f'e{i:05d}')}", now=now, stage="halted", marker={"status": "halted", "halted": "usage_limit"}, sizing=sizing)
 
     unlanded_ask.tick(repo, now)
 
@@ -497,8 +533,8 @@ def test_a_run_with_no_sizing_is_messaged_never_skipped(repo, gem, ended) -> Non
     assert run in gem[0] and "re-submit" in gem[0]
 
 
-def _gate_plan(repo: Path, cleared: object) -> None:
-    gate = {"owner_repo": "coordinator-content-repo", "condition": "memo actioned"}
+def _gate_plan(repo: Path, cleared: object, *, condition: str = "memo actioned") -> None:
+    gate = {"owner_repo": "coordinator-content-repo", "condition": condition}
     if cleared is not None:
         gate["cleared"] = cleared
     rows = [{"id": "C1", "disposition": "open", "external_gate": [gate]}]
@@ -510,18 +546,30 @@ def _gate_plan(repo: Path, cleared: object) -> None:
 
 
 def test_an_uncleared_gate_messages_and_waits_then_refires_without_charge_when_it_clears(repo, gem, ended) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"
     _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
     _gate_plan(repo, None)
+    state = repo / unlanded_ask.STATE_DIR / unlanded_ask._STATE_FILE
+    state.parent.mkdir(parents=True)
+    key = f"{Path(SIZING).stem}|{run}|budget-spent"
+    state.write_text(json.dumps({"notified": {
+        key: {"run": run, "cause": "budget-spent", "line": "legacy budget notice", "gem": now},
+    }}), encoding="utf-8")
 
     waiting = unlanded_ask.tick(repo, now)
     idle = unlanded_ask.tick(repo, now + 120)
 
     assert [a["action"] for a in waiting] == ["gate-wait", "message"] and idle == []
     assert _refires(repo) == [] and "coordinator-content-repo: memo actioned" in gem[0]
-    for _ in range(CAP):
-        refire_budget.charge(repo, SIZING)
+    (pause,) = halt_pauses.paused_runs(repo)["pauses"]
+    assert pause["owner"] == "coordinator-content-repo" and Path(pause["evidence"]) == repo / PLAN
+    assert key in _state(repo)
+    legacy = repo / ".coordinator-local/refire-budget" / f"{Path(SIZING).stem}.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text('{"count": 4}', encoding="utf-8")
     _gate_plan(repo, True)
     os.utime(repo / PLAN, (now + 500, now + 500))
 
@@ -529,6 +577,7 @@ def test_an_uncleared_gate_messages_and_waits_then_refires_without_charge_when_i
 
     assert [a["action"] for a in acts] == ["gate-refire"]
     assert _refires(repo) == [run] and len(gem) == 1
+    assert key not in _state(repo) and not halt_pauses.paused_runs(repo)["pauses"]
 
 
 def test_a_cleared_gate_refires_as_usual(repo) -> None:
@@ -537,6 +586,37 @@ def test_a_cleared_gate_refires_as_usual(repo) -> None:
     _gate_plan(repo, True)
 
     assert [a["action"] for a in unlanded_ask.tick(repo, now)] == ["refire"]
+
+
+@pytest.mark.parametrize("observe_original", [False, True])
+def test_legacy_gate_requires_the_original_blocker_to_clear(repo, observe_original) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
+    _gate_plan(repo, None)
+    state = repo / unlanded_ask.STATE_DIR / unlanded_ask._STATE_FILE
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({"sizings": {Path(SIZING).stem: {"gate": {
+        "plan": PLAN, "run": run, "sig": unlanded_ask._plan_sig(repo, PLAN),
+    }}}}), encoding="utf-8")
+
+    if observe_original:
+        unlanded_ask.tick(repo, now)
+    _gate_plan(repo, True, condition="unrelated gate")
+    unlanded_ask.reset()
+    unlanded_ask.tick(repo, now + 120)
+    assert _refires(repo) == []
+
+    if observe_original:
+        _gate_plan(repo, True)
+        unlanded_ask.tick(repo, now + 240)
+        assert _refires(repo) == [run]
+    else:
+        (pause,) = halt_pauses.paused_runs(repo)["pauses"]
+        assert pause["run_id"] == run and pause["owner"] == "dispatch"
+        assert Path(pause["evidence"]) == state
 
 
 def test_cached_scans_read_nothing_again_and_a_cold_start_reuses_the_cache_file(repo, monkeypatch) -> None:
@@ -590,8 +670,7 @@ def test_tick_never_raises(repo, monkeypatch) -> None:
 def test_state_for_a_vanished_run_dir_is_pruned_once_its_notice_was_sent(repo, gem) -> None:
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"
-    rd = _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x", "reason": "boom"})
-    _spend(repo)
+    rd = _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "usage_limit", "reason": "boom"})
     unlanded_ask.tick(repo, now)
     state = repo / ".coordinator-local" / "unlanded-ask" / "state.json"
     before = json.loads(state.read_text())
@@ -611,8 +690,7 @@ def test_an_unsent_notice_survives_while_its_run_dir_is_gone(repo, monkeypatch, 
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"
     monkeypatch.setattr(halt_split_tree, "send_live_gem", lambda root, text: False)
-    rd = _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x", "reason": "boom"})
-    _spend(repo)
+    rd = _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "usage_limit", "reason": "boom"})
     unlanded_ask.tick(repo, now)
     for child in rd.iterdir():
         child.unlink()
@@ -647,9 +725,7 @@ def _read(root: Path, session: str) -> list:
 
 def _spent_run(root: Path, now: float, *, session: str | None = "sess-1", sizing: str = SIZING, tail: str = "aaaaaa") -> str:
     run = f"ask-{_stamp(now - 7200, tail)}"
-    _run(root, run, now=now, stage="halted", marker={"status": "halted", "halted": "x", "reason": "boom"}, session=session, sizing=sizing)
-    for _ in range(CAP):
-        refire_budget.charge(root, sizing)
+    _run(root, run, now=now, stage="halted", marker={"status": "halted", "halted": "room", "reason": "boom"}, session=session, sizing=sizing)
     return run
 
 
@@ -715,7 +791,10 @@ def _ship(root: Path, run: str, now: float) -> None:
 
 
 def _spool(root: Path, run: str, now: float) -> None:
-    assert pending_oracle.spool_refire(root, run, SIZING, 1, source="stranded-wait", charge=False) is True
+    payload = json.dumps({"tool_input": {"args": {"sizing": SIZING, "resume_run_id": run}}}).encode()
+    _, created = spool.spool_ask(str(root), payload, session_id="operator", reason="another submission",
+                                 spooled_at=now, header_extra={"sizing_rel": SIZING})
+    assert created
 
 
 @pytest.mark.parametrize("stop", [_land, _close, _later_run, _ship], ids=["landed", "closed", "later-run", "sizing-shipped"])
@@ -782,6 +861,8 @@ def test_an_unstarted_stage_wait_is_reminded_after_the_interval_never_refired(re
 
 
 def test_a_stage_wait_younger_than_the_interval_is_not_yet_reminded(repo, gem, live) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+
     now = _now()
     live.add("sess-1")
     run = f"ask-{_stamp(now - 7200)}"
@@ -789,6 +870,9 @@ def test_a_stage_wait_younger_than_the_interval_is_not_yet_reminded(repo, gem, l
     stage_wait.park(repo, run, ["ask-20261123T084702-0bac9d"], [], session_id="s1", sizing_rel=SIZING, reason="co-tenant-wait", now=now - 600)
 
     assert unlanded_ask.tick(repo, now) == [] and _read(repo, "sess-1") == []
+    (pause,) = halt_pauses.paused_runs(repo)["pauses"]
+    assert pause["owner"] == "ask-20261123T084702-0bac9d"
+    assert "run_end" in pause["cause"] and Path(pause["evidence"]).is_file()
 
 
 def test_an_open_flag_is_reminded_naming_the_flag_to_resolve(repo, gem, live) -> None:
@@ -895,7 +979,7 @@ def test_a_persisted_notice_without_the_new_fields_still_repeats(repo, gem, live
     unlanded_ask.tick(repo, now + REMIND + 120)
 
     (line,) = _read(repo, "sess-1")
-    assert "Reminder 1" in line and run in line and "resume_run_id" not in line and "dispatch.paused_runs" in line
+    assert "Reminder 1" in line and run in line and "resume_run_id" not in line and "workflow.revise" in line
 
 
 def test_a_repeat_costs_no_spawn_and_no_second_notice_before_it_is_due(repo, gem, live) -> None:
@@ -1498,54 +1582,26 @@ def test_supersede_refuses_a_marker_that_is_absent_or_already_superseded(repo) -
     assert json.loads((rd / "halted.json").read_text())["status"] == "superseded"
 
 
-def _paused(root: Path, now: float, reset_at: float, monkeypatch) -> str:
-    """A halted run of kind `usage_limit` whose window resets at `reset_at`, recorded through the halt writer so
-    `halt_pauses.open_pauses` lists it."""
-    monkeypatch.setattr(halted_run, "_RESUME_SPAWNER", lambda r, run_id: None)
-    run = f"ask-{_stamp(now - 7200)}"
-    rd = _run(root, run, now=now, stage="halted")
-    halted_run.write_halt_marker(rd, halted="usage_limit", sizing_rel=SIZING, reason=f"agent {_iso(reset_at)}")
-    return run
-
-
-def test_a_pause_whose_cause_cleared_is_resumed_by_tick_without_drawing_the_budget(repo, gem, monkeypatch) -> None:
-    now = _now()
-    run = _paused(repo, now, now - 60, monkeypatch)
-
-    acts = unlanded_ask.tick(repo, now)
-
-    assert [(a["action"], a["run_id"]) for a in acts] == [("resume", run)]
-    assert _refires(repo) == [run]
-    assert refire_budget.spent(repo, SIZING) is False and refire_budget.charge(repo, SIZING) is True
-
-
-def test_a_spent_budget_pause_with_an_uncleared_cause_is_listed_and_asks_the_em_nothing(repo, gem, ended, monkeypatch) -> None:
+def test_elapsed_quota_reset_stays_paused_without_a_durable_clearance(repo, gem, ended, monkeypatch) -> None:
     from coordinator_core.ops.dispatch_emit import halt_pauses
 
     now = _now()
-    run = _paused(repo, now, now + 3600, monkeypatch)
-    _spend(repo)
+    monkeypatch.setattr(halted_run, "_RESUME_SPAWNER", lambda root, run_id: None)
+    run = f"ask-{_stamp(now - 7200)}"
+    rd = _run(repo, run, now=now, stage="halted")
+    halted_run.write_halt_marker(rd, halted="usage_limit", sizing_rel=SIZING, reason=f"agent {_iso(now - 60)}")
 
-    acts = unlanded_ask.tick(repo, now)
-
-    assert [a["action"] for a in acts] == ["message"] and _refires(repo) == []
-    assert [p["run_id"] for p in halt_pauses.paused_runs(repo)["pauses"]] == [run]
-    (line,) = gem
-    assert "paused: usage_limit, waiting on usage-window-reset; the engine resumes it" in line
-    for banned in ("by hand", "re-fire", "refire the", "resume_run_id", "Instead: re-"):
-        assert banned not in line
-
-
-def test_a_spent_budget_pause_whose_cause_then_clears_is_resumed(repo, gem, ended, monkeypatch) -> None:
-    now = _now()
-    run = _paused(repo, now, now + 3600, monkeypatch)
-    _spend(repo)
-    unlanded_ask.tick(repo, now)
-
-    acts = unlanded_ask.tick(repo, now + 3600 + stranded_wait.REFIRE_COOLDOWN_S + 120)
-
-    assert [(a["action"], a["run_id"]) for a in acts] == [("resume", run)]
-    assert _refires(repo) == [run]
+    assert [a["action"] for a in unlanded_ask.tick(repo, now)] == ["message"]
+    unlanded_ask.tick(repo, now + 3600)
+    assert not _refires(repo)
+    (pause,) = halt_pauses.paused_runs(repo)["pauses"]
+    assert pause["run_id"] == run and pause["cause"] == "quota clearance unverified"
+    assert pause["owner"] == "workflow-fire launcher"
+    assert Path(pause["evidence"]) == rd / "halted.json"
+    unlanded_ask.reset()
+    unlanded_ask.tick(repo, now + 7200)
+    assert not _refires(repo)
+    assert halt_pauses.paused_runs(repo)["pauses"][0]["cause"] == "quota clearance unverified"
 
 
 def test_resume_call_names_the_revise_answer_for_a_decision_pause_and_none_for_a_mechanical_one() -> None:
