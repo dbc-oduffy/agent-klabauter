@@ -2226,6 +2226,38 @@ def _repair_wiring_clause(statement: str, intent: str) -> str:
     return statement if UNWIRED_MARKER in statement else f"{base}; {UNWIRED_MARKER}"
 
 
+def _without_unwired_marker(statement: str) -> str:
+    """`statement` with the UNWIRED marker and the `; ` separator before it removed, whitespace and stray `;` trimmed."""
+    return statement.replace(f"; {UNWIRED_MARKER}", "").replace(UNWIRED_MARKER, "").strip().strip(";").strip()
+
+
+def unwired_advisory(sizing_rel: str, statement: str) -> str:
+    """One-screen advisory for a sizing whose criterion still carries the UNWIRED marker: what is
+    missing and the `coordinator-invoke sizing.accept_exit_criterion` call that re-supplies it.
+    The call's `<op>` and `<test path>` are the author's to name; the gate refuses them as printed."""
+    import json
+
+    base = _without_unwired_marker(statement)
+    refusal = wiring_clause_refusal(base) or ""
+    missing = [
+        label
+        for label, needle in (("entry point", "wiring path"), ("runnable check", "runnable check"))
+        if needle in refusal
+    ] or ["entry point", "runnable check"]
+    params = {
+        "sizing": sizing_rel,
+        "statement": f"{base or '<what done means>'}; `coordinator-invoke <op>` is the entry point; "
+        "`python -m pytest <test path>` passes",
+    }
+    return (
+        f"sizing-assemble: {sizing_rel}: exit criterion is UNWIRED, it names no {' and no '.join(missing)}. "
+        "Replace <op> and <test path> with the real names, then run:\n"
+        "coordinator-invoke sizing.accept_exit_criterion --params-file - <<'JSON'\n"
+        f"{json.dumps(params, ensure_ascii=False)}\n"
+        "JSON"
+    )
+
+
 def _write_back(
     root: Path,
     sizing: str,
@@ -2330,6 +2362,7 @@ def _write_back(
     minted: list[str] = []
     dropped: list[str] = []
     coverage: list[Any] = []
+    flagged: list[str] = []
     try:
         sizing_rel = target.relative_to(root).as_posix()
     except ValueError:
@@ -2430,6 +2463,9 @@ def _write_back(
                     existing["click_paths"] = click_paths
             mode = doc.get("interaction_mode") or interaction_mode
             route_now, tshirt_now = decision["route"], decision["resolved_estimate"]["tshirt"]
+            stale_marker = UNWIRED_MARKER in statement and wiring_clause_refusal(statement) is None
+            if stale_marker:
+                statement = existing["statement"] = _without_unwired_marker(statement)
             skipped = bool(statement) and sizing_acceptance_skipped(route_now, tshirt_now)
             unwired = wiring_clause_refusal(statement) if skipped else None
             if unwired is not None:
@@ -2452,7 +2488,7 @@ def _write_back(
                 prior_accepted.get(k) == accepted[k] for k in ("route", "tshirt", "mode")
             ):
                 accepted = prior_accepted  # unchanged skip keeps its original date
-            if (exit_criterion and exit_criterion.strip()) or accepted != prior_accepted:
+            if (exit_criterion and exit_criterion.strip()) or accepted != prior_accepted or stale_marker:
                 existing["accepted"] = accepted
                 text = write_fm_nested_field(text, "exit_criterion", _render_block(existing))
         if research:
@@ -2504,6 +2540,9 @@ def _write_back(
             new_doc = yaml.safe_load(text) or {}
         except Exception as exc:  # noqa: BLE001
             raise MutateAbort(f"post-mutation YAML parse error: {exc}") from exc
+        final_ec = new_doc.get("exit_criterion") if isinstance(new_doc, dict) else None
+        final_statement = str(final_ec.get("statement") or "") if isinstance(final_ec, dict) else ""
+        flagged[:] = [final_statement] if UNWIRED_MARKER in final_statement else []
         if (
             (embedded or intent_verbatim or _relayed_text_given(relayed_ask_text))
             and isinstance(new_doc, dict)
@@ -2556,6 +2595,9 @@ def _write_back(
             "verbatim in any PM turn",
             file=sys.stderr,
         )
+    advisory = unwired_advisory(sizing_rel, flagged[0]) if flagged else None
+    if advisory:
+        print(advisory, file=sys.stderr)
     register_coverage = None
     if coverage:
         total, gaps = coverage
@@ -2580,6 +2622,7 @@ def _write_back(
             "turns": [min(turns), max(turns)] if turns else None,
         },
         **({"register_coverage": register_coverage} if register_coverage else {}),
+        **({"unwired_advisory": advisory} if advisory else {}),
     }
 
 
@@ -2767,7 +2810,8 @@ def build_research_block(
                     keys = ", ".join(row["key"] for row in mr.research_targets()) or "none registered"
                     errors.append(
                         f"--research-target repo={ref}: not a registered research target; "
-                        f"pass a path or one of: {keys}"
+                        f"pass a path, one of: {keys}, or a repo registered in the repos registry "
+                        "(repos.<name> in registry.toml / registry.local.toml)"
                     )
                     continue
             parsed_targets.append({"source": source, "ref": ref})
@@ -3361,6 +3405,27 @@ def _hand_to_engine_ask(write_path: str, decision: dict[str, Any]) -> int:
     return EXIT_OK
 
 
+_CONSULT_WORD = re.compile(r"\bconsult(?:ation|ing)?\b", re.IGNORECASE)
+_CONSULT_APM = re.compile(r"coordinator:apm|\bAPM\b")
+_CONSULT_ADVISORY = re.compile(
+    r"read-only|without dispatching|no product run|\badvis(?:e|ory)\b", re.IGNORECASE
+)
+_CONSULT_ASK_CAP = 4000
+
+
+def consult_shape(ask_text: str) -> bool:
+    """True when a relayed ask is one advisory question to the APM, not work to size: it says
+    consultation, names the APM, and states a read-only or advise-only intent. A work-shaped ask
+    that merely mentions coordinator:apm lacks the consultation word or the advisory intent."""
+    text = ask_text or ""
+    return (
+        len(text) <= _CONSULT_ASK_CAP
+        and _CONSULT_WORD.search(text) is not None
+        and _CONSULT_APM.search(text) is not None
+        and _CONSULT_ADVISORY.search(text) is not None
+    )
+
+
 def main(argv: list[str]) -> int:
     import json
     import sys
@@ -3659,6 +3724,9 @@ def main(argv: list[str]) -> int:
             print(f"{prog}: unrecognized argument {tok!r}", file=sys.stderr)
             return _usage(prog)
 
+    if relayed_ask_file is not None:
+        no_verbatims = False
+
     if no_verbatims and (
         write_path is None or verbatim_turns_raw is not None or intent_turn_raw is not None
     ):
@@ -3670,9 +3738,9 @@ def main(argv: list[str]) -> int:
 
     relayed_ask_text = None
     if relayed_ask_file is not None:
-        if write_path is None or no_verbatims:
+        if write_path is None:
             print(
-                f"{prog}: --relayed-ask-file needs --write and excludes --no-verbatims",
+                f"{prog}: --relayed-ask-file needs --write",
                 file=sys.stderr,
             )
             return EXIT_USAGE
@@ -3693,6 +3761,15 @@ def main(argv: list[str]) -> int:
         if not relayed_ask_text.strip():
             print(f"{prog}: --relayed-ask-file is empty", file=sys.stderr)
             return EXIT_USAGE
+        if consult_shape(relayed_ask_text):
+            print(
+                f"{prog}: this relayed ask is a read-only APM consultation, not work to size; "
+                "route it with `coordinator-invoke apm.consult` "
+                "(verb submit {\"question\": ...}, then verb result {\"consult_id\": ...}), "
+                "which mints no run",
+                file=sys.stderr,
+            )
+            return EXIT_BUSINESS_FAIL
 
     verbatim_turns = None
     if verbatim_turns_raw is not None:

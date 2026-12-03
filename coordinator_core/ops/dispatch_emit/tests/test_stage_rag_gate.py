@@ -8,10 +8,33 @@ import time
 import pytest
 
 from coordinator_core.ops.dispatch_emit import rag_use
+from coordinator_core.ops.dispatch_emit import headless_transcript
 from coordinator_core.ops.dispatch_emit import stage_rag_gate_op as gate
 
 SESSION = "sess-stage"
 RUN_ID = "ask-20261124T145236-b8a33e"
+
+
+def test_headless_stage_preserves_unknown_workers_and_judges_known_zero(env, monkeypatch):
+    rows = (
+        dict(agent_id="1", label="scout-read", agent_type="coordinator:scout", rag_calls=2),
+        dict(agent_id="2", label="scout-missing", agent_type="coordinator:scout", rag_calls=None,
+             reason="missing transcript"),
+        dict(agent_id="3", label="scout-zero", agent_type="coordinator:scout", rag_calls=0),
+        dict(agent_id="4", label="relay", agent_type="coordinator:op-relay", rag_calls=5),
+    )
+    monkeypatch.setattr(headless_transcript, "read_headless_evidence", lambda root, run_id, **kw:
+                        headless_transcript.HeadlessEvidence("fire", "codex", rows))
+    out = env(labels=["scout-read", "scout-missing"])
+    assert out["verdict"] == rag_use.TRANSCRIPT_UNREADABLE
+    assert out["rag_calls"] is None and out["rag_calls_partial"] == 2
+    assert "halted_by" not in out
+    assert out["per_worker"][1]["reason"] == "missing transcript"
+    out = env(session_id="missing")
+    assert out["verdict"] == rag_use.RAG_NOT_USED
+    assert out["halted_by"]["agents"] == [dict(agent_id="3", label="scout-zero",
+                                              agent_type="coordinator:scout", rag_calls=0)]
+    assert [r["label"] for r in out["per_worker"]] == ["scout-read", "scout-zero", "scout-missing"]
 
 
 def _tool_use(msg_id, name):
@@ -94,6 +117,15 @@ def test_every_gated_agent_calling_is_ok_and_does_not_halt(env):
     out = env()
     assert out["verdict"] == "ok" and "halted_by" not in out and out["rag_calls"] == 5
     assert {w["label"]: w["rag_calls"] for w in out["per_worker"]} == {"scout-A": 1, "scout-B": 4}
+
+
+def test_claude_stage_success_serialization(env):
+    env.add("a1", "scout-A", 1)
+    assert json.dumps(env(), separators=(",", ":")) == (
+        '{"verdict":"ok","rag_calls":1,"per_worker":[{"label":"scout-A","agent_id":"a1",'
+        '"agent_type":"coordinator:scout","gated":true,"rag_calls":1,"rag_failed":0,"rag_errors":0,'
+        '"grep_calls":0,"verdict":"pass"}],"roles_source":"file","tier":"rag"}'
+    )
 
 
 def test_backpressured_calls_count_as_attempts_and_record_search_degraded(env):

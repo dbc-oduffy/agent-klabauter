@@ -1555,4 +1555,4 @@ def fire_status(fire_id: str, cwd: Optional[str] = None) -> Optional[dict]:
         return None
     from coordinator_core.ops.workflow_fire.notify import refresh_record
 
-    return refresh_record(path, record)
+    return refresh_record(path, record, observe_live=True)

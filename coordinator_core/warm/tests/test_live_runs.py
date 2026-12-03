@@ -855,3 +855,62 @@ def test_supervisor_park_gives_up_at_its_bound_when_the_marker_never_clears(tmp_
         supervisor._park_while_handover_pending(ctx)
         elapsed = time.monotonic() - started
     assert 0.2 <= elapsed < 2.0
+
+
+MISTRAL_SID = "02a205b1-1111-4222-8333-444455556666"
+
+
+def _mistral_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, pid_alive: bool, session_alive: bool = True) -> None:
+    from coordinator_core.session import core
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    rows = tmp_path / "settings" / "host-sessions" / "mistral"
+    rows.mkdir(parents=True)
+    (rows / f"{MISTRAL_SID}.json").write_text(
+        json.dumps({"schema_version": 1, "provider": "mistral", "session_id": MISTRAL_SID, "pid": 4242,
+                    "start_epoch": 1700000000.0, "cwd": str(tmp_path)}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(core, "stable_pid_alive", lambda pid, **k: pid_alive)
+    if session_alive:
+        LIVE_SESSIONS.add(MISTRAL_SID)
+
+
+def test_dead_host_owner_with_a_recency_live_session_does_not_hold_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "r1"
+    _run(repo, "vibe", "staged", 1, session_id=MISTRAL_SID)
+    _mistral_owner(tmp_path, monkeypatch, pid_alive=False)
+    assert not live_runs.run_owner_holds(repo, "vibe")
+    assert not live_runs.run_is_live(repo, "vibe", now=NOW)
+    assert live_runs.find_live_runs({"repos.r1": str(repo)}, now=NOW) == []
+
+
+def test_live_host_owner_still_holds_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "r1"
+    _run(repo, "vibe", "staged", 1, session_id=MISTRAL_SID)
+    _mistral_owner(tmp_path, monkeypatch, pid_alive=True)
+    assert live_runs.run_owner_holds(repo, "vibe")
+    assert live_runs.run_is_live(repo, "vibe", now=NOW)
+
+
+def test_owner_without_a_registry_row_keeps_the_session_verdict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    LIVE_SESSIONS.add(MISTRAL_SID)
+    repo = tmp_path / "r1"
+    _run(repo, "vibe", "staged", 1, session_id=MISTRAL_SID)
+    assert live_runs.run_owner_holds(repo, "vibe")
+
+
+def test_host_gone_raising_keeps_the_session_verdict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.session import external_registry
+
+    def boom(session_id: str) -> bool:
+        raise RuntimeError("registry unreadable")
+
+    monkeypatch.setattr(external_registry, "host_gone", boom)
+    LIVE_SESSIONS.add(MISTRAL_SID)
+    repo = tmp_path / "r1"
+    _run(repo, "vibe", "staged", 1, session_id=MISTRAL_SID)
+    assert live_runs.run_owner_holds(repo, "vibe")
+    LIVE_SESSIONS.discard(MISTRAL_SID)
+    assert not live_runs.run_owner_holds(repo, "vibe")

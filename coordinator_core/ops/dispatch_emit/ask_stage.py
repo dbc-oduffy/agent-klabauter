@@ -180,6 +180,7 @@ _PARAMS = (
     Field("pivot_resume", "bool"),
     Field("kept_rows", "str_list"),
     Field("materialise_wave", "str"),
+    Field("research_belt_answers", "bool"),
 )
 
 #: One file under the run dir holding every deferred row brief (a JSON line per file: wave, repo-relative path, text).
@@ -3809,6 +3810,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     `reply_sidecar.read_reply`. A refused request replies `{"error": str}`. A run whose record dir
     carries a `stop_after=plan` marker replies `{"parked": "plan", "plan_path": str|None}` and stages
     nothing, until its `halted.json` records the park; the next call then consumes the marker and stages.
+    A required research belt returns `research_belt` with its in-process verdict. Retry a
+    `research_leg` verdict with `research_belt_answers=true` once the commissioned answers are written.
 
     Runs under leg attribution: the process_time row carries `legs` and `handler_thread_ms`.
     """
@@ -3847,6 +3850,56 @@ def _end_refused_run(root: Path, run_id: str) -> None:
         logging.getLogger(__name__).warning("ending refused run %s failed", run_id, exc_info=True)
 
 
+def _pre_stage_research_belt(root: Path, params: dict, plan_parse: Optional[_PlanParse]) -> Optional[dict]:
+    from coordinator_core.ops.dispatch_emit import research_belts, ue_mandatory_belt
+    from coordinator_core.ops.dispatch_emit.research_belt_gate_op import ANSWERS_DIR, FOUND_FILE, _gate
+
+    run_id = params["run_id"]
+    plan_rel, sizing_rel = params.get("plan_path"), params.get("sizing_path")
+    if bool(plan_rel) == bool(sizing_rel):
+        return None
+    writes = [w for w in (params.get("writes") or ()) if w.strip()]
+    if sizing_rel:
+        plan_rel = _sizing_plan_edge(root, sizing_rel)
+        if not plan_rel and not writes:
+            record = record_dir(root, run_id)
+            writes = _recorded_xs_writes(root, record, _refire_prior(record, None))
+    if plan_rel:
+        commit_sizing_rel = (
+            _sizing_file(root, sizing_rel or params.get("commit_sizing_path")) or _recorded_sizing_rel(root, run_id)
+        )
+        if commit_sizing_rel:
+            named_plan = _sizing_named_plan(root, plan_rel, commit_sizing_rel)
+            if named_plan != plan_rel:
+                plan_rel, plan_parse = named_plan, None
+        plan_path = contained_path(root / plan_rel, [root])
+        if plan_path is None or not plan_path.is_file():
+            return None
+        plan_text = plan_parse.plan_text if plan_parse is not None else plan_path.read_text(encoding="utf-8")
+        sizing_rel = _run_sizing_rel(commit_sizing_rel, plan_text)
+        raw_rows = plan_parse.raw_by_id.values() if plan_parse is not None else load_rows(plan_text).rows
+        writes.extend(
+            w for row in raw_rows if isinstance(row, dict) and isinstance(row.get("writes"), list)
+            for w in row["writes"] if isinstance(w, str) and w.strip()
+        )
+    estimate = (_run_sizing(root, sizing_rel) or {}).get("estimate")
+    tshirt = estimate.get("tshirt") if isinstance(estimate, dict) else None
+    slot = research_belts.SLOT_PRE_PLANNING
+    providers = [
+        p for p in research_belts.resolve(slot, root, writes=writes)["providers"]
+        if research_belts.size_allows(p, tshirt)
+    ]
+    if not providers and slot not in ue_mandatory_belt.mandatory_slots(root, tshirt, writes):
+        return None
+    belt_dir = root / "state" / "warp" / run_id
+    answered_before_stage = (belt_dir / FOUND_FILE).is_file() and (belt_dir / ANSWERS_DIR).is_dir()
+    return _gate({
+        "run_id": run_id, "slot": slot, "sizing": sizing_rel, "tshirt": tshirt, "writes": writes,
+        "providers": providers, "answers": bool(params.get("research_belt_answers")) or answered_before_stage,
+    }, repo_root=root)
+
+
+@_in_sizing_memo
 def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
     if repo_root is None:
         return {"error": "dispatch.ask_stage requires repo_root"}
@@ -3922,6 +3975,13 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
     stamp = None
     family_report: dict = {}
     try:
+        with leg("research_belt"):
+            belt = _pre_stage_research_belt(root, params, plan_parse) if prior_dir is not None else None
+        if belt is not None and belt.get("verdict") != "ok":
+            if belt.get("verdict") != "research_leg":
+                _end_refused_run(root, run_id)
+            reason = belt.get("message") or "research belt commissions still need answers"
+            return {"error": reason, "research_belt": belt}
         stage(
             root,
             family_report=family_report,
@@ -3943,7 +4003,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             with leg("stamp"):
                 stamp = stamp_plan_executing(root, params["plan_path"])
         with leg("receipt"):
-            source_receipt = {}
+            source_receipt = {"research_belt": belt} if belt is not None else {}
             handle, twin_rel = reply_sidecar.handle_and_twin(
                 root, record_dir(root, run_id) / "manifest.json", source_receipt=source_receipt
             )

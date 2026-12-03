@@ -1,11 +1,10 @@
 """baseline-export: check out a commit, run a runner argv inside it, remove the tree in a finally.
 
-The CLI owns the tree build (`clone --shared --no-checkout` + `checkout --detach`, so the tree is
-a real git clone with a `.git` root, never a bare extract), the runner's process group
-(POSIX) or job object (Windows), and the tree the runner runs in. Without `--link` that tree is
+The CLI builds a shared-object git repository at the exact commit and owns the runner's process group
+(POSIX) or job object (Windows). Without `--link` the runner's tree is
 the shared read-only `baseline_cache` entry for the sha (built once, leased for the run,
 evicted on drift); with `--link` it is a per-pid root with the links, removed afterwards.
-Git spawns per run: one `rev-parse`, plus `clone` and `checkout` only on a cache miss (or any
+Git spawns per run: one `rev-parse`, plus repository setup and `checkout` only on a cache miss (or any
 `--link` run). A cache miss holds the single box-wide build slot; a hit needs none.
 A tree without `.git` is refused (`require_git_root`) before the runner spawns.
 Runs as `python -m coordinator_core.testing.baseline_export`.
@@ -275,12 +274,19 @@ def clone_tree(toplevel: str, sha40: str, root: Path) -> None:
     read as deleted. The links are excluded via `info/exclude` so they read as neither untracked nor
     deleted. autocrlf is pinned off so bytes match the committed blobs.
     """
-    _git_checked(
-        ["clone", "-q", "--shared", "--no-checkout", toplevel, os.fspath(root)],
-        toplevel, f"clone of {sha40}",
-    )
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+
+    source_git = resolve_git_common_dir(toplevel)
     git_dir = Path(root) / ".git"
     try:
+        if (source_git / "shallow").is_file():
+            _git_checked(["init", "-q"], root, f"initialize export of {sha40}")
+            shutil.copyfile(source_git / "shallow", git_dir / "shallow")
+            object_store = (source_git / "objects").resolve().as_posix()
+            (git_dir / "objects/info/alternates").write_text(f"{object_store}\n", encoding="utf-8")
+        else:
+            _git_checked(["clone", "-q", "--shared", "--no-checkout", toplevel, os.fspath(root)],
+                         toplevel, f"clone of {sha40}")
         info = git_dir / "info"
         info.mkdir(exist_ok=True)
         patterns = ["/*", *(f"!/{d}/" for d in DATA_DIRS)]

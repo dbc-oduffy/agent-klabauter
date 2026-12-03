@@ -29,7 +29,7 @@ REFUSE_FOREIGN_DRIVER = "resume-foreign-driver"
 REFUSE_BATON_UNRESOLVED = "resume-baton-unresolved"
 BATON_CHAIN_MAX = 8
 BOOT_MARGIN_S = 120
-_PROCESS_GONE_BASES = ("stable-pid", "harness-registry-superseded")
+_PROCESS_GONE_BASES = ("stable-pid", "harness-registry-superseded", "host-gone")
 
 
 class ResumeRefused(ValueError):
@@ -120,8 +120,8 @@ def _process_evidence(root: Path, sid: str) -> dict:
 def driver_verdict(root: Path, sid: str) -> dict:
     """Is `sid`, a recorded driver, proven dead on this box? `{session, live, basis, dead, evidence}`.
 
-    Dead only on local evidence: the liveness basis `stable-pid` (process gone) or
-    `harness-registry-superseded`; or no process or registry record behind a not-live verdict and the
+    Dead only on local evidence: `stable-pid`, `harness-registry-superseded`, or a dead external host
+    identity (`host-gone`); or no process or registry record behind a not-live verdict and the
     newest activity this box holds for the session predates its last boot by `BOOT_MARGIN_S`. A live
     verdict, an absent local record, basis `unknown` without boot evidence or any read error is not dead."""
     from coordinator_core.session import liveness
@@ -145,10 +145,10 @@ def driver_verdict(root: Path, sid: str) -> dict:
 
 
 def _refuse_foreign(run_id: str, verdict: dict) -> ResumeRefused:
-    state = "live" if verdict["live"] else "could not be proven dead on this box"
+    state = "is live" if verdict["live"] else "could not be proven dead on this box"
     return ResumeRefused(
         REFUSE_FOREIGN_DRIVER,
-        f"Run {run_id} is driven by session {verdict['session']}, which is {state} (liveness basis "
+        f"Run {run_id} is driven by session {verdict['session']}, which {state} (liveness basis "
         f"{verdict['basis']}). Pass `args.takeover: {{reason: \"<why>\"}}` to take it over, "
         "or fire the sizing fresh (`args.fresh: true`).",
     )

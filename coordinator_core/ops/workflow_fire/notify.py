@@ -244,7 +244,7 @@ def _halt_notice(path: Path, refreshed: dict) -> dict:
     return fire._write_record(path, {**refreshed, "halt_notice_at": datetime.now(timezone.utc).isoformat()})
 
 
-def refresh_record(path: Path, record: dict, *, notify: bool = True) -> dict:
+def refresh_record(path: Path, record: dict, *, notify: bool = True, observe_live: bool = False) -> dict:
     """Refresh/persist a fire and serialize terminal delivery across processes.
 
     A busy notifier is skipped immediately, never waited on. Kernel-backed locking
@@ -264,6 +264,9 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True) -> dict:
     def update(current: dict) -> dict:
         if current.get("executor") == "headless":
             if _headless_owner_live(current):
+                if observe_live and current.get("state") == "running":
+                    observed_at = fire.time.time()
+                    return {**current, "status_checked_at": observed_at, "status_checked_at_iso": fire._iso(observed_at)}
                 return current
             # The writer can finish after the initial read but before its death probe.
             current = fire._read_record(path) or current

@@ -988,14 +988,15 @@ def _docs_skip_js(label: str, indent: str) -> str:
 
 
 def _docs_gate_clause(label: str, repo_root: str) -> tuple[str, ...]:
-    """`_cat` parts closing a docs-checker prompt: the checker runs `dispatch.docs_check_rag_gate` as its last act, reply in `gate`."""
-    return (
+    native = _cat(
         " Write your findings, each claim with its [rag:]/[live:] citation, as text first. Then, as your last act, run `"
         f"{_invoke()} {_OP_DOCS_CHECK_RAG_GATE} '",
         "js:JSON.stringify({ run_id: _runId, label: " + _lit(label) + ", session_id: _SESSION_ID })",
         f"'{_repo_flag(repo_root)}` once and return its JSON reply as `gate` (verdict, message, reason, unbacked, "
         "rag_calls, rag_failed, rag_timeouts, rag_refused, branch). Do not retry or repair it.",
     )
+    headless = _lit(" Return the verified claims in `findings`, each with its [rag:]/[live:] citation.")
+    return (f"js:(typeof engineOp === 'function' ? {headless} : ({native}))",)
 
 
 def _docs_check_gate_js(
@@ -1023,14 +1024,20 @@ def _docs_check_gate_js(
         f"|| typeof {g}?.verdict !== 'string' "
         f"|| {g}.verdict === {_lit(HALT_RAG_CORPUS_DOWN)})"
     )
+    gate_reply = f"{c}GateReply"
     return [
+        f"{indent}const {gate_reply} = async (reply, label) => {{",
+        f"{indent}  if (typeof engineOp !== 'function') return reply?.gate ?? null;",
+        f"{indent}  try {{ return await engineOp({_lit(_OP_DOCS_CHECK_RAG_GATE)}, {{ run_id: _runId, label, session_id: _SESSION_ID, headless: true }}); }}",
+        f"{indent}  catch (e) {{ return {{ verdict: {_lit(TRANSCRIPT_UNREADABLE)}, reason: String(e?.message ?? e) }}; }}",
+        f"{indent}}};",
         f"{indent}let {c} = await {check_call};",
-        f"{indent}let {g} = {c}?.gate ?? null;",
+        f"{indent}let {g} = await {gate_reply}({c}, {_lit(label)});",
         f"{indent}const {c}Gap = () => {gap};",
         f"{indent}const {c}Down = () => {down};",
         f"{indent}const {c}Retry = () => {retry_call};",
         f"{indent}let {c}Attempts = 1;",
-        f"{indent}if ({c}Down()) {{ {c}Attempts = 2; {c} = await {c}Retry(); {g} = {c}?.gate ?? null; }}",
+        f"{indent}if ({c}Down()) {{ {c}Attempts = 2; {c} = await {c}Retry(); {g} = await {gate_reply}({c}, {_lit(label + '-retry')}); }}",
         f"{indent}if ({c}Gap()) _ragDegraded.push({{ leg: {_lit(label)}, gap: {g}.verdict, branch: {g}.branch ?? null, "
         f"reason: {g}.reason ?? null, rag_calls: {g}.rag_calls ?? null }});",
         f"{indent}else if ({c}Down()) _ragDegraded.push({{ leg: {_lit(label)}, gap: {_lit(HALT_RAG_CORPUS_DOWN)}, "
@@ -1144,6 +1151,7 @@ def _run_rag_use_fold_js() -> str:
         "  if (_runId && typeof engineOp === 'function') {\n"
         f"    try {{ const _ru = await engineOp({_lit(_OP_RUN_RAG_USE)}, {{ run_id: _runId, session_id: _SESSION_ID, repo_root: REPO_ROOT }}); "
         "_runRagUse = (_ru && typeof _ru.rag_use === 'object') ? _ru.rag_use : null;\n"
+        "      if (_ru?.headless_evidence?.unknown_workers?.length) log('run rag use: unreadable headless workers: ' + _ru.headless_evidence.unknown_workers.map((r) => (r.label ?? r.agent_id ?? '?') + ': ' + (r.reason ?? 'unknown')).join('; '));\n"
         "      _ueUncited = (_ru && Array.isArray(_ru.ue_uncited_edits)) ? _ru.ue_uncited_edits : null;\n"
         f"      if (_ueUncited && _ueUncited.length) log({_lit(_UE_UNCITED_LOG)} + _ueUncited.length + ' (' + _ueUncited.map((u) => String(u.path) + ' [' + String(u.label) + ': ' + String(u.reason) + ']').join('; ') + ')');\n"
         f"      const _ueHb = (_ru && _ru.halted_by && typeof _ru.halted_by === 'object' && {json.dumps(list(_UE_RETRIEVAL_CAUSES))}.includes(_ru.halted_by.halted)) ? _ru.halted_by : null;\n"
@@ -1310,6 +1318,7 @@ _DOCS_CHECK_SCHEMA = _obj(
     {
         "verdict": {"type": "string", "enum": ["ok", "corrected", "rag_down", "degraded"]}, "plan_rel": _STR,
         "degraded_bands": {"type": "array", "items": _STR}, "reason": _STR, "gate": _DOCS_GATE_SCHEMA,
+        "findings": _STR,
     },
 )
 _XL_SCHEMA = _obj(
@@ -7024,7 +7033,9 @@ def compose_ask_script(
         b.append("  let _ragBlock = '';")
         b.append("  " + _pipeline_compose._RAG_BOUND_JS.replace("\n", "\n  "))
     if belt:
-        b.extend(_fold_belt_gate_relay(_belt_legs.prelude_js(belt_pre, belt_end, issues=belt_issues, mandatory=belt_mandatory)))
+        b.extend(_fold_belt_gate_relay(_belt_legs.prelude_js(
+            belt_pre, belt_end, issues=belt_issues, mandatory=belt_mandatory, native_stage_and_land=True,
+        )))
         b.append(_BELT_PICK_JS)
         if belt_pre:
             b.append(_BELT_HEAD_DECL_JS)
@@ -7323,6 +7334,8 @@ def compose_ask_script(
             "[--design-route <design_route> when design_route is returned] "
             f"--write {shlex.quote(f'{repo_root}/{sizing_write_rel}')} --warp-run {shlex.quote(run_id)} --json {NO_PLAN_HAND_OFF_FLAG}{relayed_flag}"
         )
+        if relayed:
+            assemble_template += "\nUse --relayed-ask-file as shown. It supplies the register, so omit --no-verbatims."
         _declared = [w for w in writes if isinstance(w, str) and w.strip()]
         _declared_json = json.dumps(_declared).replace("'", "'\\''")
         gate_template = (
@@ -7475,8 +7488,14 @@ def compose_ask_script(
             "  const _execRan = (r) => !!r && (r.exec_status === undefined || r.exec_status === null || r.exec_status === 'ran');\n"
             "  const _execDeclined = (r) => !!r && (r.exec_status === 'refused' || r.exec_status === 'not_run');"
         )
+        relay_flag_refusal = (
+            " && !(typeof engineOp === 'function' && r.exit_code === 2 && !r.sizing_present "
+            "&& /(?:^|\\n)sizing-assemble: --relayed-ask-file needs --write and excludes --no-verbatims\\s*(?:$|\\n)/"
+            ".test(String(r.stderr ?? '') + '\\n' + String(r.stdout ?? '')))" if relayed else ""
+        )
         b.append(
-            "  const _assembleProven = (r) => !!r && _execRan(r) && Number.isInteger(r.exit_code) && (r.exit_code !== 0 "
+            "  const _assembleProven = (r) => !!r && _execRan(r) && Number.isInteger(r.exit_code)"
+            + relay_flag_refusal + " && (r.exit_code !== 0 "
             f"|| !!_parseDecision(r.stdout) || r.sizing_present === true || (!{_HOST_GATE_OWNER_JS} && (typeof r.arm === 'string' "
             "|| !!(r.halt && typeof r.halt === 'object'))));"
         )

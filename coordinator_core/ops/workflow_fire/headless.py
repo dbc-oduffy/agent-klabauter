@@ -1553,7 +1553,11 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                                 hint = _emit_run_hint(event['params'], record['repo_root'])
                                 if hint and hint not in driven_runs:
                                     driven_runs.append(hint)
-                            reply['result'] = _invoke_source(event['op'], event['params'], record['repo_root'],
+                            params = event['params']
+                            if event['op'] in {'dispatch.run_rag_use', 'dispatch.stage_rag_gate', 'dispatch.docs_check_rag_gate'}:
+                                if params.get('run_id') and params['run_id'] == record.get('run_id'):
+                                    params = {**params, 'headless_fire_id': record['fire_id']}
+                            reply['result'] = _invoke_source(event['op'], params, record['repo_root'],
                                                             operation_dir, remaining)
                             if event['op'] == 'dispatch.emit' and event.get('binding', {}).get('depth') == 0:
                                 check_binding(event, record)

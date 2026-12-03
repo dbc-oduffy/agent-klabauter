@@ -79,6 +79,7 @@ def test_each_leg_retries_a_corpus_down_once_then_degrades_and_halts_only_on_cit
         + "\nlet _halted = null; let _ragDegraded = []; const _runId = 'r', _sizingRel = 's'; let _planRel = 'p'; const _gate = { spine_plan: 'p' };\n"
         + f"async function run(chk, gate, chk2, gate2) {{ _halted = null; _ragDegraded = []; let retries = 0;\n"
         f"let {c} = chk, {g} = gate; const {c}Retry = () => {{ retries++; return {{ ...chk2, gate: gate2 }}; }};\n"
+        f"const {c}GateReply = (reply) => reply?.gate ?? null;\n"
         + "\n".join(lines)
         + "\n return { out: _halted || { continued: _ragDegraded }, retries }; }\n"
         "const OK = {verdict:'ok'}, DOWN = {verdict:'rag_corpus_down', reason:'refused', branch:'all_calls_refused'};\n"
@@ -139,3 +140,21 @@ def test_each_leg_retries_a_corpus_down_once_then_degrades_and_halts_only_on_cit
     assert "halted" not in degraded_gateless["out"]
     assert degraded_gateless == {"out": {"continued": [{**outage, "branch": None, "reason": "d"}]}, "retries": 1}
     assert degraded_gate_returns == {"out": {"continued": [{**checker_entry, "reason": "d"}]}, "retries": 1}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to evaluate the composed docs gate")
+def test_headless_docs_gate_reads_the_checker_after_completion(tmp_path):
+    from coordinator_core.ops.dispatch_emit.ask_compose import _docs_check_gate_js
+
+    body = _docs_check_gate_js(check_call="check('docs')", retry_call="check('docs-retry')", label="docs",
+                               check_var="_check", gate_var="_verdict", indent="", plan_js="null")
+    path = tmp_path / "docs_gate.js"
+    path.write_text("\n".join([
+        "const _runId = 'run', _SESSION_ID = 'session', _sizingRel = null; let _halted, _ragDegraded = [];",
+        "const events = []; const check = async (label) => { events.push(label); return { verdict: 'ok' }; };",
+        "const engineOp = async (op, p) => { events.push([op, p.label, p.headless]);",
+        "  return { verdict: p.label === 'docs' ? 'rag_corpus_down' : 'ok' }; };",
+        "(async () => {", *body, "console.log(JSON.stringify(events)); })();",
+    ]), encoding="utf-8")
+    proc = subprocess.run(["node", str(path)], capture_output=True, text=True, check=True)
+    assert json.loads(proc.stdout) == ["docs", [GATE_OP, "docs", True], "docs-retry", [GATE_OP, "docs-retry", True]]

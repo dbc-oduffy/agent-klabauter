@@ -1,8 +1,7 @@
 """dispatch.test_leg -- the review wave's model-free whole-diff test leg.
 
-Reads the run's recorded test-runner verdict (the `tests-reverify` record `test_verdict.record`
-writes) and returns a `whole-diff-review-result`; never runs a test. At most one git spawn, to date
-the run base for the freshness floor.
+Reads the run's recorded test-runner verdict (`tests-reverify`) and returns a whole-diff review result.
+If the record carries no measurement, the caller gets the scoped test action. The op starts no tests.
 """
 from __future__ import annotations
 
@@ -66,10 +65,10 @@ def _committed_at(root: Path, sha: str) -> datetime:
         raise CallerFacingValidationError(f"dispatch.test_leg: run_base_sha {sha!r} is not a commit here") from None
 
 
-def _judge(record: Optional[dict]) -> "tuple[str, int, str]":
-    """`(verdict, findings, note)` for the newest fresh tests record; `None` reads as unmeasured."""
+def _judge(record: Optional[dict]) -> "Optional[tuple[str, int, str]]":
+    """The newest measured tests result, if present."""
     if record is None:
-        return "APPROVED_WITH_NOTES", 1, "diff tests unmeasured: no recorded test verdict newer than the run base"
+        return None
     tests, where = record.get("tests") or {}, record.get("record_path")
     status = tests.get("status")
     if status == "pass":
@@ -78,7 +77,7 @@ def _judge(record: Optional[dict]) -> "tuple[str, int, str]":
         failed = tests.get("failed")
         count = failed if isinstance(failed, int) and not isinstance(failed, bool) and failed > 0 else 1
         return "REQUIRES_CHANGES", count, f"recorded tests failed ({count}) in {where}"
-    return "APPROVED_WITH_NOTES", 1, f"diff tests unmeasured: recorded tests status {status!r} in {where}"
+    return None
 
 
 def _write_sidecar(root: Path, plan_id: str, sha: str, verdict: str, findings: int, note: str) -> str:
@@ -90,13 +89,42 @@ def _write_sidecar(root: Path, plan_id: str, sha: str, verdict: str, findings: i
     return rel.as_posix()
 
 
+def _plan_test_targets(plan_file: Path) -> "list[str]":
+    """The plan's scoped test files: `writes:` paths of its `plan-tasks` spine that are test modules, in order."""
+    from coordinator_core.ops.dispatch_emit.clean_overlay_verify import _is_test_path
+    from coordinator_core.plan_completion_ledger import spine_writes
+
+    try:
+        text = plan_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [p for p in spine_writes(text) if _is_test_path(p)]
+
+
+def _measure_command(targets: "list[str]") -> str:
+    """The portable module command that measures `targets` (`test_leg_run`'s invocation shape)."""
+    return "python -m coordinator_core.ops.test_leg_run --repo-root <repo> --out <file> -- " + " ".join(targets)
+
+
+def _measure_refusal(plan_id: str, targets: "list[str]", why: str) -> CallerFacingValidationError:
+    """Typed refusal naming the remediable action: the leg command to run, or the record to land."""
+    action = (
+        f"run the scoped tests yourself ({_measure_command(targets)}) and land a `tests-reverify` "
+        f"record for plan {plan_id!r}"
+        if targets
+        else f"name the plan's test targets in its tasks, or land a `tests-reverify` record for plan {plan_id!r}"
+    )
+    return CallerFacingValidationError(f"dispatch.test_leg: {why}; {action}")
+
+
 @register_op("dispatch.test_leg")
 def _test_leg(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """`dispatch.test_leg`: the run's recorded test verdict as a `whole-diff-review-result`; runs no test.
+    """`dispatch.test_leg`: the run's measured tests verdict as a `whole-diff-review-result`.
 
-    Params: plan_path, run_base_sha, repo_root (optional). Returns the six-key
-    `whole-diff-review-result`: failing recorded tests `REQUIRES_CHANGES` (findings = failures),
-    passing and fresh `APPROVED`, no fresh record `APPROVED_WITH_NOTES` with one finding."""
+    Params: plan_path, run_base_sha, repo_root (optional). A fresh recorded verdict returns the
+    six-key `whole-diff-review-result`: failing recorded tests `REQUIRES_CHANGES` (findings =
+    failures), passing and fresh `APPROVED`. A missing or unmeasured record produces a typed
+    validation error naming how to measure the plan's tests."""
     plan_path, sha = params.get("plan_path"), params.get("run_base_sha")
     if not isinstance(plan_path, str) or not plan_path:
         raise CallerFacingValidationError("dispatch.test_leg: plan_path must be a non-empty string")
@@ -105,7 +133,13 @@ def _test_leg(params: dict, repo_root: Optional[Path] = None) -> dict:
     root = _root(params, repo_root)
     plan_file = Path(plan_path) if Path(plan_path).is_absolute() else root / plan_path
     plan_id = _plan_id(plan_file)
-    verdict, findings, note = _judge(latest_tests_record(root, plan_id, _committed_at(root, sha)))
+    record = latest_tests_record(root, plan_id, _committed_at(root, sha))
+    judged = _judge(record)
+    if judged is None:
+        why = ("no recorded test verdict newer than the run base" if record is None
+               else "the recorded test verdict carries no measurement")
+        raise _measure_refusal(plan_id, _plan_test_targets(plan_file), why)
+    verdict, findings, note = judged
     return {
         "sidecar_path": _write_sidecar(root, plan_id, sha, verdict, findings, note),
         "agent_type": AGENT_TYPE,

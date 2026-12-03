@@ -282,6 +282,7 @@ def prelude_js(
     *,
     issues: Iterable[str] = (),
     mandatory: bool = False,
+    native_stage_and_land: bool = False,
 ) -> list[str]:
     """Shared state and helpers both legs call; `[]` when neither slot has a provider.
 
@@ -301,8 +302,11 @@ def prelude_js(
     )
     relay_tail = f" {_emit._INVOKE_LITERAL_CLAUSE} {_emit._INDETERMINATE_RECONCILE_CLAUSE}"
     causes = [*_CAUSES, BELT_CAUSE_DECLARATION_MISSING] if mandatory else list(_CAUSES)
+    gate_on = "ran.length || (opts.mandatory && !failures.length && !skipped.length)" if mandatory else "ran.length"
+    if native_stage_and_land:
+        gate_on = f"typeof engineOp === 'function' && ({gate_on})"
     text = (
-        _HELPERS_JS.replace("__GATE_ON__", "ran.length || (opts.mandatory && !failures.length && !skipped.length)" if mandatory else "ran.length")
+        _HELPERS_JS.replace("__GATE_ON__", gate_on)
         .replace("        slot: { type: 'string' },\n", "        slot: { type: 'string' },\n" if mandatory else "")
         .replace("__TSHIRT_PARAM__", ", tshirt: opts.tshirt ?? null" if mandatory else "")
         .replace("__LEAD__", "(ran[0] ?? { plugin: slot, agent_type: '' })" if mandatory else "ran[0]")

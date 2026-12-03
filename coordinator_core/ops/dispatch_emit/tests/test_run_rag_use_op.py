@@ -98,6 +98,30 @@ def test_unreadable_run_dir_is_an_error_never_zeros(env):
     assert env(run_id="")["error"] == "transcript_unreadable"
 
 
+def test_headless_receipt_keeps_unknown_workers_out_of_measured_totals(env, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    def worker(agent_id, calls, **more):
+        return {"agent_id": agent_id, "label": agent_id, "agent_type": "coordinator:scout",
+                "rag_calls": calls, **more}
+
+    workers = [worker("searched", 1), worker("silent", 0), worker("unknown", None, reason="incomplete transcript")]
+    monkeypatch.setattr(headless_transcript, "read_headless_evidence", lambda root, run, **kw: (
+        headless_transcript.HeadlessEvidence("fire", "codex", tuple(workers))
+    ))
+
+    out = env(session_id="no-claude-session")
+    assert out["rag_use"]["totals"]["rag_calls"] == 1
+    assert [r["agent_id"] for r in out["rag_use"]["agents"]] == ["searched", "silent"]
+    assert [r["agent_id"] for r in out["halted_by"]["agents"]] == ["silent"]
+    assert out["headless_evidence"]["unknown_workers"][0]["reason"] == "incomplete transcript"
+
+    unknown = env(session_id="no-claude-session", labels=["unknown"])
+    assert unknown["error"] == "transcript_unreadable"
+    assert "rag_use" not in unknown and "halted_by" not in unknown
+    assert unknown["headless_evidence"]["backend"] == "codex"
+
+
 def _ue(env, monkeypatch, ue=True):
     monkeypatch.setattr(rag_use, "is_ue_repo", lambda _root: ue)
     env.state["tier"] = "ue"

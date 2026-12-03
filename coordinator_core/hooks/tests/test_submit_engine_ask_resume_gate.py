@@ -313,6 +313,20 @@ def test_a_live_driver_is_refused_by_a_default_refire(tmp_path, monkeypatch):
     assert minted == [] and takeover_rows(root) == []
 
 
+def test_a_dead_external_host_driver_is_taken_over_by_default(tmp_path, monkeypatch):
+    from coordinator_core.session import liveness
+
+    root = _repo(tmp_path, stamp=None)
+    _stage(root, "old-vibe")
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda sid, cwd: (False, "host-gone"))
+    envelope, result, minted = _drive(root, monkeypatch, "s1")
+    assert envelope is not None or result is not None
+    assert "s1" in minted
+    (row,) = takeover_rows(root)
+    assert (row["from_session"], row["to_session"], row["automatic"]) == ("old-vibe", "s1", True)
+    assert row["liveness_basis"] == "host-gone"
+
+
 def test_a_driver_with_no_local_record_is_refused_as_unproven(tmp_path, monkeypatch):
     root = _repo(tmp_path, stamp=None)
     _stage(root, "other")

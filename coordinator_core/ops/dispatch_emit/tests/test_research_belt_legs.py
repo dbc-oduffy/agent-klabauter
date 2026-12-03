@@ -27,14 +27,14 @@ def _prov(plugin: str, agent: str = "worker", *, missing: bool = False, model: s
     }
 
 
-def _run(tmp_path: Path, body: list[str], stubs: str, *, issues=(), pre=(), end=()) -> dict:
+def _run(tmp_path: Path, body: list[str], stubs: str, *, issues=(), pre=(), end=(), native=False) -> dict:
     script = "\n".join(
         [
             "(async () => {",
             "let _halted = null; const _runId = 'r1'; const _sizingRel = 'state/sizings/s.yaml'; const REPO_ROOT = " + json.dumps(REPO) + ";",
             "const _changedPaths = ['Source/A.cpp', 'Source/B.h']; const calls = [];",
             stubs,
-            *legs.prelude_js(pre, end, issues=issues),
+            *legs.prelude_js(pre, end, issues=issues, native_stage_and_land=native),
             *body,
             "console.log(JSON.stringify({ halted: _halted, basis: _beltBasis, found: _beltFound, report: _beltReport, calls }));",
             "})().catch((e) => { console.error(e); process.exit(1); });",
@@ -121,6 +121,14 @@ def test_two_providers_both_run_and_the_gate_runs_once(tmp_path: Path) -> None:
     assert "D1, D2" in out["basis"] and "D2" in out["basis"] and "G1" in out["basis"]
     assert "example_retrieval_repo | grapple | Engine/X.h:1 :: uses a cable" in out["found"]
     assert out["report"]["thin"] == _OK_GATE["thin"]
+
+
+@needs_node
+def test_native_ask_runs_both_providers_without_a_separate_gate_relay(tmp_path: Path) -> None:
+    pre, end = [_prov("alpha")], [_prov("beta")]
+    out = _run(tmp_path, _pre(pre) + _end(end), _stubs(engine_op=False), pre=pre, end=end, native=True)
+    assert out["halted"] is None
+    assert [call["opts"]["agentType"] for call in out["calls"]] == ["alpha:worker", "beta:worker"]
 
 
 @needs_node

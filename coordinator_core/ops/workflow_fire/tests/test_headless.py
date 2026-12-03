@@ -612,6 +612,30 @@ def test_headless_fire_status_reports_exit_one_without_harness_task_or_session_j
     assert (seen['state'], seen['outcome'], seen['exit_code']) == ('exited', 'failed', 1)
 
 
+def test_headless_fire_status_stamps_live_reads_without_rewriting_the_record(owned_start, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import notify, op
+
+    root = owned_start.tmp
+    path = headless.fire._record_path(headless.fire._registry_dir(str(root)), 'a' * 32)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {'fire_id': path.stem, 'executor': 'headless', 'state': 'running', 'reserved_at': 10.0}
+    headless._save(path, record)
+    saved = path.read_bytes()
+    monkeypatch.setattr(notify, '_headless_owner_live', lambda current: current['state'] == 'running')
+    for observed in (50.0, 70.0):
+        monkeypatch.setattr(headless.fire.time, 'time', lambda: observed)
+        reply = op._workflow_fire_status({'fire_id': path.stem}, root)
+        assert reply['status_checked_at'] == observed
+        assert reply['status_checked_at_iso'] == headless.fire._iso(observed)
+        assert path.read_bytes() == saved
+
+    terminal = {**record, 'state': 'exited', 'exit_code': 0, 'outcome': 'clean', 'status_checked_at': 60.0}
+    headless._save(path, terminal)
+    reply = op._workflow_fire_status({'fire_id': path.stem}, root)
+    assert (reply['status_checked_at'], reply['exit_code'], reply['outcome']) == (60.0, 0, 'clean')
+    assert headless.fire._read_record(path)['status_checked_at'] == 60.0
+
+
 def test_known_usage_survives_two_submissions_of_the_same_owner(owned_start, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops.dispatch_emit import ask_contract
     from coordinator_core.tui_status import session_status

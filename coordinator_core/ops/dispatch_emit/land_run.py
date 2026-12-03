@@ -1330,6 +1330,36 @@ def _cited_sizing(root: Path, plan_path: Optional[str]) -> Optional[str]:
     return guarded.relative_to(root.resolve()).as_posix()
 
 
+def _end_belt(root: Path, run_id: str, manifest, request) -> Optional[dict]:
+    from coordinator_core.ops.dispatch_emit import research_belts, ue_mandatory_belt
+
+    slot = research_belts.SLOT_END_OF_RUN
+    writes = list(dict.fromkeys([
+        *(path for row in manifest.rows for path in row.writes),
+        *(path for chunk in request.chunks for path in chunk.paths),
+        *(manifest.review_declared_paths if request.review_only else ()),
+    ]))
+    providers = research_belts.resolve(slot, root, writes=writes)["providers"]
+    if not providers and slot not in ue_mandatory_belt.mandatory_slots(root, None, writes):
+        return None
+
+    from coordinator_core.ops.warp_run_deliverable import record_sizing_rel
+    from coordinator_core.ops.dispatch_emit.research_belt_gate_op import _gate, _sizing_tshirt
+
+    sizing = record_sizing_rel(root, run_id)
+    sizing_path = contained_path(root / sizing, [root]) if sizing else None
+    if sizing_path is None or not sizing_path.is_file():
+        sizing = _cited_sizing(root, request.plan_path) or ""
+    tshirt = _sizing_tshirt(sizing, root)
+    providers = [p for p in providers if research_belts.size_allows(p, tshirt)]
+    if not providers and slot not in ue_mandatory_belt.mandatory_slots(root, tshirt, writes):
+        return None
+    return _gate({
+        "run_id": run_id, "slot": slot, "sizing": sizing, "tshirt": tshirt,
+        "writes": writes, "providers": providers,
+    }, repo_root=root)
+
+
 def _resolving_sizing(root: Path, plan_path: Optional[str]) -> Optional[dict]:
     """``{id, tshirt}`` for the run's cited sizing, else None."""
     rel = _cited_sizing(root, plan_path)
@@ -4082,6 +4112,9 @@ def _land_product(root: Path, repo_root: Path, params: dict, token_state: dict) 
     """Land one run's product; see the module. ``token_state`` carries the claimed run token."""
     stranded: dict = {}
     reply = _land_inner(root, repo_root, params, stranded, token_state)
+    belt = token_state.pop("research_belt", None)
+    if belt is not None:
+        reply = {**reply, "research_belt": belt}
     stamp_merge = token_state.pop("stamp_merge", None)
     stamp_advisories = token_state.pop("stamp_advisories", None)
     if stamp_merge is not None:
@@ -5031,6 +5064,12 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             "verbatim",
             refused="unreviewed",
         )
+    if ask_run_dir is not None:
+        belt = _end_belt(root, ask_run_dir.name, manifest, request)
+        if belt is not None:
+            token_state["research_belt"] = belt
+            if belt["verdict"] != "ok":
+                return _error(belt.get("message") or belt["verdict"], refused="research-belt")
     floor_code = review_floor.floor_code_paths(request, inline_review, prep_from_disk)
     floor_notes = []
     floor_reason = review_floor.floor_reason(floor_code, review_floor.verdict_count(inline_review, root))

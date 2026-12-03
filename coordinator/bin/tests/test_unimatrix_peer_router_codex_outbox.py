@@ -238,6 +238,8 @@ class FakeSocketWs:
         if method == "mcpServerStatus/list":
             return {"data": [self.registration] if self.registration else []}
         if method == "mcpServer/tool/call":
+            if isinstance(self.tool_error, Exception):
+                raise self.tool_error
             if self.tool_error is not None:
                 raise pc.RpcError(method, self.tool_error)
             return self.tool_result
@@ -310,9 +312,18 @@ def test_a_refused_native_slot_call_keeps_the_socket_route(monkeypatch):
 def test_an_erroring_tool_receipt_is_never_reported_delivered(monkeypatch):
     ws = _socket_route(monkeypatch, registration=REGISTRATION,
                        tool_result={"isError": True, "threadId": RECV})
-    reply = asyncio.run(pc.codex_turn("/sock", RECV, ENVELOPE))
-    assert reply == "socket-route-reply"
-    assert "thread/resume" in _methods(ws)
+    with pytest.raises(RuntimeError, match="delivery is uncertain"):
+        asyncio.run(pc.codex_turn("/sock", RECV, ENVELOPE))
+    assert "thread/resume" not in _methods(ws)
+
+
+@pytest.mark.parametrize("lost_receipt", [TimeoutError("timeout"), EOFError("socket closed")])
+def test_native_request_with_lost_receipt_never_starts_the_fallback_turn(monkeypatch, lost_receipt):
+    ws = _socket_route(monkeypatch, registration=REGISTRATION, tool_error=lost_receipt)
+    with pytest.raises(RuntimeError, match="delivery is uncertain"):
+        asyncio.run(pc.codex_turn("/sock", RECV, ENVELOPE))
+    assert _methods(ws).count("mcpServer/tool/call") == 1
+    assert "thread/resume" not in _methods(ws) and ws.connects == 1
 
 
 @pytest.mark.parametrize("registration", [

@@ -173,24 +173,6 @@ def _unreadable(reason: str) -> dict:
     return {"error": "transcript_unreadable", "reason": reason}
 
 
-def _headless_fire_names(root: object, run_id: str) -> bool:
-    """True when a headless fire record in this repo names `run_id` (read-only scan)."""
-    from pathlib import Path as _P
-
-    try:
-        fires = _P(str(root)) / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
-        for rec in fires.glob("*.json"):
-            try:
-                data = json.loads(rec.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if data.get("run_id") == run_id:
-                return True
-    except OSError:
-        pass
-    return False
-
-
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """The `rag_use` receipt for the workers of run `run_id`, plus the run's `halted_by` when one applies.
@@ -206,29 +188,35 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _unreadable("run_id is required")
     raw_labels = params.get("labels")
     labels = {str(x) for x in raw_labels} if isinstance(raw_labels, list) and raw_labels else None
+    headless: dict[str, Any] = {}
     try:
         from coordinator_core.session import core
         from coordinator_core.usage import run_locate
 
         session_id = str(params.get("session_id") or core.resolve_session_id(root) or "")
         session_dir = run_locate.session_dir_for(session_id) if session_id else None
-        if session_dir is None:
-            # Name what was looked for: a headless (mistral/vibe-family) run keeps its
-            # worker transcripts in the repo-local fire artifact dir, never under the
-            # Claude projects root this lookup scans -- burned verify leg of
-            # ask-20261202T221714-a7376a ("session dir not located", nothing verified).
-            return _unreadable(
-                "session dir not located for session "
-                f"{session_id!r} under {run_locate.projects_root()}"
-                + (" (a headless fire record names this run; its transcripts are not in a Claude session dir)"
-                   if _headless_fire_names(root, run_id) else "")
-            )
-        wf_dirs = stage_rag_gate_op._run_dirs(session_dir, run_id)
-        if not wf_dirs:
-            return _unreadable(f"no workflow run names {run_id!r}")
+        wf_dirs = stage_rag_gate_op._run_dirs(session_dir, run_id) if session_dir is not None else []
         rows: list[dict[str, Any]] = []
         for wf in wf_dirs:
             rows.extend(stage_rag_gate_op._worker_rows(wf, labels))
+        if not wf_dirs:
+            from coordinator_core.ops.dispatch_emit.headless_transcript import read_headless_evidence
+
+            evidence = read_headless_evidence(root, run_id, expected_fire=params.get("headless_fire_id"))
+            workers = [r for r in evidence.rows if r.get("label") != stage_rag_gate_op._CLOSE_LABEL
+                       and r.get("agent_type") != stage_rag_gate_op._RELAY_AGENT_TYPE
+                       and (not labels or r.get("label") in labels)]
+            rows = [r for r in workers if r.get("rag_calls") is not None]
+            if evidence.fire_id:
+                headless = {"fire_id": evidence.fire_id, "backend": evidence.backend, "unknown_workers": [
+                    {k: r.get(k) for k in ("agent_id", "label", "agent_type", "reason")}
+                    for r in workers if r.get("rag_calls") is None
+                ]}
+            if not rows:
+                native = (f"session dir not located for session {session_id!r} under {run_locate.projects_root()}"
+                          if session_dir is None else f"no workflow run names {run_id!r}")
+                reply = _unreadable(f"{native}; {evidence.reason or 'no readable headless worker evidence'}")
+                return {**reply, "headless_evidence": headless} if headless else reply
     except Exception as exc:  # noqa: BLE001 -- unknown is never zero
         return _unreadable(f"transcript unreadable: {type(exc).__name__}: {exc}")
     if not rows and rag_use.is_ue_repo(root):
@@ -238,6 +226,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     out: dict[str, Any] = {
         "rag_use": rag_prefetch.rag_use_receipt({"agents": rows}, repo_root=root, roles=roles, tier=tier)
     }
+    if headless:
+        out["headless_evidence"] = headless
     ue_halt = None
     if rag_use.is_ue_repo(root):
         metrics = ue_phase_map.read_gate_metrics(root, run_id)
@@ -247,12 +237,19 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             ue=True,
             rows=ue_rows,
             friction_rows=friction,
-            outage_reports=_outage_reports(wf_dirs, rows),
+            outage_reports=(_outage_reports(wf_dirs, rows) if wf_dirs else [
+                f"{r.get('label') or r.get('agent_id')}: {line.strip()[:240]}"
+                for r in rows for line in (r.get("final_text") or "").splitlines() if _outage_asserted(line)
+            ]),
             metrics_rows=metrics,
         )
         out["ue_retrieval"] = {"by_phase": _by_phase(ue_rows, friction, metrics)}
         if rag_use.example_game_repo_installed(root):
-            out["ue_uncited_edits"] = _uncited_rows(wf_dirs, labels, root)
+            out["ue_uncited_edits"] = _uncited_rows(wf_dirs, labels, root) if wf_dirs else [
+                {"path": "", "reason": ue_edit_citations.TRANSCRIPT_UNREADABLE,
+                 **{k: r.get(k) for k in ("agent_id", "agent_type", "label")}}
+                for r in rows
+            ]
         if ue_halt:
             ue_halt["by_phase"] = out["ue_retrieval"]["by_phase"]
     if ue_halt:

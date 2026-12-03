@@ -181,6 +181,56 @@ def _unreadable(reason: str) -> dict:
     return {"verdict": rag_use.TRANSCRIPT_UNREADABLE, "rag_calls": 0, "per_worker": [], "reason": reason}
 
 
+def _headless_gate(root: str, run_id: str, labels: Optional[set], params: dict, stamp: dict,
+                   session_id: str, fallback: dict) -> dict:
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    evidence = headless_transcript.read_headless_evidence(root, run_id, expected_fire=params.get("headless_fire_id"))
+    if evidence.fire_id is None:
+        return fallback
+    stamp = {**stamp, "fire_id": evidence.fire_id, "backend": evidence.backend}
+    rows = [r for r in evidence.rows if r.get("agent_type") != _RELAY_AGENT_TYPE
+            and r.get("label") != _CLOSE_LABEL
+            and (not labels or not r.get("label") or r["label"] in labels)]
+    segment_scope = bool(params.get("segment_dirs") and params.get("scratch_dir"))
+    known, unknown = [], []
+    for row in rows:
+        if row.get("rag_calls") is None or (segment_scope and not row["rag_calls"]):
+            unknown.append({
+                "label": row.get("label"), "agent_id": row.get("agent_id"),
+                "agent_type": row.get("agent_type"), "phase": row.get("phase"),
+                "rag_calls": row.get("rag_calls"), "verdict": rag_use.TRANSCRIPT_UNREADABLE,
+                "reason": row.get("reason") or "headless launch segment evidence unavailable",
+            })
+        else:
+            known.append(row)
+    tier = stamp["tier"]
+    out = _judge(root, tier, known, params.get("plugin_root"), stamp, session_id=session_id) if known else {
+        **_unreadable(evidence.reason or "no matching headless worker evidence"), **stamp,
+    }
+    if unknown or not known:
+        out["rag_calls_partial"] = out["rag_calls"]
+        out["rag_calls"] = None
+        out["per_worker"].extend(unknown)
+        if (out.get("halted_by") or {}).get("halted") == rag_use.HALT_UE_CORPUS_GAP:
+            out.pop("halted_by")
+        if out["verdict"] != rag_use.RAG_NOT_USED:
+            out.update(verdict=rag_use.TRANSCRIPT_UNREADABLE,
+                       reason=evidence.reason or "headless worker evidence incomplete")
+            out.pop(rag_use.SEARCH_DEGRADED_KEY, None)
+    stage = stamp.get("stage")
+    phase = _STAGE_PHASE.get(stage)
+    if phase and rag_use.is_ue_repo(root):
+        if unknown or not known:
+            out["ue_phase"] = {"phase": phase, "agents": [], "error": "headless phase evidence incomplete"}
+        else:
+            try:
+                _apply_ue_phase(out, root, run_id, phase, known, [], headless=True)
+            except Exception as exc:
+                out["ue_phase"] = {"phase": phase, "agents": [], "error": f"{type(exc).__name__}: {exc}"}
+    return out
+
+
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """Per-agent example-retrieval-repo verdict for the workers of run `run_id`, armed by `rag_use.rag_tier`.
@@ -219,7 +269,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         session_id = str(params.get("session_id") or core.resolve_session_id(root) or "")
         session_dir = run_locate.session_dir_for(session_id) if session_id else None
         if session_dir is None:
-            return {**_unreadable("session dir not located"), **stamp}
+            return _headless_gate(root, run_id, labels, params, stamp, session_id,
+                                  {**_unreadable("session dir not located"), **stamp})
         rows: list[dict[str, Any]] = []
         wf_dirs = _run_dirs(session_dir, run_id)
         for wf in wf_dirs:
@@ -227,8 +278,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     except Exception as exc:  # noqa: BLE001 -- unknown is never zero and never passes silently
         return {**_unreadable(f"transcript unreadable: {type(exc).__name__}: {exc}"), **stamp}
     if not rows:
-        return {**rag_use.stage_rag_verdict(served=True, rows=None), **stamp,
-                "reason": f"no worker transcript found in a run naming {run_id!r}"}
+        fallback = {**rag_use.stage_rag_verdict(served=True, rows=None), **stamp,
+                    "reason": f"no worker transcript found in a run naming {run_id!r}"}
+        return fallback if wf_dirs else _headless_gate(root, run_id, labels, params, stamp, session_id, fallback)
     halted_ids: set = set()
     segment_of: dict = {}
     halted_segments = _str_list(params.get("halted_segments"))
@@ -278,7 +330,8 @@ def _structural_calls(wf_dirs: list[Path], agent_id: str) -> int:
     return 0
 
 
-def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[dict], wf_dirs: list[Path]) -> None:
+def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[dict], wf_dirs: list[Path],
+                    *, headless: bool = False) -> None:
     """Join the stage's agents with example-game-repo metrics rows, set `out["ue_phase"]`, and halt on a missing phase retrieval."""
     from coordinator_core.ops.dispatch_emit import run_rag_use_op, ue_phase_map
 
@@ -297,7 +350,7 @@ def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[di
         if phase not in {ue_phase_map.phase_of(t) for t in types}:
             continue
         in_phase.append(r)
-        structural = _structural_calls(wf_dirs, agent_id)
+        structural = r["structural_calls"] if headless else _structural_calls(wf_dirs, agent_id)
         retrievals = int(r.get("ue_calls") or 0) + sum(1 for m in own if m.get("decision") == "retrieval")
         if lane_down:
             retrievals += structural
@@ -307,7 +360,12 @@ def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[di
             "denies": sum(1 for f in friction if agent_id and str(f.get("agent_id") or f.get("agentId") or "") == agent_id),
             "metrics_rows": len(own),
         })
-    outage = run_rag_use_op._outage_reports(wf_dirs, in_phase)
+    if headless:
+        outage = [f"{r.get('label') or r.get('agent_id')}: {line.strip()[:240]}"
+                  for r in in_phase for line in (r.get("final_text") or "").splitlines()
+                  if run_rag_use_op._outage_asserted(line)]
+    else:
+        outage = run_rag_use_op._outage_reports(wf_dirs, in_phase)
     out["ue_phase"] = {"phase": phase, "agents": agents, "semantic_lane_down": lane_down}
     if outage:
         cause = rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED
@@ -315,6 +373,9 @@ def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[di
     elif any(a["denies"] > 0 for a in agents):
         cause = rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED
         halt = {"halted": cause, "cause": cause, "phase": phase, "agents": agents}
+    elif headless and any(r.get("final_text") is None for r in in_phase):
+        out["ue_phase"]["error"] = "headless phase reports unavailable"
+        return
     elif not any(a["retrievals"] > 0 for a in agents):
         cause = HALT_UE_PHASE_RETRIEVAL_MISSING
         halt = {"halted": cause, "cause": cause, "phase": phase, "agents": agents}

@@ -60,11 +60,11 @@ def _prelude(script: str) -> str:
     return "\n".join(m.group(0) for m in _BB_DECL.finditer(script))
 
 
-def _drive(first: dict, engine: str | None, replies: list[dict], tmp_path: Path) -> dict:
+def _drive(first: dict, engine: str | None, replies: list[dict], tmp_path: Path, **compose) -> dict:
     """Runs the composed scout span with `agent` replaying `first` then `replies`; `engine` is the JS body of engineOp or None."""
     if not shutil.which("node"):
         pytest.skip("node not installed")
-    script = _compose()
+    script = _compose(**compose)
     engine_js = (
         f"const engineOp = async (op, params) => {{ if (op !== {json.dumps(OP_SIZING_ASSEMBLE_SCOUTED)}) return null; "
         f"_ops.push({{ op, params }}); {engine} }};\n"
@@ -149,6 +149,16 @@ def test_a_ran_scout_exit_still_halts_on_its_own_observed_exit_and_skips_the_eng
     out = _drive({**_FULL, "exec_status": "ran", "exit_code": 2, "stdout": "boom", "stderr": "bad"}, _OK_ENGINE, [], tmp_path)
     assert out["ops"] == []
     assert "sizing-assemble failed (exit 2)" in out["halted"]["reason"]
+
+
+def test_relayed_ask_repairs_a_scouts_conflicting_flags_with_one_engine_assembly(tmp_path: Path) -> None:
+    first = {**_FULL, "gated": [], "exec_status": "ran", "exit_code": 2, "sizing_present": False,
+             "stderr": "sizing-assemble: --relayed-ask-file needs --write and excludes --no-verbatims\n"}
+    out = _drive(first, _OK_ENGINE, [], tmp_path, ask_source="relayed")
+    assert [c["label"] for c in out["calls"]] == ["size"]
+    assert len(out["ops"]) == 1
+    assert out["ops"][0]["params"]["relayed_ask_file"].endswith("/relayed-ask.md")
+    assert out["halted"] is None
 
 
 def test_a_refused_reply_without_a_full_sizing_does_not_reach_the_engine_op(tmp_path: Path) -> None:

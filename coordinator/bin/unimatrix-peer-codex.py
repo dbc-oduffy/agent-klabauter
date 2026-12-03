@@ -48,6 +48,7 @@ class RpcError(RuntimeError):
     def __init__(self, method, error):
         super().__init__(f"{method}: {error}")
         self.code = error.get("code") if isinstance(error, dict) else None
+        self.message = error.get("message") if isinstance(error, dict) else None
 
 
 class WsClient:
@@ -584,8 +585,8 @@ async def attempt_native_slot(sock, thread_id, text) -> str | None:
 
     Applicable only when the envelope names a sender that is itself a codex thread on this
     app-server with a connected TUI registration, the receiving thread is not TUI-held and the
-    prompt fits the tool's 1000-byte bound. Every miss returns None and the caller keeps the
-    queued-text route; a TUI-held thread never reaches this attempt (the router queues it).
+    prompt fits the tool's 1000-byte bound. A proven miss returns None for the fallback route.
+    Once the tool request can have been dispatched, an ambiguous receipt stops delivery.
     """
     if sys.platform == "win32" or len(str(text).encode("utf-8")) > NATIVE_SLOT_PROMPT_LIMIT:
         return None
@@ -600,10 +601,19 @@ async def attempt_native_slot(sock, thread_id, text) -> str | None:
             registration = await _sender_tui_registration(ws, sender)
             if registration is None:
                 return None
-            result = await _send_message_to_thread(ws, sender, thread_id, text, registration.get("environmentId"))
-            unrecognized = thread_id not in json.dumps(result)
         except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError):
             return None
+        try:
+            result = await _send_message_to_thread(ws, sender, thread_id, text, registration.get("environmentId"))
+            unrecognized = thread_id not in json.dumps(result)
+        except RpcError as exc:
+            if exc.code in (-32601, -32602) or (
+                exc.code == -32603 and exc.message == "unknown MCP server 'codex_tui'"
+            ):
+                return None
+            raise RuntimeError("Native Codex acknowledgement unavailable; delivery is uncertain") from exc
+        except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            raise RuntimeError("Native Codex acknowledgement unavailable; delivery is uncertain") from exc
         # An accepted delivery whose receipt no longer names the thread is reported, never
         # re-delivered: falling back to the socket route here would deliver the envelope twice.
         kind = "receipt, shape unrecognized, not re-delivered" if unrecognized else "receipt"
