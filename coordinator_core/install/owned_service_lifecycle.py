@@ -21,6 +21,7 @@ from typing import Any, Callable, Optional
 
 TERM_WAIT_S = 10.0
 KILL_WAIT_S = 5.0
+TRANSIENT_WAIT_S = 30.0
 POLL_S = 0.01
 
 
@@ -115,7 +116,8 @@ def stop_owned(ctx: Any, journal: dict, services: list) -> None:
     """Stop every owned service and verify its pids are gone, before the rename.
 
     Definitions are stopped first (so a supervisor cannot respawn), then each owned pid is
-    terminated, waited on for TERM_WAIT_S, killed, waited on for KILL_WAIT_S. A survivor raises
+    terminated, waited on for TERM_WAIT_S, killed, waited on for KILL_WAIT_S. Transient-lifecycle pids
+    are first polled for TRANSIENT_WAIT_S and only survivors join the signal path. A survivor raises
     CutoverError so apply undoes. Journal `agents` gains one entry per stopped definition
     (`"owned": True`) and one `"kind": "process"` entry per stopped pid; an entry already present is
     not repeated.
@@ -144,6 +146,9 @@ def stop_owned(ctx: Any, journal: dict, services: list) -> None:
         if not any(a["kind"] == "process" and a.get("pid") == pid for a in agents):
             agents.append({"kind": "process", "pid": pid, "booted_out": False, "owned": True})
     cut._save_journal(ctx, journal)
+    transient = _pids_of([s for s in services if s.kind == "process" and s.lifecycle == "transient"])
+    if transient:
+        _wait_gone(ctx, transient, TRANSIENT_WAIT_S)
     live = _alive(ctx, pids) if pids else set()
     if live:
         _signal(ctx, sorted(live), force=False)
@@ -235,7 +240,11 @@ def plan_owned(services: list) -> list:
     """Dry-run lines: `would stop` and `would start` for each owned definition, and each pid."""
     lines = []
     for s in services:
-        if s.kind == "process":
+        if s.kind == "process" and s.lifecycle == "on-demand":
+            lines.append(f"would stop {s.label} (on-demand, respawns from the new home)")
+        elif s.kind == "process" and s.lifecycle == "transient":
+            lines.append(f"would wait out {s.label} (transient child)")
+        elif s.kind == "process":
             lines.append(f"would stop {s.label} (started by {s.launch_definition})")
         else:
             lines.append(f"would stop {s.kind} {s.label}")

@@ -219,6 +219,70 @@ def test_undo_owned_schtask_and_systemd(tmp_path):
     assert box.calls[-1] == ["schtasks", "/Run", "/TN", "T"]
 
 
+def _lifecycle_procs(pids, lifecycle):
+    return [OwnedService("process", f"pid {p}", ("x",), "", (p,), lifecycle) for p in pids]
+
+
+def test_transient_exiting_within_the_bound_is_not_signalled(tmp_path):
+    box = Box(tmp_path, "darwin", live={7})
+    polls = []
+
+    def sleep(s):
+        box.now += s
+        polls.append(s)
+        if box.now >= 3.0:
+            box.live.discard(7)
+
+    box.ctx.hooks["sleep"] = sleep
+    lc.stop_owned(box.ctx, _journal(), _lifecycle_procs((7,), "transient"))
+    assert box.signals == []
+    assert polls and box.now < lc.TRANSIENT_WAIT_S
+
+
+def test_transient_survivor_is_stopped_after_the_wait(tmp_path):
+    box = Box(tmp_path, "darwin", live={7})
+    lc.stop_owned(box.ctx, _journal(), _lifecycle_procs((7,), "transient"))
+    assert box.signals == [(7, "TERM")]
+    assert box.now >= lc.TRANSIENT_WAIT_S
+
+
+def test_on_demand_pid_is_stopped_without_the_transient_wait(tmp_path):
+    box = Box(tmp_path, "darwin", live={8}, stubborn={8})
+    lc.stop_owned(box.ctx, _journal(), _lifecycle_procs((8,), "on-demand"))
+    assert box.signals == [(8, "TERM"), (8, "KILL")]
+    assert box.now < lc.TRANSIENT_WAIT_S
+
+
+def test_stuck_transient_raises_cutover_error(tmp_path):
+    box = Box(tmp_path, "darwin", live={7})
+    box.ctx.hooks["signal"] = lambda ctx, pid, name: box.signals.append((pid, name))
+    with pytest.raises(CutoverError, match="survived"):
+        lc.stop_owned(box.ctx, _journal(), _lifecycle_procs((7,), "transient"))
+    assert box.signals == [(7, "TERM"), (7, "KILL")]
+
+
+def test_lifecycle_processes_run_no_definition_command_and_journal_no_relaunch(tmp_path):
+    box = Box(tmp_path, "darwin", live={7, 8})
+    j = _journal()
+    services = _lifecycle_procs((7,), "transient") + _lifecycle_procs((8,), "on-demand")
+    lc.stop_owned(box.ctx, j, services)
+    assert box.calls == []
+    assert [a["kind"] for a in j["agents"]] == ["process", "process"]
+    assert all(a["owned"] and not a["booted_out"] for a in j["agents"])
+    lc.start_owned(box.ctx, j)
+    lc.undo_owned(box.ctx, j)
+    assert box.calls == []
+    assert not any("would start" in line for line in lc.plan_owned(services))
+
+
+def test_plan_owned_lifecycle_lines(tmp_path):
+    services = _lifecycle_procs((7,), "on-demand") + _lifecycle_procs((8,), "transient")
+    assert lc.plan_owned(services) == [
+        "would stop pid 7 (on-demand, respawns from the new home)",
+        "would wait out pid 8 (transient child)",
+    ]
+
+
 def test_plan_owned_lines(tmp_path):
     services = [_svc("launchd", "L", "/p", (1,))] + _procs((1,), "/p")
     lines = lc.plan_owned(services)

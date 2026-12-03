@@ -106,10 +106,11 @@ EXIT_OK, EXIT_DIRTY, EXIT_REFUSED, EXIT_UNMOVED, EXIT_UNDONE, EXIT_STUCK = 0, 1,
 _SETTLE_ATTEMPTS = 3
 _SETTLE_PAUSE = 0.25
 
-CHECK_SPAWN_BOUND = 4
+CHECK_SPAWN_BOUND = 5
 APPLY_FIXED_SPAWNS = 2 * CHECK_SPAWN_BOUND + 1
 
 _OLD = re.compile(r"(?<![\w.\-])" + re.escape(SOURCE_DIR_NAME) + r"(?![\w.\-])")
+_NEW = re.compile(r"(?<![\w.\-])" + re.escape(SETTINGS_DIR_NAME) + r"(?![\w.\-])")
 _OLD_BYTES = SOURCE_DIR_NAME.encode()
 _CMD_OPT = re.compile(r'command="((?:\\.|[^"\\])*)"')
 _RELAY_SCRIPTS = ("unimatrix-file-relay.py", "unimatrix-relay.py")
@@ -146,11 +147,11 @@ class Holder:
     data: dict = dataclasses.field(default_factory=dict)
 
 
-def _real_run(argv, env=None, timeout=30) -> "subprocess.CompletedProcess":
+def _real_run(argv, env=None, timeout=30, input=None) -> "subprocess.CompletedProcess":
     from coordinator_core.win_portability import no_console_creationflags
 
     return subprocess.run(
-        argv, capture_output=True, text=True, env=env, timeout=timeout, **no_console_creationflags()
+        argv, capture_output=True, text=True, env=env, timeout=timeout, input=input, **no_console_creationflags()
     )
 
 
@@ -203,9 +204,11 @@ def default_ctx(out=None) -> Ctx:
     )
 
 
-def _spawn(ctx: Ctx, argv, env=None, timeout=30) -> Any:
+def _spawn(ctx: Ctx, argv, env=None, timeout=30, input=None) -> Any:
     ctx.spawned.append(list(argv))
     try:
+        if input is not None:
+            return ctx.run(argv, env=env, timeout=timeout, input=input)
         return ctx.run(argv, env=env, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -293,6 +296,39 @@ def _transform(kind: str, data: bytes) -> bytes:
         return data if swapped == obj else plistlib.dumps(swapped, fmt=plistlib.FMT_BINARY)
     text = data.decode("utf-8", "surrogateescape")
     return _swap_text(text).encode("utf-8", "surrogateescape")
+
+
+def _walk_strings_back(obj: Any) -> Any:
+    if isinstance(obj, str):
+        return _NEW.sub(SOURCE_DIR_NAME, obj)
+    if isinstance(obj, list):
+        return [_walk_strings_back(v) for v in obj]
+    if isinstance(obj, dict):
+        return {k: _walk_strings_back(v) for k, v in obj.items()}
+    return obj
+
+
+def _swap_back_key_line(line: str) -> str:
+    parts = _split_key_line(line)
+    if parts and _is_relay_command(parts[1]) and _NEW.search(parts[1]):
+        return parts[0] + _NEW.sub(SOURCE_DIR_NAME, parts[1]) + parts[2]
+    return line
+
+
+def _swap_back(kind: str, data: bytes) -> bytes:
+    """The inverse of `_transform`: the new home component becomes the legacy one, by the same kind rules."""
+    if kind == "keys":
+        text = data.decode("utf-8", "surrogateescape")
+        return "".join(
+            line if line.lstrip().startswith("#") else _swap_back_key_line(line)
+            for line in text.splitlines(keepends=True)
+        ).encode("utf-8", "surrogateescape")
+    if kind == "plist" and data[:8] == b"bplist00":
+        obj = plistlib.loads(data)
+        swapped = _walk_strings_back(obj)
+        return data if swapped == obj else plistlib.dumps(swapped, fmt=plistlib.FMT_BINARY)
+    text = data.decode("utf-8", "surrogateescape")
+    return _NEW.sub(SOURCE_DIR_NAME, text).encode("utf-8", "surrogateescape")
 
 
 def _count_refs(kind: str, data: bytes) -> int:
@@ -418,8 +454,47 @@ def _read_small(path: Path) -> Optional[bytes]:
         return None
 
 
+def _blob_ids(data: bytes) -> list:
+    """Git blob ids of `data` as it is and with CRLF folded to LF."""
+    return [hashlib.sha1(b"blob %d\0" % len(v) + v).hexdigest() for v in (data, data.replace(b"\r\n", b"\n"))]
+
+
+def _shipped_blobs(ctx: Ctx, files: Any) -> set:
+    """The paths among `files` (a {path: bytes} map, or paths read here) whose bytes, raw or CRLF-folded, are a git blob the
+    engine checkout holds: shipped source, never a holder. One `git cat-file --batch-check` spawn; any failure answers empty."""
+    if not isinstance(files, dict):
+        files = {p: _read_small(Path(p)) for p in files}
+    files = {p: d for p, d in files.items() if d is not None}
+    if not files:
+        return set()
+    try:
+        fn = ctx.hooks.get("engine_clone")
+        if fn:
+            clone = fn(ctx)
+        else:
+            from coordinator_core.warm.engine_root import current_engine_clone
+
+            clone = current_engine_clone()
+    except Exception as exc:
+        ctx.say(f"shipped-source filter unavailable (no engine checkout: {exc}); every legacy reference counts as a holder")
+        return set()
+    paths = list(files)
+    ids = [i for p in paths for i in _blob_ids(files[p])]
+    r = _spawn(ctx, ["git", "-C", str(clone), "cat-file", "--batch-check"], timeout=60, input="\n".join(ids) + "\n")
+    lines = r.stdout.splitlines() if r is not None and r.returncode == 0 else []
+    if len(lines) != len(ids):
+        ctx.say(f"shipped-source filter unavailable (git cat-file answered {len(lines)} of {len(ids)} ids in {clone}); every legacy reference counts as a holder")
+        return set()
+    shipped = set()
+    for i, p in enumerate(paths):
+        if any(line.split()[1:2] == ["blob"] for line in lines[2 * i: 2 * i + 2]):
+            shipped.add(p)
+    return shipped
+
+
 def _scan_files(ctx: Ctx, root: Path) -> list:
     holders = []
+    pending: list = []
     for kind, path in _file_candidates(ctx, root):
         if kind == "git-tree-root":
             holders.append(Holder(
@@ -438,6 +513,7 @@ def _scan_files(ctx: Ctx, root: Path) -> list:
             ))
         elif n:
             holders.append(Holder("file", str(path), f"{n} reference(s)", True, {"fkind": kind, "path": str(path)}))
+            pending.append((holders[-1], data))
         if kind == "keys":
             skipped = _ambiguous_key_refs(data)
             if skipped:
@@ -446,6 +522,12 @@ def _scan_files(ctx: Ctx, root: Path) -> list:
                     ctx.say(f"  {path}:{number}: {line}")
                 ctx.say(f"  change {SOURCE_DIR_NAME} to {SETTINGS_DIR_NAME} by hand in the line(s) above")
                 holders.append(Holder("keys-ambiguous", str(path), f"{skipped} reference(s) not rewritten", False))
+    if pending:
+        shipped = _shipped_blobs(ctx, {Path(h.data["path"]): d for h, d in pending})
+        if shipped:
+            ctx.say(f"{len(shipped)} shipped-source file(s) under {root} name the legacy path on purpose; not holders, never rewritten")
+            dropped = {id(h) for h, d in pending if Path(h.data["path"]) in shipped}
+            holders = [h for h in holders if id(h) not in dropped]
     return holders
 
 
@@ -488,7 +570,7 @@ def _default_processes(ctx: Ctx, with_cwd: bool = False) -> list:
                 })
         return procs
     flags = "-axeww" if ctx.platform == "darwin" else "-axww"
-    r = _spawn(ctx, ["ps", flags, "-o", "pid=,ppid=,lstart=,command="], timeout=30)
+    r = _spawn(ctx, ["ps", flags, "-o", "pid=,ppid=,tty=,lstart=,command="], timeout=30)
     if r is None or r.returncode != 0:
         return procs
     argv_by_pid: dict = {}
@@ -498,12 +580,12 @@ def _default_processes(ctx: Ctx, with_cwd: bool = False) -> list:
             m2 = re.match(r"^\s*(\d+)\s+(.*)$", line)
             if m2:
                 argv_by_pid[int(m2.group(1))] = m2.group(2)
-    pat = re.compile(r"^\s*(\d+)\s+(?:(\d+)\s+)?(\w{3}\s+\w{3}\s+\d+\s+[\d:]{8}\s+\d{4})\s+(.*)$")
+    pat = re.compile(r"^\s*(\d+)\s+(?:(\d+)\s+)?(?:(\S+)\s+)?(\w{3}\s+\w{3}\s+\d+\s+[\d:]{8}\s+\d{4})\s+(.*)$")
     for line in r.stdout.splitlines():
         m = pat.match(line)
         if not m:
             continue
-        pid, text = int(m.group(1)), m.group(4)
+        pid, text = int(m.group(1)), m.group(5)
         readable = ctx.platform == "darwin"
         argv, exact = None, False
         if ctx.platform.startswith("linux"):
@@ -515,9 +597,11 @@ def _default_processes(ctx: Ctx, with_cwd: bool = False) -> list:
                 readable = False
         elif pid in argv_by_pid:
             argv, exact = argv_by_pid[pid], True
-        proc = {"pid": pid, "text": text, "started": _parse_lstart(m.group(3)), "env_readable": readable}
+        proc = {"pid": pid, "text": text, "started": _parse_lstart(m.group(4)), "env_readable": readable}
         if m.group(2):
             proc["ppid"] = int(m.group(2))
+        if m.group(3) is not None:
+            proc["tty"] = "" if m.group(3) in ("?", "??", "-") else m.group(3)
         if argv is not None:
             proc.update(argv=argv, argv_exact=exact)
         if with_cwd and ctx.platform.startswith("linux"):
@@ -568,6 +652,8 @@ def _scan_processes(ctx: Ctx, moved_at: Optional[float], with_cwd: bool = False)
             data["argv"] = argv.strip()[:2000]
             if p.get("ppid") is not None:
                 data["ppid"] = p["ppid"]
+            if "tty" in p:
+                data["tty"] = p["tty"]
             if by_argv:
                 detail = "legacy path in argv (must restart)"
             elif cwd_in:
@@ -1090,7 +1176,42 @@ def _print_restarts(ctx: Ctx, pinned: list) -> None:
         ctx.say("note: the argv/env split of this process listing is a heuristic (legacy path before the first KEY= token); a RESTART verdict may be wrong for a command with a KEY=value argument")
 
 
+def _archive_journal(ctx: Ctx) -> Path:
+    dest = ctx.journal_dir / "archive" / f"{int(ctx.clock())}-undo-incomplete"
+    dest.mkdir(parents=True, exist_ok=False)
+    for name in ("journal.json", "backups"):
+        src = ctx.journal_dir / name
+        if os.path.lexists(src):
+            os.replace(src, dest / name)
+    return dest
+
+
+def _settle_leftover_journal(ctx: Ctx, dry_run: bool) -> bool:
+    """Re-run undo on a journal an earlier undo left incomplete, then archive it; False (after saying why) when it is still incomplete."""
+    leftover = _load_journal(ctx)
+    if not leftover or leftover.get("status") != "undo-incomplete":
+        return True
+    if dry_run:
+        ctx.say("would re-run undo on the leftover undo-incomplete journal, then archive it, before applying")
+        return True
+    ctx.say("a leftover undo-incomplete journal is present; re-running undo on it")
+    if undo(ctx) != EXIT_OK:
+        left = (_load_journal(ctx) or {}).get("errors") or []
+        ctx.say("refused: the leftover undo-incomplete journal is still incomplete; nothing was changed by apply")
+        for line in left:
+            ctx.say(f"  {line}")
+        return False
+    try:
+        ctx.say(f"archived the completed journal and backups under {_archive_journal(ctx)}")
+    except OSError as exc:
+        ctx.say(f"refused: could not archive the completed journal: {exc}")
+        return False
+    return True
+
+
 def apply(ctx: Ctx, dry_run: bool = False) -> int:
+    if not _settle_leftover_journal(ctx, dry_run):
+        return EXIT_REFUSED
     st = _state(ctx)
     if st == "neither":
         ctx.say("refused: neither directory holds content; nothing to move")
@@ -1221,17 +1342,33 @@ def undo(ctx: Ctx, dry_run: bool = False) -> int:
     except OSError as exc:
         errors.append(f"rename back failed: {exc}")
     _restore_projects(ctx, journal, errors)
+    changed: list = []
     for entry in journal["files"]:
         if entry.get("sha_after") is None:
             continue
         p = Path(entry["path"])
         try:
-            cur = _sha(p.read_bytes())
+            data = p.read_bytes()
+            cur = _sha(data)
             if cur == entry["sha_after"]:
                 _write_file(p, (ctx.journal_dir / "backups" / entry["backup"]).read_bytes(), ctx.platform)
             elif cur != entry["sha_before"]:
-                errors.append(f"left as is, changed since the rewrite: {p}")
+                changed.append((entry, p, data))
         except OSError as exc:
+            errors.append(f"could not restore {p}: {exc}")
+    shipped = _shipped_blobs(ctx, {p: data for _e, p, data in changed}) if changed else set()
+    for entry, p, data in changed:
+        if p in shipped:
+            ctx.say(f"left as is, shipped source reinstalled since the rewrite: {p}")
+            continue
+        try:
+            swapped = _swap_back(entry["fkind"], data)
+            if swapped == data:
+                errors.append(f"left as is, changed since the rewrite: {p}")
+                continue
+            _write_file(p, swapped, ctx.platform)
+            ctx.say(f"swapped {SETTINGS_DIR_NAME} back to {SOURCE_DIR_NAME} in a file changed since the rewrite: {p}")
+        except Exception as exc:
             errors.append(f"could not restore {p}: {exc}")
     _restore_values(ctx, journal, errors)
     try:
@@ -1239,6 +1376,7 @@ def undo(ctx: Ctx, dry_run: bool = False) -> int:
     except Exception as exc:
         errors.append(str(exc))
     journal["status"] = "undone" if not errors else "undo-incomplete"
+    journal["errors"] = errors
     _save_journal(ctx, journal)
     for e in errors:
         ctx.say(f"undo: {e}")

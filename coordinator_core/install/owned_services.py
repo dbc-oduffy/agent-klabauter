@@ -43,6 +43,8 @@ class OwnedService:
     a definition). `launch_definition` is the definition's file path or task name; a process-kind
     service restarts only through it, never from its captured `argv`. `pids` are the live holder
     pids the service accounts for.
+    `lifecycle` is "" for a definition-descended process, "on-demand" or "transient" for a
+    registry-recognised process with no launch definition.
     """
 
     kind: str
@@ -50,6 +52,7 @@ class OwnedService:
     argv: tuple
     launch_definition: str
     pids: tuple = ()
+    lifecycle: str = ""
 
 
 @dataclasses.dataclass
@@ -137,6 +140,51 @@ def _owns_process(definition: _Definition, head: str) -> bool:
     return any(_FAMILIES[f][1].search(head) for f in definition.families)
 
 
+_SCRIPT_EXT = re.compile(r"\.(?:py|cmd|ps1|exe)$", re.I)
+_HEADLESS_FLAGS = frozenset({"-p", "--single", "--prompt-file", "--prompt-json"})
+_TRANSIENT = frozenset({"rag_fleet_register"})
+_ON_DEMAND = frozenset({"lsp_front", "grok-coordinator"})
+_INTERPRETER = re.compile(r"^(?:python|pythonw|py|sh|bash|zsh|node|pwsh|powershell)[\d.]*$", re.I)
+
+
+def _stem(token: str) -> str:
+    return _SCRIPT_EXT.sub("", re.split(r"[/\\]", token)[-1])
+
+
+def _basenames(head: str) -> list:
+    """The executable at argv[0], or the script token right after an interpreter (and `env`); nothing else."""
+    tokens = head.split()
+    if tokens and _stem(tokens[0]) == "env":
+        tokens = [t for t in tokens[1:] if "=" not in t or t.startswith("-")]
+    if not tokens:
+        return []
+    first = _stem(tokens[0])
+    if _INTERPRETER.match(first):
+        script = next((t for t in tokens[1:] if not t.startswith("-")), None)
+        return [_stem(script)] if script else []
+    return [first]
+
+
+def _lifecycle_of(holder: Any) -> str:
+    """invariant: grok-coordinator is owned only with a recorded empty tty, ppid 1 and no headless flag."""
+    head = _head(holder)
+    if holder.data.get("tty"):
+        return ""
+    names = _basenames(head)
+    if _TRANSIENT & set(names):
+        return "transient"
+    if "lsp_front" in names:
+        return "on-demand" if "--serve" in head.split() else ""
+    if "grok-coordinator" in names:
+        data = holder.data
+        if data.get("tty") != "" or data.get("ppid") != 1:
+            return ""
+        if _HEADLESS_FLAGS & set(head.split()):
+            return ""
+        return "on-demand"
+    return ""
+
+
 def recognise_owned(ctx: Any, holders: list) -> tuple:
     """Split `holders` into (owned_services, foreign_holders).
 
@@ -144,7 +192,8 @@ def recognise_owned(ctx: Any, holders: list) -> tuple:
     pid, all naming their definition. foreign_holders is every holder not consumed by a service,
     in input order. A pinned process is owned only when its command line matches a recognised
     definition, or its recorded `ppid` chain reaches an owned pid; a pid with no recorded `ppid`
-    and no definition match is foreign.
+    and no definition match is foreign. A pinned process with no definition is also owned when
+    `_lifecycle_of` classes it "on-demand" or "transient"; such a service carries that `lifecycle`.
     """
     definitions = [d for d in (_definition_for(ctx, h) for h in holders) if d is not None]
     procs = {
@@ -180,6 +229,15 @@ def recognise_owned(ctx: Any, holders: list) -> tuple:
             consumed.add(id(procs[pid]))
             services.append(OwnedService(
                 "process", f"pid {pid}", tuple(head.split()), d.service.launch_definition, (pid,)
+            ))
+    for pid, h in procs.items():
+        if id(h) in consumed:
+            continue
+        lifecycle = _lifecycle_of(h)
+        if lifecycle:
+            consumed.add(id(h))
+            services.append(OwnedService(
+                "process", f"pid {pid}", tuple(_head(h).split()), "", (pid,), lifecycle
             ))
     foreign = [h for h in holders if id(h) not in consumed]
     return services, foreign

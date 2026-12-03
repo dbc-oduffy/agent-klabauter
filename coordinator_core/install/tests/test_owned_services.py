@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import plistlib
 
+import pytest
+
 from coordinator_core.install.owned_services import OwnedService, recognise_owned
 from coordinator_core.install.settings_home_cutover import SOURCE_DIR_NAME, Ctx, Holder
 
@@ -165,6 +167,76 @@ def test_unpinned_process_and_other_holders_pass_through(tmp_path):
     owned, foreign = recognise_owned(ctx, [h_plist, tolerated, env_holder])
     assert foreign == [tolerated, env_holder]
     assert next(s for s in owned if s.kind == "launchd").pids == ()
+
+
+def _lproc(ctx, pid, head, ppid=1, tty=""):
+    h = _proc(ctx, pid, head, ppid=ppid)
+    if tty is not None:
+        h.data["tty"] = tty
+    return h
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_on_demand_and_transient_processes_are_owned_as_process_kind(tmp_path, platform):
+    ctx = _ctx(tmp_path, platform)
+    old = ctx.old
+    lsp = _lproc(ctx, 31583, f"python {old}/coordinator/scripts/lsp_front.py --serve --runtime {old}/runtime/lsp-front")
+    grok = _lproc(ctx, 40, f"{old}/bin/grok-coordinator")
+    grok_py = _lproc(ctx, 41, f"python {old}/coordinator/bin/grok-coordinator.py daemon")
+    reg = _lproc(ctx, 50, f"python {old}/scripts/rag_fleet_register.py", ppid=777, tty=None)
+    owned, foreign = recognise_owned(ctx, [lsp, grok, grok_py, reg])
+    assert foreign == []
+    assert {s.pids: s.lifecycle for s in owned} == {
+        (31583,): "on-demand", (40,): "on-demand", (41,): "on-demand", (50,): "transient",
+    }
+    assert all(s.kind == "process" and s.launch_definition == "" for s in owned)
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+def test_interactive_headless_and_unregistered_processes_stay_foreign(tmp_path, platform):
+    ctx = _ctx(tmp_path, platform)
+    old = ctx.old
+    cases = [
+        _lproc(ctx, 1, f"{old}/bin/grok-coordinator", tty="ttys003"),
+        _lproc(ctx, 2, f"{old}/bin/grok-coordinator -p hello"),
+        _lproc(ctx, 3, f"{old}/bin/grok-coordinator --single x"),
+        _lproc(ctx, 4, f"{old}/bin/grok-coordinator --prompt-file f"),
+        _lproc(ctx, 5, f"{old}/bin/grok-coordinator --prompt-json f"),
+        _lproc(ctx, 6, f"{old}/bin/grok-coordinator", ppid=900),
+        _lproc(ctx, 7, f"{old}/bin/grok-coordinator", tty=None),
+        _lproc(ctx, 8, f"python {old}/scripts/lsp_front.py"),
+        _lproc(ctx, 9, f"sleep 1000 {old}/x"),
+        _lproc(ctx, 10, f"vim {old}/notes/rag_fleet_register.py.bak"),
+        _lproc(ctx, 11, f"tail -f {old}/bin/grok-coordinator"),
+        _lproc(ctx, 12, f"less {old}/scripts/lsp_front.py --serve"),
+        _lproc(ctx, 13, f"tail -f {old}/scripts/rag_fleet_register.py"),
+    ]
+    owned, foreign = recognise_owned(ctx, cases)
+    assert owned == [] and foreign == cases
+
+
+def test_unpinned_on_demand_process_is_not_owned(tmp_path):
+    ctx = _ctx(tmp_path)
+    h = _lproc(ctx, 3, f"python {ctx.old}/scripts/lsp_front.py --serve")
+    h.data["pinned"] = False
+    owned, foreign = recognise_owned(ctx, [h])
+    assert owned == [] and foreign == [h]
+
+
+def test_ppid_chain_child_of_an_on_demand_process_is_unchanged(tmp_path):
+    ctx = _ctx(tmp_path)
+    lsp = _lproc(ctx, 3, f"python {ctx.old}/scripts/lsp_front.py --serve")
+    child = _proc(ctx, 4, f"python {ctx.old}/x/worker.py", ppid=3)
+    owned, foreign = recognise_owned(ctx, [lsp, child])
+    assert foreign == [child] and [s.pids for s in owned] == [(3,)]
+
+
+def test_definition_descended_process_keeps_an_empty_lifecycle(tmp_path):
+    ctx = _ctx(tmp_path)
+    h_plist = _plist(ctx, "com.project-rag.daemon", f"S={ctx.old}/example-retrieval-repo exec run_daemon_supervisor.py")
+    root = _proc(ctx, 859, f"python {ctx.old}/example-retrieval-repo/run_daemon_supervisor.py")
+    owned, _ = recognise_owned(ctx, [h_plist, root])
+    assert {s.lifecycle for s in owned} == {""}
 
 
 def test_owned_service_is_a_value_object():

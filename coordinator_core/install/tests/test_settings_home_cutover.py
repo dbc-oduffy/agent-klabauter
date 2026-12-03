@@ -29,11 +29,15 @@ class FakeRun:
         self.getenv = getenv or {}
         self.calls = []
 
-    def __call__(self, argv, env=None, timeout=30):
+    def __call__(self, argv, env=None, timeout=30, input=None):
         self.calls.append(list(argv))
         out = ""
-        if argv[0] == "ps":
-            out = self.ps_out if "pid=,ppid=,lstart=,command=" in argv else self.argv_out
+        if argv[0] == "git":
+            if getattr(self, "real_git", False):
+                return cut._real_run(argv, env=env, timeout=timeout, input=input)
+            out = "".join(f"{i} missing\n" for i in (input or "").split())
+        elif argv[0] == "ps":
+            out = self.ps_out if "pid=,ppid=,tty=,lstart=,command=" in argv else self.argv_out
         elif argv[:2] == ["launchctl", "getenv"]:
             out = self.getenv.get(argv[2], "")
         return subprocess.CompletedProcess(argv, 0, out, "")
@@ -616,7 +620,7 @@ def test_windows_registry_task_and_admin_keys_holders_and_undo(tmp_path):
     )
 
     class Run(FakeRun):
-        def __call__(self, argv, env=None, timeout=30):
+        def __call__(self, argv, env=None, timeout=30, input=None):
             self.calls.append(list(argv))
             return subprocess.CompletedProcess(argv, 0, xml if argv[0] == "schtasks.exe" else "", "")
 
@@ -659,7 +663,7 @@ def test_windows_authorized_keys_is_rewritten_in_place_keeping_the_inode(tmp_pat
 
 def test_windows_process_listing_parses_tab_output(tmp_path):
     class Run(FakeRun):
-        def __call__(self, argv, env=None, timeout=30):
+        def __call__(self, argv, env=None, timeout=30, input=None):
             self.calls.append(list(argv))
             return subprocess.CompletedProcess(argv, 0, f"10\t4\t100\tC:\\{OLD_NAME}\\bin\\t.exe\n11\t\t200\tcalc\n", "")
 
@@ -1115,11 +1119,11 @@ def test_cwd_pinned_process_dry_run_exits_2_and_a_sibling_prefix_is_not_inside(t
 @POSIX_ONLY
 def test_cwd_pinned_process_is_read_from_one_lsof_spawn_on_darwin_and_only_for_apply(tmp_path):
     class Run(FakeRun):
-        def __call__(self, argv, env=None, timeout=30):
+        def __call__(self, argv, env=None, timeout=30, input=None):
             if argv[0] == "lsof":
                 self.calls.append(list(argv))
                 return subprocess.CompletedProcess(argv, 0, f"p91\nn{ctx.old}/example-retrieval-repo\np92\nn/tmp\n", "")
-            return super().__call__(argv, env=env, timeout=timeout)
+            return super().__call__(argv, env=env, timeout=timeout, input=input)
 
     ps = "  91 Mon Nov 30 18:49:48 2026 /bin/zsh -l\n  92 Mon Nov 30 18:49:48 2026 /bin/zsh -l\n"
     run = Run(ps_out=ps)
@@ -1176,9 +1180,23 @@ def test_ps_listing_carries_ppid_on_darwin_and_linux(tmp_path):
         ctx = make_ctx(tmp_path, platform=platform, run=run)
         procs = cut._default_processes(ctx)
         assert [(p["pid"], p.get("ppid")) for p in procs] == [(21, 7), (22, None)]
-        assert ["ps", "-axeww" if platform == "darwin" else "-axww", "-o", "pid=,ppid=,lstart=,command="] in run.calls
+        assert ["ps", "-axeww" if platform == "darwin" else "-axww", "-o", "pid=,ppid=,tty=,lstart=,command="] in run.calls
         holder = cut._scan_processes(ctx, None)[0]
         assert holder.data["ppid"] == 7 and holder.data["pid"] == 21
+        assert "tty" not in holder.data
+
+
+@pytest.mark.parametrize("platform,none_tty,term_tty", [("darwin", "??", "ttys003"), ("linux", "?", "pts/0")])
+def test_ps_listing_records_tty_and_normalises_no_terminal_to_empty(tmp_path, platform, none_tty, term_tty):
+    ps = (
+        f"  31583     1 {none_tty}  Mon Nov 30 18:49:48 2026 /usr/bin/python3 /x/{OLD_NAME}/scripts/lsp_front.py --serve\n"
+        f"  31600   500 {term_tty}  Mon Nov 30 18:49:49 2026 /x/{OLD_NAME}/bin/grok-coordinator\n"
+    )
+    run = FakeRun(ps_out=ps)
+    ctx = make_ctx(tmp_path, platform=platform, run=run)
+    holders = cut._scan_processes(ctx, None)
+    assert [(h.data["pid"], h.data["tty"]) for h in holders] == [(31583, ""), (31600, term_tty)]
+    assert sum(1 for c in run.calls if c[0] == "ps") <= (2 if platform == "darwin" else 1)
 
 
 def _owned_ctx(tmp_path, procs, platform="darwin"):
@@ -1268,6 +1286,68 @@ def test_a_foreign_pinned_pid_refuses_before_anything_is_stopped(tmp_path):
     assert not [c for c in run.calls if c[0] == "launchctl" and c[1] in ("bootout", "bootstrap")]
 
 
+def _lifecycle_procs(ctx, with_foreign):
+    py = "/usr/bin/python3"
+    procs = [
+        (7001, 1, f"{py} {ctx.old}/scripts/lsp_front.py --serve --runtime {ctx.old}/runtime/lsp-front", ""),
+        (7002, 1, f"{ctx.old}/bin/grok-coordinator", ""),
+        (7003, 7100, f"{py} {ctx.old}/scripts/rag_fleet_register.py", ""),
+    ]
+    if with_foreign:
+        procs.append((6001, 1, f"{py} {ctx.old}/router.py", ""))
+    return procs
+
+
+def _install_lifecycle_listing(ctx, procs, live):
+    ctx.hooks["processes"] = lambda c: [
+        {"pid": pid, "ppid": pp, "text": a, "argv": a, "argv_exact": True, "started": 1.0,
+         "env_readable": True, "tty": tty}
+        for pid, pp, a, tty in procs if pid in live and c.old.exists()
+    ]
+
+
+@POSIX_ONLY
+def test_dry_run_plans_daemons_and_transient_child_and_refuses_only_the_foreign_pid(tmp_path):
+    ctx, run, live, signals = _owned_ctx(tmp_path, [])
+    sleeps = []
+    ctx.hooks["sleep"] = sleeps.append
+    procs = _lifecycle_procs(ctx, with_foreign=True)
+    live.update(p[0] for p in procs)
+    _install_lifecycle_listing(ctx, procs, live)
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_REFUSED
+    restarts = [ln for ln in out(ctx).splitlines() if ln.startswith("RESTART")]
+    assert len(restarts) == 1 and "pid 6001 " in restarts[0]
+    live.discard(6001)
+    ctx.out = io.StringIO()
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_OK, out(ctx)
+    text = out(ctx)
+    assert not [ln for ln in text.splitlines() if ln.startswith("RESTART")]
+    assert not [ln for ln in text.splitlines() if ln.startswith("would start") and "pid" in ln]
+    assert text.count("(on-demand, respawns from the new home)") == 2
+    assert "would wait out pid 7003 (transient child)" in text
+    assert not signals and not sleeps and not ctx.journal_dir.exists()
+
+
+@POSIX_ONLY
+def test_real_apply_stops_daemons_waits_out_transient_and_relaunches_nothing(tmp_path):
+    ctx, run, live, signals = _owned_ctx(tmp_path, [])
+    sleeps = []
+    ctx.hooks["sleep"] = sleeps.append
+    procs = _lifecycle_procs(ctx, with_foreign=False)
+    live.update(p[0] for p in procs)
+    _install_lifecycle_listing(ctx, procs, live)
+    ticks = iter(range(1, 10000))
+    ctx.clock = lambda: float(next(ticks))
+    ctx.hooks["alive"] = lambda c, pids: [p for p in pids if p in live and not (p == 7003 and len(sleeps) >= 2)]
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    assert sorted(p for p, _n in signals) == [7001, 7002] and {n for _p, n in signals} == {"TERM"}
+    assert len(sleeps) >= 2
+    journal = json.loads((ctx.journal_dir / "journal.json").read_text())
+    entries = [a for a in journal["agents"] if a["kind"] == "process"]
+    assert sorted(a["pid"] for a in entries) == [7001, 7002, 7003] and all(a["owned"] for a in entries)
+    assert not [c for c in run.calls if any(str(p) in " ".join(c) for p in (7001, 7002, 7003))]
+
+
 def test_owned_service_that_survives_the_stop_undoes_and_restarts_from_the_old_home(tmp_path):
     ctx, run, live, signals = _owned_ctx(tmp_path, [])
     procs = [(5001, 1, _owned_argv(ctx))]
@@ -1338,3 +1418,151 @@ def test_cli_dry_run_live_children_owned_pass_and_foreign_refuses(tmp_path):
         for p in kids:
             p.kill()
             p.wait()
+
+
+def _engine_repo(tmp_path, *blobs):
+    """A throwaway git repo whose object store holds exactly `blobs`."""
+    repo = tmp_path / "engine"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    for blob in blobs:
+        subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=blob, check=True, capture_output=True)
+    return repo
+
+
+def _real_git_run():
+    run = FakeRun()
+    run.real_git = True
+    return run
+
+
+def _shipped_source():
+    return f'new, legacy = base / "{NEW_NAME}", base / "{OLD_NAME}"\n'.encode()
+
+
+def _git_calls(run):
+    return [c for c in run.calls if c[0] == "git"]
+
+
+@POSIX_ONLY
+def test_shipped_source_reinstalled_after_the_rewrite_is_not_a_holder(tmp_path):
+    shipped = _shipped_source()
+    repo = _engine_repo(tmp_path, shipped)
+    run = _real_git_run()
+
+    def reinstall(c):
+        (c.new / "unimatrix" / "paths.py").write_bytes(shipped)
+
+    ctx = make_ctx(tmp_path, run=run, hooks=_hooks(engine_clone=lambda c: repo, after_unquiesce=reinstall))
+    populate(ctx)
+    (ctx.old / "unimatrix").mkdir(exist_ok=True)
+    (ctx.old / "unimatrix" / "paths.py").write_bytes(shipped)
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    journal = json.loads((ctx.journal_dir / "journal.json").read_text())
+    assert not [e for e in journal["files"] if e["path"].endswith("paths.py")]
+    assert (ctx.new / "unimatrix" / "paths.py").read_bytes() == shipped
+    assert cut.check(ctx) == cut.EXIT_OK
+    assert "shipped-source file(s)" in out(ctx)
+    assert len(_git_calls(run)) == 3
+
+
+@POSIX_ONLY
+def test_a_locally_edited_copy_of_shipped_source_stays_a_holder_and_crlf_folds(tmp_path):
+    shipped = _shipped_source()
+    repo = _engine_repo(tmp_path, shipped)
+    ctx = make_ctx(tmp_path, run=_real_git_run(), hooks=_hooks(engine_clone=lambda c: repo))
+    populate(ctx)
+    (ctx.old / "unimatrix").mkdir(exist_ok=True)
+    (ctx.old / "unimatrix" / "paths.py").write_bytes(shipped + b"# edited here\n")
+    (ctx.old / "unimatrix" / "crlf.py").write_bytes(shipped.replace(b"\n", b"\r\n"))
+    owned = {Path(h.where).name for h in cut.scan(ctx) if h.kind == "file"}
+    assert "paths.py" in owned and "crlf.py" not in owned
+
+
+@POSIX_ONLY
+def test_the_shipped_filter_fails_closed_without_an_engine_checkout(tmp_path):
+    def no_clone(c):
+        raise OSError("no checkout")
+
+    ctx = make_ctx(tmp_path, hooks=_hooks(engine_clone=no_clone))
+    populate(ctx)
+    (ctx.old / "unimatrix").mkdir(exist_ok=True)
+    (ctx.old / "unimatrix" / "paths.py").write_bytes(_shipped_source())
+    assert "paths.py" in {Path(h.where).name for h in cut.scan(ctx) if h.kind == "file"}
+    assert "shipped-source filter unavailable" in out(ctx)
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize("fmt", [plistlib.FMT_XML, plistlib.FMT_BINARY])
+def test_undo_swaps_the_home_back_in_a_plist_rewritten_after_the_rewrite(tmp_path, fmt):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    plist = ctx.base / "Library" / "LaunchAgents" / "com.unimatrix.autolink.plist"
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    plist.write_bytes(plistlib.dumps({
+        "Label": "com.unimatrix.autolink", "RunAtLoad": True,
+        "ProgramArguments": ["/usr/bin/python3", f"{ctx.new}/unimatrix/autolink.py"],
+    }, fmt=fmt))
+    assert cut.undo(ctx) == cut.EXIT_OK, out(ctx)
+    args = plistlib.loads(plist.read_bytes())["ProgramArguments"]
+    assert args[1] == f"{ctx.old}/unimatrix/autolink.py"
+    assert ctx.old.is_dir() and not ctx.new.exists()
+
+
+@POSIX_ONLY
+def test_undo_swap_back_in_authorized_keys_touches_only_relay_forced_commands(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    keys = ctx.base / ".ssh" / "authorized_keys"
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    plain = f"ssh-rsa AAAAplain keep@box # {ctx.new}\n"
+    keys.write_text(keys.read_text() + plain)
+    assert cut.undo(ctx) == cut.EXIT_OK, out(ctx)
+    text = keys.read_text()
+    assert plain in text
+    assert f"python3 {ctx.old}/unimatrix/unimatrix-file-relay.py" in text
+    assert f"{ctx.new}/unimatrix/unimatrix-relay.py" not in text
+
+
+@POSIX_ONLY
+def test_undo_leaves_a_reinstalled_shipped_blob_unswapped_and_swaps_an_unshipped_one(tmp_path):
+    ctx0 = make_ctx(tmp_path)
+    shipped = f'{{"cmd": "{ctx0.new}/unimatrix/hook.py", "v": 2}}'.encode()
+    repo = _engine_repo(tmp_path, shipped)
+    ctx = make_ctx(tmp_path, run=_real_git_run(), hooks=_hooks(engine_clone=lambda c: repo))
+    populate(ctx)
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    hooks_json, zshrc = ctx.base / ".codex" / "hooks.json", ctx.base / ".zshrc"
+    hooks_json.write_bytes(shipped)
+    zshrc.write_text(f"export P={ctx.new}/bin\n")
+    assert cut.undo(ctx) == cut.EXIT_OK, out(ctx)
+    assert hooks_json.read_bytes() == shipped
+    assert zshrc.read_text() == f"export P={ctx.old}/bin\n"
+
+
+@POSIX_ONLY
+def test_apply_reruns_undo_on_a_leftover_undo_incomplete_journal(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    zshrc = ctx.base / ".zshrc"
+    before = zshrc.read_bytes()
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    zshrc.write_text("export EDITED=1\n")
+    assert cut.undo(ctx) == cut.EXIT_STUCK
+    status = lambda: json.loads((ctx.journal_dir / "journal.json").read_text())["status"]
+    assert status() == "undo-incomplete"
+
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_OK
+    assert "would re-run undo" in out(ctx)
+    assert status() == "undo-incomplete" and not (ctx.journal_dir / "archive").exists()
+
+    assert cut.apply(ctx) == cut.EXIT_REFUSED
+    assert f"changed since the rewrite: {zshrc}" in out(ctx).split("still incomplete", 1)[1]
+    assert status() == "undo-incomplete" and ctx.old.is_dir() and not ctx.new.exists()
+
+    zshrc.write_bytes(before)
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    archived = list((ctx.journal_dir / "archive").iterdir())
+    assert len(archived) == 1 and archived[0].name.endswith("-undo-incomplete")
+    assert json.loads((archived[0] / "journal.json").read_text())["status"] == "undone"
+    assert (archived[0] / "backups").is_dir()
+    assert status() == "applied"
