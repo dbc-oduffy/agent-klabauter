@@ -6295,6 +6295,8 @@ def _fresh_box(monkeypatch, tmp_path):
     for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT):
         shutil.copy2(_SRC.with_name(name), source / name)
     (source / ui.INSTALLER_NAME).write_text("# installer v2\n", encoding="utf-8")
+    monkeypatch.setattr(ui, "SHIPPED_INSTALLER_DIGESTS",
+                        ui.SHIPPED_INSTALLER_DIGESTS | {ui._installer_digest(b"# installer v1\n")})
     dest = tmp_path / "installed"
     rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
     assert rc == 0 and "STALE" not in out and "REFUSE" not in out, out
@@ -6358,15 +6360,16 @@ def test_install_upgrades_what_it_ships_and_refuses_the_copies_it_does_not(monke
     stale = _age_the_install(tmp_path, dest, user_hooks, vibe_home)
     rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
     refused = [line for line in out.splitlines() if line.startswith("REFUSE: ")]
-    assert rc == 4 and len(refused) == 2, out
-    assert any(str(stale["installer"]) in line for line in refused) and any(str(stale["launcher"]) in line for line in refused)
+    assert rc == 4 and len(refused) == 1 and str(stale["launcher"]) in refused[0], out
+    source = _engine_bin(tmp_path) / ui.INSTALLER_NAME
+    assert stale["installer"].read_bytes() == source.read_bytes()
     assert (dest / "unimatrix-bridge.py").read_bytes() == (_engine_bin(tmp_path) / "unimatrix-bridge.py").read_bytes()
     assert ui.VIBE_STALE_ROW not in user_hooks.read_text(encoding="utf-8")
     rows = tomllib.loads(stale["plugin"].read_text(encoding="utf-8"))["hooks"]
     assert [row["name"] for row in rows] == list(ui.VIBE_HOOK_ROWS)
     rc, out = _run(["--install", "--hosts", "mistral", "--check"], None, dest, tmp_path / "agy.json")
     assert rc == 0
-    assert sorted(line.split(": ")[1] for line in _stale_lines(out)) == sorted([str(stale["installer"]), str(stale["launcher"])])
+    assert [line.split(": ")[1] for line in _stale_lines(out)] == [str(stale["launcher"])]
 
 
 def test_install_refusal_names_the_uncopyable_launcher_and_a_failed_recheck_still_exits_4(monkeypatch, tmp_path):
@@ -7062,3 +7065,82 @@ def test_codex_enrollment_leaves_live_foreign_example_retrieval_repo_entry_and_r
     assert text.rstrip().endswith("Codex runtime enrolled; example-retrieval-repo MCP entry unverified") and "not overwritten" in text
     assert "Codex runtime ready" not in text
     assert original in cfg.read_text() and not list(cfg.parent.glob("config.toml.bak-*"))
+
+
+def test_install_upgrades_a_prior_shipped_installer_copy_at_both_paths_and_check_writes_nothing(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    source = _engine_bin(tmp_path) / ui.INSTALLER_NAME
+    prior = b"# installer v1\r\n"
+    monkeypatch.setattr(ui, "SHIPPED_INSTALLER_DIGESTS",
+                        ui.SHIPPED_INSTALLER_DIGESTS | {ui._installer_digest(prior)})
+    copies = [dest / ui.INSTALLER_NAME, vibe_home / "coordinator" / ui.INSTALLER_NAME]
+    for copy in copies:
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(prior)
+    rc, out = _run(["--install", "--hosts", "mistral", "--check"], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and all(copy.read_bytes() == prior for copy in copies)
+    assert {line.split(": ")[1] for line in _stale_lines(out)} == {str(c) for c in copies}, out
+    assert not any("matches no shipped revision" in line for line in _stale_lines(out)), out
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and "REFUSE" not in out, out
+    assert all(copy.read_bytes() == source.read_bytes() for copy in copies)
+
+
+
+def test_install_refuses_a_locally_edited_installer_copy_and_leaves_its_bytes(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    edited = vibe_home / "coordinator" / ui.INSTALLER_NAME
+    edited.parent.mkdir(parents=True, exist_ok=True)
+    edited.write_text("# installer v1\n# local edit\n", encoding="utf-8")
+    before = edited.read_bytes()
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    refused = [line for line in out.splitlines() if line.startswith(f"REFUSE: {edited}:")]
+    assert rc == 4 and len(refused) == 1 and "edited locally" in refused[0], out
+    assert edited.read_bytes() == before
+
+
+
+def test_every_committed_installer_revision_is_a_shipped_digest():
+    import subprocess
+    root = _SRC.parents[2]
+    rel = _SRC.relative_to(root).as_posix()
+    try:
+        shas = subprocess.run(["git", "-C", str(root), "log", "--follow", "--format=%H", "--", rel],
+                              capture_output=True, text=True, check=True, timeout=60,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.split()
+        blobs = [subprocess.run(["git", "-C", str(root), "show", f"{sha}:{rel}"], capture_output=True, check=True,
+                                timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+                 for sha in shas]
+    except (OSError, subprocess.SubprocessError):
+        pytest.skip("git history unavailable")
+    if not blobs:
+        pytest.skip("no committed history for the installer")
+    current = ui._installer_digest(_SRC.read_bytes())
+    missing = {ui._installer_digest(b) for b in blobs} - ui.SHIPPED_INSTALLER_DIGESTS - {current}
+    assert not missing, f"add the digest of each committed revision to SHIPPED_INSTALLER_DIGESTS: {sorted(missing)}"
+
+
+
+def test_install_does_not_create_an_installer_copy_where_none_exists(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    copy = vibe_home / "coordinator" / ui.INSTALLER_NAME
+    assert not copy.exists()
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and not copy.exists(), out
+
+
+
+def test_a_failed_installer_copy_upgrade_warns_and_the_recheck_still_refuses_it(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    stale = _age_the_install(tmp_path, dest, user_hooks, vibe_home)
+    stale_bytes = stale["installer"].read_bytes()
+
+    def locked(*args, **kwargs):
+        raise OSError("file in use")
+
+    monkeypatch.setattr(ui, "upgrade_installer_copies", locked)
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    assert "WARN: installer copy not upgraded: file in use" in out, out
+    assert stale["installer"].read_bytes() == stale_bytes
+    assert rc == 4 and f"REFUSE: {stale['installer']}:" in out, out
+
