@@ -1230,17 +1230,31 @@ def resolve_research_belts(
     provider whose agent is missing is kept so the leg halts on it. In a UE repo at M or above (or at an
     unknown size) the result is active with no provider at all, so the legs call the gate and it halts.
     """
+    owed = _ue_mandatory.mandatory_slots(repo_root, tshirt)
+
+    owed_here = owed if research else _ue_mandatory.mandatory_slots(repo_root, tshirt, list(writes))
+
     def pick(slot: str) -> tuple[list[dict], list[str]]:
-        got = _belts.resolve(slot, repo_root, writes=list(writes), roots=roots, defs=defs)
+        if slot in owed_here:
+            got = _belts.resolve(slot, repo_root, writes=[], roots=roots, defs=defs)
+        else:
+            got = _belts.resolve(slot, repo_root, writes=list(writes), roots=roots, defs=defs)
+        if research and slot not in owed_here and _belts.declared_ue(repo_root) is True:
+            wide = _belts.resolve(slot, repo_root, writes=[], roots=roots, defs=defs)
+            by_plugin = {p["plugin"]: p for p in [*got["providers"], *wide["providers"]]}
+            got = {
+                "providers": [by_plugin[k] for k in sorted(by_plugin)],
+                "issues": list(dict.fromkeys([*got["issues"], *wide["issues"]])),
+            }
         kept = [
             p for p in got["providers"]
-            if p.get("any_size") or p.get("research_items_any_size") or (bool(tshirt) and _belts.size_allows(p, tshirt))
+            if p.get("research_items_any_size") or ((bool(tshirt) or slot in owed or p.get("any_size")) and _belts.size_allows(p, tshirt, owed=slot in owed))
         ]
         return kept, got["issues"]
 
     pre, pre_issues = pick(_belts.SLOT_PRE_PLANNING)
     end, end_issues = pick(_belts.SLOT_END_OF_RUN)
-    mandatory = bool(_ue_mandatory.mandatory_slots(repo_root, tshirt))
+    mandatory = bool(owed)
     if not (pre or end or mandatory):
         return None
     return ResearchBelts(

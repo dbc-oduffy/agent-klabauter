@@ -32,9 +32,20 @@ def _plugin(base: Path, name: str, *, pre: bool = True, end: bool = True, hook: 
         for agent in ("scout", "checker"):
             (root / "agents" / f"{agent}.md").write_text("---\nname: x\nmodel: sonnet\n---\nb\n")
     if hook:
-        (root / "hooks").mkdir()
-        (root / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {"SubagentStop": [{"hooks": []}]}}))
+        (root / "hooks" / "scripts").mkdir(parents=True)
+        (root / _GUARD_PATH).write_text("")
+        _write_stop_hook(root, [{"matcher": "", "hooks": [_SOUND_HANDLER]}])
     return root
+
+
+_GUARD_PATH = "hooks/scripts/ue_research_first_stop_guard.py"
+_GUARD_ARG = "${CLAUDE_PLUGIN_ROOT}/" + _GUARD_PATH
+_SOUND_HANDLER = {"type": "command", "command": "python3", "args": [_GUARD_ARG], "timeout": 10}
+
+
+def _write_stop_hook(root: Path, groups) -> None:
+    (root / "hooks").mkdir(exist_ok=True)
+    (root / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {"SubagentStop": groups}}))
 
 
 def _ue_repo(base: Path, name: str) -> Path:
@@ -87,6 +98,56 @@ def test_readiness_needs_both_providers_and_a_subagent_stop_hook_in_the_same_pac
     (tmp_path / "pkg2").mkdir()
     own = _plugin(tmp_path / "pkg2", "game-dev", hook=True)
     assert umb.readiness(repo, roots=[own], defs=_Defs()) == []
+
+
+@pytest.mark.parametrize("groups,script_exists", [
+    ([{"matcher": "", "hooks": []}], True),
+    ([{"matcher": ""}], True),
+    ([{"matcher": "", "hooks": [{"type": "command", "command": "", "args": [_GUARD_ARG]}]}], True),
+    ([{"matcher": "", "hooks": [{"type": "command", "args": [_GUARD_ARG]}]}], True),
+    ([{"matcher": "", "hooks": [_SOUND_HANDLER]}], False),
+    ([{"matcher": "", "hooks": [{"type": "command", "command": f"python3 {_GUARD_ARG}"}]}], False),
+    ([{"matcher": "", "hooks": [{"type": "command", "command": "true"}]}], True),
+    ([{"matcher": "", "hooks": [{**_SOUND_HANDLER, "command": "echo"}]}], True),
+    ([{"matcher": "", "hooks": [{**_SOUND_HANDLER, "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/scripts/unrelated.py"]}]}], True),
+    ([{"matcher": "", "hooks": [{"type": "command", "command": "python3 ${CLAUDE_PLUGIN_ROOT}/../outside.py"}]}], True),
+    ([{"matcher": "", "hooks": [{"command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/invalid\0.py"]}]}], True),
+    ("not-a-list", True),
+])
+def test_a_hollow_or_dangling_subagent_stop_entry_leaves_the_guard_missing(
+    tmp_path: Path, groups, script_exists: bool,
+) -> None:
+    repo = _ue_repo(tmp_path, "player-preview")
+    game = _plugin(tmp_path, "game-dev", hook=True)
+    if not script_exists:
+        (game / _GUARD_PATH).unlink()
+    (game / "hooks" / "scripts" / "unrelated.py").write_text("")
+    (tmp_path / "outside.py").write_text("")
+    _write_stop_hook(game, groups)
+    assert umb.readiness(repo, roots=[game], defs=_Defs()) == ["SubagentStop guard"]
+
+
+@pytest.mark.parametrize("command,args", [
+    ("python3", [_GUARD_ARG]),
+    (f'python3 "{_GUARD_ARG}"', []),
+])
+def test_readiness_checks_the_complete_script_path(tmp_path: Path, command, args) -> None:
+    repo = _ue_repo(tmp_path, "player-preview")
+    package = tmp_path / "package with spaces"
+    package.mkdir()
+    game = _plugin(package, "game-dev", hook=True)
+    script = game / _GUARD_PATH
+    _write_stop_hook(game, [{"matcher": "", "hooks": [{"type": "command", "command": command, "args": args}]}])
+    assert umb.readiness(repo, roots=[game], defs=_Defs()) == []
+    script.unlink()
+    assert umb.readiness(repo, roots=[game], defs=_Defs()) == ["SubagentStop guard"]
+
+
+def test_one_sound_handler_among_hollow_ones_lifts_the_guard_part(tmp_path: Path) -> None:
+    repo = _ue_repo(tmp_path, "player-preview")
+    game = _plugin(tmp_path, "game-dev", hook=True)
+    _write_stop_hook(game, [{"matcher": "", "hooks": []}, {"matcher": "", "hooks": [{"command": ""}, _SOUND_HANDLER]}])
+    assert umb.readiness(repo, roots=[game], defs=_Defs()) == []
 
 
 def test_an_unrelated_vendors_hook_does_not_count(tmp_path: Path) -> None:

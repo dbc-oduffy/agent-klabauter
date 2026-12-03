@@ -8,9 +8,12 @@ On ok the pre-planning gate merges the providers' files into `<run>/corpus-basis
 """
 from __future__ import annotations
 
+import itertools
 import json
 import re
+import stat
 import tomllib
+from os import scandir
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, Optional, Sequence
 
@@ -25,6 +28,7 @@ from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import ask_contract as ac
 from coordinator_core.ops.dispatch_emit import research_belts as _belts
 from coordinator_core.ops.dispatch_emit import ue_mandatory_belt as _mandatory
+from coordinator_core.ops.dispatch_emit import ue_research_route as _ue
 from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_ID_PREFIX
 from coordinator_core.ops.dispatch_emit.pipeline_run import mark_halted
 from coordinator_core.ops.dispatch_emit.research_belts import SLOT_END_OF_RUN, SLOT_PRE_PLANNING
@@ -156,11 +160,22 @@ def _check_found(raw: bytes, agent_type: str, sizing: str, root: Path) -> dict:
         raise _Bad(f"{FOUND_FILE} is not an object")
     problems: list[str] = []
     required = {"schema", "schema_version", "producer", "sizing", "findings", "thin_corpus"}
-    allowed = required | {"rag_degraded"}
+    allowed = required | {"rag_degraded", _ue.BAND_PROOF_KEY}
     problems += [f"missing key {k!r}" for k in sorted(required - set(doc))]
     problems += [f"unknown key {k!r}" for k in sorted(set(doc) - allowed)]
     if "rag_degraded" in doc and not (isinstance(doc["rag_degraded"], str) and doc["rag_degraded"].strip()):
         problems.append("rag_degraded must be a non-empty string when present")
+    if _ue.BAND_PROOF_KEY in doc:
+        proof = doc[_ue.BAND_PROOF_KEY]
+        if not isinstance(proof, dict):
+            problems.append(f"{_ue.BAND_PROOF_KEY} must be an object when present")
+        else:
+            if "source" in proof and not isinstance(proof["source"], str):
+                problems.append(f"{_ue.BAND_PROOF_KEY}.source must be a string")
+            if "bands" in proof and not (isinstance(proof["bands"], list) and all(isinstance(b, str) for b in proof["bands"])):
+                problems.append(f"{_ue.BAND_PROOF_KEY}.bands must be a list of strings")
+            if "queries" in proof and (isinstance(proof["queries"], bool) or not isinstance(proof["queries"], int)):
+                problems.append(f"{_ue.BAND_PROOF_KEY}.queries must be an integer")
     if doc.get("schema") != "research-found-material":
         problems.append("schema must be 'research-found-material'")
     version = doc.get("schema_version")
@@ -346,6 +361,63 @@ def _read(path: Path) -> Optional[bytes]:
         return None
 
 
+_STRAY_SCAN_CAP = 64
+
+
+def _stray_found(run_dir: Path, expected: Path) -> list[str]:
+    """Look for misplaced output in sibling provider directories."""
+    hits: list[str] = []
+    pre = run_dir / SLOT_PRE_PLANNING
+    try:
+        if pre.is_symlink():
+            return hits
+        with scandir(pre) as entries:
+            for entry in itertools.islice(entries, _STRAY_SCAN_CAP):
+                path = pre / entry.name / FOUND_FILE
+                if path != expected and entry.is_dir(follow_symlinks=False) and not path.is_symlink() and path.is_file():
+                    hits.append(path.as_posix())
+                    if len(hits) == 5:
+                        break
+    except OSError:
+        pass
+    return hits
+
+
+def _missing_found_cause(base: Path, run_dir: Path, root: Path) -> str:
+    """Describe the missing output using only bounded checks under the routed root."""
+    try:
+        if not base.resolve().is_relative_to(root.resolve()):
+            return "the provider directory resolves outside the routed repo"
+    except (OSError, RuntimeError, ValueError):
+        return "the provider directory could not be resolved"
+    expected = base / FOUND_FILE
+    stray = _stray_found(run_dir, expected)
+    if stray:
+        return "the file was written elsewhere under the run dir: " + ", ".join(stray)
+    if not base.is_dir():
+        return "the provider directory does not exist: the agent wrote nothing under it and never created it"
+    try:
+        with scandir(base) as entries:
+            present = sorted(entry.name for entry in itertools.islice(entries, 8))
+    except OSError:
+        return "the provider directory could not be listed"
+    if present:
+        return "the provider directory exists but holds no " + FOUND_FILE + "; it holds: " + ", ".join(present)
+    return "the provider directory exists and is empty: the agent wrote nothing (an abstain, a refused write, or an early return)"
+
+
+def _unproven_bands(found: list[tuple[str, dict, bytes]], root: Path) -> Optional[dict]:
+    """A `ue_bands_unsearched` halt when `root` is a UE repo and the ue-addon provider's found doc lacks a valid band-search proof; else `None`."""
+    if not _ue.is_ue_repo(root):
+        return None
+    for plugin, doc, _ in found:
+        if plugin == _ue.UE_ADDON_PLUGIN:
+            reason = _ue.band_search_refusal(doc)
+            if reason is not None:
+                return _halt(ac.BELT_CAUSE_UE_BANDS_UNSEARCHED, plugin, f"{plugin}: {reason}")
+    return None
+
+
 def _pre_planning(
     run_dir: Path, providers: list[dict], sizing: str, research: bool, root: Path, answers: bool = False,
 ) -> dict:
@@ -353,12 +425,17 @@ def _pre_planning(
     basis: list[tuple[str, dict, bytes]] = []
     skipped: list[dict] = []
     degraded: set[str] = set()
+    own_thin: set[str] = set()
     for p in providers:
         plugin = p["plugin"]
         base = run_dir / SLOT_PRE_PLANNING / plugin
         raw = _read(base / FOUND_FILE)
         if raw is None:
-            return _halt(ac.BELT_CAUSE_OUTPUT_MISSING, plugin, f"{plugin}: {FOUND_FILE} was not written under {base.relative_to(root).as_posix()}")
+            cause = _missing_found_cause(base, run_dir, root)
+            return _halt(
+                ac.BELT_CAUSE_OUTPUT_MISSING, plugin,
+                f"{plugin}: {FOUND_FILE} was not written under {base.relative_to(root).as_posix()}; "
+                f"expected {(base / FOUND_FILE).as_posix()}; {cause}")
         try:
             doc = _check_found(raw, str(p.get("agent_type") or ""), sizing, root)
         except _Bad as exc:
@@ -366,6 +443,8 @@ def _pre_planning(
         owed = _belts.owes_basis(p)
         reason = doc.get("rag_degraded") or (
             "findings and thin_corpus are both empty" if owed and not doc["findings"] and not doc["thin_corpus"] else "")
+        if doc["thin_corpus"]:
+            own_thin.add(plugin)
         pinned = _pin_and_prune(doc, root)
         if pinned is not doc:
             doc = pinned
@@ -393,6 +472,10 @@ def _pre_planning(
     if not basis and not research and owing:
         names = ", ".join(p["plugin"] for p in owing)
         return _halt(ac.BELT_CAUSE_OUTPUT_MISSING, names, f"no provider ({names}) wrote {BASIS_FILE}; a building run owes at least one")
+    if _ue.UE_ADDON_PLUGIN in own_thin:
+        unproven = _unproven_bands(found, root)
+        if unproven is not None:
+            return unproven
     thin = [{**row, "plugin": plugin} for plugin, doc, _ in found for row in doc["thin_corpus"]]
     findings = [{**row, "plugin": plugin} for plugin, doc, _ in found for row in doc["findings"]]
     decision_ids = [_qualify(pl, d) for pl, b, _ in basis for d in b["sections"]]
@@ -420,6 +503,9 @@ def _pre_planning(
         return _reply(VERDICT_RESEARCH_LEG, carried=carried, **shared)
     answered, missing = _read_answers(run_dir, rows)
     if missing:
+        unproven = _unproven_bands(found, root)
+        if unproven is not None:
+            return unproven
         ids = [r["id"] for r in missing]
         text = f"the research leg left commissions unanswered: {ids}"
         return _halt(
@@ -531,14 +617,15 @@ def _carried(commissions: list[dict], sizing: str, run_dir: Path, root: Path) ->
         return []
     bases = _search_bases()
     ctx_paths, note_tokens = _run_context(sizing, run_dir, root)
+    ue = _ue.is_ue_repo(root)
     out = []
     for c in commissions:
         suggested = _suggested(c)
-        reach = [s for s in suggested if _reachable_text(s, root, bases)]
+        reach = [s for s in suggested if _reachable_text(s, root, bases) and not (ue and _URL.match(s.strip()))]
         if reach:
             out.append({"id": c["id"], "sources": reach, "via": "reachable"})
             continue
-        toks = sorted(_source_tokens(" ".join([*suggested, str(c.get("question") or "")])))
+        toks = sorted(t for t in _source_tokens(" ".join([*suggested, str(c.get("question") or "")])) if not (ue and "://" in t))
         ctx = [t for t in toks if any(_rel(t, root) == p or _rel(t, root).startswith(p + "/") for p in ctx_paths)]
         note = [t for t in toks if t in note_tokens]
         if ctx or note:
@@ -683,7 +770,16 @@ def _halts(kind: str, line: str, ue_diff: bool = True) -> bool:
     return not _NON_HALTING_LABEL.search(line) and bool(_UNSOURCED_UE_CLAIM.search(line))
 
 
-def _end_of_run(run_dir: Path, providers: list[dict], root: Path, writes: Sequence[str] = ()) -> dict:
+def _read_aligner_report(path: Path) -> bytes:
+    """Read a regular report file, preserving absence and other I/O errors."""
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise OSError(f"{path} is not a regular file")
+    return path.read_bytes()
+
+
+def _end_of_run(
+    run_dir: Path, providers: list[dict], root: Path, writes: Sequence[str] = (), *, mandatory: bool = False,
+) -> dict:
     known = [w for w in writes if w.strip()]
     ue_diff = not known or _belts.writes_touch_ue_surface(known, root)
     findings: list[dict] = []
@@ -691,7 +787,16 @@ def _end_of_run(run_dir: Path, providers: list[dict], root: Path, writes: Sequen
     for p in providers:
         plugin = p["plugin"]
         path = run_dir / SLOT_END_OF_RUN / f"{plugin}.md"
-        raw = _read(path)
+        try:
+            raw = _read_aligner_report(path)
+        except FileNotFoundError:
+            if mandatory:
+                return _halt(ac.BELT_CAUSE_OUTPUT_MISSING, plugin, f"{plugin}: report {path.relative_to(root).as_posix()} is missing")
+            raw = None
+        except OSError:
+            if mandatory:
+                return _halt(ac.BELT_CAUSE_AGENT_FAILED, plugin, f"{plugin}: report {path.relative_to(root).as_posix()} is unreadable")
+            raw = None
         text = (raw or b"").decode("utf-8", errors="replace")
         rubric = [(m.group(1), line.strip()) for line in text.splitlines() if (m := _RUBRIC.search(line))]
         if not rubric:
@@ -718,23 +823,39 @@ def _sizing_tshirt(sizing: str, root: Path) -> Optional[str]:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def _mandatory_miss(slot: str, rows: list[dict], tshirt: Any, sizing: str, root: Path, writes: Sequence[str] = ()) -> Optional[dict]:
-    """The `declaration_missing` halt when `slot` is mandatory for this run and no provider reached the gate."""
-    size = tshirt if isinstance(tshirt, str) and tshirt.strip() else _sizing_tshirt(sizing, root)
-    miss = _mandatory.missing_mandatory(_mandatory.mandatory_slots(root, size, writes), {slot: rows})
+def _mandatory_miss(slot: str, rows: list[dict], mandatory: Any) -> Optional[dict]:
+    """The `declaration_missing` halt when `slot` is in `mandatory` (the run's mandatory slots) and no provider reached the gate."""
+    miss = _mandatory.missing_mandatory(mandatory, {slot: rows})
     if not any(s == slot for s, _ in miss):
         return None
-    declared = _belts.resolve(slot, root, writes=())["providers"]
-    if declared:
-        why = f"{', '.join(p['plugin'] for p in declared)} declares the {slot} agent but it was size-gated out at {size or 'unknown size'}"
-    else:
-        why = f"no installed plugin declares a {slot} agent"
-    return _halt(_mandatory.CAUSE_DECLARATION_MISSING, None, f"a UE repo run owes a {slot} research belt: {why}")
+    return _halt(
+        _mandatory.CAUSE_DECLARATION_MISSING, None,
+        f"a UE repo run owes a {slot} research belt: no installed plugin declares a {slot} agent",
+        slot=slot,
+    )
 
 
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """Run `_gate`; a halt on a pipeline run (`run_id` starts with `pipeline_contract.RUN_ID_PREFIX`) also writes its halt marker."""
+    """Validate required research-belt output and record pipeline halts.
+
+    Input: run_id, slot (pre-planning or end-of-run), providers, sizing, and optional research,
+    answers, writes, and tshirt. Without tshirt the sizing estimate applies. A UE run at M or
+    above, or with unknown size, owes pre-planning and end-of-run; a known non-UE diff waives
+    end-of-run. The gate resolves declared providers for mandatory slots and halts
+    declaration_missing when none resolves. Other halt causes include agent_missing, agent_failed
+    (unreadable report), output_missing, and output_malformed. Pre-planning reads each provider's
+    research-found-material.json and, for building runs when owed by the declaration,
+    corpus-basis.md. A json-only declaration waives the provider's basis and permits empty
+    decisions. The gate derives insufficiency from the reported fields. End-of-run reads each
+    provider's report. Alignment FINDING and MISS rows ride an ok reply for the fixer, with a
+    halting flag where applicable.
+
+    Returns {verdict, cause, plugin, decision_ids, low_confidence_ids, gap_ids, commissions,
+    thin, findings, carried, skipped}, plus optional message, slot, written, answered_ids,
+    answers_dir, or headers_skipped. Verdict is ok, research_leg, research_belt, or refused.
+    Refusals add ok: false and error. Pre-planning writes the merged run-level files on ok.
+    """
     reply = _gate(params, repo_root)
     run_id = params.get("run_id") if isinstance(params, dict) else None
     if (
@@ -769,7 +890,7 @@ def _gate(params: dict, repo_root: Optional[Path] = None) -> dict:
     names a reachable source (URL, existing path, corpus band, engine-source path) or cites one of the run's context paths or
     revise-note sources: it is ``carried`` (`{id, sources, via}`, also written to the basis as `## Commission sources`), and a
     run whose every gap is carried replies ``ok`` as a building run; a ``refused`` reply also carries ``ok: false`` and ``error``: ``cause`` is one of `ask_contract.BELT_CAUSES` on a halt; ``thin``
-    rows are routed flags and never halt; end-of-run ``findings`` ride the ok reply for the fixer route and never halt (each finding row carries `class` (`belt_self` for a line about the research material: a missing sha pin, a non-bearing cite, a probe not run; else `diff`) and `halting`, true only for a diff-class MISS or unsourced-claim FINDING when ``writes`` is absent or touches a UE surface; header lines are not read and are counted in `headers_skipped`); only a malformed report halts `output_malformed`. Writes
+    rows are routed flags and never halt, except that in a UE repo thin rows from, or a `knowledge_gap` halt over, the ue-addon provider's found doc halt `ue_bands_unsearched` unless it carries a valid `ue_bands_searched` block (a URL commission source never carries a gap there); end-of-run ``findings`` ride the ok reply for the fixer route and never halt (each finding row carries `class` (`belt_self` for a line about the research material: a missing sha pin, a non-bearing cite, a probe not run; else `diff`) and `halting`, true only for a diff-class MISS or unsourced-claim FINDING when ``writes`` is absent or touches a UE surface; header lines are not read and are counted in `headers_skipped`). A malformed report halts `output_malformed`; a mandatory report that is absent or unreadable halts `output_missing` or `agent_failed`, respectively. Writes
     only the pre-planning run-level files, and only on ok.
     """
     params = params if isinstance(params, dict) else {}
@@ -789,17 +910,21 @@ def _gate(params: dict, repo_root: Optional[Path] = None) -> dict:
     for p in providers:
         if not (isinstance(p.get("plugin"), str) and safe_id(p["plugin"])):
             return _refused(f"plugin {p.get('plugin')!r} is not one safe path segment")
-    rows = sorted(providers, key=lambda p: p["plugin"])
     sizing = _rel(params.get("sizing"), root)
+    size = params.get("tshirt") if isinstance(params.get("tshirt"), str) and params["tshirt"].strip() else _sizing_tshirt(sizing, root)
+    writes = [] if params.get("research") is True else _write_list(params.get("writes"))
+    mandatory = _mandatory.mandatory_slots(root, size, writes)
+    if slot in mandatory:
+        providers = _belts.resolve(slot, root, writes=[])["providers"]
+    rows = sorted(providers, key=lambda p: p["plugin"])
     if slot == SLOT_PRE_PLANNING and rows and not sizing:
         return _refused("sizing is required for pre-planning")
     absent = [p["plugin"] for p in rows if p.get("missing")]
     if absent:
         names = ", ".join(absent)
         return _halt(ac.BELT_CAUSE_AGENT_MISSING, names, f"the selected agent is not installed for: {names}")
-    size = params.get("tshirt") if isinstance(params.get("tshirt"), str) and params["tshirt"].strip() else _sizing_tshirt(sizing, root)
     if not rows:
-        miss = _mandatory_miss(slot, rows, size, sizing, root, _write_list(params.get("writes")))
+        miss = _mandatory_miss(slot, rows, mandatory)
         if miss is not None:
             return miss
     run_dir = root / "state" / "warp" / run_id
@@ -807,7 +932,9 @@ def _gate(params: dict, repo_root: Optional[Path] = None) -> dict:
         if not rows:
             return _reply(VERDICT_OK)
         return _pre_planning(run_dir, rows, sizing, bool(params.get("research")), root, bool(params.get("answers")))
-    return _end_of_run(run_dir, rows, root, _write_list(params.get("writes"))) if rows else _reply(VERDICT_OK)
+    return _end_of_run(
+        run_dir, rows, root, writes, mandatory=slot in mandatory,
+    ) if rows else _reply(VERDICT_OK)
 
 
 def _write_list(value: Any) -> list[str]:

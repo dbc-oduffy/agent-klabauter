@@ -110,6 +110,8 @@ BELT_CAUSE_KNOWLEDGE_GAP = "knowledge_gap"
 BELT_CAUSE_DECLARATION_MISSING = "declaration_missing"
 #: A mandatory end-of-run aligner reported a FINDING or MISS line; at M or above in a UE repo that halts the run.
 BELT_CAUSE_ALIGNMENT_FINDING = "alignment_finding"
+#: A UE-repo thin or knowledge_gap halt whose research-found envelope does not prove the UE bands were searched.
+BELT_CAUSE_UE_BANDS_UNSEARCHED = "ue_bands_unsearched"
 #: A skip, not a halt cause (so not in `BELT_CAUSES`): a provider's example-retrieval-repo index was degraded, its owed basis is waived and a thin row stands in.
 BELT_SKIP_RAG_DEGRADED = "rag_degraded"
 BELT_CAUSES = (
@@ -120,6 +122,7 @@ BELT_CAUSES = (
     BELT_CAUSE_KNOWLEDGE_GAP,
     BELT_CAUSE_DECLARATION_MISSING,
     BELT_CAUSE_ALIGNMENT_FINDING,
+    BELT_CAUSE_UE_BANDS_UNSEARCHED,
 )
 #: Raised by the ask script when an ask_stage refusal starts with design_route.STAGE_REFUSAL_PREFIX;
 #: the PM's recorded design_approval clears it.
@@ -604,6 +607,22 @@ WARP_RUN_FLAG = "--warp-run"
 OP_SIZING_ASSEMBLE_SCOUTED = "sizing.assemble_scouted"
 #: Halt kind of a scout whose sizing-assemble exec the harness refused.
 HALT_EXEC_REFUSED = "exec_refused"
+#: JS regex literal matching sizing-assemble's refusal of a `--research-target` ref it cannot resolve.
+RESEARCH_TARGET_REFUSAL_RE = r"/--research-target [^\n]*not a registered research target/i"
+#: Next-action text of a halt whose sizing-assemble refused a research target.
+RESEARCH_TARGET_REFUSAL_REMEDY = (
+    "Correct the `repo=<ref>` research target the refusal names: a filesystem path, a research key "
+    "(`research_<name>`) or a repo name registered in the machine-local repos registry; then resume: "
+)
+#: Halt field and workflow arg carrying the scout's values, so a refire skips the scout.
+SCOUT_VALUES_ARG = "scout_values"
+#: Scout return keys describing the refused exec; kept scout values omit them so a resume re-runs the assemble.
+SCOUT_EXEC_RESULT_KEYS = ("exit_code", "exec_status", "exec_refusal", "stdout", "stderr", "arm", "halt", "sizing_path")
+#: Tail of the research-target halt's next_action: how the kept scout values resume the run.
+SCOUT_VALUES_RESUME_NOTE = (
+    " with args.scout_values set to this halt's scout_values, `research.targets` corrected, "
+    "so the scout is not re-run"
+)
 #: Scout `exec_status` values.
 EXEC_STATUSES = ("ran", "refused", "not_run")
 
@@ -729,6 +748,7 @@ ASK_SCOUT_SCHEMA = {
                     },
                 },
                 "questions": {"type": "array", "items": _STR},
+                "question_targets": {"type": "array", "items": _STR},
                 "then_build": {"type": "boolean"},
             },
         },
@@ -769,6 +789,13 @@ RESEARCH_CLASSIFY_CLAUSE = (
     "words \"deep research\" mean `depth: deep`, never a class. "
     "URLs the ask names to study go in `seeds` as `<kind>=<url>`, kind video, doc, repo or paper, "
     "and never in `targets`. "
+    "A `repo=<ref>` target's ref is a filesystem path, a research key (`research_<name>`), or a "
+    "repo name registered in the machine-local repos registry; never invent a repo name. "
+    "For live private fleet or box state, use local evidence or an SSH probe (fleet roster, "
+    "box probes, Unimatrix) and never use web. Use class `scouts` at small or medium appetite; "
+    "leave `sources`, `targets` and `seeds` empty. For each numbered `questions` entry, set a "
+    "`question_targets` entry `<n>=local:<probe>` using an allowlisted probe ref (with its "
+    "argument if required), and pass it as `--research-question-target` when assembling. "
     "An ask that declares one writes path and reads a bounded input set it names (files, "
     "transcripts, cells) is a change to files, not knowledge: return `research` null, even "
     "when it says census or classify or is read-only. A synthesis over the research outputs of "
@@ -868,6 +895,7 @@ def research_assemble_flags_js(scouted: str, quote: str) -> str:
         f" + {each('targets', '--research-target')}"
         f" + {each('seeds', '--research-seed')}"
         f" + {each('questions', '--research-question')}"
+        f" + {each('question_targets', '--research-question-target')}"
         f" : '')"
     )
 
@@ -949,6 +977,7 @@ def scout_assemble_argv(
             ("targets", "--research-target"),
             ("seeds", "--research-seed"),
             ("questions", "--research-question"),
+            ("question_targets", "--research-question-target"),
         ):
             for v in research.get(key) or []:
                 argv += [flag, str(v)]

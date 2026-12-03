@@ -7457,8 +7457,11 @@ def resolve_plan_belts(
     owed = _ue_mandatory.mandatory_slots(root, tshirt)
 
     def pick(slot: str) -> tuple[list[dict], list[str]]:
-        got = _belts.resolve(slot, str(root), writes=known, roots=roots, defs=defs)
-        kept = [p for p in got["providers"] if slot in owed or p.get("any_size") or (bool(tshirt) and _belts.size_allows(p, tshirt))]
+        got = _belts.resolve(slot, str(root), writes=() if slot in owed else known, roots=roots, defs=defs)
+        kept = [
+            p for p in got["providers"]
+            if (bool(tshirt) or slot in owed or p.get("any_size")) and _belts.size_allows(p, tshirt, owed=slot in owed)
+        ]
         return kept, got["issues"]
 
     pre, pre_issues = pick(_belts.SLOT_PRE_PLANNING)

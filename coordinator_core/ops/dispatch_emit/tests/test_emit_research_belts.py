@@ -157,6 +157,32 @@ def test_a_script_without_a_belt_script_name_falls_back_to_the_plan_stem(monkeyp
     assert "const _runId = 'p';" in script
 
 
+def _docs_only(repo: Path) -> None:
+    """Rewrites the plan's second row to a docs path so no declared write touches a UE surface."""
+    plan = repo / _PLAN_REL
+    plan.write_text(plan.read_text(encoding="utf-8").replace("Source/More.cpp", "docs/b.md"), encoding="utf-8")
+
+
+def test_a_ue_repo_at_m_runs_the_declared_belts_for_a_plan_with_no_ue_write(monkeypatch, tmp_path):
+    roots = [_plugin(tmp_path, "alpha-plug", floor="M", triggers=_UE)]
+    m_repo = _repo(tmp_path / "m", tshirt="M", write="docs/a.md")
+    (m_repo / "Game.uproject").write_text("{}", encoding="utf-8")
+    _docs_only(m_repo)
+    script = _emit(monkeypatch, m_repo, roots, declared=True)
+    assert "alpha-plug:scout" in script and "await _beltLeg('pre-planning'" in script
+    assert "research: false, spawn: true" in script
+    belts = emit.resolve_plan_belts(
+        (m_repo / _PLAN_REL).read_text(encoding="utf-8"), str(m_repo), plan_path=str(m_repo / _PLAN_REL), roots=roots)
+    assert [p["plugin"] for p in belts.pre] and belts.mandatory is True
+    monkeypatch.setattr(research_belts, "declared_ue", lambda _root: False)
+    s_repo = _repo(tmp_path / "s", tshirt="S", write="docs/a.md")
+    (s_repo / "Game.uproject").write_text("{}", encoding="utf-8")
+    _docs_only(s_repo)
+    below = emit.resolve_plan_belts(
+        (s_repo / _PLAN_REL).read_text(encoding="utf-8"), str(s_repo), plan_path=str(s_repo / _PLAN_REL), roots=roots)
+    assert below is None or (not below.pre and below.mandatory is False)
+
+
 def test_the_cli_plan_route_resolves_the_providers_itself(monkeypatch, tmp_path):
     repo = _repo(tmp_path)
     monkeypatch.setattr(research_belts, "installed_plugin_roots", lambda: [_plugin(tmp_path, "alpha-plug")])

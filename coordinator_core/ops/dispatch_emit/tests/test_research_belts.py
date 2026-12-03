@@ -302,7 +302,7 @@ def test_halt_kind_and_causes_are_classified() -> None:
     assert ask_contract.HALT_RESEARCH_BELT == "research_belt"
     assert ask_contract.BELT_CAUSES == (
         "agent_missing", "agent_failed", "output_missing", "output_malformed", "knowledge_gap", "declaration_missing",
-        "alignment_finding",
+        "alignment_finding", "ue_bands_unsearched",
     )
     assert hrc.HALT_REMEDY["research_belt"] == (hrc.DECISION, None)
     assert hrc.is_irreversible("research_belt") and hrc.IRREVERSIBLE_KINDS["research_belt"].strip()

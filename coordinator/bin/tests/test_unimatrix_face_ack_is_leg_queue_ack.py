@@ -210,7 +210,7 @@ def test_a_leg_whose_spool_is_full_is_acked_ok_false(tmp_path, monkeypatch, leg)
 
 # The relay reads the face ack before it replies ----------------------------------------------------------
 
-LINE = b'{"from":"uds:/mini-a","message":"relayed one"}\n'
+LINE = b'{"from":"uds:/mini-a","message":{"content":"relayed one"}}\n'
 unix_only = pytest.mark.skipif(sys.platform == "win32", reason="unix-socket branch of the relay write")
 
 

@@ -122,7 +122,8 @@ def test_a_plan_run_with_real_non_ue_writes_owes_only_pre_planning(ue_repo: Path
     plan_run = resolve_research_belts(
         ue_repo.as_posix(), sizing_rel=SIZING, tshirt="M", writes=["scripts/a.py"], research=False,
     )
-    assert plan_run is not None and plan_run.pre == () and plan_run.end == ()
+    assert plan_run is not None and plan_run.end == ()
+    assert {p["plugin"] for p in plan_run.pre} == {"game-dev", "example-retrieval-repo-ue-addon"}
     reply = _gate(ue_repo, "end-of-run", [], writes=["scripts/a.py"])
     assert reply["verdict"] == "ok", reply
-    assert _gate(ue_repo, "pre-planning", [], writes=["scripts/a.py"])["cause"] == "declaration_missing"
+    assert _gate(ue_repo, "pre-planning", [], writes=["scripts/a.py"]).get("cause") != "declaration_missing"

@@ -260,11 +260,13 @@ def resolve(
     return {"providers": [found[p] for p in sorted(found)], "issues": list(dict.fromkeys(issues))}
 
 
-def size_allows(provider: dict, tshirt: Optional[str], *, research_item: bool = False) -> bool:
+def size_allows(provider: dict, tshirt: Optional[str], *, research_item: bool = False, owed: bool = False) -> bool:
     """Whether `provider` runs at `tshirt`: any_size, a research item with research_items_any_size, or
     `tshirt` at or above the provider's min_sizing in XS..XXL order. An unrecognised or absent `tshirt` runs it;
-    `pipeline_compose.resolve_research_belts` instead treats an absent `tshirt` as unknown and runs only any-size providers."""
-    if provider.get("any_size") or (research_item and provider.get("research_items_any_size")):
+    `pipeline_compose.resolve_research_belts` instead treats an absent `tshirt` as unknown and runs only any-size providers.
+    `owed` is true when the provider's slot is in `ue_mandatory_belt.mandatory_slots` for the run: the engine
+    requires that slot, so its declared providers run whatever their min_sizing."""
+    if owed or provider.get("any_size") or (research_item and provider.get("research_items_any_size")):
         return True
     size = str(tshirt or "").strip().upper()
     floor = provider.get("min_sizing")

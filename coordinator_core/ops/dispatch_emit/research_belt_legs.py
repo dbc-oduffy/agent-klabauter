@@ -21,6 +21,9 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALT_RESEARCH_BELT,
 )
 from coordinator_core.ops.dispatch_emit import research_belts as _belts
+from coordinator_core.ops.dispatch_emit.ue_research_route import BAND_PROOF_KEY as _BAND_PROOF_KEY
+from coordinator_core.ops.dispatch_emit.ue_research_route import ROUTING_CLAUSE as _routing_clause
+from coordinator_core.ops.dispatch_emit.ue_research_route import route_for as _route_for
 from coordinator_core.ops.workflow_scaffold import _js_string_literal as _lit
 
 OP_RESEARCH_BELT_GATE = "dispatch.research_belt_gate"
@@ -95,8 +98,11 @@ const _beltFoundBlock = (reply, foundPath) => {
     + ((f.summary ?? f.claim ?? f.finding) ? ' :: ' + String(f.summary ?? f.claim ?? f.finding) : ''));
   return _beltBound(__FOUND_MARK__, 'Full record: ' + foundPath + '\n' + lines.join('\n'));
 };
-const _beltWithReply = (reason, cause, text) => (text && (cause === 'output_missing' || cause === 'output_malformed')
-  ? reason + ' (provider reply: ' + _beltQuote(text) + ')' : reason);
+const _beltWithReply = (reason, cause, text, expected) => {
+  const where = expected && cause === 'output_missing' ? ' (expected file: ' + expected + ')' : '';
+  return text && (cause === 'output_missing' || cause === 'output_malformed')
+    ? reason + where + ' (provider reply: ' + _beltQuote(text) + ')' : reason + where;
+};
 const _beltNextAction = (f, slot) => {
   if (f.cause !== 'knowledge_gap') return 'Fix the ' + slot + ' research-belt agent or its output, then refire the run.';
   const rows = (Array.isArray(f.commissions) ? f.commissions : []).map((c) => {
@@ -138,6 +144,7 @@ async function _beltGate(params, phase) {
       schema: { type: 'object', properties: {
         verdict: { type: 'string', description: "the command's JSON field verdict, copied exactly" },
         cause: { type: ['string', 'null'] }, plugin: { type: ['string', 'null'] }, headers_skipped: { type: 'integer' }, reason: { type: 'string' }, message: { type: 'string' },
+        slot: { type: 'string' },
         decision_ids: { type: 'array', items: { type: 'string' } }, low_confidence_ids: { type: 'array', items: { type: 'string' } },
         gap_ids: { type: 'array', items: { type: 'string' } }, answered_ids: { type: 'array', items: { type: 'string' } },
         answers_dir: { type: 'string' }, written: { type: 'array', items: { type: 'string' } }, ok: { type: 'boolean' }, error: { type: 'string' },
@@ -156,6 +163,7 @@ const _beltRead = (raw) => {
   return gate !== null && typeof gate.verdict === 'string' && gate.verdict ? gate : { relay_unparseable: true, raw };
 };
 const _beltSafe = (id) => String(id).split('/').join('__');
+const _beltAbs = (p) => { const s = String(p); return /^(\/|[A-Za-z]:[\\/])/.test(s) ? s : String(REPO_ROOT).replace(/[\\/]+$/, '') + '/' + s.replace(/^\.\//, ''); };
 const _beltResearchPrompt = (c, dir) => __RESEARCH_HEAD__ + 'repo_root: ' + REPO_ROOT + '\n'
   + 'commission: ' + c.id + (c.decision_id ? ' (decision ' + c.decision_id + ')' : '') + '\n'
   + 'question: ' + c.question + '\n'
@@ -220,7 +228,8 @@ async function _beltLeg(slot, providers, promptOf, opts) {
         const cause = _BELT_CAUSES.includes(gate.cause) ? gate.cause : 'output_malformed';
         const hit = ran.find((p) => p.plugin === gate.plugin) ?? __LEAD__;
         failures.push({ plugin: hit.plugin, agent_type: hit.agent_type, cause, commissions: gate.commissions,
-          reason: _beltWithReply(String(gate.reason ?? gate.message ?? ('the gate refused with verdict ' + verdict)).slice(0, 400), cause, texts[hit.plugin]) });
+          reason: _beltWithReply(String(gate.reason ?? gate.message ?? ('the gate refused with verdict ' + verdict)).slice(0, 400), cause, texts[hit.plugin],
+            slot === 'pre-planning' && opts.runDir ? _beltAbs(opts.runDir) + '/pre-planning/' + hit.plugin + '/research-found-material.json' : '') });
       }
     }
   }
@@ -293,6 +302,7 @@ def prelude_js(
     causes = [*_CAUSES, BELT_CAUSE_DECLARATION_MISSING] if mandatory else list(_CAUSES)
     text = (
         _HELPERS_JS.replace("__GATE_ON__", "ran.length || (opts.mandatory && !failures.length && !skipped.length)" if mandatory else "ran.length")
+        .replace("        slot: { type: 'string' },\n", "        slot: { type: 'string' },\n" if mandatory else "")
         .replace("__TSHIRT_PARAM__", ", tshirt: opts.tshirt ?? null" if mandatory else "")
         .replace("__LEAD__", "(ran[0] ?? { plugin: slot, agent_type: '' })" if mandatory else "ran[0]")
         .replace("__RESEARCH_HEAD__", _lit(_RESEARCH_HEAD))
@@ -325,8 +335,47 @@ def _bounded_ask(ask_text: str) -> str:
     return text if len(text) <= ASK_PROMPT_CHAR_CAP else text[:ASK_PROMPT_CHAR_CAP].rstrip() + " [ask cut]"
 
 
+UE_STORE_QUERY_CLAUSE = (
+    " This repo declares Unreal Engine: query the example-retrieval-repo UE store (project_engine_* and the UE-addon tools) "
+    "whatever the ask text says, a blank ask included, and a miss is a result, never a reason to ABSTAIN. "
+    "Write ue-store-queries.json in output_dir: a list of {tool, query, envelope} rows holding each query you "
+    "actually issued and the result envelope it returned, empty or miss envelopes included."
+)
+
+
+BAND_PROOF_CLAUSE = (
+    f"research-found-material.json owes a {_BAND_PROOF_KEY} object proving the UE bands were searched: "
+    "{source: \"unreal\", bands: [<each band id you queried>], queries: <integer count of UE-band queries issued, at least 1>}; "
+    "a thin_corpus row or a knowledge gap without it is refused."
+)
+BLANK_ASK_NOTE = "(no task text was supplied; the example-retrieval-repo queries below still run)"
+SPRAY_CLAUSE = (
+    "You always run, on any ask: a blank, short or out-of-domain ask is never a reason to ABSTAIN; ABSTAIN only when example-retrieval-repo itself is unreachable. "
+    "You are a example-retrieval-repo query worker. First spray example-retrieval-repo queries at your declared corpus across its whole surface "
+    "(for the UE addon: engine source, API and symbols, runtime and editor, docs, examples), built from the ask, the sizing and the repo; "
+    "then run the same questions against the project itself (project_semantic_search, project_symbol, project_file). "
+    "Record every query you actually issued with its result envelope (the tool, the query, hit count or error) in research-found-material.json, a clean miss included: "
+    "a hit is a findings row whose summary carries the envelope, what from it influences the work and why; a miss is a thin_corpus row {topic, owner, note} "
+    "whose note carries the query and its envelope. Never leave both empty, and never skip the project pass because the corpus pass missed. "
+    "The planner reads this record and continues from it."
+)
+
+
 def _pre_prompt_js(repo_root: str, ask_text: str, run_dir_js: str) -> str:
+    from coordinator_core.ue_project_detection import declared_ue, is_ue_repo
+
     ask_text = _bounded_ask(ask_text)
+    if not ask_text.strip():
+        ask_text = BLANK_ASK_NOTE
+    ue_declared = declared_ue(repo_root) is True
+    ue_clause = UE_STORE_QUERY_CLAUSE if ue_declared else ""
+    spray = " " + SPRAY_CLAUSE if ue_declared else ""
+    if is_ue_repo(repo_root):
+        route = _route_for(repo_root)
+        if isinstance(route, dict):
+            spray += " " + _routing_clause(route) + " " + BAND_PROOF_CLAUSE
+        elif isinstance(route, str):
+            spray += " " + route
     head = (
         "You are the plugin-declared pre-planning research agent for this run. Research the facts the work below "
         "depends on from your corpus before any plan is written, and record the decisions it needs. Do not plan or build. "
@@ -337,19 +386,24 @@ def _pre_prompt_js(repo_root: str, ask_text: str, run_dir_js: str) -> str:
         "{topic, owner, note}; never leave findings and thin_corpus both empty without it. "
         "Pin each findings cite to the commit it was read at by appending @<sha> (path:line@<sha>). "
         "Add \"bearing\": false to a findings row that does not bear on the change the ask names; the gate drops it before publishing."
+        + ue_clause
     )
     return (
         "(p) => {\n"
-        f"      const dir = {run_dir_js} + '/pre-planning/' + p.plugin;\n"
+        f"      const dir = _beltAbs({run_dir_js}) + '/pre-planning/' + p.plugin;\n"
         f"      return {_lit(head + chr(10) + chr(10))} + 'repo_root: ' + {_lit(repo_root)} + '\\n'\n"
         f"        + 'sizing (repo-relative to repo_root): ' + _sizingRel + '\\n'\n"
         f"        + 'ask: ' + {_lit(ask_text)} + '\\n'\n"
         "        + (p.output_contract === 'json-only' ? '' : 'output_path: ' + dir + '/corpus-basis.md\\n')\n"
-        "        + 'output_dir: ' + dir + '\\n\\n'\n"
+        "        + 'output_dir: ' + dir + '\\n'\n"
+        "        + 'found_path: ' + dir + '/research-found-material.json\\n\\n'\n"
         "        + (p.output_contract === 'json-only'\n"
-        "          ? 'Write research-found-material.json inside output_dir. Reply DONE with the path you wrote, or ABSTAIN with the reason you could not.'\n"
-        "          : 'Write corpus-basis.md at output_path and research-found-material.json inside output_dir. An agent that writes only the json '\n"
-        "            + 'writes it there and no corpus-basis.md. Reply DONE with the path you wrote, or ABSTAIN with the reason you could not.');\n"
+        "          ? 'Write research-found-material.json at found_path, inside output_dir. Reply DONE with the path you wrote, or ABSTAIN with the reason you could not.'\n"
+        "          : 'Write corpus-basis.md at output_path and research-found-material.json at found_path, inside output_dir. An agent that writes only the json '\n"
+        "            + 'writes it there and no corpus-basis.md. Reply DONE with the path you wrote, or ABSTAIN with the reason you could not.')\n"
+        "        + ' Create output_dir first if it does not exist (mkdir -p). Both paths are absolute: use them exactly, never a path relative to your working directory. '\n"
+        "        + 'The gate reads found_path and nowhere else; a file written to another directory is reported missing.'\n"
+        f"        + {_lit(spray)};\n"
         "    }"
     )
 

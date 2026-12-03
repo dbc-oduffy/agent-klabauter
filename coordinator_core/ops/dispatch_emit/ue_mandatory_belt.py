@@ -6,6 +6,7 @@ answers whether `dispatch.emit` is still refused for the repo. Pure path and JSO
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
@@ -18,6 +19,7 @@ CAUSE_DECLARATION_MISSING = BELT_CAUSE_DECLARATION_MISSING
 HOOK_EVENT = "SubagentStop"
 HOOKS_FILE = Path("hooks") / "hooks.json"
 _MANDATORY_FLOOR = "M"
+MANDATORY_FLOOR = _MANDATORY_FLOOR
 _BOTH = (_belts.SLOT_PRE_PLANNING, _belts.SLOT_END_OF_RUN)
 
 
@@ -45,13 +47,50 @@ def missing_mandatory(mandatory: Iterable[str], providers_by_slot: Mapping[str, 
     return [(slot, CAUSE_DECLARATION_MISSING) for slot in mandatory if not providers_by_slot.get(slot)]
 
 
+_GUARD_PATH = "hooks/scripts/ue_research_first_stop_guard.py"
+_GUARD_ARG = "${CLAUDE_PLUGIN_ROOT}/" + _GUARD_PATH
+_PYTHON = r"python(?:3)?(?:\.exe)?"
+_GUARD_COMMAND = re.compile(rf"""{_PYTHON}\s+(["']?){re.escape(_GUARD_ARG)}\1""")
+
+
+def _handler_is_sound(handler: Any, root: Path) -> bool:
+    """Verify that the stop-hook declaration invokes the installed research guard."""
+    if not isinstance(handler, dict) or handler.get("type") != "command":
+        return False
+    command = handler.get("command")
+    if not isinstance(command, str):
+        return False
+    args = handler.get("args")
+    if args == [_GUARD_ARG]:
+        matches = re.fullmatch(_PYTHON, command.strip())
+    elif args is None or args == []:
+        matches = _GUARD_COMMAND.fullmatch(command.strip())
+    else:
+        return False
+    if matches is None:
+        return False
+    try:
+        base = root.resolve()
+        target = (base / _GUARD_PATH).resolve()
+        return target.is_relative_to(base) and target.is_file()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _has_stop_hook(root: Path) -> bool:
     try:
         doc = json.loads((root / HOOKS_FILE).read_text(encoding="utf-8"))
         entries = (doc.get("hooks") or {}).get(HOOK_EVENT)
     except (OSError, ValueError, AttributeError):
         return False
-    return isinstance(entries, list) and bool(entries)
+    if not isinstance(entries, list):
+        return False
+    return any(
+        isinstance(group, dict)
+        and isinstance(group.get("hooks"), list)
+        and any(_handler_is_sound(h, root) for h in group["hooks"])
+        for group in entries
+    )
 
 
 def _declaring_root(provider: dict, roots: Sequence[Path]) -> Optional[Path]:
@@ -65,7 +104,7 @@ def readiness(repo_root: Any, *, roots: Optional[Iterable[Path]] = None, defs: A
     """The parts still missing, empty when the run block may lift.
 
     Parts: a resolved pre-planning provider, a resolved end-of-run provider (both with their agent
-    installed), and a `SubagentStop` hook in `hooks/hooks.json` under a plugin root of the same installed
+    installed), and the research guard's `SubagentStop` declaration under a plugin root of the same installed
     package as the pre-planning provider (its declaring root or a sibling under the same parent).
     """
     root_list = [Path(r) for r in (installed_plugin_roots() if roots is None else roots)]

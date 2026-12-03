@@ -77,14 +77,16 @@ def _with_sizing(root):
     (root / PLAN).write_text("plan\n", encoding="utf-8")
 
 
-def test_commit_halt_with_outcome_lands_outcome_and_pointer(repo):
+def test_commit_halt_with_outcome_writes_outcome_and_pointer_but_commits_only_cross_box_record(repo):
     _with_sizing(repo)
 
     out = _call(repo, COMMIT_HALT, run_outcome=_outcome())
 
     assert out["committed"] is True, out
     rel = f"{RECORD_DIR_ROOT}/{RUN}/{RUN_OUTCOME_FILE}"
-    assert rel in _git(["show", "--name-only", "--format=", "HEAD"], repo)
+    committed = _git(["show", "--name-only", "--format=", "HEAD"], repo).split()
+    assert rel not in committed
+    assert f"{RECORD_DIR_ROOT}/{RUN}/halted.json" in committed
     assert read_run_outcome(repo, RUN)["inline_review"] == REVIEW
     halt = read_ledger_halt(ledger_halt_path(repo, PLAN))
     assert halt is not None

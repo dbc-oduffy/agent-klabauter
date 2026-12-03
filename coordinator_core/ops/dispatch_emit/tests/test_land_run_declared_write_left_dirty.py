@@ -30,7 +30,7 @@ PLAN = "docs/plans/p.md"
 REPORT = "reports/X1.md"
 DOC = "docs/" "wiki/note.md"
 CODE = "coordinator_core/mod.py"
-VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True}]}
+VERDICT = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "fixture"}]}
 MET = {"status": "met", "observation": "obs", "sidecar": "j.md"}
 
 

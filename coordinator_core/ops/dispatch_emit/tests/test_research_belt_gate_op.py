@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -656,10 +658,12 @@ def test_registered_and_classified_as_a_writing_op():
     assert OP_CLASSIFICATION[gate.OP_NAME] is OpClass.MUTATING
 
 
-def _ue(monkeypatch, value=True):
+def _ue(monkeypatch, value=True, *, providers=None):
     from coordinator_core.ops.dispatch_emit import ue_mandatory_belt
 
     monkeypatch.setattr(ue_mandatory_belt, "is_ue_repo", lambda _r: value)
+    rows = [_provider()] if providers is None else providers
+    monkeypatch.setattr(gate._belts, "resolve", lambda *_a, **_k: {"providers": rows})
 
 
 def _end_report(root: Path, text: str, plugin="game-dev") -> None:
@@ -671,6 +675,78 @@ def _end_report(root: Path, text: str, plugin="game-dev") -> None:
 def _end(root: Path, tshirt="M"):
     return gate._handler(
         {"run_id": RUN, "slot": "end-of-run", "providers": [_provider()], "sizing": SIZING, "tshirt": tshirt}, repo_root=root)
+
+
+@pytest.mark.parametrize("slot", ["pre-planning", "end-of-run"])
+def test_empty_slots_use_the_sizing_when_the_caller_omits_tshirt(tmp_path, monkeypatch, slot):
+    (tmp_path / "coordinator.local.md").write_text("---\nproject_type: unreal-engine\n---\n")
+    monkeypatch.setattr(gate._belts, "installed_plugin_roots", lambda: [])
+    sizing = tmp_path / SIZING
+    sizing.parent.mkdir(parents=True)
+    sizing.write_text("estimate: {tshirt: S}\n")
+
+    assert _run(tmp_path, [], slot=slot)["verdict"] == "ok"
+    out = _run(tmp_path, [], slot=slot, tshirt="M")
+    assert (out["verdict"], out["cause"], out["slot"]) == (
+        ac.HALT_RESEARCH_BELT, ac.BELT_CAUSE_DECLARATION_MISSING, slot,
+    )
+    (tmp_path / "coordinator.local.md").unlink()
+    assert _run(tmp_path, [], slot=slot, tshirt="M")["verdict"] == "ok"
+
+
+@pytest.mark.parametrize("report, cause", [
+    (None, ac.BELT_CAUSE_OUTPUT_MISSING),
+    ("plain prose\n", ac.BELT_CAUSE_OUTPUT_MALFORMED),
+])
+def test_mandatory_aligner_output_is_validated(tmp_path, monkeypatch, report, cause):
+    _ue(monkeypatch)
+    if report is not None:
+        _end_report(tmp_path, report)
+
+    out = _end(tmp_path)
+    assert (out["verdict"], out["cause"]) == (ac.HALT_RESEARCH_BELT, cause)
+    assert _run(tmp_path, [], slot="end-of-run", tshirt="S")["verdict"] == "ok"
+    _ue(monkeypatch, False)
+    assert _run(tmp_path, [], slot="end-of-run", tshirt="M")["verdict"] == "ok"
+
+
+def test_mandatory_aligner_with_an_unreadable_report_halts_agent_failed(tmp_path, monkeypatch):
+    _ue(monkeypatch)
+    report = _run_dir(tmp_path) / "end-of-run" / "game-dev.md"
+    report.mkdir(parents=True)
+
+    out = _end(tmp_path)
+    assert (out["verdict"], out["cause"]) == (
+        ac.HALT_RESEARCH_BELT, ac.BELT_CAUSE_AGENT_FAILED,
+    )
+
+
+def test_a_submitted_report_cannot_replace_an_owed_aligner(tmp_path, monkeypatch):
+    other = _provider("other", "other:aligner")
+    _ue(monkeypatch, providers=[other, _provider()])
+    _end_report(tmp_path, "- PASS: other\n", plugin="other")
+    out = _run(tmp_path, [other], slot="end-of-run", tshirt="M")
+    assert (out["verdict"], out["cause"], out["plugin"]) == (
+        ac.HALT_RESEARCH_BELT, ac.BELT_CAUSE_OUTPUT_MISSING, "game-dev",
+    )
+    _end_report(tmp_path, "- PASS: required\n")
+    assert _run(tmp_path, [other], slot="end-of-run", tshirt="M")["verdict"] == "ok"
+
+
+def test_submitted_provider_cannot_supply_a_missing_declaration(tmp_path, monkeypatch):
+    _ue(monkeypatch, providers=[])
+    _end_report(tmp_path, "- PASS: submitted\n")
+    out = _end(tmp_path)
+    assert out["cause"] == ac.BELT_CAUSE_DECLARATION_MISSING
+
+
+def test_a_submitted_provider_cannot_waive_the_declared_basis(tmp_path, monkeypatch):
+    _ue(monkeypatch)
+    _put(tmp_path, "game-dev", found=_found())
+    submitted = {**_provider(), "output_contract": "json-only"}
+    assert _run(tmp_path, [submitted], tshirt="M")["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING
+    _put(tmp_path, "game-dev", basis=_basis())
+    assert _run(tmp_path, [submitted], tshirt="M")["verdict"] == "ok"
 
 
 @pytest.mark.parametrize("kind,line", [("FINDING", "unsourced UE claim: b drifted"), ("MISS", "b drifted")])
@@ -732,7 +808,7 @@ def test_a_ue_repo_at_m_halts_on_an_invalid_pre_planning_output(tmp_path, monkey
 
 
 def test_a_non_ue_diff_in_a_ue_repo_owes_no_end_of_run_provider_but_a_ue_one_does(tmp_path, monkeypatch):
-    _ue(monkeypatch)
+    _ue(monkeypatch, providers=[])
     out = gate._handler({"run_id": RUN, "slot": "end-of-run", "providers": [], "sizing": SIZING, "tshirt": "M",
                          "writes": ["scripts/a.py"]}, repo_root=tmp_path)
     assert out["verdict"] == "ok"
@@ -742,6 +818,31 @@ def test_a_non_ue_diff_in_a_ue_repo_owes_no_end_of_run_provider_but_a_ue_one_doe
     out = gate._handler({"run_id": RUN, "slot": "end-of-run", "providers": [], "sizing": SIZING, "tshirt": "M"},
                         repo_root=tmp_path)
     assert out["cause"] == "declaration_missing"
+
+
+def test_a_research_call_ignores_scratch_writes_and_owes_the_repo_wide_slot(tmp_path, monkeypatch):
+    _ue(monkeypatch, providers=[])
+    base = {"run_id": RUN, "slot": "end-of-run", "providers": [], "sizing": SIZING, "tshirt": "M", "writes": ["scripts/a.py"]}
+    assert gate._handler({**base, "research": False}, repo_root=tmp_path)["verdict"] == "ok"
+    assert gate._handler({**base, "research": True}, repo_root=tmp_path)["cause"] == "declaration_missing"
+
+
+def test_an_owed_slot_is_resolved_repo_wide_whatever_the_call_writes(tmp_path, monkeypatch):
+    _ue(monkeypatch, providers=[])
+    seen = []
+
+    def fake(slot, root, writes=(), **_k):
+        seen.append((slot, list(writes)))
+        return {"providers": []}
+
+    monkeypatch.setattr(gate._belts, "resolve", fake)
+    base = {"run_id": RUN, "slot": "pre-planning", "providers": [], "sizing": SIZING, "tshirt": "M", "writes": ["docs/a.md"]}
+    out = gate._handler(base, repo_root=tmp_path)
+    assert out["cause"] == "declaration_missing" and "size-gated" not in str(out)
+    assert seen == [("pre-planning", [])]
+    seen.clear()
+    assert gate._handler({**base, "tshirt": "S"}, repo_root=tmp_path)["verdict"] == "ok"
+    assert seen == []
 
 
 def test_a_header_line_miss_is_counted_not_silently_dropped(tmp_path, monkeypatch):
@@ -961,3 +1062,176 @@ def test_a_no_ue_path_diff_with_a_miss_and_an_unsourced_finding_replies_ok_with_
     _end_report(tmp_path, "- PASS: a\n- MISS: x\n- FINDING: unsourced claim\n")
     out = _end_writes(tmp_path, ["a.py", "docs/b.md"], tshirt=None)
     assert out["verdict"] == "ok" and len(out["findings"]) == 2 and not any(f["halting"] for f in out["findings"])
+
+
+def _expected(root):
+    return _run_dir(root) / "pre-planning" / "game-dev" / "research-found-material.json"
+
+
+def test_output_missing_names_the_expected_absolute_path_and_a_dir_that_was_never_created(tmp_path):
+    out = _run(tmp_path, [_provider()])
+    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING and out["plugin"] == "game-dev"
+    assert _expected(tmp_path).as_posix() in out["message"]
+    assert "does not exist" in out["message"]
+
+
+def test_output_missing_names_a_found_file_written_elsewhere_under_the_run_dir(tmp_path):
+    stray = _run_dir(tmp_path) / "pre-planning" / "other-plugin" / "research-found-material.json"
+    stray.parent.mkdir(parents=True)
+    stray.write_text("{}")
+    out = _run(tmp_path, [_provider()])
+    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING
+    assert "written elsewhere" in out["message"] and stray.as_posix() in out["message"]
+
+
+def test_the_stray_found_scan_counts_nonmatching_entries_toward_its_cap(tmp_path, monkeypatch):
+    run_dir = _run_dir(tmp_path)
+    pre = run_dir / "pre-planning"
+    (pre / "empty").mkdir(parents=True)
+    (pre / "other").mkdir()
+    (pre / "other" / gate.FOUND_FILE).write_text("{}")
+    # Give the scan a fixed order so the first entry is guaranteed not to match.
+    with os.scandir(pre) as entries:
+        ordered = sorted(entries, key=lambda entry: entry.name)
+    monkeypatch.setattr(gate, "scandir", lambda _path: nullcontext(iter(ordered)))
+    expected = _expected(tmp_path)
+    assert len(gate._stray_found(run_dir, expected)) == 1
+    monkeypatch.setattr(gate, "_STRAY_SCAN_CAP", 1)
+    assert gate._stray_found(run_dir, expected) == []
+
+
+def test_output_missing_ignores_the_agents_claimed_repo_root(tmp_path):
+    agent_root = tmp_path / "agent-root"
+    stray = agent_root / "state" / "warp" / RUN / "pre-planning" / "game-dev" / "research-found-material.json"
+    stray.parent.mkdir(parents=True)
+    stray.write_text("{}")
+    root = tmp_path / "gate-root"
+    root.mkdir()
+    out = _run(root, [_provider()], repo_root=str(agent_root))
+    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING
+    assert _expected(root).as_posix() in out["message"]
+    assert agent_root.as_posix() not in out["message"]
+    assert not (_expected(root)).exists()
+
+
+def test_output_missing_ignores_a_symlinked_alternate_provider_dir(tmp_path):
+    pre = _run_dir(tmp_path) / "pre-planning"
+    pre.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / gate.FOUND_FILE).write_text("{}")
+    try:
+        (pre / "other").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks unavailable")
+    out = _run(tmp_path, [_provider()])
+    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING
+    assert "written elsewhere" not in out["message"]
+
+
+def test_output_missing_with_an_existing_dir_names_what_it_holds_or_that_it_is_empty(tmp_path):
+    _put(tmp_path, "game-dev")
+    assert "exists and is empty" in _run(tmp_path, [_provider()])["message"]
+    _put(tmp_path, "game-dev", basis=_basis())
+    out = _run(tmp_path, [_provider()])
+    assert "holds no research-found-material.json" in out["message"] and "corpus-basis.md" in out["message"]
+    assert _expected(tmp_path).as_posix() in out["message"]
+
+
+def test_a_present_found_file_still_passes_the_gate_with_no_diagnostic(tmp_path):
+    _put(tmp_path, "game-dev", found=_found(), basis=_basis())
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "ok" and out["cause"] is None
+
+
+_PROOF = {"source": "unreal", "bands": ["engine-source"], "queries": 3}
+_ADDON_PLUGIN = "example-retrieval-repo-ue-addon"
+
+
+def _ue_repo(monkeypatch, ue=True):
+    from coordinator_core.ops.dispatch_emit import ue_research_route as route
+
+    monkeypatch.setattr(route, "is_ue_repo", lambda _root: ue)
+
+
+def _addon_run(root, found, basis=None, **over):
+    _put(root, _ADDON_PLUGIN, found=found, basis=basis or _basis())
+    return _run(root, [_provider(_ADDON_PLUGIN, ADDON)], **over)
+
+
+def test_a_found_doc_without_the_band_proof_key_still_passes_in_a_non_ue_repo(tmp_path, monkeypatch):
+    _ue_repo(monkeypatch, ue=False)
+    out = _addon_run(tmp_path, _found(ADDON, thin=True))
+    assert out["verdict"] == "ok" and out["cause"] is None
+
+
+def test_a_non_addon_provider_without_the_key_still_passes_in_a_ue_repo(tmp_path, monkeypatch):
+    _ue_repo(monkeypatch)
+    _put(tmp_path, "game-dev", found=_found(thin=True), basis=_basis())
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "ok" and out["cause"] is None
+
+
+def test_the_addon_thin_rows_without_proof_halt_ue_bands_unsearched_in_a_ue_repo(tmp_path, monkeypatch):
+    _ue_repo(monkeypatch)
+    out = _addon_run(tmp_path, _found(ADDON, thin=True))
+    assert (out["verdict"], out["cause"], out["plugin"]) == (ac.HALT_RESEARCH_BELT, ac.BELT_CAUSE_UE_BANDS_UNSEARCHED, _ADDON_PLUGIN)
+    assert "ue_bands_searched" in out["message"]
+    assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
+
+
+def test_the_addon_thin_rows_with_valid_proof_keep_the_prior_verdict(tmp_path, monkeypatch):
+    _ue_repo(monkeypatch)
+    out = _addon_run(tmp_path, {**_found(ADDON, thin=True), "ue_bands_searched": _PROOF})
+    assert out["verdict"] == "ok" and out["cause"] is None and len(out["thin"]) == 1
+
+
+@pytest.mark.parametrize("proof", [
+    {**_PROOF, "source": "web"}, {**_PROOF, "bands": []}, {**_PROOF, "queries": 0}, {"source": "unreal"},
+])
+def test_an_addon_proof_that_does_not_prove_a_search_halts_ue_bands_unsearched(tmp_path, monkeypatch, proof):
+    _ue_repo(monkeypatch)
+    out = _addon_run(tmp_path, {**_found(ADDON, thin=True), "ue_bands_searched": proof})
+    assert out["cause"] == ac.BELT_CAUSE_UE_BANDS_UNSEARCHED
+
+
+@pytest.mark.parametrize("proof", ["x", [], {"bands": "a"}, {"queries": True}, {"source": 1}])
+def test_a_malformed_band_proof_block_is_output_malformed(tmp_path, monkeypatch, proof):
+    _ue_repo(monkeypatch)
+    out = _addon_run(tmp_path, {**_found(ADDON), "ue_bands_searched": proof})
+    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
+
+
+def test_the_addon_with_findings_only_and_no_proof_is_not_refused(tmp_path, monkeypatch):
+    _ue_repo(monkeypatch)
+    out = _addon_run(tmp_path, _found(ADDON))
+    assert out["verdict"] == "ok"
+
+
+def test_a_knowledge_gap_halt_without_band_proof_is_ue_bands_unsearched_in_a_ue_repo(tmp_path, monkeypatch):
+    _ue_repo(monkeypatch)
+    gap = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),))
+    out = _addon_run(tmp_path, _found(ADDON), basis=gap, answers=True)
+    assert (out["verdict"], out["cause"]) == (ac.HALT_RESEARCH_BELT, ac.BELT_CAUSE_UE_BANDS_UNSEARCHED)
+
+
+def test_a_knowledge_gap_halt_with_band_proof_keeps_knowledge_gap_in_a_ue_repo(tmp_path, monkeypatch):
+    _ue_repo(monkeypatch)
+    gap = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),))
+    out = _addon_run(tmp_path, {**_found(ADDON), "ue_bands_searched": _PROOF}, basis=gap, answers=True)
+    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
+
+
+def test_a_url_only_commission_source_does_not_pass_the_gate_in_a_ue_repo(tmp_path, monkeypatch):
+    _ue_repo(monkeypatch)
+    _gap(tmp_path, "[https://e.com/doc]")
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "research_leg" and out["carried"] == []
+
+
+def test_a_reachable_path_commission_source_still_passes_in_a_ue_repo(tmp_path, monkeypatch):
+    _ue_repo(monkeypatch)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("x")
+    _gap(tmp_path, "[docs/a.md]")
+    assert _run(tmp_path, [_provider()])["verdict"] == "ok"
