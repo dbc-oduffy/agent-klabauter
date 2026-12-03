@@ -851,8 +851,9 @@ def _resent_live_emit(
     id, no new run. A re-send after a lost reply (-32004) lands here and yields exactly one run.
     `gated` is the sizing gate's verdict for the re-send (`batons`, `uncommitted`), so the reply
     keeps the accepted receipt's keys. A still-unfired run is re-tokened under `carry_prior` and
-    `fire_args` carries the new `runToken`; a fired run's token is never touched (a re-mint drops
-    its claim). A halted run still rebinds and a landed one still refuses or residues; a
+    the new token goes to escrow for a launcher child and to `fire_args` otherwise. A fired run's
+    token is never touched (a re-mint drops its claim). A halted run still rebinds,
+    a landed one still refuses or residues, and a
     `reserved_run_id` emit keeps its own live-run refusal. None when no run holds the key."""
     if params.get("reserved_run_id") is not None:
         return None
@@ -899,13 +900,16 @@ def _resent_live_emit(
 
         if warp_live._unfired(root, record, warp_live._launch_dirs(None)):
             try:
-                fire_args["runToken"] = run_token.mint(
+                token = run_token.mint(
                     root, holder, script, session_id=record.get("session_id"),
                     sizing_rel=record.get("sizing_rel"), carry_prior=True,
                     ask_sha256=record.get("ask_sha256"),
                 )
             except (OSError, ValueError):
                 pass
+            else:
+                if params.get("launcher_child") is not True or not run_token.escrow(root, holder, token):
+                    fire_args["runToken"] = token
     reply = {
         "run_id": holder,
         "path": str(path) if path is not None else None,
