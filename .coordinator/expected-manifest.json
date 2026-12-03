@@ -2621,7 +2621,7 @@
     "coordinator/bin/unimatrix-roster.py": "72f0c04b737a163b103a3ca9718ccaaa3f3490b7",
     "coordinator/bin/unimatrix-send.cmd": "845bfae1b294a767477c83f8fc45b509a58a481c",
     "coordinator/bin/unimatrix-send.ps1": "eb9a68458dbc50cc0095247ebc8776d25389d62a",
-    "coordinator/bin/unimatrix-send.py": "1d420df60220a51b6e2e0401c4afa34b32c754e8",
+    "coordinator/bin/unimatrix-send.py": "dfc00a3ff3cb3c2cbb7de5ca513980000238f7a2",
     "coordinator/bin/unimatrix-tui-status-launch.cmd": "deaf2d0299879e624a12502dbce21dcffa138375",
     "coordinator/bin/unimatrix-tui-status-launch.ps1": "e0d97556625aa77e353e0c027a87afbbd3dccb37",
     "coordinator/bin/unimatrix-tui-status-launch.py": "5f01d46c778020560222f34329d7774745bfb21b",
@@ -2983,9 +2983,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "4eb98b388c7eecab990554394265c10c1dd4c3e3",
-    "coordinator_core/_engine_source_head": "4072ada5c543e093e0b8ae6b555f14cbefbe4094",
-    "coordinator_core/_engine_stamp": "3d7a2407b03c6709d344177e086ec77c09374c32",
+    "coordinator_core/_engine_published_at": "220eefe96cd33f3bd19c620932a68c1246f71fc2",
+    "coordinator_core/_engine_source_head": "99ed78417a6c964f0506dbafbd3f1ea76e91ee92",
+    "coordinator_core/_engine_stamp": "99ed78417a6c964f0506dbafbd3f1ea76e91ee92",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -14854,5 +14854,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "d210f2e0bb111cc8ae74b1f8bb88f59e4110c022"
+  "source_head": "080951c0f623de898a29b5f0a2c938105dce7f53"
 }
