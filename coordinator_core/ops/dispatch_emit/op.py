@@ -1481,6 +1481,7 @@ _PARAM_FIELDS = (
     Field("ask_context", "str_list"),
     Field("all_of_pm_ask", "bool"),
     Field("launcher_child", "bool"),
+    Field("headless_runner", "bool"),
     Field("abandon_run", "str"),
     # A fresh refire of a cancelled, closed or superseded run: the hook passes it through; see `_terminal_under_fresh`.
     Field("fresh", "bool"),
@@ -2418,12 +2419,15 @@ def _emit_script_file(
     # Binding can grow the script past the cap `compose_script` measured it under; the cap binds the delivered bytes.
     from coordinator_core.ops.dispatch_emit import emit as _emit_mod
 
-    cap = _emit_mod._WORKFLOW_SCRIPT_BYTE_CAP
-    if len(script_bytes) > cap:
+    cap = _emit_mod.runner_byte_cap()
+    if cap is not None and len(script_bytes) > cap:
         over = ScriptOverCapError(
             f"bound script is {len(script_bytes)} bytes, over the Workflow runner's "
-            f"{cap}-byte cap -- split the inventory into parts of fewer rows "
-            "(`emit-dispatch-workflow --inventory <record> --lanes` writes write-disjoint, byte-bounded parts)",
+            f"{cap}-byte cap. " + (
+                "Split the inventory with `emit-dispatch-workflow --inventory <record> --lanes`."
+                if params.get("inventory_path") or tranche_record
+                else "Submit through the headless executor to run this ask."
+            ),
             script_size=len(script_bytes),
             row_count=script.count("] = _runRow("),
         )
@@ -2823,6 +2827,9 @@ def _dispatch_emit(
         if premint and liveness_root:
             liveness.enter_context(minted_run.emit_scope(liveness_root, premint))
         stack_token = _EMIT_LIVENESS.set(liveness)
+        from coordinator_core.ops.dispatch_emit import emit as _runner_emit
+
+        runner_token = _runner_emit._HEADLESS_RUNNER.set(params.get("headless_runner") is True)
         try:
             reply = _dispatch_emit_body(
                 params,
@@ -2851,6 +2858,7 @@ def _dispatch_emit(
             writes.rollback()
             raise
         finally:
+            _runner_emit._HEADLESS_RUNNER.reset(runner_token)
             _EMIT_LIVENESS.reset(stack_token)
 
 

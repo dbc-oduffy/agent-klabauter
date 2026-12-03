@@ -503,9 +503,12 @@ _UNFOLDED_PREFIXES = ("place-",)
 def refuse_unfolded_legs(workflow: str, script: str) -> list[str]:
     """One message per composed leg that must fold into another: a `place-` leg, `late-rows-read`, or an
     op-relay leg with no floor declaration for `workflow`. Empty means the script is clean; the caller raises."""
+    from coordinator_core.ops.dispatch_emit.prompt_fragments import _DEF_RE
+
+    labels = dict(_DEF_RE.findall(script))
     refused: list[str] = []
     for leg in emitted_legs(script):
-        label = leg.label
+        label = _literal_prefix(labels.get(leg.label, "")) or leg.label
         if label.startswith(_UNFOLDED_PREFIXES) or label in _UNFOLDED_LABELS:
             refused.append(f"{workflow}: leg {label!r} is a sub-minute model leg and must fold into another leg")
         elif leg.agent_type == _UNFOLDED_OP_RELAY_TYPE:

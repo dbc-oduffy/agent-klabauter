@@ -238,7 +238,7 @@ def _is_tagged(js: str, start: int) -> bool:
     return False
 
 
-def stage_literal_runs(js: str, name: str, stager: Stager) -> str:
+def stage_literal_runs(js: str, name: str, stager: Stager, *, floor: int = MIN_STAGE_BYTES) -> str:
     """``js`` with each large static run replaced by its pointer literal.
 
     A run is single-quoted literals joined by ` + `, or the static text of a template literal between its
@@ -256,7 +256,7 @@ def stage_literal_runs(js: str, name: str, stager: Stager) -> str:
         if lead == 0 and js[max(0, run[0][0] - len(_JOIN)) : run[0][0]] == _JOIN:
             lead = len(text[:tail]) - len(text[:tail].lstrip())
         body = text[lead:tail]
-        if len(body.encode("utf-8")) < MIN_STAGE_BYTES and not needs_binding(body):
+        if len(body.encode("utf-8")) < floor and not needs_binding(body):
             continue
 
         def build(nm: str, text=text, lead=lead, tail=tail, body=body) -> str:
@@ -286,7 +286,7 @@ def stage_literal_runs(js: str, name: str, stager: Stager) -> str:
             if lead == 0 and a > ts + 1:
                 lead = len(text[:tail]) - len(text[:tail].lstrip())
             body = text[lead:tail]
-            if len(body.encode("utf-8")) < MIN_STAGE_BYTES:
+            if len(body.encode("utf-8")) < floor:
                 continue
 
             def build_t(nm: str, text=text, lead=lead, tail=tail, body=body) -> str:

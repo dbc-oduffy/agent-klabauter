@@ -458,6 +458,16 @@ def refire_notes(count: int) -> list[dict]:
     ]
 
 
+def seed_halted_run(root: Path, run_id: str, notes: list[dict]) -> None:
+    """Write `notes` as `run_id`'s record-dir notes file under `root`, the state a resume of that run reads."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import NOTES_FILE
+
+    target = record_dir(root, run_id) / NOTES_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("".join(json.dumps({"note": n["note"], "at": n["at"]}) + "\n" for n in notes), encoding="utf-8", newline="\n")
+
+
 def refire_table(padded: str, counts: tuple[int, ...] = (1, 24)) -> dict:
     """The m_plus refire resume script (chain-hop launcher child, in-run commit, 4 prior run ids) at each carried-note count.
 
@@ -752,6 +762,74 @@ def attribute() -> dict:
         prev = cur
         rows.append(row)
     return {"base_sha": _BUDGET_SET_SHA, "rows": rows}
+
+
+FRESH_L_WRITES = tuple(f"pkg/mod_{i}.py" for i in range(5))
+_FRESH_L_SIZING_REL = "state/sizings/2026-12/fresh-l-plan-probe.yaml"
+
+
+def fresh_l_plan(writes: tuple[str, ...] = FRESH_L_WRITES, notes: int = 0, plugin_root: Optional[str] = None) -> dict:
+    """A fresh (or, with `notes`, refire) engine-ask compose of a size L, route plan sizing at default arguments.
+
+    Hoisting on, the real runner cap, a staged-prompt sink. `total` is the returned script, `margin` its room under
+    `ASK_SCRIPT_CEILING_BYTES`. `other_body_lines` is the pooled body-line component of the same compose at the default
+    staging floor, measured by recomposing one byte under `total` with the overflow tier off so the refusal ranks it."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, ask_plan_blitz, ask_roadmap, compose_size, emit
+    from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES as ceiling
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
+    from coordinator_core.temp_layout import managed_temp_dir
+    from coordinator_core.warm.caller_context import resolve_caller_context
+
+    import yaml
+
+    plugin_root = plugin_root or resolve_caller_context().plugin_root
+    fragment, schemas = _load_review_inputs("plan")
+    assets = dict(
+        plan_blitz_text=ask_plan_blitz.load_plan_blitz_text(plugin_root), roadmap_blitz_text=ask_roadmap.load_roadmap_blitz_text(plugin_root),
+        review_roster_fragment=fragment, review_stage_schemas=schemas,
+    )
+    state = (
+        dict(carried_notes=refire_notes(notes), prior_run_ids=REFIRE_PRIOR_RUN_IDS[:1], restore_evicted_run=True) if notes else {}
+    )
+    out: dict = {"ceiling": ceiling, "writes": len(writes), "notes": notes}
+    with managed_temp_dir("ask-bytes-probe-fresh-l-") as tmp:
+        sizing = Path(tmp) / _FRESH_L_SIZING_REL
+        sizing.parent.mkdir(parents=True, exist_ok=True)
+        sizing.write_text(
+            yaml.safe_dump({"estimate": {"tshirt": "L"}, "route": "plan", "status": "routed", "intent": "fresh size L probe"}),
+            encoding="utf-8",
+        )
+
+        def compose(cap: int) -> str:
+            p = _Patches()
+            try:
+                _fixture_stack(p, plugin_root)
+                p.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", cap)
+                return ask_compose.compose_ask_script(
+                    repo_root=Path(tmp).as_posix(), prompt=None, sizing_rel=_FRESH_L_SIZING_REL, run_id="run-fresh-l-1",
+                    session_id=None, script_path="scratch/warp/x.mjs", in_run_commit=True, writes=list(writes), staged_out={},
+                    **state, **assets,
+                )
+            finally:
+                p.undo()
+
+        total = _size(compose(emit._WORKFLOW_SCRIPT_BYTE_CAP))
+        out.update(total=total, margin=ceiling - total, within_ceiling=total <= ceiling)
+        seen: list[tuple[str, int]] = []
+        p = _Patches()
+        try:
+            p.setattr(ask_compose, "_OVERFLOW_STAGE_FLOORS", ())
+            p.setattr(compose_size, "cap_refusal", lambda _t, _c, components: seen.extend(components) or "captured")
+            try:
+                compose(total - 1)
+            except ask_compose.AskComposeRefused:
+                pass
+        finally:
+            p.undo()
+        out["components"] = [{"name": n, "bytes": b} for n, b in seen[:5]]
+        out["other_body_lines"] = next((b for n, b in seen if n == "other body lines"), None)
+    return out
+
 
 
 def main(argv: list[str]) -> int:

@@ -369,6 +369,7 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
             "backend": backend, "executor": executor, "notify_to": target,
             "caller_session_id": params.get("session_id"), "private_engine": private_spec,
             "start": params.get("fire", True),
+            "headless_runner": params.get("fire", True) and executor == "headless",
         },
     )
     if isinstance(reply, dict) and reply.get("queued"):

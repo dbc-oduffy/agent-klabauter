@@ -41,6 +41,7 @@ from coordinator_core.ops.dispatch_emit.ask_staged_prompts import (
     Stager,
     MIN_STAGE_BYTES,
     PROMPTS_DIR,
+    deliver_script,
     decode_literal as _decode_literal,
     literal_runs,
     stage as _stage_prompt,
@@ -598,6 +599,14 @@ _RUN_VALUE_KEYS = ("run_id", "session_id", "prompt", "sizing_rel", "script_path"
 _RUN_VALUES: contextvars.ContextVar[tuple] = contextvars.ContextVar("ask_run_values", default=())
 _STAGE_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
+_STAGE_FLOOR: contextvars.ContextVar[int] = contextvars.ContextVar("ask_stage_floor", default=MIN_STAGE_BYTES)
+#: Descending floors the over-cap tier recomposes at, after the default floor overflowed the runner cap.
+_OVERFLOW_STAGE_FLOORS = (300, 150)
+
+
+class _OverCap(AskComposeRefused):
+    """The composed script is over the runner cap; `compose_ask_script` may recompose it with a lower staging floor."""
+
 
 def _unique_stager(stager: Stager, sink: dict) -> Stager:
     """``stager`` that files a body under the first free ``name``, ``name~2``, ... when the name holds other text."""
@@ -631,7 +640,35 @@ def _staging_scope(fn: Callable[..., str]) -> Callable[..., str]:
 def _stage_expr(expr: str, name: str, stager: Optional[Stager] = None) -> str:
     """``expr`` with each large static literal run replaced by a pointer to its staged file; unchanged with no stager."""
     stager = stager or _ACTIVE_STAGER.get()
-    return expr if stager is None else stage_literal_runs(expr, _STAGE_NAME_UNSAFE.sub("-", name), stager)
+    return (
+        expr if stager is None
+        else stage_literal_runs(expr, _STAGE_NAME_UNSAFE.sub("-", name), stager, floor=_STAGE_FLOOR.get())
+    )
+
+
+def _overflow_tier(fn: Callable[..., str]) -> Callable[..., str]:
+    @functools.wraps(fn)
+    def inner(*args: Any, **kwargs: Any) -> str:
+        sink = kwargs.get("staged_out")
+        if sink is None:
+            return fn(*args, **kwargs)
+        before = dict(sink)
+        floor = _STAGE_FLOOR.get()
+        token = _STAGE_FLOOR.set(floor)
+        try:
+            for next_floor in (floor, *(f for f in _OVERFLOW_STAGE_FLOORS if f < floor)):
+                _STAGE_FLOOR.set(next_floor)
+                try:
+                    return fn(*args, **kwargs)
+                except _OverCap:
+                    sink.clear()
+                    sink.update(before)
+                    if not any(f < next_floor for f in _OVERFLOW_STAGE_FLOORS):
+                        raise
+        finally:
+            _STAGE_FLOOR.reset(token)
+
+    return inner
 
 
 def _declared_effort(label: str, agent_type: str, agent_model: Optional[str]) -> str:
@@ -6667,6 +6704,7 @@ def _revise_checklist_js(notes: Sequence[dict], rows: Sequence[dict], notes_stag
     )
 
 
+@_overflow_tier
 @_staging_scope
 def compose_ask_script(
     *,
@@ -6911,7 +6949,7 @@ def compose_ask_script(
     _ue_clause = ue_engine_facts_clause(repo_root)
     ue_block = f"\n\n{_ue_clause}" if _ue_clause else ""
     _notes_text = _run_notes.brief_block(list(carried_notes)).rstrip("\n")
-    _notes_staged = stager is not None and len(_notes_text.encode("utf-8")) >= MIN_STAGE_BYTES
+    _notes_staged = stager is not None and len(_notes_text.encode("utf-8")) >= _STAGE_FLOOR.get()
     if stager is not None and _notes_staged:
         stager(_REVISE_NOTES_STAGE, _notes_text)
         _notes_text = _REVISE_NOTES_POINTER.format(path=f"{record_abs}/{PROMPTS_DIR}/{_REVISE_NOTES_STAGE}.md")
@@ -9026,9 +9064,17 @@ def compose_ask_script(
     _prior_runs = tuple(dict.fromkeys(
         [*prior_run_ids, *(str(e["run"]) for e in carried_notes if e.get("run") and e["run"] != run_id)]
     ))
-    _checklist_js = _revise_checklist_js(
-        carried_notes, _revise_register_rows(repo_root, run_id, _prior_runs), notes_staged=_notes_staged,
-    )
+    revise_rows = _revise_register_rows(repo_root, run_id, _prior_runs)
+    if stager is not None:
+        row_block = _run_notes.checklist_block([], revise_rows)
+        row_file = f"{record_abs}/{PROMPTS_DIR}/revise-requirements.md"
+        row_pointers = [
+            {**row, "text": f"Read requirement {row['id']} in {row_file}."} for row in revise_rows
+        ]
+        if len(row_block.encode("utf-8")) - len(_run_notes.checklist_block([], row_pointers).encode("utf-8")) >= _STAGE_FLOOR.get():
+            stager("revise-requirements", row_block)
+            revise_rows = row_pointers
+    _checklist_js = _revise_checklist_js(carried_notes, revise_rows, notes_staged=_notes_staged)
     if _checklist_js:
         b.append("  let _reviseGaps = [];")
     b.append("  let _lateIds = [];")
@@ -9309,7 +9355,8 @@ def compose_ask_script(
     review_text = _single_exit_review(
         [
             _emit._unconst(
-                stage_literal_runs(block, "review-reverify", stager) if stager and title == REVERIFY_PHASE else block,
+                stage_literal_runs(block, "review-reverify", stager, floor=_STAGE_FLOOR.get())
+                if stager and title == REVERIFY_PHASE else block,
                 _REVIEW_RESULT_NAMES,
             )
             for title, block in review_blocks
@@ -11599,6 +11646,40 @@ def _share_repo_root(script: str, roots: Sequence[str]) -> str:
     return body[:at] + decls + body[at:]
 
 
+_STAGED_PROMPT_SUFFIX = r".md in full and follow it as the rest of this brief.\n'"
+_STAGED_PROMPT_FN = "_readStagedPrompt"
+
+
+def _share_staged_prompt_paths(script: str) -> str:
+    paths: dict[str, list[tuple[int, int, str]]] = {}
+    for start, end in _prompt_fragments._scan_literals(script):
+        literal = script[start:end]
+        if not literal.startswith("'Read ") or not literal.endswith(_STAGED_PROMPT_SUFFIX):
+            continue
+        prefix, marker, name = literal[:-len(_STAGED_PROMPT_SUFFIX)].rpartition(f"/{PROMPTS_DIR}/")
+        if marker and re.fullmatch(r"[A-Za-z0-9._~-]+", name):
+            paths.setdefault(prefix + marker, []).append((start, end, name))
+    edits = []
+    declarations = []
+    for prefix, pointers in paths.items():
+        if len(pointers) < 3:
+            continue
+        fn = f"{_STAGED_PROMPT_FN}{len(declarations)}"
+        declarations.append(f"const {fn} = (n) => {prefix}' + n + '{_STAGED_PROMPT_SUFFIX};\n")
+        edits.extend((a, b, f"{fn}({_lit(name)})") for a, b, name in pointers)
+    if not edits:
+        return script
+    parts = []
+    last = 0
+    for start, end, value in sorted(edits):
+        parts.extend((script[last:start], value))
+        last = end
+    parts.append(script[last:])
+    script = "".join(parts)
+    at = script.rfind("\n", 0, script.index(ASK_MANIFEST_MARKER)) + 1
+    return script[:at] + "".join(declarations) + script[at:]
+
+
 def _finish_script(
     b: list[str],
     manifest_rel: str,
@@ -11628,6 +11709,8 @@ def _finish_script(
     script = _share_sidecar_dir(script)
     script = _share_chain_params(script)
     script = _share_review_wave_list(script)
+    if _STAGE_FLOOR.get() < MIN_STAGE_BYTES:
+        script = _share_staged_prompt_paths(script)
     script = _share_repo_root(script, repo_roots)
     script = _share_brief_precedence(script)
     script = _share_agent_head(script)
@@ -11640,11 +11723,14 @@ def _finish_script(
     unfolded = refuse_unfolded_legs("ask", script)
     if unfolded:
         raise AskComposeRefused("; ".join(unfolded))
-    total = len(script.encode("utf-8"))
-    if total > _emit._WORKFLOW_SCRIPT_BYTE_CAP:
-        raise AskComposeRefused(
-            _compose_size.cap_refusal(total, _emit._WORKFLOW_SCRIPT_BYTE_CAP, _body_components(meta, b))
-        )
+    cap = _emit._WORKFLOW_SCRIPT_BYTE_CAP
+    total = len(deliver_script(script).encode("utf-8"))
+    can_stage_more = _ACTIVE_STAGER.get() is not None and any(f < _STAGE_FLOOR.get() for f in _OVERFLOW_STAGE_FLOORS)
+    if (
+        (total > cap and _emit.runner_byte_cap() is not None)
+        or (can_stage_more and total > min(cap, _compose_size.ASK_SCRIPT_CEILING_BYTES))
+    ):
+        raise _OverCap(_compose_size.cap_refusal(total, cap, _body_components(meta, b)))
     return script
 
 

@@ -271,6 +271,7 @@ from __future__ import annotations
 
 import ast
 import functools
+import contextvars
 import json
 import logging
 import os
@@ -606,12 +607,13 @@ def resolve_agent_model(agent_type: str, override: Optional[str] = None) -> str:
             f"override was supplied and no definition frontmatter model was found{looked} "
             "-- supply agent_model or add `model:` to the definition"
         )
-    if override and override != pinned:
+    resolved = _in_family(family, agent_type, pinned)
+    if override and override not in (pinned, resolved):
         raise MalformedAgentOverrideError(
             f"agent_model {override!r} would change {agent_type!r}, pinned to "
             f"{pinned!r} by its DoE definition -- drop agent_model"
         )
-    return _in_family(family, agent_type, pinned)
+    return resolved
 
 
 
@@ -716,6 +718,11 @@ _REVIEW_PHASE_TITLE = "Review"
 # this module does not control. Checked once, against the fully composed
 # script text, right before `compose_script` returns.
 _WORKFLOW_SCRIPT_BYTE_CAP = 524288
+_HEADLESS_RUNNER: contextvars.ContextVar[bool] = contextvars.ContextVar("emit_headless_runner", default=False)
+
+
+def runner_byte_cap() -> Optional[int]:
+    return None if _HEADLESS_RUNNER.get() else _WORKFLOW_SCRIPT_BYTE_CAP
 
 # (c) The mise-en-place ceremony's <=5 write-capable-executor barrier
 # (cross-repo memo archive/2026-09-11-coordinator-content-repo-em-mise-concurrency-cap-
@@ -8684,7 +8691,8 @@ def compose_script(
     # Workflow runner will only refuse later at fire time (see
     # `_WORKFLOW_SCRIPT_BYTE_CAP`).
     script_size = len(script.encode("utf-8"))
-    if script_size > _WORKFLOW_SCRIPT_BYTE_CAP:
+    runner_cap = runner_byte_cap()
+    if runner_cap is not None and script_size > runner_cap:
         row_count = sum(len(wave) for wave in waves)
         raise ScriptOverCapError(
             f"composed script is {script_size} bytes, over the Workflow "

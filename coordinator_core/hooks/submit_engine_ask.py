@@ -1749,7 +1749,7 @@ def _queue_behind(
     spec = None
     principal = None
     if isinstance(fire, Mapping):
-        spec = {k: v for k, v in fire.items() if v is not None}
+        spec = {k: v for k, v in fire.items() if v is not None and k != "headless_runner"}
         if spec.get("start", True):
             from coordinator_core.ops.workflow_fire.authority import require_queue_authority
 
@@ -3850,7 +3850,7 @@ def _wall_note(root: Path, run_id: str) -> str:
 
 #: Params every refire carries; any other key is the call's own (stop_after, brief, chatty, writes,
 #: cross-repo approval) and the halt-time script cannot honour it, so such a call goes through the launcher.
-_RESUME_NEUTRAL_PARAMS = frozenset({"session_id", "ask", "sizing_path", "reserved_run_id"})
+_RESUME_NEUTRAL_PARAMS = frozenset({"session_id", "ask", "sizing_path", "reserved_run_id", "headless_runner"})
 
 
 def _stored_refusal(record: dict) -> Optional[str]:
@@ -4928,6 +4928,9 @@ def _evaluate(
             params["family"] = call_family
     if approved:
         params["cross_repo_approved"] = True
+    queue_fire = payload.get("queue_fire")
+    if isinstance(queue_fire, Mapping) and queue_fire.get("headless_runner") is True:
+        params["headless_runner"] = True
 
     result: Any = None
     if sizing_rel and asks is None and "from_sizing" not in params:
