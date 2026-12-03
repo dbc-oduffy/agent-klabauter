@@ -2983,9 +2983,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "5efe27dc605d9b45c03a05602d81c8a492898db1",
-    "coordinator_core/_engine_source_head": "c525dd376703e38fd4b1b3d79c2318fa4befe161",
-    "coordinator_core/_engine_stamp": "c525dd376703e38fd4b1b3d79c2318fa4befe161",
+    "coordinator_core/_engine_published_at": "6a64da3865ecdcd86e53e8d327a3cd3c8c682534",
+    "coordinator_core/_engine_source_head": "0a4b7e564a912936ca9274c130640ece9f6554a4",
+    "coordinator_core/_engine_stamp": "0a4b7e564a912936ca9274c130640ece9f6554a4",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -7195,7 +7195,7 @@
     "coordinator_core/ops/dispatch_emit/pipeline_compose.py": "f70eea296b5b9835d6c1ca13b87d274ccdd8dda2",
     "coordinator_core/ops/dispatch_emit/pipeline_contract.py": "571cce2d811e49c85ddf8740a92c9adc4ae4dafc",
     "coordinator_core/ops/dispatch_emit/pipeline_inputs.py": "ab93453b132f5e6fbf5020bc23f714265b5dac2a",
-    "coordinator_core/ops/dispatch_emit/pipeline_manifest.py": "04899e74485814e5f0cc8ebee7d62c782008205d",
+    "coordinator_core/ops/dispatch_emit/pipeline_manifest.py": "ac66d274a9ae7b9f3691e6e2e451c871c55790fb",
     "coordinator_core/ops/dispatch_emit/pipeline_run.py": "de49ac23d57c0702ba94927b9a77942d56cb0362",
     "coordinator_core/ops/dispatch_emit/pipeline_stage_roles.py": "a831c8185711164ee19c47a05e1b2feb7533250e",
     "coordinator_core/ops/dispatch_emit/plan_base_rebind.py": "b29d7ea6672b7b33a300d53ca5045571ae71e841",
@@ -8947,7 +8947,7 @@
     "coordinator_core/ops/dispatch_emit/tests/test_pipeline_compose_ue_mandatory_belt.py": "ac2ce1b2b35d0205a53f04d8e74d312d27e089de",
     "coordinator_core/ops/dispatch_emit/tests/test_pipeline_contract.py": "466bdaf5a8eee4973074be6d345d705cbb17259e",
     "coordinator_core/ops/dispatch_emit/tests/test_pipeline_doe_manifests.py": "5cd2b02cda55afdcc6bc33401cbf678cea31dcfb",
-    "coordinator_core/ops/dispatch_emit/tests/test_pipeline_manifest_brief_and_halt.py": "a5e35b821bdb7d1e2b8df97e649123b2b1a8fe0c",
+    "coordinator_core/ops/dispatch_emit/tests/test_pipeline_manifest_brief_and_halt.py": "73dc3a98b87f5f8e969e83d53d9ef544f0b38815",
     "coordinator_core/ops/dispatch_emit/tests/test_pipeline_manifest_plugin_root.py": "3aaf0f359430d6afaabd7a130be37fc4703b33da",
     "coordinator_core/ops/dispatch_emit/tests/test_pipeline_manifest_refusals.py": "d051dec9dae1e08ec604ea24872e7d781ccca031",
     "coordinator_core/ops/dispatch_emit/tests/test_pipeline_plan_review.py": "c4d793065c103150c947394a17e50f4109105e02",
@@ -14854,5 +14854,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "a9f82366df2bd975d606c943c9fa481020b91251"
+  "source_head": "a21bf85819c3e78d0231068e5c51857f1b4f6901"
 }

@@ -63,7 +63,13 @@ _TOP_KEYS = set(_SCHEMA["properties"])
 _INPUT_KEYS = set(_SCHEMA["properties"]["inputs"]["properties"])
 _FLAG_KEYS = {"allowed", "default"}
 _LIST_KINDS = ("strings", "roster")
-_MODELS = ("haiku", "sonnet", "opus")
+# A stage model is a tier name or a family model id; the launcher resolves it per
+# family (PM ruling 2026-12-02: every mistral slot routes to the current zai-glm), so
+# resolved ids like zai-glm-5-3 or mistral-large-4 are as valid as tier names. The
+# haiku/sonnet/opus-only tuple burned a live research emit (Example-Game-Repo fire 8756b5fb,
+# ask-20261202T234659-dce8ad: PipelineEmitRefused because the pipeline's stages
+# configured zai-glm-5-3 and mistral-large-4).
+_MODELS = ("haiku", "sonnet", "opus", "fable", "mythos")
 _EFFORTS = ("low", "medium", "high")
 _WHEN_KEYS = {"flag", "return", "nonempty", "equals"}
 _AGENT_KLABAUTER_STAGE_KEYS = {"halts_unless_nonempty", "halts_unless_count", "requires_output"}
@@ -266,8 +272,12 @@ def _load_stage(
         reasons.append(f"{label}: needs agent_type or agent_type_from")
     if isinstance(raw.get("phase"), str) and not raw["phase"].strip():
         reasons.append(f"{label}: phase must be non-empty")
-    if isinstance(raw.get("model"), str) and raw["model"] not in _MODELS:
-        reasons.append(f"{label}: model {raw['model']!r} is not one of {', '.join(_MODELS)}")
+    stage_model = raw.get("model")
+    if isinstance(stage_model, str) and not stage_model.strip():
+        reasons.append(f"{label}: model must be non-empty")
+    elif isinstance(stage_model, str) and stage_model not in _MODELS:
+        # Not a tier name: an explicit model id the launcher resolves per family.
+        pass
     if isinstance(raw.get("effort"), str) and raw["effort"] not in _EFFORTS:
         reasons.append(f"{label}: effort {raw['effort']!r} is not one of {', '.join(_EFFORTS)}")
     from_ref = raw.get("agent_type_from")

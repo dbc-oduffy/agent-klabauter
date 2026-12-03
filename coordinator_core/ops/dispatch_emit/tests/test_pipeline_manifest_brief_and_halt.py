@@ -60,6 +60,21 @@ def _refusal(tmp_path, stages):
     return "\n".join(exc.value.reasons)
 
 
+def test_stage_model_accepts_a_resolved_family_model_id(tmp_path):
+    """A stage model may be a family-resolved id, not only a tier name - the
+    haiku/sonnet/opus-only tuple burned a live research emit (Example-Game-Repo fire
+    8756b5fb, ask-20261202T234659-dce8ad: PipelineEmitRefused because the
+    pipeline's stages configured zai-glm-5-3 and mistral-large-4; the launcher
+    resolves both per PM ruling 2026-12-02)."""
+    for model in ("zai-glm-5-3", "mistral-large-4", "gpt-6.2-sol", "mythos"):
+        manifest = _load(tmp_path / model.replace(".", "-").replace(" ", "-"),
+                         [_stage("s", model=model)])
+        assert manifest.stages[0].model == model
+    with pytest.raises(PipelineEmitRefused) as exc:
+        _load(tmp_path / "empty", [_stage("s-empty", model="  ")])
+    assert "model must be non-empty" in " ".join(exc.value.reasons)
+
+
 def test_vendored_schema_matches_doe_when_present():
     if not DOE.is_file():
         pytest.skip("coordinator-content-repo tree not present")
