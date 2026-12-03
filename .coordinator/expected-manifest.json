@@ -110,7 +110,7 @@
     "coordinator/bin/_unimatrix/link_key.py": "8d3b91a012c31d70e667d1096034662fdb476920",
     "coordinator/bin/_unimatrix/off_switch.py": "6e48c50cdd17175627ee8b26226accc275577476",
     "coordinator/bin/_unimatrix/paths.py": "fa8da9db8053bb85ef30eee3cb9603680cd00251",
-    "coordinator/bin/_unimatrix/proc.py": "bda59377bc24b232dfc5ac558da4e965e26d2373",
+    "coordinator/bin/_unimatrix/proc.py": "eb6248bc1cae8ca442b44d5ea0c27c5e9e246af2",
     "coordinator/bin/_unimatrix/protocol.py": "31d75519203002d32cb561eb1ce29f3e90befc00",
     "coordinator/bin/_unimatrix/pty_bar.py": "77b8c99c83fad69b540194e60da1c2be9e901b9a",
     "coordinator/bin/_unimatrix/sender_role.py": "e2e41e9de383052114a2f758f336025d427afa5c",
@@ -2248,7 +2248,7 @@
     "coordinator/bin/tests/test_unimatrix_codex_launch_spawns.py": "e6fffaa3f84d2ea692802639ab2790742a87e509",
     "coordinator/bin/tests/test_unimatrix_codex_one_row_per_session.py": "2c636e84c41f347846dc4b83c13d41b1316936ca",
     "coordinator/bin/tests/test_unimatrix_codex_route_listed_ready_send.py": "751aca72e59c12640858bed4e7327059c2dbd7c6",
-    "coordinator/bin/tests/test_unimatrix_codex_shared_appserver_advertised.py": "ca4c2377d9e056dccbe57df8e0bb1ce8ccd6f5d5",
+    "coordinator/bin/tests/test_unimatrix_codex_shared_appserver_advertised.py": "aefcad7a98f51a3355ab975cdca1e1ae3d7d7e41",
     "coordinator/bin/tests/test_unimatrix_codex_survives_router_restart.py": "b6bde1ac1e3e664f50c7282e3c11db712750578a",
     "coordinator/bin/tests/test_unimatrix_codex_transport_reply_reaches_peer.py": "e22649fd3e2f2413427047fe0bc6f3a744946916",
     "coordinator/bin/tests/test_unimatrix_console_title.py": "0e1712143a5614cbdae2f13909661c6da3b079b2",
@@ -2985,9 +2985,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "27f78638418e8741bfbe762e81ca97c6b774ce97",
-    "coordinator_core/_engine_source_head": "6d1a864f72ac99f8b49fea57919002e9cb9cb6fe",
-    "coordinator_core/_engine_stamp": "6d1a864f72ac99f8b49fea57919002e9cb9cb6fe",
+    "coordinator_core/_engine_published_at": "5165ee783eab00ea6114730f598f9fc61049aead",
+    "coordinator_core/_engine_source_head": "cf0bfc81cded6e9555e37fb90bee7e477040c343",
+    "coordinator_core/_engine_stamp": "cf0bfc81cded6e9555e37fb90bee7e477040c343",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -14859,5 +14859,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "e7c6449cefab3a471d5e14b6c5813c50cc71b6a3"
+  "source_head": "c4fe7d642e20c9de175e5d046ba7f9c68a88fb1b"
 }

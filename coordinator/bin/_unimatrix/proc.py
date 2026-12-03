@@ -875,8 +875,9 @@ def codex_holder_live(row, pid_alive_fn=None, proc_start_fn=None, presence_held_
                for pid in holders or ())
 
 
-def _is_recorded_shared_daemon(row, pid, proc_start_fn=None, argv_fn=None) -> bool:
-    """True when `pid` is the row's recorded managed app-server daemon, birth-verified, holding its thread lock."""
+def _is_recorded_shared_daemon(row, pid, proc_start_fn=None, argv_fn=None, clients_fn=None) -> bool:
+    """True when `pid` is the row's recorded app-server daemon, birth-verified, holding its thread lock, and
+    either managed or serving an attached codex client."""
     recorded = row.get("codexPid")
     birth = row.get("codexProcStart")
     if type(recorded) is not int or pid != recorded or not birth:
@@ -884,7 +885,96 @@ def _is_recorded_shared_daemon(row, pid, proc_start_fn=None, argv_fn=None) -> bo
     if (proc_start_fn or proc_start)(pid) != birth:
         return False
     argv = (argv_fn or _process_argv)(pid) or []
-    return "app-server" in argv[1:] and "--managed-daemon" in argv[1:]
+    if "app-server" not in argv[1:]:
+        return False
+    return "--managed-daemon" in argv[1:] or _daemon_has_attached_client(argv, clients_fn, pid)
+
+
+def _argv_option(argv, flag) -> "str | None":
+    """The value of `--flag VALUE` or `--flag=VALUE` in `argv`, else None."""
+    for index, arg in enumerate(argv):
+        if arg == flag and index + 1 < len(argv):
+            return argv[index + 1]
+        if arg.startswith(flag + "="):
+            return arg[len(flag) + 1:]
+    return None
+
+
+def _listen_url(url) -> str:
+    return (url or "").strip().rstrip("/").lower()
+
+
+# invariant: client discovery walks the process table, and the router asks once per codex row, so one walk is
+# reused for the TTL.
+_REMOTE_CLIENTS: "tuple[float, list[str]] | None" = None
+_REMOTE_CLIENTS_TTL_S = 3.0
+
+
+def _remote_client_urls() -> "list[str]":
+    """`--remote` endpoints of every live codex client process (`codex`, `codex-coordinator`, ...).
+
+    Reads a command line only for processes whose image name starts with `codex`; fails closed to no clients."""
+    global _REMOTE_CLIENTS
+    now = time.monotonic()
+    if _REMOTE_CLIENTS is not None and now - _REMOTE_CLIENTS[0] < _REMOTE_CLIENTS_TTL_S:
+        return list(_REMOTE_CLIENTS[1])
+    try:
+        import psutil
+    except ImportError:
+        return []
+    urls = []
+    try:
+        for process in psutil.process_iter(["name"]):
+            if not (process.info.get("name") or "").lower().startswith("codex"):
+                continue
+            try:
+                argv = process.cmdline()
+            except psutil.Error:
+                continue
+            # trap: the router's own sends are one-shot `codex --remote <url> queue ...` clients, not attached sessions.
+            if not argv or "app-server" in argv[1:] or "queue" in argv[1:]:
+                continue
+            remote = _argv_option(argv[1:], "--remote")
+            if remote:
+                urls.append(_listen_url(remote))
+    except (OSError, psutil.Error):
+        return []
+    _REMOTE_CLIENTS = (now, urls)
+    return list(urls)
+
+
+def _established_to_port(pid, port) -> bool:
+    """True when `pid` has an ESTABLISHED TCP connection on its listening `port` (a client is attached)."""
+    try:
+        import psutil
+    except ImportError:
+        return False
+    try:
+        process = psutil.Process(pid)
+        connections = getattr(process, "net_connections", None) or process.connections
+        return any(c.status == psutil.CONN_ESTABLISHED and c.laddr and c.laddr.port == port
+                   for c in connections(kind="tcp"))
+    except (OSError, psutil.Error):
+        return False
+
+
+def _daemon_has_attached_client(daemon_argv, clients_fn=None, pid=None, established_fn=None) -> bool:
+    """True when a live codex client is attached to the daemon's `--listen` endpoint: a codex process whose argv
+    carries `--remote <that url>`, or (ws listener) an established TCP connection on the daemon's listen port.
+
+    A daemon that merely retains a disconnected root's lock has neither and is not proof of life."""
+    listen = _listen_url(_argv_option(daemon_argv[1:], "--listen"))
+    if not listen or listen in ("unix:", "unix://", "stdio://"):
+        return False
+    if listen in (clients_fn or _remote_client_urls)():
+        return True
+    if listen.startswith(("ws://", "wss://")) and type(pid) is int:
+        try:
+            port = int(listen.rsplit(":", 1)[1].split("/")[0])
+        except (IndexError, ValueError):
+            return False
+        return (established_fn or _established_to_port)(pid, port)
+    return False
 
 
 def codex_holders_live(peers) -> dict:
