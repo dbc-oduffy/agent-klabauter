@@ -98,12 +98,31 @@ def _live(row: dict) -> bool:
 
 def _vram_held(row: dict) -> bool:
     """True when a discrete GPU reports at least ``VRAM_HELD_MIB`` in use; unified memory is never VRAM."""
-    gpus = row.get("gpus")
-    for gpu in gpus if isinstance(gpus, list) else []:
+    raw = row.get("gpus")
+    gpu_list = raw if isinstance(raw, list) else []
+    measured = False
+    for gpu in gpu_list:
         if not isinstance(gpu, dict) or gpu.get("unified"):
             continue
         used = _num(gpu.get("vram_used_mib"))
+        measured = measured or used is not None
         if used is not None and used >= VRAM_HELD_MIB:
+            return True
+    unified = any(isinstance(g, dict) and g.get("unified") for g in gpu_list)
+    if not measured and not unified:
+        used = _num(row.get("vram_used_mib"))
+        return used is not None and used >= VRAM_HELD_MIB
+    return False
+
+
+def _tree_busy(row: dict) -> bool:
+    """True when a hot unattributed ``top_cpu`` process (session ``?``) sits in a tree at least ``IDLE_DWELL_S`` old."""
+    top = row.get("top_cpu")
+    for entry in top if isinstance(top, list) else []:
+        if not isinstance(entry, dict) or entry.get("session") != "?":
+            continue
+        pcpu, age = _num(entry.get("pcpu")), _num(entry.get("tree_age_s"))
+        if pcpu is not None and age is not None and pcpu >= IDLE_LOAD_PCT and age >= IDLE_DWELL_S:
             return True
     return False
 
@@ -120,7 +139,7 @@ def is_idle(row: object, now: Optional[float] = None, grants: object = None) -> 
             return False
         if not _fresh(row, time.time() if now is None else now):
             return False
-        if _live(row) or _rows(grants) or _vram_held(row):
+        if _live(row) or _rows(grants) or _vram_held(row) or _tree_busy(row):
             return False
         if _gpu_idle(row):
             return True

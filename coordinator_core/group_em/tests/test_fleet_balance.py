@@ -202,3 +202,47 @@ def test_a_box_with_no_booking_and_no_vram_still_goes_idle() -> None:
     assert fb.is_idle(unified, NOW)
     alerts, _ = fb.scan([low, _row("b", cpu_pct=95.0)], {}, {}, {"a": NOW - 2000}, NOW)
     assert [a["idle_box"] for a in alerts] == ["a"]
+
+
+_GIPSY_WORKER = {"pid": 3557737, "pcpu": 128.0, "session": "?", "tree_age_s": 3220}
+
+
+def _gipsy_gap_alerts(row):
+    peer = _row("b", cpu_pct=95.0)
+    alerts, dwell, _, _ = fb.scan_measured([row, peer], {}, {}, {"a": NOW - 3100}, NOW, seen={"a": NOW - 60})
+    return alerts, dwell
+
+
+def test_gipsy_a_row_with_only_top_level_vram_is_not_idle() -> None:
+    row = _row("a", cpu_pct=5.0, gpu_util=0.0, vram_used_mib=4320)
+    alerts, dwell = _gipsy_gap_alerts(row)
+    assert alerts == [] and "a" not in dwell
+
+
+def test_gipsy_b_worker_sample_with_no_gpu_vram_and_a_hot_old_tree_is_not_idle() -> None:
+    row = _row("a", cpu_pct=5.0, gpu_util=0.0, top_cpu=[dict(_GIPSY_WORKER)])
+    assert not fb.is_idle(row, NOW)
+    alerts, dwell = _gipsy_gap_alerts(row)
+    assert alerts == [] and "a" not in dwell
+
+
+def test_gipsy_c_worker_sample_holding_4320_mib_at_zero_util_is_not_idle() -> None:
+    row = _row(
+        "a", cpu_pct=5.0, gpu_util=0.0, top_cpu=[dict(_GIPSY_WORKER)],
+        gpus=[{"index": 0, "util_pct": 0.0, "vram_used_mib": 4320}],
+    )
+    assert not fb.is_idle(row, NOW)
+    alerts, dwell = _gipsy_gap_alerts(row)
+    assert alerts == [] and "a" not in dwell
+
+
+def test_gipsy_gap_worker_gap_sequence_resets_the_dwell_at_the_worker_sample() -> None:
+    gap = _row("a", cpu_pct=5.0, gpu_util=0.0, gpus=[{"index": 0, "util_pct": 0.0, "vram_used_mib": 0}])
+    worker = _row("a", cpu_pct=5.0, gpu_util=0.0, gpus=[{"index": 0, "util_pct": 0.0, "vram_used_mib": 4320}])
+    peer = _row("b", cpu_pct=95.0)
+    alerts, dwell, _, seen = fb.scan_measured([gap, peer], {}, {}, {"a": NOW - 3100}, NOW, seen={"a": NOW - 60})
+    assert [a["idle_box"] for a in alerts] == ["a"]
+    alerts, dwell, _, seen = fb.scan_measured([worker, peer], {}, {}, dwell, NOW + 30, seen=seen)
+    assert alerts == [] and dwell == {}
+    alerts, dwell, _, _ = fb.scan_measured([gap, peer], {}, {}, dwell, NOW + 60, seen=seen)
+    assert alerts == [] and dwell == {"a": NOW + 60}

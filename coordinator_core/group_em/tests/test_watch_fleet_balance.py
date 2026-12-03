@@ -414,3 +414,39 @@ def test_a_far_box_with_only_held_vram_is_never_named_idle() -> None:
     out: list = []
     dwell = _tick(_rec({"far-1": NOW - 16 * 60}), out)
     assert out == [] and "far-1" not in dwell["dwell"]
+
+
+def _gipsy_worker_tick(tree_age_s: object) -> tuple[list, dict]:
+    worker = {"pid": 3557737, "pcpu": 128.0, "session": "?", "tree_age_s": tree_age_s}
+    far_row = _row("far-1", "gipsy", 5.0, gpu_util=0.0, top_cpu=[worker])
+    _seed([_row("local", "machine-a", 95.0), far_row])
+    _stamp_local(95.0)
+    out: list = []
+    dwell = _tick(_rec({"far-1": NOW - 52 * 60}), out)
+    return out, dwell
+
+
+def test_a_far_box_whose_53m_job_tree_has_a_hot_worker_is_never_named_idle() -> None:
+    out, dwell = _gipsy_worker_tick(3220)
+    assert not any("IDLE-BOX" in line for line in out)
+    assert "far-1" not in dwell["dwell"]
+
+
+def test_a_far_box_whose_hot_worker_tree_is_young_is_still_named_idle() -> None:
+    out, _ = _gipsy_worker_tick(120)
+    assert any("IDLE-BOX gipsy idle 52m" in line for line in out)
+
+
+@pytest.mark.parametrize(
+    "gpus",
+    [
+        [{"index": 0, "util_pct": 0.0, "vram_used_mib": 10}],
+        [{"index": 0, "util_pct": 0.0, "unified": True}],
+    ],
+)
+def test_the_top_level_vram_fallback_is_ignored_when_a_gpu_entry_measured_or_is_unified(gpus: list) -> None:
+    from coordinator_core.group_em import fleet_balance as fb
+
+    row = _row("far-1", "gipsy", 5.0, gpus=gpus, vram_used_mib=4320)
+    assert fb.is_idle(row, NOW)
+    assert not fb.is_idle(_row("far-1", "gipsy", 5.0, vram_used_mib=4320), NOW)

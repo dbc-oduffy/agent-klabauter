@@ -191,12 +191,73 @@ def test_real_host_sample_fills_maxima_commit_and_spawns_at_most_one_child(monke
 def test_posix_ps_parses_ppid_and_comm_with_spaces(monkeypatch):
     class Done:
         returncode = 0
-        stdout = b"  10     1  2048  12.5 /Applications/My App/bin\n  11    10  1024   3.0 node\n"
+        stdout = (b"  10     1  2048  12.5 02-03:04:05 /Applications/My App/bin\n"
+                  b"  11    10  1024   3.0    00:18 node\n"
+                  b"  12    10  1024   3.0   bogus node\n")
 
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: Done())
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append(a[0]) or Done())
     rows = capacity_probe._posix_ps()
-    assert rows[0] == {"pid": 10, "ppid": 1, "comm": "/Applications/My App/bin", "pcpu": 12.5, "rss_mb": 2}
-    assert rows[1]["ppid"] == 10
+    assert rows[0] == {"pid": 10, "ppid": 1, "comm": "/Applications/My App/bin", "pcpu": 12.5, "rss_mb": 2,
+                       "age_s": 2 * 86400 + 3 * 3600 + 4 * 60 + 5}
+    assert rows[1]["ppid"] == 10 and rows[1]["age_s"] == 18
+    assert [r["pid"] for r in rows] == [10, 11, 12]
+    assert "age_s" not in rows[2] and rows[2]["rss_mb"] == 1
+    assert len(calls) == 1 and "etime=" in calls[0][-1] and calls[0][-1].endswith("comm=")
+
+
+@pytest.mark.parametrize("text,seconds", [("00:18", 18), ("53:40", 3220), ("01:53:40", 6820),
+                                          ("1-00:00:01", 86401), ("x", None), ("1:2:3:4", None), ("", None)])
+def test_parse_etime(text, seconds):
+    assert capacity_probe.parse_etime(text) == seconds
+
+
+def _ps(pid, ppid, comm, pcpu, age):
+    return {"pid": pid, "ppid": ppid, "comm": comm, "pcpu": pcpu, "rss_mb": 1, "age_s": age}
+
+
+def test_hot_worker_under_a_53m_job_carries_the_jobs_age(monkeypatch):
+    monkeypatch.setattr(capacity_probe.box_load, "read_sessions", lambda: {})
+    rows = [_ps(300, 1, "python", 0.0, 3220), _ps(400, 300, "python", 128.0, 18)]
+    top = capacity_probe._posix_top_cpu(rows)
+    assert top[0]["pid"] == 400 and top[0]["age_s"] == 18 and top[0]["tree_age_s"] == 3220
+    assert top[0]["session"] == "?"
+
+
+def test_fresh_hot_process_from_an_old_shell_does_not_inherit_the_shells_age(monkeypatch):
+    monkeypatch.setattr(capacity_probe.box_load, "read_sessions", lambda: {})
+    rows = [_ps(100, 1, "login", 0.0, 900000), _ps(200, 100, "-zsh", 0.0, 800000),
+            _ps(300, 200, "python", 90.0, 5)]
+    top = capacity_probe._posix_top_cpu(rows)
+    assert top[0]["tree_age_s"] == 5
+
+
+def test_tree_age_stops_at_a_session_process_and_the_sampler_and_a_missing_age_row(monkeypatch):
+    monkeypatch.setattr(capacity_probe.box_load, "read_sessions",
+                        lambda: {200: {"sessionId": "abcdef123456", "cwd": ""}})
+    rows = [_ps(200, 1, "claude", 0.0, 99999), _ps(300, 200, "python", 0.0, 3000),
+            _ps(400, 300, "python", 70.0, 10)]
+    assert capacity_probe._posix_top_cpu(rows)[0]["tree_age_s"] == 3000
+    monkeypatch.setattr(capacity_probe.box_load, "read_sessions", lambda: {})
+    monkeypatch.setattr(capacity_probe.os, "getpid", lambda: 300)
+    assert capacity_probe._posix_top_cpu(rows)[0]["tree_age_s"] == 10
+    monkeypatch.setattr(capacity_probe.os, "getpid", lambda: 12345)
+    gap = [_ps(400, 300, "python", 70.0, 10)]
+    assert capacity_probe._posix_top_cpu(gap)[0]["tree_age_s"] == 10
+
+
+def test_rows_without_age_leave_tree_age_absent(monkeypatch):
+    monkeypatch.setattr(capacity_probe.box_load, "read_sessions", lambda: {})
+    top = capacity_probe._posix_top_cpu([{"pid": 5, "ppid": 1, "comm": "x", "pcpu": 9.0, "rss_mb": 1}])
+    assert "age_s" not in top[0] and "tree_age_s" not in top[0]
+
+
+def test_windows_rows_carry_age_from_the_creation_filetime_in_seconds(monkeypatch):
+    now = 1_800_000_000.0
+    created = int((now - 3220 + capacity_probe._FILETIME_UNIX_EPOCH_S) * capacity_probe._FILETIME_PER_S)
+    rows = [{"pid": 7, "ppid": 3, "pcpu": 40.0, "comm": "w.exe"}, {"pid": 8, "ppid": 3, "pcpu": 1.0, "comm": "n.exe"}]
+    out = capacity_probe._with_windows_age(rows, {"cpu": {7: (created, 1.0)}}, now)
+    assert out[0]["age_s"] == 3220 and "age_s" not in out[1]
 
 
 def test_posix_top_cpu_attributes_session_and_repo_through_ancestors(monkeypatch, tmp_path):
