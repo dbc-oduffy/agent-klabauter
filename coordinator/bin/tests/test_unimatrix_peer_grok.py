@@ -61,7 +61,7 @@ def test_live_entry_yields_named_grok_peer(tmp_path: Path) -> None:
     sub.mkdir()
     home = registry(tmp_path, [{"session_id": SID, "pid": 4242, "cwd": str(sub), "opened_at": "x"}])
     peers = pg.discover_peers(home, pid_alive=lambda pid: pid == 4242)
-    assert peers == [{"name": "grok-myrepo", "vendor": "grok", "target": SID, "cwd": str(sub),
+    assert peers == [{"name": "grok-myrepo", "vendor": "grok", "target": SID, "cwd": str(sub), "pid": 4242,
                       "aliases": [f"grok-myrepo-01a1c000-on-{box()}"]}]
 
 

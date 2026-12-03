@@ -330,7 +330,11 @@ async def _pipe_exchange(endpoint, data, timeout, reply_timeout):
 
 
 def pipe_exchange(endpoint, data, timeout, reply_timeout=None):
-    """One raw newline request/reply, called off the router's event-loop thread."""
+    """One raw newline request/reply, called off the router's event-loop thread.
+
+    Raises OSError off Windows: a pipe address has no route there."""
+    if sys.platform != "win32":
+        raise OSError(f"Windows pipe endpoint unreachable off Windows: {endpoint}")
     return asyncio.run(_pipe_exchange(endpoint, data, timeout, reply_timeout))
 
 

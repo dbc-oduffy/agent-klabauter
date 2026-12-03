@@ -780,8 +780,14 @@ def _session_path(pid, expected_digest=None, expected_name_digest=None, expected
         refuse(f"refusing non-session socket {path}")
     name = _exported_name(target)
     _REACHED.update(pid=pid, name=name if isinstance(name, str) else None, session=target.get("sessionId"),
-                    router_face=bool(target.get("unimatrixRouterPid")))
+                    router_face=bool(target.get("unimatrixRouterPid")), host_pid=_host_pid(target))
     return path
+
+
+def _host_pid(entry) -> "int | None":
+    """The pid the journal reports as injected into: a Grok leg's real `hostPid` when the row carries one, else the row `pid`."""
+    host = entry.get("hostPid") if isinstance(entry, dict) else None
+    return host if type(host) is int and host > 0 else (entry.get("pid") if isinstance(entry, dict) else None)
 
 
 #: The session the last `_session_path` resolved (pid, exported name, sessionId); send-* replies name it.
@@ -1201,7 +1207,7 @@ def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_se
             reply = {"ok": False, "error": str(e)}
         except Exception as e:  # pywintypes.error is not an OSError subclass
             reply = {"ok": False, "error": f"{type(e).__name__}: {e}"}
-        record_delivery({**reply, "pid": pid, "session": reached.get("session") or expected_session_id,
+        record_delivery({**reply, "pid": reached.get("host_pid") or pid, "session": reached.get("session") or expected_session_id,
                          "name": reached.get("name"), "ref": shown_ref(reached.get("name"))})
         if emit is None:
             print(json.dumps(reply), flush=True)

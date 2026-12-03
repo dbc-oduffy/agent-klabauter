@@ -49,6 +49,7 @@ ACCEPT_READ_SECONDS = 0.05
 LEG_SCAN_SECONDS = 2
 NATIVE_DISCOVERY_VENDORS = ("mistral", "muse")
 ALIAS_DISCOVERY_VENDORS = (*NATIVE_DISCOVERY_VENDORS, "grok")
+FOOTER_ROUTES_FILE = "footer-routes.json"
 # Families whose harness has a native message slot (the Codex app-server send_message_to_thread
 # route in the peer doctrine); they get the compact envelope, every other family the full one.
 NATIVE_MESSAGE_SLOT_VENDORS = ("codex",)
@@ -1136,6 +1137,12 @@ class Registration:
             self.data.update(address, target=peer['target'], aliases=list(peer.get('aliases', [])), nameSource='engine')
         elif vendor in ALIAS_DISCOVERY_VENDORS and isinstance(peer, dict) and peer.get('target'):
             self.data.update(native_projection(peer))
+        host_pid = peer.get('pid') if isinstance(peer, dict) and vendor == 'grok' else None
+        if type(host_pid) is int and host_pid > 0:
+            try:
+                self.data.update(hostPid=host_pid, hostProcStart=_roster().proc_start(host_pid))
+            except OSError:
+                self.data.update(hostPid=host_pid)
 
     def _key_data(self) -> dict:
         return {"peerToken": self.token, ("procStartFt" if sys.platform == "win32" else "procStart"): self.data["procStart"],
@@ -1518,6 +1525,7 @@ class Router:
         self.ctl_ino = None  # inode of the control socket this router bound; None on a pipe
         self.dead_holders = set()  # Codex peers whose recorded holder is gone: no face, not listed
         self.superseded = {}  # Codex peer name -> name of the face of the same holder that replaced it
+        self.footer_routes = None
 
     def peer_stale(self, name) -> bool:
         """True for a Codex peer without a live attached holder: dead (False) or unrecorded (None).
@@ -1805,6 +1813,8 @@ class Router:
             if (self.legs_dir or self.codex_locks_dir or self.presence_dir or self.grok_home
                     or any(vendor in self.adapters for vendor in NATIVE_DISCOVERY_VENDORS)):
                 await self.refresh_discovered()
+            else:
+                await self._publish_footer_routes()
             self.scanner = asyncio.create_task(self._scan_discovered())
         except BaseException:
             await self.stop()
@@ -1843,9 +1853,17 @@ class Router:
         if self.grok_home:
             def grok_scan(tn, tt):
                 grok = _sibling("unimatrix-peer-grok.py", "unimatrix_peer_grok")
-                found = grok.discover_peers(self.grok_home, _roster().pid_alive, tn, tt)
+                reserved = tn | claude_names()
+                for peer in (*fixed, *live.values()):
+                    reserved.update((peer["target"], *peer.get("aliases", ())))
+                held = self._previous_grok_routes()
+                held.update({p["target"]: n for n, p in self.peers.items()
+                             if n in self.discovered and p["vendor"] == "grok"})
+                found = grok.discover_peers(self.grok_home, _roster().pid_alive, reserved, tt, held_names=held)
+                canonical = {peer["name"] for peer in found}
                 for peer in found:
                     peer["grok_home"] = self.grok_home
+                    peer["aliases"] = [alias for alias in peer["aliases"] if alias not in canonical]
                 return found
             scans.append(grok_scan)
         if "mistral" in self.adapters:
@@ -1925,7 +1943,9 @@ class Router:
         await self._drop_dead_holders()
         live = await asyncio.to_thread(self._live_discovered)
         await self._sync_pending_faces()
-        retiring = sorted(self.discovered - set(live))
+        retiring = sorted(name for name in self.discovered if name not in live or
+                          (live[name]["vendor"], live[name]["target"]) !=
+                          (self.peers[name]["vendor"], self.peers[name]["target"]))
         await self._start_legs_for_discovered(live, retiring)
         for name in retiring:
             await self._retire(name)
@@ -1943,6 +1963,64 @@ class Router:
             except Exception as e:
                 self.log("DISCOVER-REGISTER-FAILED", name, type(e).__name__, e)
                 await self._retire(name)
+        if self.lease is not None:
+            await self._publish_footer_routes()
+
+    def _previous_grok_routes(self) -> dict:
+        """Keep live Grok names across a router replacement when the same session still holds them."""
+        routes = self.footer_routes
+        if routes is None:
+            try:
+                with open(Path(self.state_dir) / FOOTER_ROUTES_FILE, "rb") as stream:
+                    data = stream.read((1 << 20) + 1)
+                if len(data) > 1 << 20:
+                    return {}
+                routes = json.loads(data)
+            except (OSError, ValueError, RecursionError):
+                return {}
+        grok = routes.get("grok") if isinstance(routes, dict) else None
+        return dict(grok) if isinstance(grok, dict) else {}
+
+    async def _publish_footer_routes(self) -> None:
+        routes = await asyncio.to_thread(self._footer_route_projection)
+        if routes != self.footer_routes:
+            try:
+                _roster().write_json_atomic(Path(self.state_dir) / FOOTER_ROUTES_FILE, routes)
+            except OSError as exc:
+                self.log("FOOTER-PUBLISH-FAILED", exc)
+            else:
+                self.footer_routes = routes
+
+    def _footer_route_projection(self) -> dict:
+        """Project exact local session IDs from one roster snapshot."""
+        ready = self.peer_readiness()
+        _, agents = self.roster_rows("", ready, include_session_ids=True)
+        peer_addresses = {address for peer in self.peers.values()
+                          for address in (peer["name"], peer["target"], *peer.get("aliases", ()))}
+        candidates = {}
+        for row in agents:
+            if not row.get("this_box") or row.get("stale") or row.get("leg_mode") == "pending":
+                continue
+            name = row["name"]
+            if name in self.peers and name in self.faces and ready.get(name):
+                candidates.setdefault((row["vendor"], self.peers[name]["target"]), []).append(name)
+            elif name not in peer_addresses:
+                for sid in row.get("session_ids", ()):
+                    candidates.setdefault((row["vendor"], sid), []).append(name)
+
+        routes = {}
+        for (vendor, sid), names in candidates.items():
+            if len(names) == 1:
+                name = names[0]
+            else:
+                try:
+                    name = self.pick_peer(sid)
+                except ValueError:
+                    continue
+                if name not in names:
+                    continue
+            routes.setdefault(vendor, {})[sid] = name
+        return routes
 
     async def _sync_pending_faces(self) -> None:
         """One face per pending leg: stop the ones whose leg left `pending_legs` (gone, or promoted to a live peer, whose face takes the same endpoint); spawn or repair the rest.
@@ -2388,7 +2466,7 @@ class Router:
             for address in addresses:
                 if isinstance(address, str) and address not in self.peers and address not in self.transport_sources:
                     candidates.append((address, owner, address))
-        return candidates, self.roster_rows(sender)[0], route
+        return candidates, self.roster_rows(sender, snapshot=self._external_session_snapshot(rows))[0], route
 
     async def _dispatch_once(self, req) -> dict:
         op = req.get("op") if isinstance(req, dict) else None
@@ -2710,7 +2788,8 @@ class Router:
         reachable, agents = self.roster_rows(sender, ready, snapshot=snapshot, daemon_ready=daemon_ready)
         return details, ready, reachable, agents
 
-    def roster_rows(self, sender="cli", ready=None, *, snapshot=None, daemon_ready=()) -> tuple:
+    def roster_rows(self, sender="cli", ready=None, *, snapshot=None, daemon_ready=(),
+                    include_session_ids=False) -> tuple:
         """(reachable names, one {name, box, vendor} row per reachable name).
 
         A name backed only by relay-pushed mirror rows carries `mirror_only: True` unless one such row
@@ -2719,6 +2798,7 @@ class Router:
 
         Reachable: a peer that is ready, or an external roster session whose registered endpoint
         exists; never `sender` itself. This is the set a send from `sender` can resolve now.
+        The local footer projection can also request the selected external entry's session IDs.
         """
         ready = self.peer_readiness() if ready is None else ready
         entries, backed = {}, set()
@@ -2748,6 +2828,8 @@ class Router:
                 else {"name": n, "box": box, "vendor": "agy", "this_box": True, "leg_mode": "pending"}
                 if n in self.pending_legs
                 else {**contract.agent_row(entries[n], box),
+                      **({"session_ids": _session_ids({"sessionId": entries[n].get("session_id"), **entries[n]})}
+                         if include_session_ids and not any(entries[n].get(k) for k in _MIRROR_MARKERS) else {}),
                       **({"mirror_only": True} if n not in backed else {})} for n in sorted(names)]
         for n, marker in sorted(self.stale_mirror_markers().items()):
             if n != sender and n not in names:
@@ -2972,8 +3054,9 @@ class Router:
                 names.add(e["name"])
         return sorted(names)
 
-    def _external_session_snapshot(self):
-        loaded = self._session_rows()
+    def _external_session_snapshot(self, loaded=None):
+        if loaded is None:
+            loaded = self._session_rows()
         eligible = [entry for entry in loaded
                     if isinstance(entry.get("name"), str) and entry["name"] not in self.peers
                     and entry["name"] not in self.transport_sources and not entry.get("unimatrixTransport")
@@ -4102,6 +4185,10 @@ class Router:
             if far:
                 frame = routable_from(frame, far_session_name(peer))
             return _contract().stamp(frame, peer, p["vendor"], p["target"], os.getpid(), from_box=box)
+        sender_ep, refusal = self.relay_route(sender_ep, return_name)
+        if refusal:
+            self.log("REPLY-REFUSED", peer, "->", sender_name, refusal)
+            return
         frame = reply_frame(far)
         try:
             await self._deliver_as_peer(peer, sender_ep, frame)
@@ -4112,7 +4199,12 @@ class Router:
             if not fresh or origin_id is None or self.last_transport_identity != origin_id:
                 self.log("REPLY-NOT-DELIVERED", peer, "->", sender_name, type(e).__name__, e)
                 return
-            frame = reply_frame(self.last_resolved_far)
+            fresh_far = self.last_resolved_far
+            fresh, refusal = self.relay_route(fresh, return_name)
+            if refusal:
+                self.log("REPLY-REFUSED", peer, "->", sender_name, refusal)
+                return
+            frame = reply_frame(fresh_far)
             try:
                 await self._deliver_as_peer(peer, fresh, frame)
             except Exception as e2:

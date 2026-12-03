@@ -26,7 +26,6 @@ from pathlib import Path
 from _unimatrix import paths as _paths
 from _unimatrix import proc as _proc
 
-TURN_TIMEOUT = 600
 
 
 def grok_home() -> Path:
@@ -151,7 +150,8 @@ def _birth_key(pid) -> tuple[int, int]:
         return (1, 0)
 
 
-def discover_peers(home=None, pid_alive=None, taken_names=(), taken_targets=(), box_fn=None) -> list[dict]:
+def discover_peers(home=None, pid_alive=None, taken_names=(), taken_targets=(), box_fn=None, *,
+                   held_names=None) -> list[dict]:
     """Peers for every live row of active_sessions.json: vendor grok, target the session id, cwd the row's.
 
     Names are grok-<repo> by process birth, then -2, -3; the legacy long name rides in `aliases`."""
@@ -178,19 +178,32 @@ def discover_peers(home=None, pid_alive=None, taken_names=(), taken_targets=(), 
     for sid, cwd, pid in eligible:
         groups.setdefault(_repo_base(cwd), []).append((_birth_key(pid), sid, cwd))
     named = {}
-    for members in groups.values():
+    taken = set(taken_names)
+    held_names = held_names or {}
+    for repo, members in groups.items():
         members.sort(key=lambda m: (m[0], m[1]))
+        base = f"grok-{repo}"
+        for _, sid, _ in members:
+            held = held_names.get(sid)
+            if isinstance(held, str) and held not in taken and (
+                    held == base or re.fullmatch(re.escape(base) + r"-[0-9]+", held)):
+                named[sid] = held
+                taken.add(held)
+    for repo, members in groups.items():
         ordinal = 0
-        for _birth, sid, cwd in members:
+        for _, sid, cwd in members:
+            if sid in named:
+                continue
             while True:
                 ordinal += 1
                 name = peer_name(sid, cwd, ordinal)
-                if name not in taken_names:
+                if name not in taken:
                     break
             named[sid] = name
-    return [{"name": named[sid], "vendor": "grok", "target": sid, "cwd": cwd,
+            taken.add(name)
+    return [{"name": named[sid], "vendor": "grok", "target": sid, "cwd": cwd, "pid": pid,
              "aliases": [legacy_peer_name(sid, cwd, box_fn=box_fn)]}
-            for sid, cwd, _pid in eligible]
+            for sid, cwd, pid in eligible]
 
 
 def own_session(home=None, pid_alive=None, parent_of=None, start=None, max_depth: int = 16, box_fn=None):
@@ -714,14 +727,13 @@ def serve_inbox(session_id, home=None):
         inbox.stop()
 
 
-async def deliver(session_id, cwd, text, timeout=TURN_TIMEOUT, binary=None, runner=subprocess.run,
+async def deliver(session_id, cwd, text, timeout=None, binary=None, runner=subprocess.run,
                   home=None, registry=None, is_live_grok=None, submit=None, tty_of=None):
     """Deliver peer text to the session's agent inbox.
 
-    `grok -p` writes a user_message_chunk. TIOCSTI and osascript type into the
-    user's composer and press Enter. Neither runs here. A session with no
-    listener gets a queued receipt; its next listener start drains the mail.
-    The unused parameters stay so existing callers keep a stable signature.
+    Return the inbox receipt when the listener accepts the mail. The model turn
+    runs independently of delivery. An absent listener returns a queued receipt.
+    Legacy turn arguments retain their original slots for callers.
     """
     del timeout, binary, runner, registry, is_live_grok, submit, tty_of
     if worker_target(home or grok_home(), cwd, session_id):
@@ -739,8 +751,9 @@ class GrokAdapter:
     def discover_peers(self, home=None, pid_alive=None, taken_names=(), taken_targets=()):
         return discover_peers(home=home, pid_alive=pid_alive, taken_names=taken_names, taken_targets=taken_targets)
 
-    async def deliver(self, peer: dict, text: str, timeout=TURN_TIMEOUT, binary=None, runner=subprocess.run,
+    async def deliver(self, peer: dict, text: str, timeout=None, binary=None, runner=subprocess.run,
                       home=None):
+        """Deliver through the inbox with the legacy turn argument order."""
         cwd = peer.get("cwd")
         if not cwd:
             return "delivery failed: grok peer has no cwd to route the inbox delivery by"
