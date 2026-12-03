@@ -409,6 +409,25 @@ def test_recreated_legacy_directory_is_flagged_and_set_aside_by_undo(tmp_path):
     assert cut.undo(ctx) == cut.EXIT_OK and "already undone" in out(ctx)
 
 
+@POSIX_ONLY
+def test_a_file_its_stopped_service_deletes_is_skipped_and_apply_completes(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    record = ctx.old / "project-rag" / "sessions" / "by-pid" / "1037.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(f'{{"home": "{ctx.old}"}}')
+    gone = ctx.new / "project-rag" / "sessions" / "by-pid" / "1037.json"
+
+    def daemon_exit(c, *a):
+        gone.unlink()
+
+    ctx.hooks["after_rename"] = daemon_exit
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    assert "gone before rewrite, skipped" in out(ctx) and not gone.exists()
+    assert cut.undo(ctx) == cut.EXIT_OK, out(ctx)
+    assert not record.exists() and OLD_NAME in (ctx.base / ".zshrc").read_text()
+
+
 def test_undo_without_journal_is_refused(tmp_path):
     assert cut.undo(make_ctx(tmp_path)) == cut.EXIT_REFUSED
 

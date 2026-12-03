@@ -771,7 +771,10 @@ def _backup_all(ctx: Ctx, journal: dict, holders: list) -> None:
     bdir.mkdir(parents=True, exist_ok=True)
     for i, h in enumerate(h for h in holders if h.kind == "file"):
         p = Path(h.data["path"])
-        data = p.read_bytes()
+        try:
+            data = p.read_bytes()
+        except FileNotFoundError:
+            continue
         rel = f"{i:04d}-{p.name}"
         (bdir / rel).write_bytes(data)
         journal["files"].append({
@@ -985,7 +988,13 @@ def _write_file(path: Path, data: bytes, platform: str) -> None:
 def _rewrite(ctx: Ctx, journal: dict) -> None:
     for entry in journal["files"]:
         live = _live_path(ctx, Path(entry["path"]))
-        before = live.read_bytes()
+        try:
+            before = live.read_bytes()
+        except FileNotFoundError:
+            entry["gone"] = True
+            ctx.say(f"gone before rewrite, skipped: {live}")
+            _save_journal(ctx, journal)
+            continue
         after = _transform(entry["fkind"], before)
         if after != before:
             _write_file(live, after, ctx.platform)
