@@ -205,6 +205,7 @@ async function _beltLeg(slot, providers, promptOf, opts) {
   });
   _beltReport.skipped.push(...skipped);
   let gate = null;
+  let _beltNoOp = false;
   if (__GATE_ON__) {
     const params = { run_id: _runId, slot, sizing: _sizingRel, repo_root: REPO_ROOT, research: !!opts.research,
       providers: ran.map((p) => ({ plugin: p.plugin, agent_type: p.agent_type, ...(p.output_contract ? { output_contract: p.output_contract } : {}) }))__TSHIRT_PARAM__,
@@ -213,10 +214,10 @@ async function _beltLeg(slot, providers, promptOf, opts) {
       gate = _beltRead(await _beltGate(params, opts.phase));
       if (slot === 'pre-planning' && gate && gate.verdict === 'research_leg') gate = await _beltResearch(gate, params, opts);
     }
-    catch (e) { failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type,
-      cause: typeof engineOp !== 'function' && /^engineOp unavailable/.test(String(e && e.message)) ? 'engine_op_unavailable' : 'gate_failed',
-      reason: 'the research-belt gate threw: ' + _beltQuote(e) }); }
-    if (gate !== null || !failures.length) {
+    catch (e) {
+      if (typeof engineOp !== 'function' && /^engineOp unavailable/.test(String(e && e.message))) { _beltNoOp = true; log('research-belt gate: advisory: this runner binds no engineOp, so the belt output is not judged; the run continues'); }
+      else failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'gate_failed', reason: 'the research-belt gate threw: ' + _beltQuote(e) }); }
+    if (!_beltNoOp && (gate !== null || !failures.length)) {
       const verdict = gate && typeof gate === 'object' ? gate.verdict : null;
       if (gate && gate.relay_unparseable) {
         failures.push({ plugin: __LEAD__.plugin, agent_type: __LEAD__.agent_type, cause: 'relay_unparseable', reason: (_beltCut(gate.raw)

@@ -1,4 +1,4 @@
-"""Belt-bearing engine-ask: the hook rewrites the call onto a headless-hosted run; a non-belt script is untouched."""
+"""Belt-bearing engine-ask: a Claude caller keeps the native Workflow run; only a codex caller is rewritten onto a headless-hosted run."""
 
 from __future__ import annotations
 
@@ -33,7 +33,8 @@ def _authority(monkeypatch):
     monkeypatch.setattr(auth, "require_queue_authority", lambda cwd, sid: object())
 
 
-def _evaluate(tmp_path: Path, script_text: str, monkeypatch, fires: _Fires):
+def _evaluate(tmp_path: Path, script_text: str, monkeypatch, fires: _Fires, *, codex: bool = True):
+    monkeypatch.setattr(mod, "_caller_is_codex", lambda: codex)
     (tmp_path / ".git").mkdir(exist_ok=True)
     script = tmp_path / "ask-x.workflow.mjs"
     script.write_text(script_text, encoding="utf-8")
@@ -54,7 +55,15 @@ def _input(env: dict) -> dict:
     return env["hookSpecificOutput"]["updatedInput"]
 
 
-def test_belt_script_is_fired_headless_once_and_call_rewritten_inert(tmp_path, monkeypatch):
+def test_a_claude_callers_belt_script_stays_native_and_never_fires_headless(tmp_path, monkeypatch):
+    fires = _Fires()
+    env, script = _evaluate(tmp_path, BELT_SCRIPT, monkeypatch, fires, codex=False)
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert fires.calls == []
+    assert _input(env) == {"scriptPath": str(script), "args": {"repoRoot": str(tmp_path)}}
+
+
+def test_a_codex_callers_belt_script_is_fired_headless_once_and_call_rewritten_inert(tmp_path, monkeypatch):
     fires = _Fires()
     env, script = _evaluate(tmp_path, BELT_SCRIPT, monkeypatch, fires)
     assert env["hookSpecificOutput"]["permissionDecision"] == "allow"

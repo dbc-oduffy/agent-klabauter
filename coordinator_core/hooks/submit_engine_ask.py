@@ -5061,9 +5061,11 @@ def _evaluate(
     belt_note = ""
     from coordinator_core.hooks import _belt_headless_route
 
-    belt_routed = _belt_headless_route.route(
-        root, str(script), str(run_id), result.get("fire_args"), payload,
-        backend="codex" if _caller_is_codex() else "claude",
+    # invariant: a Claude caller keeps the native Workflow run; only a codex caller, which has no native Workflow, takes the headless route.
+    belt_routed = (
+        _belt_headless_route.route(root, str(script), str(run_id), result.get("fire_args"), payload, backend="codex")
+        if _caller_is_codex()
+        else None
     )
     if belt_routed is not None:
         new_input, belt_note = belt_routed[0], belt_routed[1] + " "

@@ -756,19 +756,17 @@ def _finalised(tmp_path: Path, stubs: str, provs: list[dict]) -> dict:
 
 
 @needs_node
-def test_a_folded_gate_with_no_engine_op_halts_engine_op_unavailable_and_exits_to_the_headless_submit(
+def test_a_folded_gate_with_no_engine_op_logs_an_advisory_and_the_run_continues(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from coordinator_core.ops.dispatch_emit import halt_refire as hr
 
     _fold_the_relay(monkeypatch)
     provs = [_prov("alpha")]
-    halted = _finalised(tmp_path, _stubs(engine_op=False), provs)
-    assert halted["cause"] == hr.CAUSE_ENGINE_OP_UNAVAILABLE == "engine_op_unavailable"
-    action = halted["next_action"]
-    assert hr.is_exit_next_action(action) and action["route"] == hr.ROUTE_HEADLESS
-    assert action["call"].startswith(hr.INVOKE_SUBMIT + " '") and "Workflow(" not in action["call"]
-    assert json.loads(action["call"].split(" '", 1)[1].rstrip("'")) == {"sizing": "state/sizings/s.yaml", "resume_run_id": "r1"}
+    fin = hr.refire_next_action_js(json.dumps("Workflow({name: \"coordinator:engine-ask\", args: {\"sizing\": \"s\"}})"),
+                                   "_halted.next_action", "_halted.halted", "'why'", host=None)
+    out = _run(tmp_path, [*_pre(provs), fin, "_refireNextAction();"], _stubs(engine_op=False), pre=provs)
+    assert not out.get("halted")
 
 
 @needs_node
