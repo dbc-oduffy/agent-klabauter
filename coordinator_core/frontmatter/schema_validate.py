@@ -7696,13 +7696,13 @@ def match_schema(repo_rel_path: str, frontmatter: dict | None, schemas: dict) ->
     declared_kind = frontmatter.get('kind') if frontmatter is not None else None
     # kind-gate (F2): only force handoff-archived when there is no declared
     # kind at all, or the declared kind is itself a handoff-family kind
-    # (resolves to 'handoff' via _byKind) — reuses the SAME dispatch table
-    # _byKind already carries rather than hand-listing the handoff kinds
-    # (session-handoff/spinoff/spinoff-roadmap/spinoff-goal/
-    # spinoff-roadmap-creator/recovery/spike-result) a second time.
+    # (resolves to 'handoff' via the SAME resolver the kind-first branch
+    # below uses — _schema_name_for_kind, so legacy pre-rename aliases like
+    # spinoff-roadmap count, not just the raw _byKind table) — rather than
+    # hand-listing the handoff kinds a second time.
     kind_permits_archive_route = (
         declared_kind is None
-        or schemas['_byKind'].get(str(declared_kind)) == 'handoff'
+        or _schema_name_for_kind(schemas, str(declared_kind)) == 'handoff'
     )
     if (
         archived_glob is not None

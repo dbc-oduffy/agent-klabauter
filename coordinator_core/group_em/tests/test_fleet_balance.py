@@ -142,3 +142,33 @@ def test_never_raises_on_garbage() -> None:
     assert fb.scan([1, {"box": 3}, None], {"a": 5}, [], {"a": "x"}, NOW) == ([], {})
     assert fb.is_idle(None) is False and fb.has_work(None, 1, 2) is False
     assert fb.scan([_row("a", cpu_pct=5.0)], {}, {}, {"a": object()}, NOW)[0] == []
+    assert fb.scan_measured(None, None, None, None, NOW, seen=None) == ([], {}, [], {})
+    assert fb.scan_measured([1, {"box": 3}, None], {"a": 5}, [], {"a": "x"}, NOW, seen={"a": "y"})[0] == []
+    assert fb.scan_measured([_row("a", cpu_pct=5.0)], {}, {}, {"a": object()}, NOW, seen={"a": object()})[0] == []
+
+
+def test_a_dwell_epoch_spanning_a_tick_gap_restarts_and_reads_unmeasured() -> None:
+    rows = [_row("a", cpu_pct=5.0), _row("b", cpu_pct=95.0)]
+    seen = {"a": NOW - fb.TICK_GAP_S - 1}
+    alerts, dwell, unmeasured, out_seen = fb.scan_measured(rows, {}, {}, {"a": NOW - 86_000}, NOW, seen=seen)
+    assert alerts == [] and dwell == {"a": NOW} and unmeasured == ["a"] and out_seen == {"a": NOW}
+
+
+def test_a_dwell_epoch_with_a_recent_observation_still_alerts() -> None:
+    rows = [_row("a", cpu_pct=5.0), _row("b", cpu_pct=95.0)]
+    alerts, dwell, unmeasured, _ = fb.scan_measured(
+        rows, {}, {}, {"a": NOW - 16 * 60}, NOW, seen={"a": NOW - 23 * 60}
+    )
+    assert [a["idle_box"] for a in alerts] == ["a"] and unmeasured == [] and dwell == {"a": NOW - 16 * 60}
+
+
+def test_a_prior_dwell_box_with_a_stale_row_reads_unmeasured_and_never_alerts() -> None:
+    rows = [_row("a", cpu_pct=5.0, age=fb.FRESH_S + 1), _row("b", cpu_pct=95.0)]
+    alerts, dwell, unmeasured, _ = fb.scan_measured(rows, {}, {}, {"a": NOW - 86_000}, NOW, seen={"a": NOW - 60})
+    assert alerts == [] and dwell == {} and unmeasured == ["a"]
+
+
+def test_a_prior_dwell_box_that_turned_busy_is_measured_not_unmeasured() -> None:
+    rows = [_row("a", cpu_pct=70.0), _row("b", cpu_pct=95.0)]
+    _, dwell, unmeasured, _ = fb.scan_measured(rows, {}, {}, {"a": NOW - 2000}, NOW, seen={"a": NOW - 60})
+    assert dwell == {} and unmeasured == []

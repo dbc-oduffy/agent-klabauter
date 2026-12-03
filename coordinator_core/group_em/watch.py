@@ -2247,6 +2247,15 @@ def _balance_record(value: Any) -> tuple[dict[str, float], dict[str, dict[str, A
     return dwell, emitted
 
 
+def _balance_seen(value: Any) -> Optional[dict[str, float]]:
+    """``{box: last observed idle epoch}`` from a persisted balance record; None for an old-shape record
+    that carries none (no gap check then)."""
+    raw = value.get("seen") if isinstance(value, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    return {str(k): float(v) for k, v in raw.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+
+
 def _balance_tick(
     repo_root: str,
     emit: Callable[[str], None],
@@ -2264,14 +2273,23 @@ def _balance_tick(
         prior_dwell, prior_emitted = _balance_record(prior_balance)
     except Exception:
         prior_dwell, prior_emitted = {}, {}
-    fallback = {"dwell": prior_dwell, "emitted": prior_emitted}
+    prior_seen = _balance_seen(prior_balance) if isinstance(prior_balance, dict) else None
+    fallback = {"dwell": prior_dwell, "emitted": prior_emitted, **({"seen": prior_seen} if prior_seen else {})}
     try:
         from coordinator_core.group_em import fleet_balance
 
         clock = time.time() if now is None else now
         rows, waits, grants, aliases = _balance_rows(clock)
-        alerts, dwell = fleet_balance.scan(rows, waits, grants, prior_dwell, clock)
+        alerts, dwell, unmeasured, seen = fleet_balance.scan_measured(
+            rows, waits, grants, prior_dwell, clock, seen=prior_seen if prior_seen is not None else {}
+        )
         emitted = {box: mark for box, mark in prior_emitted.items() if box in dwell}
+        for box in unmeasured:
+            emitted.pop(box, None)
+            emit(
+                f"UNMEASURED {aliases.get(box, box)} idle state -- no fresh sample or a tick gap;"
+                " no IDLE-BOX verdict"
+            )
         for alert in alerts:
             box = alert["idle_box"]
             name = aliases.get(box, box)
@@ -2280,8 +2298,8 @@ def _balance_tick(
             if not names:
                 continue
             mark = {"rung": _idle_box_rung(alert["idle_s"]), "busy": sorted(str(b) for b in alert["busy_boxes"])}
-            seen = emitted.get(box)
-            if seen is not None and mark["rung"] <= seen["rung"] and mark["busy"] == seen["busy"]:
+            prior_mark = emitted.get(box)
+            if prior_mark is not None and mark["rung"] <= prior_mark["rung"] and mark["busy"] == prior_mark["busy"]:
                 continue
             emitted[box] = mark
             work = ",".join(names)
@@ -2289,7 +2307,7 @@ def _balance_tick(
                 f"IDLE-BOX {name} idle {int(alert['idle_s'] // 60)}m while work on {work}"
                 " -- route via groupem.fleet_book"
             )
-        return {"dwell": dwell, "emitted": emitted}
+        return {"dwell": dwell, "emitted": emitted, **({"seen": seen} if seen else {})}
     except Exception:
         return fallback
 

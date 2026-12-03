@@ -32,8 +32,8 @@ def _blocker(monkeypatch: pytest.MonkeyPatch, state: str) -> None:
     monkeypatch.setattr(blocker_check, "evaluate", lambda root, blocker: blocker_check.Verdict(state, {}))
 
 
-def _held(root, **kw) -> None:
-    _parent(root, [c.SiblingRun(A, "a", slice_sizing="state/sizings/a.yaml", status=c.STATUS_HELD, hold_reason=REASON, held_on="hq-01", **kw)])
+def _held(root) -> None:
+    _parent(root, [c.SiblingRun(A, "a", slice_sizing="state/sizings/a.yaml", status=c.STATUS_HELD, hold_reason=REASON, held_on="hq-01")])
 
 
 def test_held_slice_is_denied_with_reason_and_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

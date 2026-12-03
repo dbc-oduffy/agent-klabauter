@@ -33,6 +33,13 @@ def _define(source: Path, macro: str) -> int:
     return int(match.group(1))
 
 
+def _fn_body(text: str, signature: str) -> str:
+    match = re.search(rf"^{re.escape(signature)}[^;{{]*\)\s*\{{", text, re.MULTILINE)
+    assert match, f"definition of {signature} missing"
+    body = text[match.start():]
+    return body[: body.index("\n}\n")]
+
+
 @pytest.mark.parametrize("source", [DOOR_WINDOWS_C, DOOR_POSIX_C], ids=lambda p: p.name)
 def test_the_hook_read_deadline_is_the_bar_and_not_the_old_eight_seconds(source):
     assert _define(source, "DOOR_HOOK_READ_DEADLINE_MS") == _BAR_MS
@@ -64,8 +71,7 @@ def test_an_unspooled_submit_ask_answers_a_static_allow_advisory_naming_the_reme
         assert "could not be spooled" in msg and "nothing was minted" in msg
         assert "re-submit" in msg and "state/warp" in msg
     for fn in ("static int emit_hook_pass_loudly(", "static int emit_hook_post_delivery("):
-        body_text = text[text.index(fn):]
-        assert "emit_submit_unspooled_advisory();" in body_text[: body_text.index("\n}\n")]
+        assert "emit_submit_unspooled_advisory();" in _fn_body(text, fn)
 
 
 @pytest.mark.parametrize("source", [DOOR_WINDOWS_C, DOOR_POSIX_C], ids=lambda p: p.name)
@@ -79,8 +85,7 @@ def test_a_spooled_submit_whose_envelope_fails_to_build_answers_a_static_allow_a
     assert "do not re-submit" in body["systemMessage"]
     assert "could not be spooled" not in body["systemMessage"]
     for fn in ("static int emit_hook_pass_loudly(", "static int emit_hook_post_delivery("):
-        fn_text = text[text.index(fn):]
-        fn_text = fn_text[: fn_text.index("\n}\n")]
+        fn_text = _fn_body(text, fn)
         not_built = fn_text[fn_text.index("if (!built) {"):]
         assert "if (spooled)" in not_built and "emit_submit_spooled_advisory();" in not_built
 

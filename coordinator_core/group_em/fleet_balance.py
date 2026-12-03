@@ -10,7 +10,8 @@ persisted fleet live snapshot): ``box``, ``state``, ``sampled_at``, optional ``a
 Snapshot constants: ``IDLE_UTIL_PCT`` (GPU util below it is idle; the value ``idle_capacity``
 uses), ``IDLE_LOAD_PCT`` (half the cores free), ``BUSY_LOAD_PCT`` (heavily loaded),
 ``IDLE_DWELL_S`` (900 s of unbroken idleness before an alert), ``FRESH_S`` (a sample older than
-this is stale).
+this is stale), ``TICK_GAP_S`` (a prior idle observation older than this spans a watch gap, so the
+idle clock restarts and the box reads UNMEASURED; above the 23 minute watch cron floor).
 
 Two idle definitions coexist on purpose. ``idle_capacity.scan`` (``groupem.idle_capacity_watch``)
 calls a box idle at CPU load < 10 and alerts only on a priority wait with a measured job peak. This
@@ -31,6 +32,7 @@ IDLE_LOAD_PCT = 50.0
 BUSY_LOAD_PCT = 80.0
 IDLE_DWELL_S = 900.0
 FRESH_S = 300.0
+TICK_GAP_S = 3600.0
 _STATE_OK = "ok"
 
 
@@ -189,6 +191,10 @@ def _merged(by_box: Mapping, ids: list[str]) -> list:
     return out
 
 
+def _measurable(row: object, now: float) -> bool:
+    return isinstance(row, dict) and row.get("state") == _STATE_OK and _fresh(row, now)
+
+
 def scan(
     rows: object,
     waits_by_box: Optional[Mapping[str, list]],
@@ -201,8 +207,30 @@ def scan(
     An alert is ``{idle_box, idle_s, busy_boxes}``. The returned dwell keeps the idle-since epoch of
     each box that is still idle and drops every other box, so a box that stops idling restarts its
     clock. Two rows naming one box count once. On any failure it returns ``([], dwell as given)``.
+    This is `scan_measured` without the gap bound or the UNMEASURED list.
+    """
+    alerts, carried, _, _ = scan_measured(rows, waits_by_box, grants_by_box, dwell, now)
+    return alerts, carried
+
+
+def scan_measured(
+    rows: object,
+    waits_by_box: Optional[Mapping[str, list]],
+    grants_by_box: Optional[Mapping[str, list]],
+    dwell: Optional[Mapping[str, float]],
+    now: Optional[float] = None,
+    seen: Optional[Mapping[str, float]] = None,
+) -> tuple[list[dict], dict, list[str], dict]:
+    """``(alerts, dwell, unmeasured, seen)``: `scan` plus the evidence a box's idle claim rests on.
+
+    ``seen`` is ``{box: epoch this box was last observed idle}``, carried across ticks like ``dwell``.
+    A box in the prior dwell whose observation is older than ``TICK_GAP_S`` or absent from ``seen`` (the
+    watch did not tick, so the dwell record spans a gap) restarts its idle clock and is named in
+    ``unmeasured``; so is a box in the prior dwell that now has no fresh ``ok`` row. An UNMEASURED box
+    never alerts. With ``seen`` None no gap check runs. On any failure it returns ``([], dwell as given, [], seen as given)``.
     """
     prior = dict(dwell) if isinstance(dwell, Mapping) else {}
+    last_seen = dict(seen) if isinstance(seen, Mapping) else None
     try:
         clock = time.time() if now is None else now
         waits = waits_by_box if isinstance(waits_by_box, Mapping) else {}
@@ -214,16 +242,26 @@ def scan(
             if has_work(boxes[g[0]], _merged(waits, g[2]), _merged(grants, g[2]), clock)
         ]
         carried: dict = {}
+        observed: dict = {}
+        unmeasured: list[str] = []
         alerts: list[dict] = []
+        for box in prior:
+            if box not in boxes or (not _measurable(boxes[box], clock) and box not in unmeasured):
+                unmeasured.append(box)
         for box, row in boxes.items():
             if not is_idle(row, clock):
                 continue
             since = _num(prior.get(box))
+            last = _num(last_seen.get(box)) if last_seen is not None else None
+            if since is not None and last_seen is not None and (last is None or clock - last > TICK_GAP_S):
+                since = None
+                unmeasured.append(box)
             carried[box] = clock if since is None else since
+            observed[box] = clock
             idle_s = clock - carried[box]
             others = [b for b in busy if b != box]
             if idle_s >= IDLE_DWELL_S and others:
                 alerts.append({"idle_box": box, "idle_s": idle_s, "busy_boxes": others})
-        return alerts, carried
+        return alerts, carried, unmeasured, observed
     except Exception:  # contract: scan never raises
-        return [], prior
+        return [], prior, [], last_seen or {}

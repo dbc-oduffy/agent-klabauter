@@ -7,8 +7,10 @@ explicit model launches add live injection through the daemon's control socket
 (unimatrix-peer-codex.py), which an attached TUI renders. A standard interactive EM launch
 (no subcommand, or resume/fork) on a terminal, on POSIX, attaches to a private app-server whose
 life is the TUI's, started with the launch environment so its SessionStart observer inherits the
-expected model; it never touches the shared daemon. On Windows an interactive launch attaches to one
-shared app-server on a loopback ws port (recorded under the Codex home, cap applied at daemon start).
+expected model; it never touches the shared daemon. On Windows an interactive launch attaches to the
+app-server for its own launch directory: one detached app-server per directory on a loopback ws port
+(recorded under the Codex home, cap applied at daemon start), started in that directory so its threads
+record it as their cwd.
 Non-interactive subcommands, non-TTY streams, options codex refuses with --remote, and a failed
 start run codex embedded (SessionStart fires at the first prompt, the session title cannot be
 set). An explicit --remote endpoint is passed through unchanged. If the daemon cannot start, an explicit model launch runs plain.
@@ -20,6 +22,7 @@ unix://<sock>`. Registration happens in the SessionStart hook, not here.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
 import shutil
@@ -118,7 +121,13 @@ def ensure_daemon(codex, sock, default_sock, run=subprocess.run, popen=subproces
 
 
 WS_HOST = "127.0.0.1"
-WS_PORT_FILE = Path("app-server-control") / "ws-port"
+WS_PORT_DIR = "app-server-control"
+
+
+def ws_port_file(codex_home, cwd) -> Path:
+    """The port file under `codex_home` for the ws app-server serving launch directory `cwd`: one file, so one server, per directory."""
+    key = os.path.normcase(os.path.realpath(os.fspath(cwd)))
+    return codex_home / WS_PORT_DIR / f"ws-port-{hashlib.sha256(key.encode()).hexdigest()[:16]}"
 
 
 def ws_live(port) -> bool:
@@ -150,6 +159,16 @@ def read_ws_port(port_file) -> int | None:
         return None
 
 
+def reap_dead_port_files(port_dir, keep, live=ws_live) -> None:
+    """Remove every `ws-port*` record in `port_dir` (the retired shared `ws-port` included) except `keep` whose recorded daemon is not live."""
+    for f in port_dir.glob("ws-port*"):
+        if f == keep or f.name.endswith(".lock"):
+            continue
+        port = read_ws_port(f)
+        if port is None or not live(port):
+            f.unlink(missing_ok=True)
+
+
 def _take_lock(lock, stale_seconds) -> bool:
     """True when this call created `lock`; a lock older than `stale_seconds` is removed first."""
     try:
@@ -166,9 +185,10 @@ def _take_lock(lock, stale_seconds) -> bool:
 
 def ensure_ws_daemon(codex, port_file, popen=subprocess.Popen, live=ws_live, sleep=time.sleep,
                      ready_seconds=READY_SECONDS, concurrency=session_server.CONCURRENCY_DEFAULT,
-                     alloc=free_loopback_port, env=None) -> tuple[int, bool]:
+                     alloc=free_loopback_port, env=None, cwd=None) -> tuple[int, bool]:
     """(port, started): reuse the daemon recorded in `port_file` when it is live, else start one on a fresh port.
 
+    A started daemon runs in `cwd`, the directory every thread it serves records.
     A lock file beside `port_file` serializes starters, so concurrent first launches share one daemon.
     A daemon already live keeps the cap it started with; `concurrency` applies only to a daemon this call starts.
     The daemon env never carries the expected-model variable: the daemon outlives the launch that started it.
@@ -188,12 +208,13 @@ def ensure_ws_daemon(codex, port_file, popen=subprocess.Popen, live=ws_live, sle
         port = read_ws_port(target)
         if port is not None and live(port):
             return port, False
+        reap_dead_port_files(target.parent, target, live)
         port = alloc()
         flags = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                  | getattr(subprocess, "CREATE_NO_WINDOW", 0))
         daemon_env = {k: v for k, v in (os.environ if env is None else env).items() if k != EXPECTED_MODEL_ENV}
         popen(ws_daemon_argv(codex, port, concurrency), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-              stderr=subprocess.DEVNULL, env=daemon_env, **({"creationflags": flags} if flags else {}))
+              stderr=subprocess.DEVNULL, env=daemon_env, cwd=cwd, **({"creationflags": flags} if flags else {}))
         ready = time.monotonic() + ready_seconds
         while time.monotonic() < ready:
             if live(port):
@@ -355,9 +376,11 @@ def main(argv=None) -> int:
         if reason is None and interactive_terminal():
             try:
                 pc = load_sibling("unimatrix-peer-codex")
-                port, started = ensure_ws_daemon(codex, pc.codex_home() / WS_PORT_FILE, concurrency=cap, env=env)
+                launch_cwd = os.getcwd()
+                port, started = ensure_ws_daemon(codex, ws_port_file(pc.codex_home(), launch_cwd),
+                                                 concurrency=cap, env=env, cwd=launch_cwd)
                 if requested_cap and not started:
-                    print(f"unimatrix-codex-launch: shared daemon already live; requested {requested_cap} "
+                    print(f"unimatrix-codex-launch: this directory's daemon already live; requested {requested_cap} "
                           "not applied (it keeps the cap it started with)", file=sys.stderr)
                 cmd = ws_tui_argv(codex, port, served_args)
             except (RuntimeError, OSError) as exc:

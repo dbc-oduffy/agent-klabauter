@@ -842,6 +842,93 @@ def test_ws_daemon_start_takes_over_a_stale_lock(tmp_path):
     assert not lock.exists()
 
 
+def test_port_file_differs_per_launch_cwd_and_is_stable_for_one(tmp_path):
+    a, b = tmp_path / "repo-a", tmp_path / "repo-b"
+    a.mkdir()
+    b.mkdir()
+    home = tmp_path / "home"
+    assert launch.ws_port_file(home, a) != launch.ws_port_file(home, b)
+    assert launch.ws_port_file(home, a) == launch.ws_port_file(home, str(a))
+    assert launch.ws_port_file(home, a).parent == home / "app-server-control"
+
+
+def test_ws_daemon_is_started_in_the_launch_cwd_one_server_per_cwd(tmp_path):
+    a, b = tmp_path / "repo-a", tmp_path / "repo-b"
+    a.mkdir()
+    b.mkdir()
+    home = tmp_path / "home"
+    popens, up, ports = [], set(), iter([5555, 6666, 7777])
+
+    def popen(argv, **kw):
+        popens.append(kw["cwd"])
+        up.add(int(argv[-1].rsplit(":", 1)[1]))
+
+    def ensure(cwd):
+        return launch.ensure_ws_daemon("codex", launch.ws_port_file(home, cwd), popen=popen, live=lambda p: p in up,
+                                       sleep=lambda s: None, alloc=lambda: next(ports), cwd=cwd)
+
+    assert ensure(a) == (5555, True)
+    assert ensure(b) == (6666, True)
+    assert ensure(a) == (5555, False)
+    assert popens == [a, b]
+
+
+def test_windows_main_keys_the_daemon_on_the_launch_cwd(monkeypatch, tmp_path):
+    seen = []
+    calls = _nt_attach(monkeypatch, tty=True,
+                       ensure=lambda c, pf, **k: seen.append((pf, k["cwd"])) or (4242, True))
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    for d in (here, there):
+        monkeypatch.chdir(d)
+        launch.main(["-m", "x"])
+    assert [os.path.realpath(cwd) for _, cwd in seen] == [os.path.realpath(here), os.path.realpath(there)]
+    assert seen[0][0] != seen[1][0] and len(calls) == 2
+
+
+def test_windows_cd_after_a_live_server_for_another_directory_launches_in_the_new_directory(monkeypatch, tmp_path):
+    a, b, home = tmp_path / "repo-a", tmp_path / "repo-b", tmp_path / "home"
+    a.mkdir()
+    b.mkdir()
+    popens, up, ports = [], set(), iter([5555, 6666])
+
+    def popen(argv, **kw):
+        popens.append(kw["cwd"])
+        up.add(int(argv[-1].rsplit(":", 1)[1]))
+
+    real_ensure, host_os = launch.ensure_ws_daemon, os.name
+
+    def ensure(c, pf, **k):
+        # trap: pathlib cannot build a Path while os.name is faked to "nt" on POSIX
+        monkeypatch.setattr(launch.os, "name", host_os)
+        try:
+            return real_ensure(c, pf, popen=popen, live=lambda p: p in up, sleep=lambda s: None,
+                               alloc=lambda: next(ports), **k)
+        finally:
+            monkeypatch.setattr(launch.os, "name", "nt")
+
+    calls = _nt_attach(monkeypatch, tty=True, ensure=ensure)
+
+    class _Peer:
+        @staticmethod
+        def codex_home():
+            return home
+
+    monkeypatch.setattr(launch, "load_sibling", lambda name: _Peer())
+    monkeypatch.chdir(a)
+    launch.main(["-m", "x"])
+    assert calls == [["codex", "--remote", "ws://127.0.0.1:5555", "-m", "x"]]
+    monkeypatch.chdir(b)
+    launch.main(["-m", "x"])
+    assert [os.path.realpath(p) for p in popens] == [os.path.realpath(a), os.path.realpath(b)]
+    assert calls[1] == ["codex", "--remote", "ws://127.0.0.1:6666", "-m", "x"]
+    assert not any("5555" in part for part in calls[1])
+    monkeypatch.chdir(a)
+    launch.main(["-m", "x"])
+    assert calls[2] == calls[0] and len(popens) == 2
+
+
 def _nt_attach(monkeypatch, *, tty, ensure):
     calls = []
     monkeypatch.setattr(launch.shutil, "which", lambda n: "codex")
@@ -892,3 +979,21 @@ def test_windows_explicit_remote_is_passed_through_without_a_daemon(monkeypatch)
     calls = _nt_attach(monkeypatch, tty=True, ensure=lambda *a, **k: pytest.fail("endpoint is caller-owned"))
     launch.main(["--remote", "ws://h:1", "-m", "x"])
     assert calls == [["codex", "--remote", "ws://h:1", "-m", "x"]]
+
+
+def test_starting_a_daemon_reaps_dead_port_records_and_keeps_live_ones(tmp_path):
+    d = tmp_path / "app-server-control"
+    d.mkdir()
+    (d / "ws-port").write_text("1111")
+    (d / "ws-port-dead").write_text("2222")
+    (d / "ws-port-garbage").write_text("x")
+    (d / "ws-port-live").write_text("3333")
+    (d / "ws-port-other.lock").write_text("")
+    up = {3333}
+
+    def popen(argv, **kw):
+        up.add(7777)
+
+    launch.ensure_ws_daemon("codex", d / "ws-port-mine", popen=popen, live=lambda p: p in up,
+                            sleep=lambda s: None, alloc=lambda: 7777)
+    assert sorted(f.name for f in d.iterdir()) == ["ws-port-live", "ws-port-mine", "ws-port-other.lock"]
