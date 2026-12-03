@@ -633,7 +633,7 @@ def effective_agent_model(agent_type: str, agent_model: Optional[str]) -> tuple[
     pinned = _AGENT_MODELS.get(agent_type)
     if not agent_model or pinned is None or agent_model == pinned:
         return agent_model, None
-    if not _AGENT_MODEL_GRAMMAR_RE.match(agent_model):
+    if not _AGENT_MODEL_GRAMMAR_RE.fullmatch(agent_model):
         raise MalformedAgentOverrideError(
             f"agent_model {agent_model!r} does not match the required grammar {_AGENT_MODEL_GRAMMAR}"
         )
@@ -679,7 +679,7 @@ def _model_opt(agent_type: str, agent_model: Optional[str] = None) -> str:
     back to a default model, naming the definition path looked for.
     """
     if agent_model:
-        if not _AGENT_MODEL_GRAMMAR_RE.match(agent_model):
+        if not _AGENT_MODEL_GRAMMAR_RE.fullmatch(agent_model):
             raise MalformedAgentOverrideError(
                 f"agent_model {agent_model!r} does not match the required "
                 f"grammar {_AGENT_MODEL_GRAMMAR}"
@@ -738,7 +738,7 @@ def runner_byte_cap() -> Optional[int]:
 # copies, for four on-disk copies in this module alone (plus the vendored
 # schema's own two `pattern` keys, untouched per Ruling 1).
 _AGENT_TYPE_GRAMMAR = r"^[A-Za-z0-9][A-Za-z0-9_-]*(:[A-Za-z0-9][A-Za-z0-9_-]*)?$"
-_AGENT_MODEL_GRAMMAR = r"^[A-Za-z0-9][A-Za-z0-9_-]*$"
+_AGENT_MODEL_GRAMMAR = r"^[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)*$"
 _AGENT_TYPE_GRAMMAR_RE = re.compile(_AGENT_TYPE_GRAMMAR)
 _AGENT_MODEL_GRAMMAR_RE = re.compile(_AGENT_MODEL_GRAMMAR)
 

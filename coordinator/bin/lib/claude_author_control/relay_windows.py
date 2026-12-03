@@ -184,12 +184,23 @@ def _write_all(api: _Api, handle, data: bytes) -> None:
 
 
 class ConPtyRelay:
-    """protocol.Relay over a Windows pseudoconsole."""
+    """protocol.Relay over a Windows pseudoconsole.
+
+    `reserve_rows` rows at the bottom of the invoking console are withheld from the pseudoconsole
+    (the child sees that many fewer rows; the caller owns them). `output_sink`, when given, receives
+    each output chunk in place of the direct write to the invoking console and becomes its writer;
+    `on_drained` then runs once the last chunk is out, before the console modes are restored.
+    `pid` is the child's process id."""
 
     def __init__(self, api: _Api, argv: list[str], env: dict[str, str], observers,
-                 *, attach_console: bool = True) -> None:
+                 *, attach_console: bool = True, reserve_rows: int = 0, output_sink=None,
+                 on_drained=None) -> None:
         self._api = api
         self._obs = observers
+        self._reserve = max(int(reserve_rows), 0)
+        self._sink = output_sink
+        self._on_drained = on_drained
+        self.pid = 0
         self._write_lock = threading.Lock()
         self._closed = False
         self._exit_code: Optional[int] = None
@@ -225,7 +236,7 @@ class ConPtyRelay:
         cols, rows = _console_size(a, self._hout)
         self._cols, self._rows = cols, rows
         hpc = ct.c_void_p()
-        hr = k.CreatePseudoConsole(a.COORD(cols, rows), in_read, out_write, 0, ct.byref(hpc))
+        hr = k.CreatePseudoConsole(a.COORD(cols, self._child_rows(rows)), in_read, out_write, 0, ct.byref(hpc))
         if hr != 0:
             k.CloseHandle(in_read)
             k.CloseHandle(out_write)
@@ -261,6 +272,7 @@ class ConPtyRelay:
             k.CloseHandle(out_write)
         k.CloseHandle(pi.hThread)
         self._h_proc = pi.hProcess
+        self.pid = int(pi.dwProcessId)
 
         self._set_modes()
         self._spawn_thread(self._pump_output, "conpty-out")
@@ -268,6 +280,10 @@ class ConPtyRelay:
             self._spawn_thread(self._pump_input, "conpty-in")
         if self._hout is not None:
             self._spawn_thread(self._poll_resize, "conpty-resize")
+
+    def _child_rows(self, rows: int) -> int:
+        """Rows the pseudoconsole gets for an invoking console of `rows` (unchanged when nothing is reserved)."""
+        return max(rows - self._reserve, 1) if self._reserve else rows
 
     def _spawn_thread(self, target, name: str) -> None:
         t = threading.Thread(target=target, name=name, daemon=True)
@@ -325,7 +341,14 @@ class ConPtyRelay:
                 self._obs.on_output(data)
             except Exception:
                 pass
-            if self._hout is not None:
+            sunk = False
+            if self._sink is not None:
+                try:
+                    self._sink(data)
+                    sunk = True
+                except Exception:
+                    self._sink = None
+            if not sunk and self._hout is not None:
                 try:
                     _write_all(a, self._hout, data)
                 except OSError:
@@ -351,7 +374,7 @@ class ConPtyRelay:
     def resize(self, cols: int, rows: int) -> None:
         if self._closed or self._hpc is None:
             return
-        hr = self._api.k.ResizePseudoConsole(self._hpc, self._api.COORD(cols, rows))
+        hr = self._api.k.ResizePseudoConsole(self._hpc, self._api.COORD(cols, self._child_rows(rows)))
         if hr != 0:
             raise OSError(hr, "ResizePseudoConsole failed")
         self._cols, self._rows = cols, rows
@@ -384,6 +407,11 @@ class ConPtyRelay:
         for t in self._threads:
             if t.name == "conpty-out":
                 t.join(timeout=5.0)
+        if self._on_drained is not None:
+            try:
+                self._on_drained()
+            except Exception:
+                pass
         self._restore_modes()
         self._close_handles()
 

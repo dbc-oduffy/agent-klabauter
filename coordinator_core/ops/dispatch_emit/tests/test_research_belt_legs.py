@@ -124,6 +124,22 @@ def test_two_providers_both_run_and_the_gate_runs_once(tmp_path: Path) -> None:
 
 
 @needs_node
+def test_research_belt_runs_with_the_dotted_codex_model(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(legs._emit._em_family, "em_family", lambda _root: "codex")
+    provs = [_prov("example-retrieval-repo-ue-addon", "ue-research-belt", model="gpt-6.2-sol")]
+    out = _run(tmp_path, _pre(provs), _stubs(), pre=provs)
+    assert out["halted"] is None
+    assert out["calls"][0]["opts"]["model"] == "gpt-6.2-sol"
+
+
+@pytest.mark.parametrize("model", ["gpt-6..2-sol", "gpt-6.2-sol.", "gpt-6.2-sol\n", "gpt-6.2-sol';"])
+def test_research_belt_refuses_malformed_model_tokens(model: str) -> None:
+    provs = [_prov("example-retrieval-repo-ue-addon", "ue-research-belt", model=model)]
+    with pytest.raises(legs._emit.MalformedAgentOverrideError):
+        _pre(provs)
+
+
+@needs_node
 def test_native_ask_runs_both_providers_without_a_separate_gate_relay(tmp_path: Path) -> None:
     pre, end = [_prov("alpha")], [_prov("beta")]
     out = _run(tmp_path, _pre(pre) + _end(end), _stubs(engine_op=False), pre=pre, end=end, native=True)

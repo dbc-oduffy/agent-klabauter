@@ -10,6 +10,7 @@ import os
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -21,6 +22,7 @@ for _path in (_BIN, _BIN / "lib"):
 from _unimatrix import pty_bar  # noqa: E402
 
 BAR_ROWS = 1
+BAR_ENABLED = False
 LINE_SECONDS = pty_bar.LINE_SECONDS
 REPAINT_SECONDS = pty_bar.REPAINT_SECONDS
 WAIT_SECONDS = pty_bar.WAIT_SECONDS
@@ -124,10 +126,11 @@ def _is_console(rw, api, handle) -> bool:
 def run_with_bar(command: list[str], line_for: Callable[[int], str], *, env: Optional[dict] = None,
                  on_start: Optional[Callable] = None) -> Optional[int]:
     """Run `command` under a pseudoconsole one row shorter than the real console, relaying I/O and resizes,
-    and paint `line_for(child_pid)` on the last row. Returns the child's exit code, or None when nothing was
-    started because this is not an interactive Windows console launch. `line_for` runs on a worker thread;
-    `on_start(relay)` runs once the child exists (`relay.pid` is the child's process id)."""
-    if os.name != "nt":
+    and paint `line_for(child_pid)` on a worker thread. Returns the child's exit code or None when
+    preflight prevents launch. Setup errors after preflight propagate without a direct retry.
+    `on_start(relay)` runs once after setup succeeds and `relay.pid` contains the child PID.
+    Returns None without starting anything while BAR_ENABLED is False."""
+    if not BAR_ENABLED or os.name != "nt":
         return None
     try:
         stdout_fd = sys.stdout.fileno()
@@ -156,8 +159,11 @@ def run_with_bar(command: list[str], line_for: Callable[[int], str], *, env: Opt
     try:
         relay = rw.ConPtyRelay(api, command, child_env, _NoObservers(), reserve_rows=BAR_ROWS,
                                output_sink=bar.relay, on_drained=bar.finish)
-    except OSError:
-        return None
+    except BaseException:
+        # A constructor failure can follow CreateProcessW, even if on_start never ran.
+        with suppress(OSError):
+            bar.finish()
+        raise
 
     stop = threading.Event()
 
