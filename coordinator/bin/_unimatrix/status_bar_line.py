@@ -105,11 +105,33 @@ def _text(row: dict, label: str, render: Callable[[str], str] | None) -> str:
     return f"{name} · {token}" if token else name
 
 
+def _local_box() -> str | None:
+    try:
+        from _unimatrix.paths import local_box
+        return local_box() or None
+    except Exception:
+        return None
+
+
+def _box_suffix(row: dict) -> str:
+    """` @<box>` for the row's own box, else this box; "" when neither resolves."""
+    box = row.get("box")
+    box = box if isinstance(box, str) and box.strip() else _local_box()
+    return f" @{box}" if box else ""
+
+
+def _boxed(line: str, row: dict) -> str:
+    """`line` with the box suffix after its leading session-name slot; unchanged when no box resolves."""
+    first, sep, rest = line.partition(" · ")
+    return f"{first}{_box_suffix(row)}{sep}{rest}"
+
+
 def line_for_pid(vendor: str, pid: int, render: Callable[[str], str] | None = None) -> str:
     """The status line for the `vendor` session registered under `pid` or a descendant; `<vendor> · starting` before one is.
 
     `vendor` is the registry provider. The newest registration wins. `render(session_id)` supplies the host's own text,
-    else the registered name plus the workflow token when one is published. Cached for one second; never raises.
+    else the registered name plus the workflow token when one is published. A registered line carries
+    `@<box>` beside the session name. Cached for one second; never raises.
     """
     label = LABELS.get(vendor, vendor)
     key = (vendor, pid, render)
@@ -119,7 +141,7 @@ def line_for_pid(vendor: str, pid: int, render: Callable[[str], str] | None = No
         if cached is not None and now - cached[0] < CACHE_SECONDS:
             return cached[1]
         row = _resolve(_registry(), vendor, pid, now)
-        line = f"{label} · starting" if row is None else _text(row, label, render)
+        line = f"{label} · starting" if row is None else _boxed(_text(row, label, render), row)
     except Exception:
         line = f"{label} · starting"
     _lines[key] = (_clock(), line)
