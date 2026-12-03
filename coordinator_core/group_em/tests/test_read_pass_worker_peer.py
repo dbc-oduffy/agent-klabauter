@@ -168,3 +168,24 @@ def test_remote_peer_rows_carry_headless_marker_only_when_true():
     assert rows["w1"]["headless"] is True
     assert "headless" not in rows["e1"] and "headless" not in rows["e2"]
     assert [read_pass.is_headless_worker_peer(r) for r in read_pass.remote_peer_rows(snap)] == [True, False, False]
+
+
+def test_remote_worker_row_is_judged_from_roster_data_with_no_transcript_read(tmp_path, monkeypatch):
+    from coordinator_core.group_em import human_entry
+
+    def no_read(*a, **k):
+        raise AssertionError("a remote row must not read a transcript")
+
+    monkeypatch.setattr(human_entry, "earliest_cwd_entry", no_read)
+    snap = {
+        "gipsy": {
+            "reachable": True,
+            "sessions": [
+                {"session_id": "w-sdk", "name": "example-game-workbench-repo-c6", "cwd": "/home/example-operator/dev/example-game-workbench-repo", "headless": True},
+                {"session_id": "e-cli", "name": "example-game-workbench-repo-aa", "cwd": "/home/example-operator/dev/example-game-workbench-repo"},
+            ],
+        }
+    }
+    rows = {r["sessionId"]: r for r in read_pass.remote_peer_rows(snap)}
+    assert read_pass.is_headless_worker_peer(rows["w-sdk"]) is True
+    assert read_pass.is_headless_worker_peer(rows["e-cli"]) is False

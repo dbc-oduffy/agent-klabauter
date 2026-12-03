@@ -526,3 +526,65 @@ def test_headless_marker_survives_the_fs_refresh_copy_and_old_box_rows_read_unma
     assert rr.refresh_box(d, box, now=NOW) is True
     out = rr.read_snapshot(d, now=NOW, local_id="box-me")["box-a"]["sessions"]
     assert {s["session_id"]: s.get("headless") for s in out} == {"w1": True, "old": None}
+
+
+def _linux_transcript(config_dir, sid, entrypoint):
+    d = config_dir / "projects" / "-home-example-operator-dev-example-game-workbench-repo"
+    d.mkdir(parents=True, exist_ok=True)
+    line = {"type": "attachment", "uuid": "u1", "timestamp": "2026-12-03T10:00:00Z",
+            "cwd": "/home/example-operator/dev/example-game-workbench-repo", "entrypoint": entrypoint}
+    (d / f"{sid}.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+
+
+def test_publish_marks_an_sdk_cli_session_on_a_linux_shaped_projects_path(tmp_path, monkeypatch):
+    from coordinator_core.group_em import read_pass
+
+    read_pass._HEADLESS_VERDICTS.clear()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "dot-claude"))
+    _linux_transcript(tmp_path / "dot-claude", "w-sdk", "sdk-cli")
+    _linux_transcript(tmp_path / "dot-claude", "e-cli", "cli")
+    d = _primary(tmp_path)
+    assert rr.publish_local(d, [_row("w-sdk"), _row("e-cli")], now=NOW, local_id="box-me") is True
+    assert {s["session_id"]: s["headless"] for s in _published(d)["sessions"]} == {"w-sdk": True, "e-cli": None}
+    read_pass._HEADLESS_VERDICTS.clear()
+
+
+def test_worker_first_published_unmarked_is_marked_headless_in_ended_at_departure(tmp_path, monkeypatch):
+    from coordinator_core.group_em import read_pass
+
+    read_pass._HEADLESS_VERDICTS.clear()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "dot-claude"))
+    _alive_only(monkeypatch, set())
+    d = _primary(tmp_path)
+    rr.publish_local(d, [_row("w-sdk", pid=7), _row("e-cli", pid=8)], now=NOW, local_id="box-me")
+    assert all(s["headless"] is None for s in _published(d)["sessions"])
+    _linux_transcript(tmp_path / "dot-claude", "w-sdk", "sdk-cli")
+    _linux_transcript(tmp_path / "dot-claude", "e-cli", "cli")
+    rr.publish_local(d, [], now=NOW + 10, local_id="box-me")
+    ended = {e["session_id"]: e for e in _published(d)["ended"]}
+    assert ended["w-sdk"]["headless"] is True
+    assert "headless" not in ended["e-cli"]
+    box = rr.read_snapshot(d, now=NOW + 10, local_id="x")["box-me"]
+    assert {e["session_id"]: e.get("headless") for e in box["ended"]} == {"w-sdk": True, "e-cli": None}
+    read_pass._HEADLESS_VERDICTS.clear()
+
+
+def test_departed_row_marked_headless_keeps_its_mark_without_a_transcript(tmp_path, monkeypatch):
+    _alive_only(monkeypatch, set())
+    d = _primary(tmp_path)
+    rr.publish_local(d, [_row("w1", pid=7, headless=True)], now=NOW, local_id="box-me")
+    rr.publish_local(d, [], now=NOW + 10, local_id="box-me")
+    assert _published(d)["ended"] == [
+        {"session_id": "w1", "ended_at": NOW + 10, "signal": "pid_dead", "headless": True}
+    ]
+
+
+def test_pending_departure_carries_the_headless_mark_until_it_is_ended(tmp_path, monkeypatch):
+    _alive_only(monkeypatch, {7})
+    d = _primary(tmp_path)
+    rr.publish_local(d, [_row("w1", pid=7, headless=True)], now=NOW, local_id="box-me")
+    rr.publish_local(d, [], now=NOW + 10, local_id="box-me")
+    assert _published(d)["pending_end"][0]["headless"] is True
+    _alive_only(monkeypatch, set())
+    rr.publish_local(d, [], now=NOW + 20, local_id="box-me")
+    assert _published(d)["ended"][0]["headless"] is True

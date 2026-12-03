@@ -318,12 +318,27 @@ def ended_keys(snapshot: Mapping[str, Mapping[str, Any]]) -> frozenset:
     The owning box's positive end signal; an unreachable box contributes none and a malformed
     entry is skipped.
     """
+    return _ended_key_set(snapshot, headless_only=False)
+
+
+def ended_worker_keys(snapshot: Mapping[str, Mapping[str, Any]]) -> frozenset:
+    """The subset of ``ended_keys`` whose owning box marked the departed session ``headless``.
+
+    A worker's departure is not a GONE event; the mark is the owning box's own transcript
+    evidence, so no transcript is read here.
+    """
+    return _ended_key_set(snapshot, headless_only=True)
+
+
+def _ended_key_set(snapshot: Mapping[str, Mapping[str, Any]], headless_only: bool) -> frozenset:
     keys = set()
     for box_id, entry in snapshot.items():
         if not entry.get("reachable"):
             continue
         for ended in entry.get("ended") or []:
             if not isinstance(ended, Mapping):
+                continue
+            if headless_only and ended.get("headless") is not True:
                 continue
             try:
                 keys.add(remote_identity.peer_key(box_id, ended.get("session_id")))

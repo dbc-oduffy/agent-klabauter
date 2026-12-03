@@ -2,8 +2,9 @@
 
 One snapshot per box at ``<directory>/remote-roster/<box_id>.json`` (``directory`` is the primary's
 ``state/group-em``), shaped ``{box_id, fetched_at, ok, sessions: [{session_id, name, cwd, status,
-address, role, headless}]}``; ``headless`` is True only when the publishing box's own
-transcript marks the session non-interactive. ``read_snapshot`` is the watch-tick reader: one listdir plus one open per snapshot,
+address, role, headless}], ended: [{session_id, ended_at, signal, headless}]}``; ``headless`` is True
+only when the publishing box's own transcript marks the session non-interactive. An ``ended`` entry
+carries it too, judged at the departure, so a worker that left before its row was ever marked stays a worker. ``read_snapshot`` is the watch-tick reader: one listdir plus one open per snapshot,
 never a spawn. A stale, unreadable or ``ok=false`` snapshot reads ``reachable=False``.
 """
 
@@ -93,7 +94,10 @@ def _ended_entries(rows: object) -> list:
         at = e.get("ended_at")
         if isinstance(at, bool) or not isinstance(at, (int, float)):
             continue
-        out.append({"session_id": e["session_id"], "ended_at": at, "signal": e.get("signal")})
+        entry = {"session_id": e["session_id"], "ended_at": at, "signal": e.get("signal")}
+        if e.get("headless") is True:
+            entry["headless"] = True
+        out.append(entry)
     return out
 
 
@@ -107,14 +111,15 @@ def _pending_entries(rows: object) -> list:
         at = e.get("first_absent_at")
         if isinstance(at, bool) or not isinstance(at, (int, float)):
             continue
-        out.append(
-            {
-                "session_id": e["session_id"],
-                "pid": e.get("pid"),
-                "cwd": e.get("cwd"),
-                "first_absent_at": at,
-            }
-        )
+        entry = {
+            "session_id": e["session_id"],
+            "pid": e.get("pid"),
+            "cwd": e.get("cwd"),
+            "first_absent_at": at,
+        }
+        if e.get("headless") is True:
+            entry["headless"] = True
+        out.append(entry)
     return out
 
 
@@ -147,20 +152,28 @@ def _judge_departures(prior: Optional[dict], current_ids: set, now: float) -> tu
     for row in _trim(prior.get("sessions"), _PUBLISHED_FIELDS):
         if not is_top_level_row(row):
             continue
-        candidates[row["session_id"]] = (row.get("pid"), row.get("cwd"), now)
+        candidates[row["session_id"]] = (
+            row.get("pid"), row.get("cwd"), now, row.get("headless") is True
+        )
     for e in _pending_entries(prior.get("pending_end")):
-        candidates[e["session_id"]] = (e["pid"], e["cwd"], e["first_absent_at"])
+        candidates[e["session_id"]] = (
+            e["pid"], e["cwd"], e["first_absent_at"], e.get("headless") is True
+        )
     pending = []
-    for sid, (pid, cwd, first_absent) in candidates.items():
+    for sid, (pid, cwd, first_absent, headless) in candidates.items():
         if sid in current_ids or sid in ended:
             continue
+        headless = headless or _transcript_headless(sid)
         signal = _end_signal(pid, cwd)
         if signal is not None:
             ended[sid] = {"session_id": sid, "ended_at": now, "signal": signal}
+            if headless:
+                ended[sid]["headless"] = True
         elif now - first_absent < ttl:
-            pending.append(
-                {"session_id": sid, "pid": pid, "cwd": cwd, "first_absent_at": first_absent}
-            )
+            entry = {"session_id": sid, "pid": pid, "cwd": cwd, "first_absent_at": first_absent}
+            if headless:
+                entry["headless"] = True
+            pending.append(entry)
     return list(ended.values()), pending
 
 
@@ -214,16 +227,19 @@ def _with_headless(row: dict) -> dict:
     if row.get("headless") is True:
         return row
     sid = row.get("session_id")
-    if not isinstance(sid, str) or not sid:
-        return row
+    if isinstance(sid, str) and sid and _transcript_headless(sid):
+        return {**row, "headless": True}
+    return row
+
+
+def _transcript_headless(session_id: str) -> bool:
+    """True when this box's own transcript for ``session_id`` records a non-interactive launch; never raises."""
     try:
         from coordinator_core.group_em import read_pass
 
-        if read_pass.is_headless_worker_peer(sid):
-            return {**row, "headless": True}
+        return read_pass.is_headless_worker_peer(session_id) is True
     except Exception:  # noqa: BLE001 -- a transcript read never fails a publish
-        pass
-    return row
+        return False
 
 
 def _raw(path: Path) -> Optional[dict]:
