@@ -845,6 +845,7 @@ def test_after_run_is_accepted_and_a_queued_answer_is_returned_without_firing(pa
     assert payloads[0]["queue_fire"] == {
         "backend": "codex", "executor": "headless", "notify_to": "sess-1",
         "caller_session_id": "sess-1", "private_engine": None, "start": True,
+        "headless_runner": True,
     }
 
 

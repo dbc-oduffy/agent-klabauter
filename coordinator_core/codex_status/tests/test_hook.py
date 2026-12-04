@@ -334,6 +334,20 @@ def test_refresh_outcome_reason_is_persisted_never_swallowed(tmp_path: Path, mon
     assert logged["reason"] == "thread is not in this loaded app-server namespace"
 
 
+def test_workflow_progress_receipt_survives_stop_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    directory = tmp_path / "state" / "codex-status"
+    outcome = {"updated": True, "title": "owner · wf run-a Review"}
+    hook.record_result(SID, hook.WORKFLOW_PROGRESS, outcome)
+    hook.record_result(SID, "Stop", {"updated": False, "reason": "unchanged"})
+
+    latest = json.loads((directory / f"{SID}.last-refresh.json").read_text(encoding="utf-8"))
+    progress = json.loads((directory / f"{SID}.last-workflow-progress.json").read_text(encoding="utf-8"))
+    assert latest["event"] == "Stop" and latest["reason"] == "unchanged"
+    assert progress["event"] == hook.WORKFLOW_PROGRESS
+    assert progress["updated"] is True and progress["title"] == outcome["title"]
+
+
 def _footer_config(tmp_path: Path, items: object) -> None:
     home = tmp_path / "codex-home"
     home.mkdir(exist_ok=True)

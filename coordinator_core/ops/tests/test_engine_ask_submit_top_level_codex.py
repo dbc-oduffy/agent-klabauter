@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,11 +11,12 @@ import pytest
 
 from coordinator_core.hooks import submit_engine_ask as hook
 from coordinator_core.hooks._envelope import rewrite_input
+from coordinator_core.invoke.__main__ import _dispatch_argv
 from coordinator_core.ops import engine_ask_submit as op
-from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.workflow_fire import headless
 from coordinator_core.ops.workflow_fire.op import _workflow_fire_status
 from coordinator_core.session import core, external_registry
+from coordinator_core.testing.tmp_git_repo import init_tmp_git_repo
 
 THREAD_ID = "01a223e7-4e18-7972-9314-d23bcbc2244b"
 RUN_ID = "run-abc123"
@@ -29,7 +31,7 @@ _ASK = {"ask": "build the thing", "ask_source": "pm"}
 
 @pytest.fixture
 def codex_em(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """A top-level codex host: thread id set, no role, no parent, an observed codex process."""
+    """A top-level Codex host with its own live SessionStart registration."""
     import psutil
 
     for var in _IDENTITY_VARS:
@@ -38,7 +40,11 @@ def codex_em(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace
     monkeypatch.setenv("CODEX_THREAD_ID", THREAD_ID)
     monkeypatch.setattr(core, "stable_pid_alive", lambda *a, **k: True)
     monkeypatch.setattr(core, "ensure_session", lambda *a, **k: None)
-    monkeypatch.setattr(external_registry, "lookup", lambda s: None)
+    registration = {
+        "session_id": THREAD_ID, "provider": "codex", "role": "em",
+        "pid": 701, "start_epoch": 1.0, "cwd": str(tmp_path),
+    }
+    monkeypatch.setattr(external_registry, "lookup", lambda sid: registration if sid == THREAD_ID else None)
     proc = SimpleNamespace(pid=701, name=lambda: "node", cmdline=lambda: ["node", "codex.js"],
                            create_time=lambda: 1.0, is_running=lambda: True, parent=lambda: None)
     monkeypatch.setattr(psutil, "Process", lambda *a, **k: proc)
@@ -56,14 +62,29 @@ def codex_em(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace
     monkeypatch.setattr(hook, "evaluate", evaluate)
     started: list[dict] = []
     monkeypatch.setattr(headless, "start", lambda *a, **k: started.append(k) or {"fire_id": "f" * 32, "state": "running"})
-    return SimpleNamespace(root=tmp_path, payloads=payloads, started=started, monkeypatch=monkeypatch)
+    return SimpleNamespace(root=tmp_path, script=script, payloads=payloads, started=started, monkeypatch=monkeypatch)
+
+
+def _stage(root: Path, params: dict) -> None:
+    staged = root / ".coordinator-local" / "em-submit.json"
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    staged.write_text(json.dumps(params), encoding="utf-8")
 
 
 def _submit_default(em: SimpleNamespace) -> dict:
-    staged = em.root / ".coordinator-local" / "em-submit.json"
-    staged.parent.mkdir(parents=True, exist_ok=True)
-    staged.write_text(json.dumps(_ASK), encoding="utf-8")
+    _stage(em.root, _ASK)
     return op._engine_ask_submit({}, em.root)
+
+
+def _submit_staged(em: SimpleNamespace) -> dict:
+    init_tmp_git_repo(em.root)
+    _stage(em.root, {**_ASK, "session_id": THREAD_ID})
+    stdout, stderr, code = _dispatch_argv(
+        ["engine_ask.submit", "--params-file", ".coordinator-local/em-submit.json"],
+        str(em.root), allow_warm=False,
+    )
+    assert code == 0, (stdout, stderr)
+    return json.loads(stdout)["result"]
 
 
 def _submit_as_worker(em: SimpleNamespace) -> dict:
@@ -91,8 +112,8 @@ def test_default_invocation_resolves_backend_codex(codex_em) -> None:
     assert codex_em.started[0]["backend"] == "codex"
 
 
-def test_default_invocation_passes_fire_authority_and_returns_a_fire_id(codex_em) -> None:
-    result = _submit_default(codex_em)
+def test_staged_file_cli_passes_fire_authority_and_returns_a_fire_id(codex_em) -> None:
+    result = _submit_staged(codex_em)
     assert "fire_error" not in result, result
     assert result["fire"]["fire_id"] == "f" * 32
     assert codex_em.started[0]["caller_session_id"] == THREAD_ID
@@ -104,18 +125,26 @@ def test_role_worker_is_still_refused_at_fire(codex_em) -> None:
     assert codex_em.started == []
 
 
-def test_a_refused_launch_returns_a_run_id_that_fire_status_accepts(codex_em) -> None:
+def test_unregistered_codex_thread_cannot_resolve_default_authority(codex_em) -> None:
+    codex_em.monkeypatch.setattr(external_registry, "lookup", lambda sid: None)
+    result = _submit_default(codex_em)
+    assert result["refused"] == "bad-request", result
+    assert codex_em.payloads == []
+    assert codex_em.started == []
+
+
+def test_a_refused_launch_returns_mint_receipt_without_a_fire_id(codex_em) -> None:
     result = _submit_as_worker(codex_em)
     assert result["run_id"] == RUN_ID
-    status = _workflow_fire_status({"run_id": result["run_id"]}, codex_em.root)
-    assert isinstance(status, dict) and status.get("run_id") == RUN_ID
-
-
-def test_a_refused_launch_disposes_the_minted_run(codex_em) -> None:
-    result = _submit_as_worker(codex_em)
-    halted = codex_em.root / RECORD_DIR_ROOT / RUN_ID / "halted.json"
-    assert "disposed" in result and RUN_ID in result["fire_error"]
-    if halted.is_file():
-        assert json.loads(halted.read_text(encoding="utf-8")).get("halted") == "cancelled"
-    else:
-        assert "workflow.cancel" in result["fire_error"]
+    assert result["fire_params"] == {
+        "run_id": RUN_ID,
+        "script_path": str(codex_em.script),
+        "expected": hashlib.sha256(codex_em.script.read_bytes()).hexdigest(),
+        "notify_to": THREAD_ID,
+        "executor": "headless",
+        "backend": "codex",
+        "caller_session_id": THREAD_ID,
+    }
+    assert "fire" not in result
+    with pytest.raises(ValueError, match="requires param: fire_id"):
+        _workflow_fire_status({"run_id": result["run_id"]}, codex_em.root)

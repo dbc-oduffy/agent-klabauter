@@ -35,13 +35,15 @@ OTHER_B, OTHER_E = "<!-- BEGIN other -->", "<!-- END other -->"
 def test_real_doctrine_fits_agy_cap(tmp_path: Path) -> None:
     # agent-klabauter carries no global-doctrine/ tree: its own AGENTS.md stands in as the real doctrine text.
     (tmp_path / "global-doctrine" / "rules").mkdir(parents=True)
-    (tmp_path / "global-doctrine" / "CLAUDE.md").write_text(
-        (REPO / "AGENTS.md").read_text(encoding="utf-8"), encoding="utf-8")
-    (tmp_path / "global-doctrine" / "rules" / "rules.md").write_text("- Context7 only when needed.\n", encoding="utf-8")
+    doctrine = (REPO / "AGENTS.md").read_text(encoding="utf-8")
+    rules = "- Context7 only when needed."
+    (tmp_path / "global-doctrine" / "CLAUDE.md").write_text(doctrine, encoding="utf-8")
+    (tmp_path / "global-doctrine" / "rules" / "rules.md").write_text(rules + "\n", encoding="utf-8")
     block = ds.render_coordinator_doctrine(tmp_path, ds.AGY_CAP_BYTES)
-    assert block.startswith(B + "\n") and block.endswith(E + "\n")
+    body = "\n\n".join((doctrine.strip("\n"), rules))
+    assert block.startswith(f"{B}\n{body}\n\n")
+    assert block.endswith(E + "\n")
     assert len(block.encode("utf-8")) < 24000
-    assert "North star" in block and "Context7" in block
 
 
 def test_over_cap_raises(tmp_path: Path) -> None:
@@ -262,10 +264,11 @@ def test_codex_skills_copy_when_symlink_refused(tmp_path: Path, skills_root, mon
     def refuse(*a, **k):
         raise OSError("symlink refused")
 
+    monkeypatch.setattr(ds, "_prefers_junction", lambda: False)
     monkeypatch.setattr(os, "symlink", refuse)
     dest = tmp_path / "skills"
     assert ds.seed_codex_skills(dest, skills_root) == ["alpha", "beta"]
-    assert not (dest / "alpha").is_symlink()
+    assert not ds._is_link(dest / "alpha")
     assert (dest / "alpha" / "SKILL.md").read_text() == "# alpha\n"
 
 
@@ -574,6 +577,7 @@ def test_partial_skill_copy_failure_is_reported_and_retryable(tmp_path, skills_r
             raise OSError("destination unavailable")
         return original(source, target, *args, **kwargs)
 
+    monkeypatch.setattr(ds, "_prefers_junction", lambda: False)
     monkeypatch.setattr(ds.os, "symlink", refuse_symlink)
     monkeypatch.setattr(ds.shutil, "copytree", copy)
     with pytest.raises(OSError, match="destination unavailable"):
@@ -592,6 +596,7 @@ def test_foreign_skill_arriving_during_seed_is_incomplete(tmp_path, skills_root,
             (dest / "beta" / "SKILL.md").write_text("concurrent foreign skill")
         raise OSError("symlink unavailable")
 
+    monkeypatch.setattr(ds, "_prefers_junction", lambda: False)
     monkeypatch.setattr(ds.os, "symlink", link)
     with pytest.raises(ValueError, match="drift.*beta"):
         ds.seed_codex_skills(dest, skills_root)
@@ -770,6 +775,7 @@ def test_seeded_references_resolve_when_copied(tmp_path: Path, plugin: Path, mon
     def refuse(*a, **k):
         raise OSError("symlink refused")
 
+    monkeypatch.setattr(ds, "_prefers_junction", lambda: False)
     monkeypatch.setattr(os, "symlink", refuse)
     dest = tmp_path / "skills"
     names = ds.seed_host_skills(dest, plugin / "skills", "muse")
@@ -784,30 +790,28 @@ def test_seeded_references_resolve_when_copied(tmp_path: Path, plugin: Path, mon
     assert all(os.path.exists(ref) for ref in absolute), absolute
 
 
-def test_windows_prefers_a_junction_and_falls_back_to_a_symlink(tmp_path: Path, plugin: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    made = []
+@pytest.mark.parametrize("junction_available", [True, False])
+def test_windows_prefers_a_junction_and_falls_back_to_a_symlink(tmp_path, monkeypatch, junction_available):
+    src, dest = tmp_path / "source", tmp_path / "target"
+    calls = []
 
-    def junction(src, dest):
-        made.append(Path(src).name)
-        os.symlink(src, dest, target_is_directory=True)
+    def junction(source, target):
+        calls.append(("junction", source, target))
+        if not junction_available:
+            raise OSError("junction refused")
+
+    def symlink(source, target, *, target_is_directory):
+        assert target_is_directory
+        calls.append(("symlink", source, target))
 
     monkeypatch.setattr(ds, "_prefers_junction", lambda: True)
     monkeypatch.setattr(ds, "_make_junction", junction)
-    dest = tmp_path / "skills"
-    try:
-        ds.seed_host_skills(dest, plugin / "skills", "muse")
-    except OSError:
-        pytest.skip("symlink creation unavailable")
-    assert made == ["alpha", "beta", "delta"]
-    assert all((dest / name).samefile(plugin / "skills" / name) for name in made)
-
-    def refuse(src, dest):
-        raise OSError("junction refused")
-
-    monkeypatch.setattr(ds, "_make_junction", refuse)
-    other = tmp_path / "other"
-    ds.seed_host_skills(other, plugin / "skills", "muse")
-    assert (other / "alpha").samefile(plugin / "skills" / "alpha")
+    monkeypatch.setattr(os, "symlink", symlink)
+    assert ds._link_dir(src, dest)
+    expected = [("junction", src, dest)]
+    if not junction_available:
+        expected.append(("symlink", src, dest))
+    assert calls == expected
 
 
 @pytest.fixture
@@ -961,14 +965,21 @@ def test_block_write_is_atomic_keeps_mode_and_a_slot_symlink(tmp_path: Path) -> 
     real.write_bytes(b"user\r\n")
     os.chmod(real, 0o640)
     link = tmp_path / "AGENTS.md"
-    link.symlink_to(real)
+    try:
+        link.symlink_to(real)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        pytest.skip("file symlink privilege unavailable")
     assert ds.seed_block(link, f"{B}\nA\n{E}\n", B, E) == "added"
     assert link.is_symlink()
     assert real.read_bytes().startswith(b"user\r\n")
-    assert (real.stat().st_mode & 0o777) == 0o640
+    if os.name != "nt":
+        assert (real.stat().st_mode & 0o777) == 0o640
     assert [p.name for p in real.parent.iterdir()] == ["AGENTS.md"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX umask and mode bits")
 def test_a_new_block_file_takes_the_umask_default(tmp_path: Path) -> None:
     previous = os.umask(0o022)
     try:

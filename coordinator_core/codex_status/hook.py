@@ -20,7 +20,7 @@ from .collect import load, save, bind_subagent_stop
 from .model import warn
 from . import WORKFLOW_PROGRESS, session_server
 from .render import render
-from coordinator_core.group_em.atomic_record import holder_lock
+from coordinator_core.group_em.atomic_record import holder_lock, write_json_atomic
 from coordinator_core._settings_home import settings_home
 
 EVENTS = ("SessionStart", "Stop", "SubagentStop", "PostCompact", WORKFLOW_PROGRESS)
@@ -169,7 +169,7 @@ def rollout_thread_id(transcript_path: object) -> str | None:
 
 
 def record_result(sid: object, event: str, result: dict) -> None:
-    """Persist the last refresh outcome (reason included) so a failed title is never invisible."""
+    """Persist the latest refresh and retain workflow progress across lifecycle refreshes."""
     try:
         key = str(uuid.UUID(sid)) if isinstance(sid, str) else None
         if key is None:
@@ -179,6 +179,8 @@ def record_result(sid: object, event: str, result: dict) -> None:
         entry = {"event": event, "at": time.time(), "updated": bool(result.get("updated")),
                  "reason": result.get("reason"), "title": result.get("title")}
         (directory / f"{key}.last-refresh.json").write_text(json.dumps(entry), encoding="utf-8")
+        if event == WORKFLOW_PROGRESS:
+            write_json_atomic(directory / f"{key}.last-workflow-progress.json", entry)
     except Exception as exc:  # noqa: BLE001 -- diagnostics never fail the refresh
         print(f"codex status: refresh outcome not recorded: {type(exc).__name__}: {exc}", file=sys.stderr)
 
