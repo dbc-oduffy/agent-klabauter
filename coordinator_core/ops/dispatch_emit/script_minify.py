@@ -135,6 +135,20 @@ def _drop_protected(
     return out
 
 
+def _strip_code_spaces(code: str) -> str:
+    """Apply the token-joining rule only at the start of each whitespace run."""
+    parts: list[str] = []
+    start = 0
+    for spaces in _LEAD_RUN.finditer(code):
+        if _REMOVABLE.match(code, spaces.start()):
+            parts.append(code[start:spaces.start()])
+            start = spaces.end()
+    if not parts:
+        return code
+    parts.append(code[start:])
+    return "".join(parts)
+
+
 def minify_code(script: str, protected: Callable[[str], bool]) -> str:
     """``script`` with each removable code-mode space run dropped; a line ``protected`` accepts is returned verbatim."""
     n = len(script)
@@ -162,7 +176,7 @@ def minify_code(script: str, protected: Callable[[str], bool]) -> str:
         right = script[b] if b < n else "\n"
         left, right = ("\n" if c in " \t" else c for c in (left, right))
         body = g[len(keep) :]
-        cut = _REMOVABLE.sub("", left + body + right)
+        cut = _strip_code_spaces(left + body + right)
         if cut[0] != left or cut[-1] != right:
             continue
         pieces.append(script[pos:a])

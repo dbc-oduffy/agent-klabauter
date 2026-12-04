@@ -2994,9 +2994,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "b6f1155ed585e41212164955d70e2c8be4970420",
-    "coordinator_core/_engine_source_head": "3a57a4c55415aeba855ef34fdd881f5b9ea2183c",
-    "coordinator_core/_engine_stamp": "3a57a4c55415aeba855ef34fdd881f5b9ea2183c",
+    "coordinator_core/_engine_published_at": "9b0df63afc5a41b617238c0eb792f85b7001668c",
+    "coordinator_core/_engine_source_head": "b05fed621d06ef220bc08d199eabce7b5322e6e8",
+    "coordinator_core/_engine_stamp": "b05fed621d06ef220bc08d199eabce7b5322e6e8",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -7006,7 +7006,7 @@
     "coordinator_core/ops/dispatch_emit/ask_stage_budget.py": "06ce83aa901754683f400f8592f3108b57732c3e",
     "coordinator_core/ops/dispatch_emit/ask_stage_plan.py": "776ce9639197c204ee0826d97739b83c1f2beb97",
     "coordinator_core/ops/dispatch_emit/ask_stage_receipt.py": "d76504440262ff9ebad347e214c042ed07c37cf9",
-    "coordinator_core/ops/dispatch_emit/ask_staged_prompts.py": "3ee613cd281eb3c0edd7170d6566c6e2bf20fe8f",
+    "coordinator_core/ops/dispatch_emit/ask_staged_prompts.py": "2d238d7194d15e12f73304d06b3d63e7934b8eff",
     "coordinator_core/ops/dispatch_emit/baseline_reds.py": "cc4309a1618683742b497c3b8f2d8fa39fdda5f9",
     "coordinator_core/ops/dispatch_emit/bg_isolation.py": "34d760ef546b5df58a54187784fc25eb0ec16757",
     "coordinator_core/ops/dispatch_emit/blocker_check.py": "15558c9699f620e13ec3489028a6bc2050107b0c",
@@ -7334,7 +7334,7 @@
     "coordinator_core/ops/dispatch_emit/run_write_prints.py": "e914de41a9f8ccb631e393fe656de6cf4ca597aa",
     "coordinator_core/ops/dispatch_emit/run_write_set.py": "9c2bb381ba4df70ee02c5baf5717de9e46690527",
     "coordinator_core/ops/dispatch_emit/schemas/pipeline-manifest.schema.json": "23fb9c7cd30cd97186e2ae0ef2bdb88f07ff406f",
-    "coordinator_core/ops/dispatch_emit/script_minify.py": "f8724fd23ce65a03f81d3cb583594bd70b0c8130",
+    "coordinator_core/ops/dispatch_emit/script_minify.py": "28ffb937f5e9ee80226e91473481c0515696313e",
     "coordinator_core/ops/dispatch_emit/script_rename.py": "cc64c9dc8ed2cc261bcb763b2c42f5cd1facfa66",
     "coordinator_core/ops/dispatch_emit/seam_repair.py": "b7e824da6f11bb192d9e7fd0b491f5aed6080b9c",
     "coordinator_core/ops/dispatch_emit/self_correction.py": "0aaa73bcfe5d1312445a655c9ad91f5131b8420b",
@@ -14919,5 +14919,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "67787cbb4e066d1ecb0aab157f89c9f10ec83b97"
+  "source_head": "9feeee6b26401173ede23baad0af1edb94b95c00"
 }

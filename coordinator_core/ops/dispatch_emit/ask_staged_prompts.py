@@ -205,22 +205,23 @@ def _skip_expr(js: str, i: int) -> int:
     return -1
 
 
+_TEMPLATE_SEGMENT_EDGE = re.compile(r"\\|\$\{")
+
+
 def _template_segments(js: str, start: int, end: int) -> list[tuple[int, int]] | None:
     """Raw spans of the static segments of the template ``js[start:end]``, split at each `${...}`; None when unparseable."""
     segs: list[tuple[int, int]] = []
     i, seg_a, stop = start + 1, start + 1, end - 1
-    while i < stop:
-        c = js[i]
-        if c == "\\":
+    while (edge := _TEMPLATE_SEGMENT_EDGE.search(js, i, end)) and edge.start() < stop:
+        i = edge.start()
+        if js[i] == "\\":
             i += 2
-        elif c == "$" and js.startswith("{", i + 1):
+        else:
             segs.append((seg_a, i))
             i = _skip_expr(js, i + 2)
             if i < 0 or i > stop:
                 return None
             seg_a = i
-        else:
-            i += 1
     segs.append((seg_a, stop))
     return segs
 
