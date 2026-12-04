@@ -229,7 +229,7 @@ def test_workflow_production_path_records_start_and_terminal_usage(tmp_path, mon
     from coordinator_core.warm import sandboxed_spawn
     monkeypatch.setattr(sandboxed_spawn, 'caller_is_sandboxed', lambda: False)
     parent = receipt['broker_root_session_id']
-    assert workflow.run_agent('work', {}, repo_root=tmp_path, artifact_dir=tmp_path / 'art',
+    assert workflow.run_agent('work', {'codexModel': 'gpt-6.1-sol'}, repo_root=tmp_path, artifact_dir=tmp_path / 'art',
         parent_session_id=parent, usage_owner_session_id=usage_owner, fire_id='fire-a', request_id=1) == 'done'
     from coordinator_core.codex_status.__main__ import snapshot
     if usage_owner:
@@ -475,8 +475,8 @@ def _stub_family(monkeypatch, tmp_path, *, stdout_text, returncode: int = 0):
     return calls
 
 
-def _run(tmp_path, backend, schema=_SCHEMA):
-    return workflow.run_agent('do it', {'schema': schema} if schema else {}, repo_root=tmp_path,
+def _run(tmp_path, backend, schema=_SCHEMA, **options):
+    return workflow.run_agent('do it', {**({'schema': schema} if schema else {}), **options}, repo_root=tmp_path,
                               artifact_dir=tmp_path / 'art', backend=backend, parent_session_id='sid')
 
 
@@ -967,13 +967,16 @@ def test_codex_stage_argv_unchanged_without_unelevated_config(tmp_path: Path, mo
     assert argv[:7] == ['/bin/codex-x', 'exec', '--json', '--dangerously-bypass-approvals-and-sandbox', '--ephemeral', '-o', str(tmp_path / 'art' / 'last.txt')]
     assert '--sandbox' not in argv
     assert argv[6] == str(tmp_path / 'art' / 'last.txt') and argv[-1] == '-'
-    assert not {'-c', '--config'} & set(argv)
+    from coordinator_core.agent_pipe.start_context import reduction
+    keep = list(reduction('codex', 'code'))
+    assert argv[7:7 + len(keep)] == keep
+    assert argv[7 + len(keep)] == '--model' and argv[-2] == argv[7 + len(keep) + 1]
     assert not (tmp_path / 'codex-home' / 'config.toml').exists()
 
 
-def _family_model(tmp_path, monkeypatch, backend, events):
+def _family_model(tmp_path, monkeypatch, backend, events, **options):
     _stub_family(monkeypatch, tmp_path, stdout_text='\n'.join(json.dumps(e) for e in events))
-    _run(tmp_path, backend)
+    _run(tmp_path, backend, **options)
     return json.loads((tmp_path / 'art' / 'process.json').read_text())['model']
 
 
@@ -986,16 +989,16 @@ _AGY_RESULT = {'event': 'result', 'result': {'status': 'SUCCESS', 'response': '{
     {'event': 'init', 'conversation_id': 'c', 'init': {'cwd': '/x', 'model': 'gemini-4-argon-medium'}},
     {'event': 'init', 'conversation_id': 'c', 'model': 'gemini-4-argon-medium'}])
 def test_agy_process_json_records_model_the_cli_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, init) -> None:
-    assert _family_model(tmp_path, monkeypatch, 'agy', [init, _AGY_RESULT]) == 'gemini-4-argon-medium'
+    assert _family_model(tmp_path, monkeypatch, 'agy', [init, _AGY_RESULT], agyModel='gemini-4-argon-medium') == 'gemini-4-argon-medium'
 
 
 def test_agy_result_event_model_is_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     done = {'event': 'result', 'result': {'status': 'SUCCESS', 'response': '{"a": 2}', 'model': 'gemini-3.8-flash-low'}}
-    assert _family_model(tmp_path, monkeypatch, 'agy', [{'event': 'init', 'init': {}}, done]) == 'gemini-3.8-flash-low'
+    assert _family_model(tmp_path, monkeypatch, 'agy', [{'event': 'init', 'init': {}}, done], agyModel='gemini-3.8-flash-low') == 'gemini-3.8-flash-low'
 
 
 def test_grok_process_json_records_model_the_cli_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _family_model(tmp_path, monkeypatch, 'grok', [{'text': '{"a": 1}', 'model': 'grok-build-1'}]) == 'grok-build-1'
+    assert _family_model(tmp_path, monkeypatch, 'grok', [{'text': '{"a": 1}', 'model': 'grok-build-1'}], grokModel='grok-build-1') == 'grok-build-1'
 
 
 @pytest.mark.parametrize('backend,events', [
@@ -1024,7 +1027,7 @@ _AGY_LOG = ('I1110 11:51:22.688106 1 printmode.go:208] Print mode: starting (pro
 
 def test_grok_real_envelope_modelusage_key_is_the_recorded_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _stub_family(monkeypatch, tmp_path, stdout_text=json.dumps(_GROK_REAL, indent=2))
-    _run(tmp_path, 'grok')
+    _run(tmp_path, 'grok', grokModel='grok-4.6-build')
     assert json.loads((tmp_path / 'art' / 'process.json').read_text())['model'] == 'grok-4.6-build'
 
 
@@ -1043,7 +1046,7 @@ def test_agy_real_stream_model_comes_from_its_log_file(tmp_path: Path, monkeypat
         return inner(argv, prompt, **kw)
 
     monkeypatch.setattr(workflow, '_run_admitted', with_log)
-    _run(tmp_path, 'agy')
+    _run(tmp_path, 'agy', agyModel='Gemini 4 Argon (Low)')
     assert calls[0][0][calls[0][0].index('--log-file') + 1] == str(tmp_path / 'art' / 'agy.log')
     assert json.loads((tmp_path / 'art' / 'process.json').read_text())['model'] == 'Gemini 4 Argon (Low)'
 

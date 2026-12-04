@@ -2993,9 +2993,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "78c7e91780a587a7669b14d8c842f4e3cc019e37",
-    "coordinator_core/_engine_source_head": "2cdf649bfd648bd0c8f9bae4af7d35e149f3116e",
-    "coordinator_core/_engine_stamp": "2cdf649bfd648bd0c8f9bae4af7d35e149f3116e",
+    "coordinator_core/_engine_published_at": "9053f4e7ae47ae60b9932a76e473cec34d75f72e",
+    "coordinator_core/_engine_source_head": "401beeaaf62967f9bada0462aadfeedb61333ef8",
+    "coordinator_core/_engine_stamp": "401beeaaf62967f9bada0462aadfeedb61333ef8",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -4559,7 +4559,7 @@
     "coordinator_core/codex_runner/tests/test_workflow_commit_params_written.py": "af7a3fed255775f5dd7f3a749f301c2ab87a41a1",
     "coordinator_core/codex_runner/tests/test_workflow_grok_relay.py": "e421f11fc71fd045e048ea52cdf1f0fc77db87c2",
     "coordinator_core/codex_runner/tests/test_workflow_muse_vibe.py": "f405505481fb3306ffdf74ee0f18f05f837758d5",
-    "coordinator_core/codex_runner/tests/test_workflow_provenance.py": "471396a302e8aad8c0a8c7f7ce0b6aa7b1d47150",
+    "coordinator_core/codex_runner/tests/test_workflow_provenance.py": "c81f8a96b96b9fb5a696673f3290c70d54413b8c",
     "coordinator_core/codex_runner/tests/test_workflow_provenance_spawns.py": "f849c58e96da83aa4c047074116c41903ae225a6",
     "coordinator_core/codex_runner/tests/test_workflow_stage_idle_timeout.py": "60f5b16f16302df183278012ca9cc44222ba63d7",
     "coordinator_core/codex_runner/tests/test_workflow_stage_stall_watchdog.py": "76edc748b2efd6baa08797ab5a17b42b6cf555f7",
@@ -14912,5 +14912,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "dc2b37814280c47d877b6f2376e5316eb5f396ba"
+  "source_head": "35aff22cda2db8c6dec1c98b426d4e3df58e671d"
 }
