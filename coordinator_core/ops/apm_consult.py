@@ -1,0 +1,241 @@
+"""
+coordinator_core.ops.apm_consult -- JSON-RPC "apm.consult": one read-only `coordinator:apm` consultation.
+
+Verbs:
+    submit {question, context_paths?} -> {consult_id}. Writes `<paths.scratch_root>/apm-consult/<id>.request.json`
+        (carrying the family resolved from the calling EM), spawns this module detached as the worker and returns at spawn.
+    result {consult_id} -> {status: "pending"} | {status: "done", verdict, rationale, ruling_ref} | {status: "failed", error}.
+
+The worker composes `codex_runner.workflow.run_agent(backend=<family>)` with the pinned agent type, a verdict
+schema and the `read_only` option, so the turn carries no write-capable tool. The family is the calling EM's when
+it has a read-only mode (claude, codex), else the first installed of those; never mistral. The model is
+`family_model(family, "coordinator:apm")`. On a verdict the worker writes the ruling memo
+`state/apm-rulings/<consult_id>.md` under the repo root; `ruling_ref` is its repo-relative path, the value
+`plan.signoff` and `sizing.accept_exit_criterion` take with the verdict as `apm_ruling`. Self-registration:
+importing this module registers the op.
+
+Negative-spec:
+    - No warp run, handoff or queue row is created; the only writes are under paths.scratch_root and the one ruling memo.
+    - The verdict is returned verbatim, including an APM "flag to the PM" verdict; nothing escalates.
+    - No argv, flag, agent type, model or backend is accepted from the wire.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sys
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from coordinator_core.ipc import CallerFacingValidationError, register_op
+
+SCRATCH_KEY = "paths.scratch_root"
+CONSULT_DIRNAME = "apm-consult"
+RULINGS_DIR = ("state", "apm-rulings")
+READ_ONLY_FAMILIES = ("claude", "codex")
+_CONSULT_TIMEOUT_S = 1800
+_STALE_GRACE_S = 300
+_ID = re.compile(r"apm-[0-9a-f]{12}")
+_TITLE_CAP = 80
+
+VERDICT_SCHEMA = {
+    "type": "object",
+    "properties": {"verdict": {"type": "string"}, "rationale": {"type": "string"}},
+    "required": ["verdict", "rationale"],
+    "additionalProperties": False,
+}
+
+
+def _consult_dir() -> Path:
+    from coordinator_core import run_scratch
+
+    root = run_scratch.configured(SCRATCH_KEY)
+    if not root:
+        raise CallerFacingValidationError(
+            f"apm.consult: machine-local key {SCRATCH_KEY} is unset; set it before consulting the APM"
+        )
+    return Path(root) / CONSULT_DIRNAME
+
+
+def _consult_id(params: dict) -> str:
+    value = params.get("consult_id")
+    if not isinstance(value, str) or not _ID.fullmatch(value):
+        raise CallerFacingValidationError("apm.consult: result needs consult_id (as returned by submit)")
+    return value
+
+
+def _prompt(question: str, context_paths: list) -> str:
+    lines = [
+        "You are consulted read-only: answer the question, change nothing.",
+        "Reply with a verdict and a rationale. The verdict is one line (it is cited as a single-line ruling); "
+        "the rationale carries the reasoning. Where the question needs the human PM, say so in the verdict.",
+        "",
+        f"Question: {question}",
+    ]
+    if context_paths:
+        lines += ["", "Files to read first:", *(f"- {path}" for path in context_paths)]
+    return "\n".join(lines)
+
+
+def _installed(family: str) -> bool:
+    if family == "claude":
+        return shutil.which("claude") is not None
+    from coordinator_core.codex_runner.resolve import CodexUnavailable, resolve_codex
+
+    try:
+        resolve_codex()
+    except CodexUnavailable:
+        return False
+    return True
+
+
+def _apm_family(repo_root: Optional[Path]) -> str:
+    """The family that runs this EM's APM: the calling EM's when it has a read-only mode, else the first installed one.
+
+    A mistral, grok, agy or muse EM, or an unresolved caller, gets the first installed of READ_ONLY_FAMILIES;
+    none installed is a typed refusal."""
+    from coordinator_core.ops.dispatch_emit.em_family import em_family
+
+    family = em_family(repo_root)
+    if family in READ_ONLY_FAMILIES:
+        return family
+    for candidate in READ_ONLY_FAMILIES:
+        if _installed(candidate):
+            return candidate
+    raise CallerFacingValidationError(
+        f"apm.consult: no installed {' or '.join(READ_ONLY_FAMILIES)} CLI can run the APM read-only for this caller"
+    )
+
+
+def _submit(params: dict, repo_root: Optional[Path]) -> dict:
+    question = params.get("question")
+    if not isinstance(question, str) or not question.strip():
+        raise CallerFacingValidationError("apm.consult: submit needs question (non-empty string)")
+    context_paths = params.get("context_paths", [])
+    if not isinstance(context_paths, list) or not all(isinstance(p, str) and p for p in context_paths):
+        raise CallerFacingValidationError("apm.consult: context_paths must be a list of non-empty strings")
+    directory = _consult_dir()
+    from coordinator_core.session.core import attributable_session_id
+
+    session_id = attributable_session_id()
+    if not session_id:
+        raise CallerFacingValidationError("apm.consult: no session id resolvable for the caller; the turn is attributed to one")
+    family = _apm_family(repo_root)
+    consult_id = f"apm-{uuid.uuid4().hex[:12]}"
+    root = Path(repo_root) if repo_root else Path.cwd()
+    directory.mkdir(parents=True, exist_ok=True)
+    request = directory / f"{consult_id}.request.json"
+    request.write_text(
+        json.dumps({"consult_id": consult_id, "prompt": _prompt(question, context_paths), "question": question,
+                    "family": family, "repo_root": str(root), "parent_session_id": session_id}),
+        encoding="utf-8",
+    )
+    from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
+
+    if not spawn_detached(str(root), str(Path(__file__).resolve()), [str(request)],
+                          stderr_path=directory / f"{consult_id}.stderr.txt"):
+        raise RuntimeError(f"apm.consult: worker spawn failed for {consult_id}")
+    return {"consult_id": consult_id}
+
+
+def _result(params: dict) -> dict:
+    consult_id = _consult_id(params)
+    directory = _consult_dir()
+    answer = directory / f"{consult_id}.json"
+    if not answer.is_file():
+        request = directory / f"{consult_id}.request.json"
+        if not request.is_file():
+            raise CallerFacingValidationError(f"apm.consult: unknown consult_id {consult_id}")
+        if time.time() - request.stat().st_mtime > _CONSULT_TIMEOUT_S + _STALE_GRACE_S:
+            return {"status": "failed", "error": f"worker wrote no answer within {_CONSULT_TIMEOUT_S}s; see {consult_id}.stderr.txt"}
+        return {"status": "pending"}
+    return json.loads(answer.read_text(encoding="utf-8"))
+
+
+@register_op("apm.consult")
+def _apm_consult(params: dict, repo_root: Optional[Path] = None) -> dict:
+    """Ask `coordinator:apm` one read-only question without minting a run.
+
+    Params: verb ("submit" | "result"); submit takes question and optional context_paths,
+    result takes consult_id.
+    Returns: submit -> {"consult_id"}; result -> {"status": "pending"} or
+    {"status": "done", "verdict", "rationale", "ruling_ref"} or {"status": "failed", "error"}.
+    """
+    p = params if isinstance(params, dict) else {}
+    verb = p.get("verb")
+    if verb == "submit":
+        return _submit(p, repo_root)
+    if verb == "result":
+        return _result(p)
+    raise CallerFacingValidationError("apm.consult: verb must be 'submit' or 'result'")
+
+
+def _write_answer(path: Path, body: dict[str, Any]) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(body), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _model_options(family: str, model: str) -> dict:
+    from coordinator_core.codex_runner.workflow import _EXPLICIT_MODEL_KEY
+
+    return {"model": model} if family == "claude" else {_EXPLICIT_MODEL_KEY[family]: model}
+
+
+def _write_ruling(root: Path, request: dict, model: str, value: dict) -> str:
+    """Write `state/apm-rulings/<consult_id>.md` and return its repo-relative POSIX path."""
+    rel = Path(*RULINGS_DIR) / f"{request['consult_id']}.md"
+    title = " ".join(request["question"].split())[:_TITLE_CAP]
+    body = (
+        f"# APM ruling — {title}\n\n"
+        f"- Consult: `{request['consult_id']}`\n"
+        f"- Family: {request['family']}\n"
+        f"- Model: {model}\n"
+        f"- Ruled on: {datetime.now(timezone.utc).strftime('%Y-%m-%d')}\n\n"
+        f"## Question\n\n{request['question']}\n\n"
+        f"## Verdict\n\n{value['verdict']}\n\n"
+        f"## Rationale\n\n{value['rationale']}\n"
+    )
+    target = root / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(body, encoding="utf-8")
+    return rel.as_posix()
+
+
+def run_worker(request_path: Path) -> int:
+    """Run the consultation named by `request_path` and write its answer file; 0 when a verdict landed."""
+    from coordinator_core.codex_runner import workflow
+    from coordinator_core.ops.dispatch_emit.em_family import family_model
+    from coordinator_core.rulings.contract import GATE_ROUTE
+
+    consult_id = request_path.name.removesuffix(".request.json")
+    answer = request_path.with_name(f"{consult_id}.json")
+    artifact_dir = request_path.with_name(f"{consult_id}.art")
+    try:
+        request = json.loads(request_path.read_text(encoding="utf-8"))
+        family = request["family"]
+        model = family_model(family, GATE_ROUTE)
+        options = {"agentType": GATE_ROUTE, "schema": VERDICT_SCHEMA, "read_only": True,
+                   **_model_options(family, model)}
+        value = workflow.run_agent(
+            request["prompt"], options,
+            repo_root=Path(request["repo_root"]), artifact_dir=artifact_dir,
+            backend=family, timeout_s=_CONSULT_TIMEOUT_S, parent_session_id=request["parent_session_id"],
+        )
+        ruling_ref = _write_ruling(Path(request["repo_root"]), request, model, value)
+        _write_answer(answer, {"status": "done", "verdict": value["verdict"], "rationale": value["rationale"],
+                               "ruling_ref": ruling_ref})
+        return 0
+    except Exception as exc:  # noqa: BLE001 -- any failure must reach result() as a failed status
+        _write_answer(answer, {"status": "failed", "error": f"{type(exc).__name__}: {exc}"})
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(run_worker(Path(sys.argv[1])))

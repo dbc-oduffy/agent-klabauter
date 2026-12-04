@@ -94,3 +94,87 @@ def test_agy_haiku_low_argv(tmp_path, monkeypatch):
 def test_agy_effort_its_cli_does_not_list_fails(effort):
     with pytest.raises(workflow.AgentFailed, match="Agy reasoning effort"):
         workflow._agy_effort({"effort": effort})
+
+
+def _flag_values(argv, flag):
+    return [argv[i + 1] for i, a in enumerate(argv) if a == flag]
+
+
+def test_read_only_claude_argv_allows_only_read_tools_and_denies_every_write_capable_one(tmp_path, stub):
+    _run(tmp_path, {"read_only": True})
+    argv, = stub
+    allowed = _flag_values(argv, "--allowedTools")
+    denied = _flag_values(argv, "--disallowedTools")
+    assert allowed == ["Read", "Grep", "Glob"]
+    assert {"Write", "Edit", "NotebookEdit", "Bash"} <= set(denied)
+    assert not {"Write", "Edit", "NotebookEdit", "Bash"} & set(allowed)
+
+
+@pytest.mark.parametrize("options", [{}, {"read_only": False}])
+def test_undeclared_read_only_adds_no_tool_flags(tmp_path, stub, options):
+    _run(tmp_path, options)
+    argv, = stub
+    assert "--allowedTools" not in argv and "--disallowedTools" not in argv
+
+
+@pytest.mark.parametrize("options", [{"read_only": "yes"}, {"read_only": True, "op_id": "plan.read"}])
+def test_malformed_or_conflicting_read_only_fails_and_spawns_nothing(tmp_path, stub, options):
+    with pytest.raises(workflow.AgentFailed, match="read_only"):
+        _run(tmp_path, options)
+    assert stub == []
+
+
+@pytest.fixture
+def codex_stub(tmp_path, monkeypatch):
+    seen = []
+
+    def spawn(argv, prompt, *, env, repo_root, stdout, stderr, **_kw):
+        seen.append(list(argv))
+        (tmp_path / "art" / "last.txt").write_text('{"verdict": "v", "rationale": "r"}', encoding="utf-8")
+        child = subprocess.Popen([sys.executable, "-c", "raise SystemExit(0)"])
+        child.wait()
+        return child
+
+    from coordinator_core.warm import sandboxed_spawn
+
+    monkeypatch.delenv("COORDINATOR_CODEX_WORKER_POLICY_FILE", raising=False)
+    monkeypatch.delenv("COORDINATOR_PROVIDER_EVIDENCE_DIR", raising=False)
+    monkeypatch.setattr(sandboxed_spawn, "caller_is_sandboxed", lambda: False)
+    monkeypatch.setattr(workflow, "_run_admitted", spawn)
+    monkeypatch.setattr(workflow, "_persona", lambda _agent_type: "")
+    monkeypatch.setattr(workflow, "preflight_auth", lambda **_kw: None)
+    monkeypatch.setattr(workflow, "resolve_codex", lambda **_kw: ["/bin/codex"])
+    monkeypatch.setattr(workflow, "shape_codex_child", lambda *a, **k: None)
+    monkeypatch.setattr(workflow, "writeback_codex_auth", lambda env: None)
+    monkeypatch.setattr(workflow, "_save_process", lambda *a, **k: {})
+    monkeypatch.setattr(workflow, "_halt_on_model_mismatch", lambda receipt: None)
+    return seen
+
+
+def _run_codex(tmp_path, options):
+    schema = {"type": "object", "properties": {"verdict": {"type": "string"}, "rationale": {"type": "string"}},
+              "required": ["verdict", "rationale"], "additionalProperties": False}
+    return workflow.run_agent("do it", {"schema": schema, **options}, repo_root=tmp_path,
+                              artifact_dir=tmp_path / "art", backend="codex", parent_session_id="sid")
+
+
+def test_read_only_codex_argv_runs_the_read_only_sandbox_with_shell_disabled(tmp_path, codex_stub):
+    _run_codex(tmp_path, {"read_only": True, "codexModel": "gpt-x"})
+    argv, = codex_stub
+    assert argv[argv.index("--sandbox") + 1] == "read-only"
+    assert {"shell_tool", "unified_exec"} <= set(_flag_values(argv, "--disable"))
+    assert argv[argv.index("--model") + 1] == "gpt-x"
+
+
+def test_undeclared_read_only_codex_argv_carries_no_read_only_sandbox(tmp_path, codex_stub):
+    _run_codex(tmp_path, {"codexModel": "gpt-x"})
+    argv, = codex_stub
+    assert "--sandbox" not in argv or argv[argv.index("--sandbox") + 1] != "read-only"
+
+
+@pytest.mark.parametrize("backend", ["grok", "agy", "muse", "mistral"])
+def test_read_only_on_a_family_backend_without_a_no_write_mode_fails_naming_it_and_spawns_nothing(tmp_path, stub, backend):
+    with pytest.raises(workflow.AgentFailed, match=f"read_only is not supported on the {backend} backend"):
+        workflow.run_agent("do it", {"read_only": True}, repo_root=tmp_path, artifact_dir=tmp_path / "art",
+                           backend=backend, parent_session_id="sid")
+    assert stub == []

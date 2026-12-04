@@ -1360,6 +1360,40 @@ def _operation_allow(options: dict, prompt: str | None = None) -> list[str]:
     return allow
 
 
+READ_ONLY_ALLOWED_TOOLS = ("Read", "Grep", "Glob")
+READ_ONLY_DISALLOWED_TOOLS = ("Write", "Edit", "NotebookEdit", "Bash")
+
+
+def _read_only_declared(options: dict) -> bool:
+    """True when the child declares `read_only`; AgentFailed for a non-boolean or one combined with an `op_id`.
+
+    The claude and codex backends honour it; a grok, agy, muse or mistral child declaring it is refused
+    in run_agent. A `read_only` child that also declares an `op_id` is refused: that op needs the Bash
+    tool this denies.
+    """
+    flag = options.get("read_only")
+    if flag is None or flag is False:
+        return False
+    if flag is not True:
+        raise AgentFailed(f"read_only must be a boolean: {flag!r}")
+    if options.get("op_id") is not None:
+        raise AgentFailed("read_only and op_id are mutually exclusive")
+    return True
+
+
+def _read_only_tools(options: dict) -> list[str]:
+    """`--allowedTools`/`--disallowedTools` argv for a Claude child declared `read_only`; none when undeclared.
+
+    The allowed set is the read tools alone; the four write-capable file and shell tools are denied by
+    name. Any other tool (an MCP tool, a subagent tool) stays under the headless default and the
+    caller's own allow rules; this option does not deny it.
+    """
+    if not _read_only_declared(options):
+        return []
+    return ([a for tool in READ_ONLY_ALLOWED_TOOLS for a in ("--allowedTools", tool)]
+            + [a for tool in READ_ONLY_DISALLOWED_TOOLS for a in ("--disallowedTools", tool)])
+
+
 def _agy_model(options: dict) -> str:
     """Native Agy id from the numbered tier table, or an explicit agyModel."""
     return _resolve_launch("agy", options)[1]
@@ -1960,6 +1994,9 @@ def run_agent(
     if not repo_root.is_dir():
         raise AgentFailed(f"agent cwd does not exist: {repo_root}")
     schema = options.get("schema")
+    read_only = _read_only_declared(options)
+    if read_only and backend in _FAMILY_BACKENDS:
+        raise AgentFailed(f"read_only is not supported on the {backend} backend: it has no no-write mode")
     codex_gate = (backend == "codex" and schema is not None
                   and options.get("label") == "gate" and options.get("phase") == "gate")
     codex_structured_reply = backend == "codex" and schema is not None
@@ -2083,7 +2120,7 @@ def run_agent(
             shape_codex_child(env, writable_root=repo_root, worker_home_root=worker_home_root)
         except SandboxSetupRefused as exc:
             raise AgentFailed(str(exc)) from exc
-        if _gate_reask:
+        if _gate_reask or read_only:
             argv = [
                 *native_cli, "exec", "--json", "--ephemeral", "--ignore-user-config",
                 "--sandbox", "read-only", "--disable", "shell_tool", "--disable", "unified_exec",
@@ -2104,7 +2141,7 @@ def run_agent(
                 native_cli, "--ephemeral", "-o", str(last), *reduction("codex", profile_for(options.get("agentType"))))
         capture_root = os.environ.get("COORDINATOR_PROVIDER_EVIDENCE_DIR")
         if capture_root:
-            selected_policy = os.environ.get("COORDINATOR_CODEX_WORKER_POLICY_FILE") if _gate_reask else (
+            selected_policy = os.environ.get("COORDINATOR_CODEX_WORKER_POLICY_FILE") if (_gate_reask or read_only) else (
                 policy_file if "COORDINATOR_CODEX_WORKER_POLICY_FILE" in os.environ else None)
             root = Path(capture_root).resolve()
             if not selected_policy or not root.is_dir() or root.is_relative_to(repo_root):
@@ -2148,6 +2185,7 @@ def run_agent(
         if claude_effort is not None:
             argv += ["--effort", claude_effort]
         argv += _operation_allow(options, prompt)
+        argv += _read_only_tools(options)
     elif backend in _FAMILY_BACKENDS:
         family_model = {"agy": _agy_model, "grok": _grok_model,
                         "muse": lambda o: _mapped_model("muse", o),

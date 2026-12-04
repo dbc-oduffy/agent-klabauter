@@ -366,6 +366,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "session.resolve_address":                "coordinator_core.ops.session_resolve_address",
     "session.whoami_live":                    "coordinator_core.ops.session_whoami_live",
     "session.peer_roster":                    "coordinator_core.ops.session_peer_roster",
+    "apm.consult":                            "coordinator_core.ops.apm_consult",
     "codex_runner.start":                     "coordinator_core.ops.codex_runner",
     "codex_runner.result":                    "coordinator_core.ops.codex_runner",
     "agent_pipe.start":                       "coordinator_core.ops.agent_pipe",

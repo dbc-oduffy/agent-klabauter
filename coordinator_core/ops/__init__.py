@@ -551,6 +551,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.plan_narrow_criterion", 'registers "plan.narrow_criterion"'),
     ("coordinator_core.ops.plan_merge", 'registers "plan.merge"'),
     ("coordinator_core.ops.plan_tasks_grouping_digest", 'registers "plan.tasks.grouping_digest"'),
+    ("coordinator_core.ops.apm_consult", 'registers "apm.consult"'),
     ("coordinator_core.ops.plan_signoff", 'registers "plan.signoff"'),
     ("coordinator_core.ops.signoff_digest", 'registers "signoff.digest"'),
     (

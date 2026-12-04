@@ -719,6 +719,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "criterion_evidence.record":             "common_dir",
     "rea_ledger.write":                      "common_dir",
     "plan.tasks.grouping_digest":             "common_dir",
+    "apm.consult":                            "show_top",
     "plan.signoff":                           "common_dir",
     "signoff.digest":                         "common_dir",
     "plan.narrow_criterion":                  "common_dir",
