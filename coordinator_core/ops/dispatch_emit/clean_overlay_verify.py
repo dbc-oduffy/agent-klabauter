@@ -1636,6 +1636,7 @@ def _prepare_guarded(
         _check_overlay_imports(
             root, _past_head_overrides(root, overlay, overrides),
             **({"run_id": run_id} if run_id else {}), **({"members": members} if members else {}),
+            **({"overrides": overrides} if overrides else {}),
         )
         return _prepare(root, mroot, sha, leg, overlay, closure, overrides)
     except subprocess.TimeoutExpired as exc:
@@ -2012,10 +2013,15 @@ def _own_credit(root: Path, run_id: str) -> frozenset:
     return _own_write_set(root, run_id) | frozenset(kept) | _chain_own_paths(root, run_id)
 
 
-def _check_overlay_imports(root: Path, overlay: Sequence[str], *, run_id: str = "", members: Sequence[str] = ()) -> None:
+def _check_overlay_imports(
+    root: Path, overlay: Sequence[str], *, run_id: str = "", members: Sequence[str] = (),
+    overrides: Optional[Mapping[str, bytes]] = None,
+) -> None:
     """The export holds a peer's dirty module at its HEAD bytes, so a declared dirty Python file is refused only
     when it needs a name (or a whole module) that HEAD's copy of that peer module lacks: the run would test
     against code the landing commit never contains. Peer dirt the run does not reach never refuses.
+    A declared path with an `overrides` entry is read from those bytes (the run's own committed copy), so a
+    foreign hunk left in the tree is no dependency; a path without one is read from the worktree.
     Raises `CoTenantDependency`, or `OwnDeltaMissing` when the needed target is in `run_id`'s own write set."""
     if not any(rel.endswith(".py") for rel in overlay):
         return
@@ -2032,8 +2038,16 @@ def _check_overlay_imports(root: Path, overlay: Sequence[str], *, run_id: str = 
         return
     modules = test_reach._module_map(outside)
     needs: list[tuple[str, str, str, tuple]] = []
-    for rel in sorted(changed & declared):
-        for base, names in test_reach._resolved_imports(rel, test_reach._records_for(root, rel)):
+    importers = changed & declared
+    if overrides:
+        importers.update(rel for rel in declared & overrides.keys() if rel.endswith(".py"))
+    for rel in sorted(importers):
+        own_bytes = overrides.get(rel) if overrides else None
+        records = (
+            test_reach._scan_imports(own_bytes.decode("utf-8", "replace")) if own_bytes is not None
+            else test_reach._records_for(root, rel)
+        )
+        for base, names in test_reach._resolved_imports(rel, records):
             if "*" in names:
                 continue
             if (target := modules.get(base)) is not None:

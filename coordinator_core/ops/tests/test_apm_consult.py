@@ -115,7 +115,7 @@ def test_codex_caller_runs_the_worker_on_codex_with_the_codex_apm_model(env, mon
     assert "- Family: codex" in (env["repo"] / _result(consult_id)["ruling_ref"]).read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("caller", ["mistral", "grok", "agy", "muse", None])
+@pytest.mark.parametrize("caller", ["mistral", "grok", "agy", "muse"])
 def test_a_caller_without_a_read_only_family_never_runs_mistral_or_its_own_backend(env, monkeypatch, caller):
     env["caller"]["family"] = caller
     backends = []
@@ -132,6 +132,14 @@ def test_a_caller_without_a_read_only_family_falls_through_to_codex_when_claude_
     consult_id = _submit(env)["consult_id"]
     request = env["scratch"] / "apm-consult" / f"{consult_id}.request.json"
     assert json.loads(request.read_text(encoding="utf-8"))["family"] == "codex"
+
+
+def test_unresolved_family_refuses_before_writing_request_or_spawning(env):
+    env["caller"]["family"] = None
+    with pytest.raises(CallerFacingValidationError, match="caller model family is unresolved"):
+        _submit(env)
+    assert env["spawned"] == []
+    assert not env["scratch"].exists()
 
 
 def test_no_installed_read_only_cli_is_a_typed_refusal_and_spawns_nothing(env, monkeypatch):

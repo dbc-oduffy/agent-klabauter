@@ -79,6 +79,25 @@ def test_em_family_none_for_an_unresolved_codex_caller(monkeypatch: pytest.Monke
     assert ef.em_family(tmp_path) is None
 
 
+@pytest.mark.parametrize(("extra", "native_role", "family"), [
+    ({}, "em", "codex"),
+    ({}, "worker", None),
+    ({"COORDINATOR_SESSION_ID": "different"}, "em", None),
+    ({"COORDINATOR_ALLOW_HEADLESS_EM_TOKEN": "invalid"}, "em", None),
+])
+def test_warm_native_codex_family_with_carried_identity(tmp_path, monkeypatch, extra, native_role, family):
+    from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.warm.entry_seam import per_request_state
+
+    thread = "00000000-0000-4000-8000-000000000001"
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(
+        thread, native_role, {"CODEX_THREAD_ID": thread},
+    ))
+    with per_request_state(env={"CODEX_THREAD_ID": thread, **extra}, session_id=thread,
+                           warm_served=True, isolated=False):
+        assert ef.em_family(tmp_path) == family
+
+
 def test_em_family_without_codex_vars_never_asks_caller_principal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from coordinator_core.ops.workflow_fire.authority import Principal
     calls: list = []

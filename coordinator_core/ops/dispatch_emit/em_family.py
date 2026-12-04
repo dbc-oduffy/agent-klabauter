@@ -69,12 +69,19 @@ def em_family(repo_root: Optional[Path]) -> Optional[str]:
     interactive = interactive_em_family(repo_root)
     if interactive is not None:
         return interactive[1]
-    from coordinator_core.ops.workflow_fire.headless_em_grant import HEADLESS_EM_FAMILIES, headless_em_grant_matches
+    from coordinator_core.ops.workflow_fire.headless_em_grant import (
+        HEADLESS_EM_FAMILIES,
+        HEADLESS_EM_TOKEN_ENV,
+        headless_em_grant_matches,
+    )
     from coordinator_core.session.caller_env import effective_caller_env
 
     env = effective_caller_env()
     sid = env.get("COORDINATOR_SESSION_ID")
-    if isinstance(sid, str) and sid.strip():
+    # trap: warm dispatch mirrors a native caller's thread into the generic session slot.
+    if isinstance(sid, str) and sid.strip() and (
+        HEADLESS_EM_TOKEN_ENV in env or sid != env.get("CODEX_THREAD_ID")
+    ):
         return next((f for f in HEADLESS_EM_FAMILIES if headless_em_grant_matches(env, sid, f) and f in BACKENDS), None)
     if env.get("CODEX_THREAD_ID") or env.get("CODEX_SESSION_ID"):
         from coordinator_core.ops.workflow_fire.authority import caller_principal
