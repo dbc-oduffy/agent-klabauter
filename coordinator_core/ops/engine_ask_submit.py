@@ -25,6 +25,7 @@ submission is stored with this call's backend, executor, notify_to, session and 
 Reply, never empty: `{queued: true, spool_id, blockers}` for a held submission, `{run_id, script_path, sha256}` (plus `fire_args`, `detached_steps`, and `fire` when
 `fire` is not false) or `{refused, reason}` with `refused` in `_engine_ask_gates.REFUSAL_CODES`. A fire that
 is refused or raises after a successful submit keeps the run handle and adds `fire_error` naming the cause.
+Receipts also expose `fire_id` (null if absent), `fire_state`, `next_action`, and `advice`.
 
 Spec backlink: docs/plans/2026-11/2026-11-07-7402bb-2-engine-ask-op-side-submit.md § C1
 """
@@ -278,8 +279,85 @@ def _xs_writes_early_refusal(params: dict, repo_root: Optional[Path]) -> Optiona
     return xs_writes_refusal(arm, sizing, params.get("writes"))
 
 
+def _fire_state(reply: dict) -> str:
+    fired = reply.get("fire")
+    if "refused" in reply:
+        return "refused"
+    if reply.get("queued"):
+        return "blocked"
+    if isinstance(fired, dict):
+        if fired.get("refused"):
+            return "refused"
+        if fired.get("state") == "indeterminate" or reply.get("fire_error"):
+            return "indeterminate"
+        if _present(fired.get("fire_id")):
+            return "exited" if fired.get("state") == "exited" else "running"
+    if _present(reply.get("active_fire_id")):
+        return "running"
+    if "fire_error" in reply:
+        return "indeterminate"
+    if reply.get("native"):
+        return "native"
+    return "minted"
+
+
+def _guidance(reply: dict) -> None:
+    state = _fire_state(reply)
+    fired = reply.get("fire")
+    fired = fired if isinstance(fired, dict) else {}
+    run_id = reply.get("run_id")
+    fire_id = fired.get("fire_id") if _present(fired.get("fire_id")) else reply.get("active_fire_id")
+    fire_id = fire_id if _present(fire_id) else None
+    ids = f"run {run_id}, fire {fire_id}" if fire_id else f"run {run_id}"
+    if state == "running":
+        action = f"Wait for the completion wake for {ids}."
+        advice = "Execution is already in progress."
+    elif state == "exited":
+        action = f"Read the outcome of {ids} with workflow.fire_status {json.dumps({'fire_id': fire_id})}"
+        advice = "Execution has exited."
+    elif state == "indeterminate":
+        error = fired.get("error")
+        data = error.get("data") if isinstance(error, dict) else None
+        key = data.get("dispatch_key") if isinstance(data, dict) else None
+        if _present(key):
+            status = {"key": key}
+            pid, boot_ns = data.get("engine_pid"), data.get("engine_boot_ns")
+            if type(pid) is int and type(boot_ns) is int:
+                status["expect_engine"] = {"pid": pid, "boot_ns": boot_ns}
+            action = f"Reconcile {ids} before taking any execution action with warm.request_status {json.dumps(status)}"
+        elif fire_id:
+            action = f"Reconcile {ids} with workflow.fire_status {json.dumps({'fire_id': fire_id})}"
+        else:
+            reason = reply.get("fire_error") or "the launch reply does not contain a fire ID"
+            action = f"Check existing workflow fire records for {ids} before retrying ({reason})."
+        advice = "The launch outcome is unknown."
+    elif state == "native":
+        action = f"Run native_call in this session for {ids}."
+        advice = "This host starts the workflow through its native Workflow tool."
+    elif state == "refused":
+        cause = (reply.get("reason") or reply.get("fire_error") or fired.get("reason")
+                 or reply.get("refused") or fired.get("refused"))
+        action = f"Resolve the refusal: {cause}."
+        advice = "This request was refused."
+    elif state == "blocked":
+        blockers = json.dumps(reply.get("blockers") or [])
+        action = f"Wait for the engine to clear the blockers for spool {reply.get('spool_id')}: {blockers}."
+        advice = "The engine owns the queued submission."
+    else:
+        action = f"Start {ids} once with workflow.fire {json.dumps(reply['fire_params'])}"
+        advice = "The run is minted and ready to start."
+    reply.update(fire_id=fire_id, fire_state=state, next_action=action, advice=advice)
+
+
 @register_op("engine_ask.submit")
 def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
+    """Submit once through the existing gates and derive guidance from the resulting receipt."""
+    reply = _submit_reply(params, repo_root)
+    _guidance(reply)
+    return reply
+
+
+def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
     """Submit one ask or sizing through the shared gates; see the module docstring for the wire contract."""
     from coordinator_core.hooks._engine_ask_gates import submit_ask
 
@@ -436,6 +514,6 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
         except SpawnIndeterminate as exc:
             reply["fire_error"] = str(exc)
             reply["fire"] = {"state": "indeterminate", "run_id": exc.run_id, "error": exc.error}
-        except Exception as exc:  # the submit stands; the caller fires by hand with the handle
+        except Exception as exc:  # the minted run survives an indeterminate launch
             reply["fire_error"] = f"{type(exc).__name__}: {exc}"
     return reply

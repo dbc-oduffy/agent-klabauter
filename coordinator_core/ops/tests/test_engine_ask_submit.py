@@ -88,6 +88,10 @@ def _dispatch(params, *, worktree=Path(__file__).resolve().parents[3]):
 def test_submit_returns_run_handle_through_dispatch(params, script, seen) -> None:
     result = _dispatch({**params, "fire": False})
     digest = hashlib.sha256(script.read_bytes()).hexdigest()
+    assert result.pop("fire_id") is None
+    assert result.pop("fire_state") == "minted"
+    assert result.pop("next_action").endswith(f"workflow.fire {json.dumps(result['fire_params'])}")
+    assert result.pop("advice")
     assert result == {
         "fire_params": {"script_path": str(script), "expected": digest, "notify_to": "sess-1",
                         "executor": "headless", "backend": "codex", "caller_session_id": "sess-1",
@@ -606,10 +610,9 @@ def test_default_vibe_submit_refuses_a_mismatching_staged_session(vibe_submit, m
     with core.warm_served_request(), core.session_identity_override(sid), bind_caller_env(env):
         result = _dispatch({}, worktree=foreign)
 
-    assert result == {
-        "refused": "gate-refused",
-        "reason": "The staged session must match the interactive Vibe EM.",
-    }
+    assert result["refused"] == "gate-refused"
+    assert result["reason"] == "The staged session must match the interactive Vibe EM."
+    assert result["fire_state"] == "refused" and result["reason"] in result["next_action"]
     assert external_registry.lookup(sid)["role"] == "em"
 
 
@@ -839,7 +842,8 @@ def test_after_run_is_accepted_and_a_queued_answer_is_returned_without_firing(pa
     monkeypatch.setattr(hook, "evaluate", evaluate)
     monkeypatch.setattr("coordinator_core.ops.workflow_fire.op._workflow_fire", lambda *a: fired.append(a))
     result = _dispatch({**params, "after_run": {"run_id": "run-live"}})
-    assert result == {"queued": True, "spool_id": "sp1", "blockers": blockers}
+    assert result["queued"] is True and result["spool_id"] == "sp1" and result["blockers"] == blockers
+    assert result["fire_state"] == "blocked"
     assert fired == []
     assert payloads[0]["tool_input"]["args"]["after_run"] == {"run_id": "run-live"}
     assert payloads[0]["queue_fire"] == {
