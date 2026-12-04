@@ -654,6 +654,20 @@ def _manifest_style_plugin_roster(plugins_root: Path) -> "set":
     return {key for key, _ in _manifest_style_plugin_pairs(plugins_root)}
 
 
+def _plugin_agent_pairs(home: Optional[str]) -> "list[Tuple[str, Path]]":
+    if not home:
+        return []
+    plugins_root = Path(home) / ".claude" / "plugins"
+    if not plugins_root.is_dir():
+        return []
+    return (
+        _repo_style_plugin_pairs(plugins_root)
+        + _cache_style_plugin_pairs(plugins_root)
+        + _marketplace_style_plugin_pairs(plugins_root)
+        + _manifest_style_plugin_pairs(plugins_root)
+    )
+
+
 def _scan_plugin_agents_frontmatter(home: Optional[str]) -> Dict[str, Tuple[dict, Path]]:
     """Plugin half of roster source (c), frontmatter-carrying variant --
     reuses the same four legs `_load_plugin_roster` unions (via each leg's
@@ -674,20 +688,8 @@ def _scan_plugin_agents_frontmatter(home: Optional[str]) -> Dict[str, Tuple[dict
     an agent that may no longer exist, the same stale-cache hazard the
     module docstring already forbids for the roster itself.
     """
-    if not home:
-        return {}
-    plugins_root = Path(home) / ".claude" / "plugins"
-    if not plugins_root.is_dir():
-        return {}
-
-    pairs: "list[Tuple[str, Path]]" = []
-    pairs.extend(_repo_style_plugin_pairs(plugins_root))
-    pairs.extend(_cache_style_plugin_pairs(plugins_root))
-    pairs.extend(_marketplace_style_plugin_pairs(plugins_root))
-    pairs.extend(_manifest_style_plugin_pairs(plugins_root))
-
     entries: Dict[str, Tuple[dict, Path]] = {}
-    for key, md_path in pairs:
+    for key, md_path in _plugin_agent_pairs(home):
         try:
             fm = _frontmatter_of(md_path)
         except OSError:
@@ -983,16 +985,54 @@ def scan_agent_definitions(
     if home is _UNSET:
         home = _home_dir()
 
-    defs: Dict[str, dict] = {}
-    for key, (fm, _path) in _scan_plugin_agents_frontmatter(home).items():
-        defs[key] = fm
-    if content_root:
-        try:
-            for key, (fm, _path) in _scan_agents_frontmatter(content_root).items():
-                defs[key] = fm
-        except _RosterError:
-            pass
-    return defs
+    definitions = {key: fm for key, (fm, _) in _scan_plugin_agents_frontmatter(home).items()}
+    definitions.update(_coordinator_definitions(content_root))
+    return definitions
+
+
+def _coordinator_definitions(content_root: Optional[str]) -> Dict[str, dict]:
+    if not content_root:
+        return {}
+    try:
+        return {key: fm for key, (fm, _) in _scan_agents_frontmatter(content_root).items()}
+    except _RosterError:
+        return {}
+
+
+class AgentDefinitionLookup:
+    """Lazily parse agent definitions within one routing request."""
+
+    def __init__(self, *, content_root: Any = _UNSET, home: Any = _UNSET) -> None:
+        self._content_root = read_content_root() if content_root is _UNSET else content_root
+        self._home = _home_dir() if home is _UNSET else home
+        self._coordinator: Optional[Dict[str, dict]] = None
+        self._plugin_paths: Optional[Dict[str, list[Path]]] = None
+        self._definitions: Dict[str, Optional[dict]] = {}
+
+    def get(self, agent_type: str) -> Optional[dict]:
+        if agent_type not in self._definitions:
+            self._definitions[agent_type] = self._read(agent_type)
+        return self._definitions[agent_type]
+
+    def _read(self, agent_type: str) -> Optional[dict]:
+        if agent_type.startswith("coordinator:"):
+            if self._coordinator is None:
+                self._coordinator = _coordinator_definitions(self._content_root)
+            if agent_type in self._coordinator:
+                return self._coordinator[agent_type]
+        if self._plugin_paths is None:
+            self._plugin_paths = {}
+            for key, path in _plugin_agent_pairs(self._home):
+                self._plugin_paths.setdefault(key, []).append(path)
+        # invariant: the exhaustive scan keeps the last readable mapping for a key.
+        for path in reversed(self._plugin_paths.get(agent_type, ())):
+            try:
+                frontmatter = _frontmatter_of(path)
+            except OSError:
+                continue
+            if frontmatter:
+                return frontmatter
+        return None
 
 
 def agent_definition_frontmatter(

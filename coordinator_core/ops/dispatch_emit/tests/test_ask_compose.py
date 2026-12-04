@@ -11,6 +11,11 @@ import pytest
 from coordinator_core.ops._workflow_contract import Severity, run_checks
 from coordinator_core.ops.dispatch_emit import ask_compose, prompt_fragments, stage_family
 from coordinator_core.ops.dispatch_emit.ask_compose import AskComposeRefused, compose_ask_script
+from coordinator_core.ops.dispatch_emit.rag_use import (
+    HALT_PROJECT_RAG_CADENCE,
+    HALT_PROJECT_RAG_NOT_SERVING,
+    HALT_PROJECT_RAG_UNUSED,
+)
 from coordinator_core.ops.dispatch_emit.land_run_contract import WAKE_DIGEST_COMMIT_OP
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_MANIFEST_MARKER,
@@ -244,7 +249,7 @@ def test_return_carries_the_plan_routes_terminal_commit_next_action():
 
 def test_size_phase_schema_and_prompt_require_gated_rows():
     script = _expand_body_blocks(_compose())
-    size_stage = script.split("const _scoutedRaw = _keptScout ?? await", 1)[1].split("_writes = _scouted", 1)[0]
+    size_stage = script.split("const _scoutedFirst = await", 1)[1].split("_writes = _scouted", 1)[0]
     assert '"gated"' in size_stage and '"owner_repo"' in size_stage
     assert "`gated`" in size_stage
 
@@ -762,7 +767,11 @@ def test_a_scout_reply_without_exit_code_is_redispatched_once_then_halts_distinc
     assert script.count("label: 'size-retry'") == 1
     assert "you did not run sizing-assemble" in script
     assert script.index("label: 'size-retry'") < script.index("if (!_scoutAssembled) { _halted")
-    assert "(_assembleProven(_scoutedFirst) || _execRefused(_scoutedFirst) || _execHalt) ? _scoutedFirst : { ..._scoutedFirst, ...(_noShellCall(_scoutedFirst) ? { exec_status: undefined } : {}), ...(await " in script
+    assert (
+        "_engineAsm ? _engineMerge(_engineAsm) : "
+        "(_assembleProven(_scoutedFirst) || _execDeclined(_scoutedFirst) || _execHalt) "
+        "? _scoutedFirst : { ..._scoutedFirst, ...(await "
+    ) in script
     assert "_scoutHasValues(_scoutedFirst) ? (" in script
     assert script.index("const _assembleProven") < script.index("label: 'size-retry'")
     assert "if (!_scoutAssembled) { _halted" in script
@@ -1304,9 +1313,9 @@ def test_the_composed_script_gates_sizing_plan_build_and_review_in_order():
 @pytest.mark.parametrize(
     "halted_by",
     [
-        "{ halted: 'example_retrieval_repo_unused', agents: [{ agent_id: 'a1', agent_type: 'coordinator:sizing-scout', label: 'size', rag_calls: 0 }] }",
-        "{ halted: 'example_retrieval_repo_cadence', agents: [{ agent_id: 'a2', agent_type: 'coordinator:code-reviewer', label: 'cr', rag_calls: 1 }] }",
-        "{ halted: 'example_retrieval_repo_not_serving', layer: 'example-retrieval-repo', queries: [], agents: [] }",
+        "{ halted: " + repr(HALT_PROJECT_RAG_UNUSED) + ", agents: [{ agent_id: 'a1', agent_type: 'coordinator:sizing-scout', label: 'size', rag_calls: 0 }] }",
+        "{ halted: " + repr(HALT_PROJECT_RAG_CADENCE) + ", agents: [{ agent_id: 'a2', agent_type: 'coordinator:code-reviewer', label: 'cr', rag_calls: 1 }] }",
+        "{ halted: " + repr(HALT_PROJECT_RAG_NOT_SERVING) + ", layer: 'example-retrieval-repo', queries: [], agents: [] }",
         "{ halted: 'ue_corpus_gap', layer: 'ue-addon', queries: ['q'], agents: [] }",
     ],
 )
@@ -1318,7 +1327,7 @@ def test_a_stage_gate_halts_on_the_replys_halted_by_and_carries_the_context(stag
     assert halted["rag_use"]["tier"] == "ue" and "halted_by" not in halted["rag_use"]
     assert stage in halted["next_action"] and halted["reason"].startswith(stage)
     assert isinstance(halted["agents"], list)
-    if kind in ("example_retrieval_repo_unused", "example_retrieval_repo_cadence"):
+    if kind in (HALT_PROJECT_RAG_UNUSED, HALT_PROJECT_RAG_CADENCE):
         assert halted["agents"][0]["agent_id"] in ("a1", "a2")
     else:
         assert halted["layer"] and "queries" in halted

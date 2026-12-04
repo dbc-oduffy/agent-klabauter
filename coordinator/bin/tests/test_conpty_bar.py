@@ -2,8 +2,10 @@
 driven through a fake relay off Windows and through a real pseudoconsole on win32."""
 from __future__ import annotations
 
+import json
 import os
 import re
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -52,6 +54,80 @@ def test_import_binds_no_kernel32_and_off_windows_nothing_starts():
     assert rw._api is None or sys.platform == "win32"
     if os.name != "nt":
         assert cb.run_with_bar([sys.executable, "-c", "pass"], lambda pid: "x") is None
+
+
+def test_wide_output_keeps_a_split_child_glyph_across_a_complete_paint_packet():
+    writes = []
+    output = cb._ConsoleOutput(writes.append)
+    border = "│".encode("utf-8")
+    output.child(b"A" + border[:1])
+    output.control(b"\x1b[2;1Hbar")
+    output.child(border[1:] + b"B")
+    output.child(border[:1])
+    output.child(b"", final=True)
+    assert writes == ["A", "\x1b[2;1Hbar", "│B", "�"]
+
+
+def test_bar_without_console_keeps_the_original_byte_path(monkeypatch):
+    writes = []
+    monkeypatch.setattr(cb.pty_bar, "_write_all", lambda fd, data: writes.append((fd, data)))
+    bar = cb.Bar(5, 24, 80)
+    bar.relay("─".encode("utf-8"))
+    assert writes[0] == (5, "─".encode("utf-8"))
+
+
+def _cp437_console_receipt(destination):
+    api = rw._get_api()
+    out = rw._std_handle(api, rw.STD_OUTPUT_HANDLE)
+    mode = api.w.DWORD()
+    assert api.k.GetConsoleMode(out, api.ctypes.byref(mode))
+    assert api.k.SetConsoleMode(out, mode.value | rw.ENABLE_PROCESSED_OUTPUT | rw.ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+    assert api.k.SetConsoleCP(437) and api.k.SetConsoleOutputCP(437)
+    api.k.ReadConsoleOutputCharacterW.argtypes = [
+        api.w.HANDLE, api.w.LPWSTR, api.w.DWORD, api.COORD, api.ctypes.POINTER(api.w.DWORD),
+    ]
+
+    def read(row, size):
+        text = api.ctypes.create_unicode_buffer(size + 1)
+        count = api.w.DWORD()
+        assert api.k.ReadConsoleOutputCharacterW(out, text, size, api.COORD(0, row - 1), api.ctypes.byref(count))
+        return text[:count.value]
+
+    bar = cb.Bar(1, 2, 32, console=cb._wide_console_output(api, out))
+    bar.set_line("status │")
+    border = "─".encode("utf-8")
+    try:
+        bar.relay(b"\x1b[1;1HA" + border[:1])
+        bar._paint(1.0)
+        bar.relay(border[1:] + b"B")
+        receipt = {
+            "input_cp": api.k.GetConsoleCP(),
+            "output_cp": api.k.GetConsoleOutputCP(),
+            "child": read(1, 3),
+            "status": read(2, 9),
+        }
+        Path(destination).write_text(json.dumps(receipt), encoding="utf-8")
+    finally:
+        bar.finish()
+        api.k.SetConsoleMode(out, mode)
+
+
+@win32
+@pytest.mark.spawns_process
+def test_cp437_console_preserves_split_utf8_and_status_row(tmp_path):
+    receipt = tmp_path / "cp437-console.json"
+    driver = (
+        "import runpy, sys; "
+        "runpy.run_path(sys.argv[1])['_cp437_console_receipt'](sys.argv[2])"
+    )
+    subprocess.run([sys.executable, "-B", "-c", driver, __file__, str(receipt)],
+                   creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=10, check=True)
+    assert json.loads(receipt.read_text(encoding="utf-8")) == {
+        "input_cp": 437,
+        "output_cp": 437,
+        "child": "A─B",
+        "status": "▌status │",
+    }
 
 
 @POSIX
@@ -182,6 +258,8 @@ def test_the_bar_ships_off_and_a_console_launch_starts_nothing(pipe, monkeypatch
 @pytest.fixture
 def bar_on(monkeypatch):
     monkeypatch.setattr(cb, "BAR_ENABLED", True)
+    if os.name != "nt":
+        monkeypatch.setattr(cb, "_wide_console_output", lambda api, handle: None)
 
 
 @POSIX
@@ -354,7 +432,15 @@ except RuntimeError as error:
 
 
 @win32
-def test_live_a_redirected_stdout_is_not_a_console_so_nothing_starts(tmp_path, monkeypatch):
+def test_live_a_redirected_stdout_is_not_a_console_so_nothing_starts(tmp_path, monkeypatch, bar_on):
+    import msvcrt
+
+    original = rw._std_handle
     with open(tmp_path / "out.txt", "wb") as handle:
+        redirected = msvcrt.get_osfhandle(handle.fileno())
         monkeypatch.setattr(sys, "stdout", handle)
+        monkeypatch.setattr(rw, "_std_handle", lambda api, which: (
+            redirected if which == rw.STD_OUTPUT_HANDLE else original(api, which)
+        ))
+        assert not cb._is_console(rw, rw._get_api(), redirected)
         assert cb.run_with_bar([sys.executable, "-c", "pass"], lambda pid: "x") is None

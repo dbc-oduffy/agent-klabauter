@@ -20,9 +20,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit.spine_read import UNDECLARED
+
+if TYPE_CHECKING:
+    from coordinator_core.hooks.block_unenumerated_agent_type import AgentDefinitionLookup
 
 ROUTE_TABLE_RELPATH = ".claude/route-table.json"
 _ROUTING_RELPATHS = (".claude/coordinator.local.md", "coordinator.local.md")
@@ -365,17 +368,17 @@ def covers(tool_range: Optional[Sequence[str]], required: Sequence[str]) -> bool
 
 
 class _Definitions:
-    """The agent-definition scan, taken at most once and only when a lookup needs it."""
+    """Share agent-definition lookups across the stages of one compose."""
 
     def __init__(self) -> None:
-        self._defs: Optional[dict[str, dict]] = None
+        self._defs: Optional[AgentDefinitionLookup] = None
 
     def get(self, agent_type: str) -> Optional[dict]:
         snapshot = _COMPOSE_DEFINITIONS.get() or self
         if snapshot._defs is None:
-            from coordinator_core.hooks.block_unenumerated_agent_type import scan_agent_definitions
+            from coordinator_core.hooks.block_unenumerated_agent_type import AgentDefinitionLookup
 
-            snapshot._defs = scan_agent_definitions()
+            snapshot._defs = AgentDefinitionLookup()
         return snapshot._defs.get(agent_type)
 
 

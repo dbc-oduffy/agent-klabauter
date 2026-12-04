@@ -80,20 +80,28 @@ def _fit(text: str, width: int) -> str:
     return "".join(out) + " " * (width - used)
 
 
-def paint_row(fd: int, line: str, rows: int, cols: int) -> None:
+def paint_row(fd: int, line: str, rows: int, cols: int, *, write: Optional[Callable[[bytes], None]] = None) -> None:
     """Draw `line` as a styled bar on the terminal's last row, cursor saved and restored. Does nothing below
     one row or column; never sets the scroll region."""
     if rows < 1 or cols < 1:
         return
     text = _fit(line, max(cols - 1, 0))
     body = f"\x1b[38;5;43m▌\x1b[38;5;252m{text}" if cols > 1 else ""
-    _write_all(fd, f"\x1b7\x1b[{rows};1H\x1b[48;5;236m{body}\x1b[0m\x1b8".encode("utf-8"))
+    data = f"\x1b7\x1b[{rows};1H\x1b[48;5;236m{body}\x1b[0m\x1b8".encode("utf-8")
+    if write is None:
+        _write_all(fd, data)
+    else:
+        write(data)
 
 
-def clear_row(fd: int, rows: int) -> None:
+def clear_row(fd: int, rows: int, *, write: Optional[Callable[[bytes], None]] = None) -> None:
     """Blank the terminal's last row, cursor saved and restored."""
     if rows >= 1:
-        _write_all(fd, f"\x1b7\x1b[{rows};1H\x1b[2K\x1b8".encode("utf-8"))
+        data = f"\x1b7\x1b[{rows};1H\x1b[2K\x1b8".encode("utf-8")
+        if write is None:
+            _write_all(fd, data)
+        else:
+            write(data)
 
 
 def drop_owned(environ=None) -> None:

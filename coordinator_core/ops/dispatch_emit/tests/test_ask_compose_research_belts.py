@@ -54,12 +54,9 @@ def _compose(
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
     kw = dict(
         repo_root="REPO", prompt="wire the grapple hook", sizing_rel=None, run_id="run-1", session_id=None,
-        script_path="x.mjs", writes=list(writes), launcher_child=launcher_child,
+        script_path="x.mjs", writes=list(writes), launcher_child=launcher_child, staged_out={},
     )
-    try:
-        return ask_compose.compose_ask_script(**kw)
-    except (ask_compose.AskComposeRefused, Exception):
-        return ask_compose.compose_ask_script(**kw, **_STUB_KW)
+    return ask_compose.compose_ask_script(**kw, **_STUB_KW)
 
 
 def _compose_default(monkeypatch: pytest.MonkeyPatch, roots: list[Path]) -> str:

@@ -6,6 +6,7 @@ only inside `run_with_bar`, which returns None off Windows.
 """
 from __future__ import annotations
 
+import codecs
 import os
 import sys
 import threading
@@ -34,11 +35,47 @@ def child_rows(outer_rows: int) -> int:
     return max(outer_rows - BAR_ROWS, 1)
 
 
+class _ConsoleOutput:
+    def __init__(self, write_text: Callable[[str], None]) -> None:
+        self._write_text = write_text
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+    def child(self, data: bytes, *, final: bool = False) -> None:
+        text = self._decoder.decode(data, final=final)
+        if text:
+            self._write_text(text)
+
+    def control(self, data: bytes) -> None:
+        # invariant: a complete paint packet cannot consume an unfinished child glyph.
+        self._write_text(data.decode("utf-8"))
+
+
+def _wide_console_output(api, handle) -> _ConsoleOutput:
+    write = api.k.WriteConsoleW
+    write.argtypes = [api.w.HANDLE, api.ctypes.c_void_p, api.w.DWORD,
+                      api.ctypes.POINTER(api.w.DWORD), api.ctypes.c_void_p]
+    write.restype = api.w.BOOL
+
+    def write_text(text: str) -> None:
+        data = text.encode("utf-16-le")
+        while data:
+            count = api.w.DWORD()
+            if not write(handle, data, len(data) // 2, api.ctypes.byref(count), None):
+                raise api.error("WriteConsoleW")
+            if not count.value:
+                raise OSError("WriteConsoleW wrote 0 code units")
+            data = data[2 * count.value:]
+
+    return _ConsoleOutput(write_text)
+
+
 class Bar:
     """Every byte written to the console, the child's output and the last-row paint, goes through here under one lock."""
 
-    def __init__(self, fd: int, rows: int, cols: int) -> None:
+    def __init__(self, fd: int, rows: int, cols: int, *, console: Optional[_ConsoleOutput] = None) -> None:
         self.fd, self.rows, self.cols = fd, rows, cols
+        self._console = console
+        self._control = console.control if console is not None else None
         self.tracker = pty_bar.OutputTracker(child_rows(rows))
         self.line = ""
         self._painted: Optional[str] = None
@@ -47,10 +84,16 @@ class Bar:
         self._closed = False
         self._lock = threading.RLock()
 
+    def _write_child(self, data: bytes, *, final: bool = False) -> None:
+        if self._console is not None:
+            self._console.child(data, final=final)
+        elif data:
+            pty_bar._write_all(self.fd, data)
+
     def relay(self, data: bytes) -> None:
         """Write one chunk of child output, then repaint the bar if it is due and the stream is at a safe point."""
         with self._lock:
-            pty_bar._write_all(self.fd, self.tracker.feed(data))
+            self._write_child(self.tracker.feed(data))
             self._maybe_paint(time.monotonic())
 
     def set_line(self, line: str) -> None:
@@ -67,7 +110,7 @@ class Bar:
             if (rows, cols) == (self.rows, self.cols) or rows < 2 or self._closed:
                 return
             if rows > self.rows:
-                pty_bar.clear_row(self.fd, self.rows)
+                pty_bar.clear_row(self.fd, self.rows, write=self._control)
             self.rows, self.cols = rows, cols
             self.tracker.child_rows = child_rows(rows)
             self.tracker.dirty = True
@@ -78,13 +121,11 @@ class Bar:
             if self._closed:
                 return
             self._closed = True
-            held = self.tracker.abandon()
-            if held:
-                pty_bar._write_all(self.fd, held)
-            pty_bar.clear_row(self.fd, self.rows)
+            self._write_child(self.tracker.abandon(), final=True)
+            pty_bar.clear_row(self.fd, self.rows, write=self._control)
 
     def _paint(self, now: float) -> None:
-        pty_bar.paint_row(self.fd, self.line, self.rows, self.cols)
+        pty_bar.paint_row(self.fd, self.line, self.rows, self.cols, write=self._control)
         self._painted, self._painted_at, self.tracker.dirty, self._blocked_since = self.line, now, False, None
 
     def _maybe_paint(self, now: float) -> None:
@@ -101,9 +142,7 @@ class Bar:
             self._blocked_since = now
         elif now - self._blocked_since >= WAIT_SECONDS:
             if not self.tracker.at_ground():
-                held = self.tracker.abandon()
-                if held:
-                    pty_bar._write_all(self.fd, held)
+                self._write_child(self.tracker.abandon())
             self.tracker.saved = self.tracker.sync = False
             self._paint(now)
 
@@ -145,6 +184,7 @@ def run_with_bar(command: list[str], line_for: Callable[[int], str], *, env: Opt
         if not (_is_console(rw, api, hin) and _is_console(rw, api, hout)):
             return None
         cols, rows = rw._console_size(api, hout)
+        console = _wide_console_output(api, hout)
     except OSError:
         return None
     if rows < 2:
@@ -155,7 +195,7 @@ def run_with_bar(command: list[str], line_for: Callable[[int], str], *, env: Opt
         child_env.pop(name, None)
     child_env[pty_bar.OWNED_ENV] = "1"
 
-    bar = Bar(stdout_fd, rows, cols)
+    bar = Bar(stdout_fd, rows, cols, console=console)
     try:
         relay = rw.ConPtyRelay(api, command, child_env, _NoObservers(), reserve_rows=BAR_ROWS,
                                output_sink=bar.relay, on_drained=bar.finish)
