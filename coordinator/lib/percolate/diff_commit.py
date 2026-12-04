@@ -240,7 +240,14 @@ class StampOutcome:
     reason: str
 
 
-def land_stamp_only(dest_repo_root: Path, source_head: str, signature: str, message: str) -> StampOutcome:
+def land_stamp_only(
+    dest_repo_root: Path,
+    source_head: str,
+    signature: str,
+    message: str,
+    *,
+    validate_tree: Optional[Callable[[str], None]] = None,
+) -> StampOutcome:
     """Commit `message` with no tree change unless HEAD already carries `source_head` and `signature`.
 
     The commit names one HEAD-tracked file at HEAD's own blob, so the worktree is never read and
@@ -270,7 +277,8 @@ def land_stamp_only(dest_repo_root: Path, source_head: str, signature: str, mess
     for rel, mode, blob in entries[:3]:
         try:
             out = _gcommit.commit_paths(
-                root, [rel], message, allow_empty=True, supplied_blobs={rel: blob}, modes={rel: mode}
+                root, [rel], message, allow_empty=True, supplied_blobs={rel: blob}, modes={rel: mode},
+                validate_tree=validate_tree,
             )
             return StampOutcome(out.sha, "")
         except _gcommit.CommitRefused as exc:
@@ -287,6 +295,7 @@ def land_diff(
     commit: bool,
     derived: frozenset = frozenset(),
     hold: Optional[Callable[[], ContextManager]] = None,
+    validate_tree: Optional[Callable[[str], None]] = None,
 ) -> LandOutcome:
     """Write `writes`, remove `deletions`, and (if `commit`) commit exactly those paths.
 
@@ -342,30 +351,30 @@ def land_diff(
             raised = guarded and _raise_marker(root)
             try:
                 graveyard = _staged.swap_root(staged, root)
+                touched = list(todo) + dels
             finally:
                 if raised:
                     _landing.end_swap(root)
-        touched = list(todo) + dels
         if commit:
             _exclude_machine_local(common)
+            sha = _gcommit.commit_paths(
+                root,
+                list(todo),
+                message,
+                deleted_paths=dels,
+                modes={rel: w.mode for rel, w in todo.items()},
+                blob_fallback=partial(_gcommit.hash_worktree_blobs_via_spawn, cwd=root),
+                validate_tree=validate_tree,
+            ).sha
+    except BaseException:
+        if touched:
+            restoring = guarded and _raise_marker(root)
             try:
-                sha = _gcommit.commit_paths(
-                    root,
-                    list(todo),
-                    message,
-                    deleted_paths=dels,
-                    modes={rel: w.mode for rel, w in todo.items()},
-                    blob_fallback=partial(_gcommit.hash_worktree_blobs_via_spawn, cwd=root),
-                ).sha
-            except BaseException:
-                restoring = False
-                try:
-                    restoring = guarded and _raise_marker(root)
-                    _restore(root, common, touched, head)
-                finally:
-                    if restoring:
-                        _landing.end_swap(root)
-                raise
+                _restore(root, common, touched, head)
+            finally:
+                if restoring:
+                    _landing.end_swap(root)
+        raise
     finally:
         _staged.discard(staged)
         _staged.discard(graveyard)

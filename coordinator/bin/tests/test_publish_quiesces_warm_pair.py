@@ -471,6 +471,65 @@ def test_the_copys_stamp_write_is_pinned_back_until_the_successor_start(tmp_path
     assert handed == [(b"sha:old\n", b"sha:new\n")]
 
 
+def test_scratch_clone_leaves_the_copied_stamp_for_commit(tmp_path, monkeypatch):
+    from coordinator_core.warm import skew
+
+    env = _setup(tmp_path, monkeypatch, True)
+    stamp = env.repo / "coordinator_core" / skew.ENGINE_STAMP_FILENAME
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_bytes(b"sha:old\n")
+    monkeypatch.setattr(env.publish_mod, "_is_scratch_clone_root", lambda root: root == env.repo)
+
+    with env.publish_mod._quiesced_engine_roots([env.repo]):
+        stamp.write_bytes(b"sha:new\n")
+
+    assert stamp.read_bytes() == b"sha:new\n"
+    assert env.names("stop", "successor") == [("stop", True)]
+
+
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_round_checks_expected_manifest_against_assembled_commit(tmp_path, monkeypatch, mismatch):
+    import json
+
+    from coordinator_core.git.git_state import head_sha
+
+    env = _setup(tmp_path, monkeypatch, False)
+    publish = env.publish_mod
+    original = head_sha(env.repo)
+    assemble = publish._assemble_root_union
+    manifest_path = publish._EXPECTED_MANIFEST_REL
+
+    def with_manifest(*args, **kwargs):
+        from percolate.diff_commit import DestWrite
+
+        union = assemble(*args, **kwargs)
+        raw = publish._expected_manifest_bytes(
+            env.repo, union.survivors, union.deletions, "a" * 40,
+            head_paths=publish._head_tree_blob_shas(env.repo),
+        )
+        doc = json.loads(raw)
+        if mismatch:
+            doc["paths"]["sub-a/payload.txt"] = "0" * 40
+        raw = json.dumps(doc).encode("utf-8")
+        union.survivors[manifest_path] = DestWrite(manifest_path, raw, 0o100644)
+        return union
+
+    monkeypatch.setattr(publish, "_assemble_root_union", with_manifest)
+    rc, err = _run(env)
+    if mismatch:
+        assert rc != 0, err
+        assert "assembled commit tree differs at 1 path(s): sub-a/payload.txt" in err
+        assert head_sha(env.repo) == original
+        assert not (env.repo / "sub-a" / "payload.txt").exists()
+        assert not (env.repo / manifest_path).exists()
+    else:
+        assert rc == 0, err
+        assert head_sha(env.repo) != original
+        actual = publish._head_tree_blob_shas(env.repo)
+        actual.pop(manifest_path)
+        assert actual == json.loads((env.repo / manifest_path).read_bytes())["paths"]
+
+
 def test_a_raising_body_never_starts_the_successor_or_hands_a_stamp(tmp_path, monkeypatch):
     from coordinator_core.percolate import round as round_mod
     from coordinator_core.warm import skew

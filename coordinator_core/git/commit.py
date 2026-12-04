@@ -1515,6 +1515,7 @@ def commit_paths(
     expected_content_sha256: Optional[Mapping[str, str]] = None,
     finish_merge: bool = False,
     written_content: Optional[Mapping[str, Tuple[bytes, int]]] = None,
+    validate_tree: Optional[Callable[[str], None]] = None,
 ) -> CommitOutcome:
     """Commit exactly `paths` (+ remove `deleted_paths`). Zero git spawns.
 
@@ -1527,6 +1528,9 @@ def commit_paths(
     equal the merge's own path set, no unmerged path may be left out, and no conflict marker
     may remain (`merge_state.merge_refusal`); the merge state is cleared once the ref moves.
     Without MERGE_HEAD it is an ordinary commit. The other four sequencer files still refuse.
+
+    `validate_tree`, if supplied, receives the assembled tree object ID before commit creation
+    or any ref or index update. Raising refuses the commit.
 
     `modes` declares a path's tree-entry mode (e.g. 0o100755), taking
     precedence over the index entry and `_mode_for`. None leaves every
@@ -2269,6 +2273,9 @@ def commit_paths(
             "refusal, not a lost commit: nothing was written, HEAD is "
             "unmoved, and the shared index was never touched"
         )
+
+    if validate_tree is not None:
+        validate_tree(root_tree)
 
     if not allow_empty and root_tree == head_tree_sha(repo):
         # THE BACKSTOP, and it is deliberately redundant with the per-path
