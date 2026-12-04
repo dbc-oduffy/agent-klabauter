@@ -15,6 +15,8 @@ Reply (always these keys): ``fire_id``, ``found``, ``state``, ``outcome``, ``run
 ``commit_sha``, ``commit_sha_reason``, ``timed_out``, ``exit_code``, ``timeout_s``,
 ``deadline_at``, ``reason`` (why an exited fire failed, else None).
 
+A known headless fire also carries a run_view for CLI stage transitions.
+
 Negative-spec:
   - Never waits: a running fire replies ``state: running`` with no git spawn.
   - ``commit_sha`` is resolved only once ``state`` is ``exited``: the record's landing
@@ -96,6 +98,29 @@ def _failure_reason(record: dict) -> Optional[str]:
     return "; ".join(parts) if parts else "workflow failed; the fire record carries no reason"
 
 
+def _run_view(record: dict) -> dict | None:
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+    from coordinator_core.ops.workflow_fire.session_runs import _project_fire
+
+    run_id, fire_id, root = record.get("run_id"), record.get("fire_id"), record.get("repo_root")
+    if record.get("executor") != "headless" or not safe_id(run_id) or not safe_id(fire_id):
+        return None
+    if not isinstance(root, str) or not Path(root).is_absolute():
+        return None
+    try:
+        stage = read_run_stage(Path(root), run_id) or {}
+        projected = _project_fire(fire._registry_dir(root), record, stage)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    stage_name = stage.get("stage") if stage.get("fire_id") == fire_id else record.get("state")
+    return {
+        "fire_id": fire_id, "run_id": run_id, "stage": stage_name or projected.stage,
+        "phase": projected.stage if projected.terminal_outcome is None and projected.stage != stage_name else None,
+        "terminal_outcome": projected.terminal_outcome, "observed_at": record.get("status_checked_at_iso"),
+    }
+
+
 @register_op("workflow.fire_wait")
 def _workflow_fire_wait(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "workflow.fire_wait" handler -- see module docstring for the wire contract.
@@ -122,7 +147,9 @@ def _workflow_fire_wait(params: dict, repo_root: Optional[Path] = None) -> dict:
     sha, reason = (None, "run not exited")
     if state == "exited":
         sha, reason = _commit_sha(record, str(repo_root) if repo_root is not None else record.get("repo_root"))
+    view = _run_view(record)
     return {
+        **({"run_view": view} if view is not None else {}),
         "reason": _failure_reason(record),
         "fire_id": fire_id,
         "found": True,

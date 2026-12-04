@@ -343,6 +343,13 @@ def test_native_stage_index_miss_uses_admission_or_stays_unknown(tmp_path, monke
         admitted = session_route_phase(tmp_path, session_id, prior)
         assert (admitted, admitted.run_id) == ("in_flight", run_id)
 
+    with monkeypatch.context() as exact_lookup:
+        exact_lookup.setattr(run_token, "_record_home", lambda _: tmp_path / "tokens")
+        run_token.mint(tmp_path, run_id, str(script), session_id=session_id)
+        exact_lookup.setattr(run_token, "live_records", lambda _: pytest.fail("listed run tokens"))
+        admitted = session_route_phase(tmp_path, session_id, run_id)
+        assert (admitted, admitted.run_id) == ("in_flight", run_id)
+
     (registry / f"{fire_id}.json").unlink()
     missing = session_route_phase(tmp_path, session_id)
     assert (missing, missing.run_id) == ("unknown", run_id)

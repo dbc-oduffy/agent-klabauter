@@ -2543,7 +2543,7 @@ def _slice_deny(root: Path, marker: tuple[str, str]) -> Optional[str]:
     )
 
     from coordinator_core.ops.dispatch_emit.ask_fanout_contract import read_superseded_by
-    from coordinator_core.ops.dispatch_emit.sibling_hold import landed_without_close, predecessor_closed
+    from coordinator_core.ops.dispatch_emit.sibling_hold import landed_marker_head, landed_without_close, predecessor_closed
 
     parent_id, run_id = marker
     by = read_superseded_by(root, run_id)
@@ -2561,6 +2561,8 @@ def _slice_deny(root: Path, marker: tuple[str, str]) -> Optional[str]:
         )
     for pred in mine.after:
         state = _status_of(root, pred)
+        if state is None and landed_marker_head(root, pred):
+            continue
         if state == STATUS_LANDED:
             continue
         if state == STATUS_HALTED:

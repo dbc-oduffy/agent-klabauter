@@ -1108,6 +1108,14 @@ class listing_snapshot:
         _LISTING_SNAPSHOT.reset(self._token)
 
 
+def live_record(repo_root: Path, run_id: str) -> Optional[dict]:
+    """Read the exact unclaimed token while fresh, without listing either token directory."""
+    record = _read_rec(repo_root, run_id)
+    if record is not None and record.get("run_id") == run_id and _fresh(record):
+        return record
+    return None
+
+
 def live_records(repo_root: Path) -> Iterator[dict]:
     """Every unclaimed, unexpired record, new root first then legacy-only ones."""
     for record in _listed(repo_root, claimed=False):

@@ -167,6 +167,14 @@ def unbound_native_route_phase(
     if prior_live:
         return RoutePhase(PHASE_IN_FLIGHT, engine_run_id)
     unknown = engine_run_id if prior_live is None else None
+    if engine_run_id:
+        remembered = run_token.live_record(repo_root, engine_run_id)
+        if remembered is not None and remembered.get("session_id") == session_id:
+            script_path = remembered.get("script_path")
+            if isinstance(script_path, str) and _live_indexed_native_fire(
+                repo_root, session_id, engine_run_id, script_path,
+            ):
+                return RoutePhase(PHASE_IN_FLIGHT, engine_run_id)
     for token in run_token.live_records(repo_root):
         run_id = token["run_id"]
         if token.get("session_id") != session_id:

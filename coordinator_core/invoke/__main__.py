@@ -1022,12 +1022,16 @@ def _stage_line_and_title(repo_cwd: str) -> Callable[[dict], None]:
 
     def on_transition(event: dict) -> None:
         _write_stage_line(event)
-        if not os.environ.get("CODEX_SESSION_ID"):
+        sid = os.environ.get("CODEX_SESSION_ID")
+        if not sid:
             return
         try:
             from coordinator_core.codex_status import hook
+            from coordinator_core.tui_status.session_status import SessionStatusStore
 
-            hook.refresh_for_transition(event, repo_cwd)
+            binding = SessionStatusStore().bound_run(sid, Path(repo_cwd))
+            if binding and binding[2] and binding[1:] == (event.get("run_id"), event.get("fire_id")):
+                hook.handle({"session_id": sid, "cwd": repo_cwd}, hook.WORKFLOW_PROGRESS)
         except Exception:  # noqa: BLE001 -- a title failure never fails the wait
             pass
 
@@ -1095,7 +1099,7 @@ def _wait_for_fire(
                 return response, None
             event = _stage_event(result)
             if event is not None:
-                view = (event["lookup"], event["stage"], event["phase"], event["freshness"])
+                view = (event["lookup"], event["stage"], event["phase"], event["freshness"], event["terminal_outcome"])
                 if not seen_first or view != last_view:
                     seen_first, last_view = True, view
                     on_transition(event)

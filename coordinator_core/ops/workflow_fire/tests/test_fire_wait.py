@@ -54,6 +54,49 @@ def test_running_fire_replies_running_without_a_git_spawn(registry, git_calls):
     assert reply["commit_sha"] is None and git_calls == []
 
 
+def test_cli_wait_streams_headless_phase_and_terminal_without_git(tmp_path, registry, git_calls, monkeypatch):
+    from coordinator_core.invoke.__main__ import _wait_for_fire
+    from coordinator_core.ops.workflow_fire import notify
+
+    path = registry / "headless" / "f1" / "journal.jsonl"
+    path.parent.mkdir(parents=True)
+    record = dict(executor="headless", repo_root=str(tmp_path), journal_path=str(path))
+    put(registry, **record)
+    monkeypatch.setattr(notify, "_headless_owner_live", lambda rec: rec["state"] == "running")
+    events = []
+
+    def tick(_):
+        phase = ("build", "review")[len(events)] if len(events) < 2 else None
+        if phase:
+            path.write_text(json.dumps(dict(type="event", event="phase", phase=phase)) + "\n", encoding="utf-8")
+        else:
+            put(registry, **record, state="exited", outcome="failed", exit_code=1)
+        return {"result": call()}
+
+    _, exit_code = _wait_for_fire({"params": {}}, dispatch_tick=tick, sleep=lambda _: None, on_transition=events.append)
+    assert exit_code == 1 and git_calls == []
+    assert [(e["stage"], e["phase"], e["terminal_outcome"]) for e in events] == [
+        ("running", "build", None), ("running", "review", None), ("exited", None, "failed")
+    ]
+
+
+def test_cli_wait_refreshes_only_the_matching_bound_codex_title(tmp_path, monkeypatch):
+    from coordinator_core.codex_status import hook
+    from coordinator_core.invoke import __main__ as invoke
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    lines, titles = [], []
+    monkeypatch.setenv("CODEX_SESSION_ID", "fixture")
+    monkeypatch.setattr(invoke, "_write_stage_line", lines.append)
+    monkeypatch.setattr(SessionStatusStore, "bound_run", lambda *_: (None, "r1", "f1"))
+    monkeypatch.setattr(hook, "handle", lambda payload, event: titles.append((payload, event)))
+    transition = invoke._stage_line_and_title(str(tmp_path))
+    transition({"run_id": "r1", "fire_id": "other"})
+    transition({"run_id": "r1", "fire_id": "f1"})
+    assert len(lines) == 2
+    assert titles == [({"session_id": "fixture", "cwd": str(tmp_path)}, hook.WORKFLOW_PROGRESS)]
+
+
 def test_exited_fire_with_landing_sha_needs_no_git(registry, git_calls):
     put(registry, state="exited", outcome="clean", landing={"committed": True, "sha": "deadbeef"})
     reply = call()
