@@ -647,12 +647,19 @@ def test_headless_fire_status_stamps_live_reads_without_rewriting_the_record(own
     headless._save(path, record)
     saved = path.read_bytes()
     monkeypatch.setattr(notify, '_headless_owner_live', lambda current: current['state'] == 'running')
-    for observed in (50.0, 70.0):
-        monkeypatch.setattr(headless.fire.time, 'time', lambda: observed)
-        reply = op._workflow_fire_status({'fire_id': path.stem}, root)
-        assert reply['status_checked_at'] == observed
-        assert reply['status_checked_at_iso'] == headless.fire._iso(observed)
-        assert path.read_bytes() == saved
+    from coordinator_core import locked_write
+
+    def busy_notifier(*args, **kwargs):
+        raise locked_write.LockTimeout('notification lock held')
+
+    with monkeypatch.context() as context:
+        context.setattr(locked_write, 'held_lock', busy_notifier)
+        for observed in (50.0, 70.0):
+            context.setattr(headless.fire.time, 'time', lambda: observed)
+            reply = op._workflow_fire_status({'fire_id': path.stem}, root)
+            assert reply['status_checked_at'] == observed
+            assert reply['status_checked_at_iso'] == headless.fire._iso(observed)
+            assert path.read_bytes() == saved
 
     terminal = {**record, 'state': 'exited', 'exit_code': 0, 'outcome': 'clean', 'status_checked_at': 60.0}
     headless._save(path, terminal)

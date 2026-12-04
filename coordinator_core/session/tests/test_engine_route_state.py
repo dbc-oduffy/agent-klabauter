@@ -173,22 +173,125 @@ def test_native_guard_uses_bound_fire_without_harness_record(
 def test_native_prior_fire_requires_the_same_caller_and_repo(
     monkeypatch, tmp_path, caller, same_repo, started, driver_live, expected,
 ):
+    from coordinator_core.hooks import _em_post_fire
+    from coordinator_core.session import em_turn_count
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_fire, write_run_stage
     from coordinator_core.ops.workflow_fire import fire
     from coordinator_core.tui_status import session_status
 
     _route(monkeypatch, [], None)
+    monkeypatch.setattr(run_token, "live_records", lambda _: iter(()))
     store = session_status.SessionStatusStore(tmp_path / "status", resolve_owner=lambda _: None)
     monkeypatch.setattr(session_status, "SessionStatusStore", lambda: store)
     registry = tmp_path / "fire-records"
     registry.mkdir()
     monkeypatch.setattr(fire, "_registry_dir", lambda _: registry)
     monkeypatch.setattr(fire, "_driver_live", lambda _: driver_live)
+    read_record = fire._read_record
+    reads = []
+
+    def read_one(path):
+        reads.append(path)
+        return read_record(path)
+
+    monkeypatch.setattr(fire, "_read_record", read_one)
+    monkeypatch.setattr(fire, "_list_records", lambda _: pytest.fail("listed the fire registry"))
     receipt = {
         "fire_id": "native-fire", "run_id": "ask-native", "executor": "headless",
         "caller_session_id": caller, "repo_root": str(tmp_path if same_repo else tmp_path / "other"),
-        "execution_started": started, "state": "running",
+        "execution_started": started, "state": "running", "pid": 1,
     }
     (registry / "native-fire.json").write_text(json.dumps(receipt), encoding="utf-8")
 
+    write_run_stage(tmp_path, "ask-native", "staged")
+    assert stamp_run_fire(tmp_path, "ask-native", "native-fire")
+
     phase = session_route_phase(tmp_path, "requesting-codex", "ask-native")
     assert (phase, phase.run_id) == (expected, "ask-native" if expected == "in_flight" else None)
+
+    state = tmp_path / "em-turns.json"
+    state.write_text(json.dumps({**em_turn_count.fresh_state(), "last_engine_run_id": "ask-native"}), encoding="utf-8")
+    monkeypatch.setattr(em_turn_count, "state_path", lambda *_: state)
+    assert _em_post_fire.live_run_ids("requesting-codex", str(tmp_path)) == (
+        ["ask-native"] if expected == "in_flight" else []
+    )
+
+    run = tmp_path / "state" / "warp" / "ask-native"
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "run.json").write_text("{}", encoding="utf-8")
+    (run / "run.spine.md").write_text(
+        "```yaml plan-tasks\n- id: C1\n  performer: em\n  disposition: open\n"
+        "  writes:\n    - docs/verdict.md\n```\n", encoding="utf-8",
+    )
+    assert _em_post_fire._is_em_row_surface(
+        str(tmp_path / "docs" / "verdict.md"), str(tmp_path), "requesting-codex",
+    ) == (expected == "in_flight")
+
+    assert reads == [registry / "native-fire.json"] * 3
+
+    if expected == "in_flight":
+        monkeypatch.setattr(run_token, "live_records", lambda _: iter((
+            {"session_id": "different-session", "run_id": "ask-unrelated"},
+            {"session_id": "requesting-codex", "run_id": "ask-native"},
+        )))
+        assert session_route_phase(tmp_path, "requesting-codex").run_id == "ask-native"
+        assert reads[-1] == registry / "native-fire.json"
+        stamps = iter((0.0, 0.1, 0.2, 0.251))
+        monkeypatch.setattr(_em_post_fire, "_now", lambda: next(stamps))
+        assert _em_post_fire.live_run_ids("requesting-codex", str(tmp_path)) == []
+
+
+@pytest.mark.parametrize("unusable_stage", [None, "halted", "stale_pointer"])
+def test_native_stage_index_miss_uses_admission_or_stays_unknown(tmp_path, monkeypatch, unusable_stage):
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_fire, write_run_stage
+    from coordinator_core.ops.workflow_fire import fire
+    from coordinator_core.ops.workflow_fire.receipt import stamp_fire_ownership
+    from coordinator_core.session import engine_route_state as routes
+
+    session_id, run_id, fire_id = "requesting-codex", "ask-native", "native-fire"
+    script = tmp_path / "native.workflow.mjs"
+    script.write_text("return {};", encoding="utf-8")
+    script.with_name(script.name + ".emitted.json").write_text("{}", encoding="utf-8")
+    if unusable_stage == "stale_pointer":
+        write_run_stage(tmp_path, run_id, "staged")
+        assert stamp_run_fire(tmp_path, run_id, "old-fire")
+    else:
+        if unusable_stage:
+            write_run_stage(tmp_path, run_id, unusable_stage)
+        assert not stamp_run_fire(tmp_path, run_id, fire_id)
+
+    _route(monkeypatch, [], None)
+    monkeypatch.setattr(routes, "native_session_route_phase", lambda *_: None)
+    token = {"session_id": session_id, "run_id": run_id, "script_path": str(script)}
+    monkeypatch.setattr(run_token, "live_records", lambda _: iter((token,)))
+    registry = tmp_path / "fires"
+    registry.mkdir()
+    monkeypatch.setattr(fire, "_registry_dir", lambda _: registry)
+    monkeypatch.setattr(fire, "_driver_live", lambda _: True)
+    monkeypatch.setattr(fire, "_list_records", lambda _: pytest.fail("listed the fire registry"))
+    receipt = {
+        "fire_id": fire_id, "run_id": run_id, "executor": "headless",
+        "caller_session_id": session_id, "repo_root": str(tmp_path), "script_path": str(script),
+        "execution_started": True, "state": "running", "pid": 1,
+    }
+    (registry / f"{fire_id}.json").write_text(json.dumps(receipt), encoding="utf-8")
+    if unusable_stage == "stale_pointer":
+        old = dict(receipt, fire_id="old-fire", state="exited")
+        (registry / "old-fire.json").write_text(json.dumps(old), encoding="utf-8")
+
+    remembered = session_route_phase(tmp_path, session_id, run_id)
+    if unusable_stage == "stale_pointer":
+        assert remembered == "unfired"
+    else:
+        assert (remembered, remembered.run_id) == ("unknown", run_id)
+    assert session_route_phase(tmp_path, session_id) == "unfired"
+    assert stamp_fire_ownership(script, fire_id, "fixture-token")
+    for prior in (None, run_id):
+        admitted = session_route_phase(tmp_path, session_id, prior)
+        assert (admitted, admitted.run_id) == ("in_flight", run_id)
+
+    (registry / f"{fire_id}.json").unlink()
+    missing = session_route_phase(tmp_path, session_id)
+    assert (missing, missing.run_id) == ("unknown", run_id)

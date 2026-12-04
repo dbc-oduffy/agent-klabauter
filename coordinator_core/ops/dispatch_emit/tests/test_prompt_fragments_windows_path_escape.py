@@ -31,6 +31,12 @@ def _assert_every_literal_is_one_line(script: str) -> None:
         assert not _TERMINATORS.search(script[s:e]), script[s:e]
 
 
+def test_chunks_split_after_whole_delimiters_only() -> None:
+    escaped_stop = "path" + BS + ". still in the first chunk" + BS + "n"
+    sentence = "Sentence with escaped backslash" + BS * 2 + ". "
+    assert pf._chunks(escaped_stop + sentence + "tail" + BS) == (escaped_stop, sentence, "tail")
+
+
 def test_properly_escaped_windows_path_hoists_unchanged() -> None:
     path = "E:" + BS + "dev" + BS + "research" + BS + "example-game-repo"
     lit = _js_string_literal("See " + path + "." + TAIL + "Second sentence." + TAIL)
@@ -44,7 +50,7 @@ def test_properly_escaped_windows_path_hoists_unchanged() -> None:
 def test_raw_carriage_return_after_a_path_is_escaped_not_emitted_raw() -> None:
     decoded = _decode("E:" + BS * 2 + "dev" + BS + "research and more." + TAIL)
     assert decoded is not None and "\r" in decoded
-    lit = _js_string_literal(decoded)
+    lit = "'" + decoded.replace(BS, BS * 2) + "'"
     assert "\r" in lit
     out = pf.hoist_repeated_fragments(_script(lit), anchor=ANCHOR)
     _assert_every_literal_is_one_line(out)

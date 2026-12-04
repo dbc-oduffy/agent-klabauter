@@ -588,8 +588,15 @@ def pin_agent_tiers(
         if arg != close:
             edits.append((arg, f"{AGENT_TIER_FN}("))
         wrapped += 1
-    for at, text in sorted(edits, key=lambda e: e[0], reverse=True):
-        script = script[:at] + text + script[at:]
+    if edits:
+        parts = []
+        cursor = 0
+        # trap: insertions at the same offset used to be prepended to one another.
+        for at, text in sorted(reversed(edits), key=lambda edit: edit[0]):
+            parts.extend((script[cursor:at], text))
+            cursor = at
+        parts.append(script[cursor:])
+        script = "".join(parts)
     head = f"\nfunction {AGENT_TIER_FN}(o){{const t=(o&&typeof o==='object')?o:{{}};"
     if forced is not None:
         forced_tier = _CLAUDE_ALIAS_TIER.get(forced, DEFAULT_AGENT_TIER)

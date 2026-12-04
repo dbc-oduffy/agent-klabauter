@@ -81,26 +81,98 @@ def native_session_route_phase(repo_root: Path, session_id: str) -> RoutePhase |
         return None
 
 
-def _live_prior_native_fire(repo_root: Path, session_id: str, run_id: str) -> bool:
-    from coordinator_core.ops._path_guard import safe_id
+def _live_indexed_native_fire(
+    repo_root: Path, session_id: str, run_id: str, script_path: str | None = None,
+) -> bool | None:
+    """Join an exact owned fire receipt. None means the available evidence cannot resolve liveness."""
+    from coordinator_core.ops._path_guard import contained_path, safe_id
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+    from coordinator_core.ops.workflow_fire import fire
+
+    stage = read_run_stage(repo_root, run_id) or {}
+    indexed_id = stage.get("fire_id")
+    registry = fire._registry_dir(str(repo_root))
+    indexed_live = None
+    if isinstance(indexed_id, str) and safe_id(indexed_id) and stage.get("stage") not in ("halted", "landed"):
+        record = fire._read_record(fire._record_path(registry, indexed_id))
+        if isinstance(record, dict) and record.get("registration_generation") == stage.get("registration_generation"):
+            indexed_live = _owned_native_fire_live(record, repo_root, session_id, run_id, indexed_id)
+        if indexed_live:
+            return True
+    else:
+        indexed_id = None
+
+    if not script_path:
+        return indexed_live
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _read_receipt, emission_receipt_path
+
+    script = (repo_root / script_path).resolve()
+    if contained_path(emission_receipt_path(script), [repo_root]) is None:
+        return None
+    admission = (_read_receipt(script) or {}).get("fire")
+    if not isinstance(admission, dict):
+        return indexed_live if indexed_id else False
+    fire_id = admission.get("fire_id")
+    if not isinstance(fire_id, str) or not safe_id(fire_id):
+        return None
+    if fire_id == indexed_id:
+        return indexed_live
+    record = fire._read_record(fire._record_path(registry, fire_id))
+    if not isinstance(record, dict) or Path(record.get("script_path") or "").resolve() != script:
+        return None
+    return _owned_native_fire_live(record, repo_root, session_id, run_id, fire_id)
+
+
+def _owned_native_fire_live(
+    record: dict, repo_root: Path, session_id: str, run_id: str, fire_id: str,
+) -> bool | None:
     from coordinator_core.ops.workflow_fire import fire
     from coordinator_core.ops.workflow_fire.session_runs import _owned_fire
 
-    if not safe_id(run_id):
+    if not _owned_fire(record, fire_id, session_id) or record.get("run_id") != run_id:
         return False
-    for record in fire._list_records(fire._registry_dir(str(repo_root))):
-        fire_id = record.get("fire_id")
-        if (not isinstance(fire_id, str) or not safe_id(fire_id)
-                or not _owned_fire(record, fire_id, session_id)
-                or record.get("run_id") != run_id
-                or record.get("execution_started") is not True):
+    fire_root = Path(record.get("repo_root") or "")
+    if not fire_root.is_absolute() or fire_root.resolve() != repo_root.resolve():
+        return False
+    if record.get("state") == "exited" or record.get("execution_started") is False:
+        return False
+    if (record.get("execution_started") is not True or record.get("state") != "running"
+            or type(record.get("pid")) is not int):
+        return None
+    return fire._driver_live(record)
+
+
+def unbound_native_route_phase(
+    repo_root: Path, session_id: str, engine_run_id: str | None,
+) -> RoutePhase:
+    """Resolve a native run when neither a bound receipt nor a harness run is available."""
+    from coordinator_core.ops.dispatch_emit import halted_run, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
+
+    prior_live = _live_indexed_native_fire(repo_root, session_id, engine_run_id) if engine_run_id else False
+    if prior_live:
+        return RoutePhase(PHASE_IN_FLIGHT, engine_run_id)
+    unknown = engine_run_id if prior_live is None else None
+    for token in run_token.live_records(repo_root):
+        run_id = token["run_id"]
+        if token.get("session_id") != session_id:
             continue
-        fire_root = Path(record.get("repo_root") or "")
-        if not fire_root.is_absolute() or fire_root.resolve() != repo_root.resolve():
-            continue
-        if fire._refresh_record_state(record).get("state") == "running":
-            return True
-    return False
+        script_path = token.get("script_path")
+        live = _live_indexed_native_fire(
+            repo_root, session_id, run_id, script_path if isinstance(script_path, str) else None,
+        )
+        if live:
+            return RoutePhase(PHASE_IN_FLIGHT, run_id)
+        if live is None:
+            unknown = unknown or run_id
+    if engine_run_id:
+        marker = halted_run._read(record_dir(repo_root, engine_run_id))
+        if marker is not None and marker.get("status") == STATUS_HALTED:
+            return RoutePhase(PHASE_HALTED, engine_run_id)
+    if unknown:
+        return RoutePhase(PHASE_UNKNOWN, unknown)
+    return RoutePhase(PHASE_UNFIRED)
 
 
 def session_route_phase(repo_root, session_id: str, engine_run_id: Optional[str] = None) -> RoutePhase:
@@ -125,16 +197,7 @@ def session_route_phase(repo_root, session_id: str, engine_run_id: Optional[str]
         if native is not None:
             return native
         if not session_workflow_run_ids(session_id):
-            root = Path(repo_root)
-            if live := warp_live.live_run_for_session(root, session_id):
-                return RoutePhase(PHASE_IN_FLIGHT, live)
-            if engine_run_id and _live_prior_native_fire(root, session_id, engine_run_id):
-                return RoutePhase(PHASE_IN_FLIGHT, engine_run_id)
-            if engine_run_id:
-                marker = halted_run._read(record_dir(root, engine_run_id))
-                if marker is not None and marker.get("status") == STATUS_HALTED:
-                    return RoutePhase(PHASE_HALTED, engine_run_id)
-            return RoutePhase(PHASE_UNFIRED)
+            return unbound_native_route_phase(Path(repo_root), session_id, engine_run_id)
         live = warp_live.live_run_for_session(Path(repo_root), session_id)
         if live is not None:
             return RoutePhase(PHASE_IN_FLIGHT, live)

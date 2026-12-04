@@ -266,12 +266,15 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True, observe_liv
             return value
         return fire._write_record(path, value)
 
+    def stamp_live(current: dict) -> dict:
+        observed_at = fire.time.time()
+        return {**current, "status_checked_at": observed_at, "status_checked_at_iso": fire._iso(observed_at)}
+
     def update(current: dict) -> dict:
         if current.get("executor") == "headless":
             if _headless_owner_live(current):
                 if observe_live and current.get("state") == "running":
-                    observed_at = fire.time.time()
-                    return {**current, "status_checked_at": observed_at, "status_checked_at_iso": fire._iso(observed_at)}
+                    return stamp_live(current)
                 return current
             # The writer can finish after the initial read but before its death probe.
             current = fire._read_record(path) or current
@@ -292,6 +295,11 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True, observe_liv
             return _halt_notice(path, refreshed)
         except Exception:  # noqa: BLE001 - a notice failure never blocks the refresh
             return refreshed
+
+    if observe_live and record.get("executor") == "headless" and record.get("state") == "running":
+        record = fire._read_record(path) or record
+        if record.get("state") == "running" and _headless_owner_live(record):
+            return stamp_live(record)
 
     # Settled unaddressed history needs no write or lock on a registry sweep.
     if (record.get("executor") != "headless" and not record.get("notify_to") and fire._refresh_record_state(record) is record

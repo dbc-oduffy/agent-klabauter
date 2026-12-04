@@ -28,7 +28,6 @@ HOIST_ENABLED = True
 MIN_CHUNK = 40
 
 _PREV_OPENERS = set("(,=:[!&|?{};+-*%<>~^")
-_ESC_UNIT = re.compile(r"\\.|[^\\]", re.S)
 _REF_NAME = "_PF{}"
 #: A run of code characters (whitespace included) no scanner branch acts on: consumed in one match.
 _PLAIN_RUN = re.compile(r"[^'\"`/{}]+")
@@ -144,6 +143,9 @@ def string_end(src: str, i: int, quote: str) -> int:
     return len(src) + 1 if j < len(src) and src[j] != quote else j
 
 
+_CHUNK_BOUNDARY = re.compile(r"\\n|\\.|\. |\\\Z", re.S)
+
+
 @lru_cache(maxsize=8192)
 def _chunks(content: str) -> tuple[str, ...]:
     """Split escaped literal content after each '. ' or escaped newline, never inside an escape."""
@@ -152,15 +154,16 @@ def _chunks(content: str) -> tuple[str, ...]:
     if "\\" not in content and ". " not in content:
         return (content,)
     out: list[str] = []
-    cur: list[str] = []
-    units = _ESC_UNIT.findall(content)
-    for k, u in enumerate(units):
-        cur.append(u)
-        if u == "\\n" or (u == " " and k and units[k - 1] == "."):
-            out.append("".join(cur))
-            cur = []
-    if cur:
-        out.append("".join(cur))
+    start, end = 0, len(content)
+    for match in _CHUNK_BOUNDARY.finditer(content):
+        token = match.group()
+        if token in (". ", "\\n"):
+            out.append(content[start:match.end()])
+            start = match.end()
+        elif token == "\\":
+            end = match.start()
+    if start < end:
+        out.append(content[start:end])
     return tuple(out)
 
 
@@ -190,12 +193,16 @@ def _escape_literal_terminators(script: str) -> str:
     return "".join(out)
 
 
+_DOUBLE_QUOTED_REWRITE = re.compile(r"""\\.|'|\\\Z""", re.S)
+_SINGLE_QUOTED_UNIT = {'\\"': '"', "'": "\\'", "\\": ""}
+
+
 def _single_quoted_content(src: str, s: int, e: int) -> str:
     """Literal content re-expressed for single quotes: `\\"` becomes `"`, a bare `'` becomes `\\'`, a raw line terminator its escape."""
     content = _escape_terminators(src[s + 1 : e - 1])
     if src[s] == "'":
         return content
-    return "".join('"' if u == '\\"' else "\\'" if u == "'" else u for u in _ESC_UNIT.findall(content))
+    return _DOUBLE_QUOTED_REWRITE.sub(lambda match: _SINGLE_QUOTED_UNIT.get(match[0], match[0]), content)
 
 
 _OPERAND_START_OK = set("(,=:[{;?+")
