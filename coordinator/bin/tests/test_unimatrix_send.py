@@ -694,6 +694,18 @@ def test_a_refused_row_says_not_enqueued_and_an_unconfirmed_row_says_unknown(mon
     assert us.enqueue_state({"ok": True}) == "enqueued" and us.enqueue_state(None) == "unknown"
 
 
+def test_a_far_codex_steer_loss_does_not_signal_retry(monkeypatch, capsys):
+    monkeypatch.setattr(us, "_mirror_name", lambda n: n)
+    row = {"ok": False, "unconfirmed": True,
+           "error": "relay: delivery failed: Codex steering acknowledgement unavailable; delivery is uncertain"}
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: row)
+    rc, router = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
+    cap = capsys.readouterr()
+    assert len(router.reqs) == 1
+    assert rc == 0 and "receiver enqueue: unknown" in cap.err
+    assert "a retry may duplicate" in cap.err and not cap.out
+
+
 def test_a_far_row_with_no_native_receipt_is_unknown_never_not_enqueued(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
     row = {"ok": False, "error": "delivery to gipsy-2 returned no native receipt"}

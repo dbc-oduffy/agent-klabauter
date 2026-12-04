@@ -845,11 +845,12 @@ def main(argv=None) -> int:
         elif not outcome.get("ok"):
             state = enqueue_state(outcome)
             status = "delivery unconfirmed" if state == "unknown" else "undelivered"
-            print(f"{status}: {shown}: {outcome.get('error', 'far relay refused')}"
+            error = str(outcome.get("error", "far relay refused"))
+            print(f"{status}: {shown}: {error}"
                   + _route_note(outcome) + f"; receiver enqueue: {state}"
                   + ("; the leg may have taken it, so a retry may duplicate" if state == "unknown" else ""),
                   file=sys.stderr)
-            return 1
+            return 0 if _core_module("delivery_reason").delivery_unconfirmed(error) else 1
         elif outcome.get("side") == "mirror-out":
             print(f"mirrored, not delivered: {shown}: the relay's mirror socket forwarded it onto the push channel; "
                   "no session has confirmed reading it, so check the reply or resend")

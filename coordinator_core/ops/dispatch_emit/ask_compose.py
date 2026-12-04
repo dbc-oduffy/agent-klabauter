@@ -6725,6 +6725,7 @@ def _revise_checklist_js(notes: Sequence[dict], rows: Sequence[dict], notes_stag
     )
 
 
+@_agent_route.with_compose_definitions
 @_overflow_tier
 @_staging_scope
 def compose_ask_script(

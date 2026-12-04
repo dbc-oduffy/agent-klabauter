@@ -16,9 +16,11 @@ import fnmatch
 import json
 import os
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import wraps
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit.spine_read import UNDECLARED
 
@@ -369,11 +371,27 @@ class _Definitions:
         self._defs: Optional[dict[str, dict]] = None
 
     def get(self, agent_type: str) -> Optional[dict]:
-        if self._defs is None:
+        snapshot = _COMPOSE_DEFINITIONS.get() or self
+        if snapshot._defs is None:
             from coordinator_core.hooks.block_unenumerated_agent_type import scan_agent_definitions
 
-            self._defs = scan_agent_definitions()
-        return self._defs.get(agent_type)
+            snapshot._defs = scan_agent_definitions()
+        return snapshot._defs.get(agent_type)
+
+
+_COMPOSE_DEFINITIONS: ContextVar[Optional[_Definitions]] = ContextVar("compose_agent_definitions", default=None)
+
+
+def with_compose_definitions(compose: Callable[..., str]) -> Callable[..., str]:
+    @wraps(compose)
+    def call(*args: Any, **kwargs: Any) -> str:
+        token = _COMPOSE_DEFINITIONS.set(_Definitions())
+        try:
+            return compose(*args, **kwargs)
+        finally:
+            _COMPOSE_DEFINITIONS.reset(token)
+
+    return call
 
 
 def _parse_tools(raw: Any) -> Optional[tuple[str, ...]]:
