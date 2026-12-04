@@ -145,7 +145,7 @@ def inbox(tmp_path, monkeypatch):
     mod.log = open(tmp_path / "inbox.log", "a", encoding="utf-8")
     mod.sent, mod.receipts = [], []
     monkeypatch.setattr(mod, "write_local", lambda ep, data: mod.sent.append(data))
-    monkeypatch.setattr(mod, "record_receipt", lambda pid, line, box: mod.receipts.append(line))
+    monkeypatch.setattr(mod, "record_receipt", lambda pid, line, box, endpoint=None: mod.receipts.append(line))
     mod.rows = [mirror_row()]
     monkeypatch.setattr(mod, "_mirrors", lambda: iter(mod.rows))
     yield mod

@@ -1,11 +1,16 @@
 """The relay attests each exported roster row and annotates every inbound send with a sender-role verdict."""
+import asyncio
 import importlib.util
 import hashlib
 import io
 import json
+import os
+import stat
 import sys
+import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -235,3 +240,110 @@ def test_the_daemon_branch_annotates_before_the_router_sees_the_frame(relay, mon
     relay.send_batch(7, "d" * 16, "e" * 16, SID)
     assert seen[0]["senderRole"]["status"] == "verified"
     assert json.loads(capsys.readouterr().out.splitlines()[0])["queued"] is True
+
+
+def make_codex_seat(relay, root, monkeypatch):
+    router_module = relay._peer_router()
+    roster_module = router_module._roster()
+    monkeypatch.setattr(roster_module, "delivery_settings_home", lambda: root)
+    name = "group-em-codex-test-7"
+    peer = {"vendor": "codex", "provider": "codex", "name": name, "box": router_module.socket.gethostname(),
+            "schema_version": 1, "target": SID, "session_id": SID, "address_version": 1}
+    binding = root / "host-sessions" / "codex" / f"{SID}.json"
+    binding.parent.mkdir(parents=True)
+    binding.write_text(json.dumps({**peer, "role": "em"}), encoding="utf-8")
+    generation = roster_module.proc_start(os.getpid()) or "router-generation"
+    registration = router_module.Registration(name, str(root / "f"), str(root / "sessions"), vendor="codex",
+                                              peer=peer, owner_start=generation)
+    registration.data.update(unimatrixRouterPid=registration.pid, unimatrixRouterStart=generation)
+    router = router_module.Router.__new__(router_module.Router)
+    router.owner_start = generation
+    router.draining = False
+    router.inflight = 0
+    router.dead_holders = set()
+    router.discovered = set()
+    router.superseded = set()
+    router.peers = {name: peer}
+    return router_module, router, registration, binding
+
+
+@pytest.mark.parametrize("fault", [None, "wrong_generation", "unregistered", "closed", "router_draining",
+                                  "wrong_target", "no_proof"])
+def test_codex_seat_checks_the_live_router_face_and_native_binding(relay, monkeypatch, capsys, tmp_path, fault):
+    _, router, registration, binding = make_codex_seat(relay, tmp_path, monkeypatch)
+    row = registration.data
+    if fault == "wrong_generation":
+        row["unimatrixRouterStart"] = "old"
+    if fault == "unregistered":
+        binding.unlink()
+    router.draining = fault == "router_draining"
+    router.faces = {row["name"]: SimpleNamespace(reg=registration, poll=lambda: 1 if fault == "closed" else None)}
+    calls = []
+
+    def request(req, timeout):
+        calls.append((req, timeout))
+        if fault == "no_proof":
+            raise TimeoutError
+        return asyncio.run(router._dispatch_once(req))
+
+    monkeypatch.setattr(relay, "_router_request", request)
+    holder(monkeypatch, LIVE)
+    exported = {**row, "target": OTHER} if fault == "wrong_target" else row
+    impostor = {**exported, "messagingSocketPath": str(tmp_path / "unowned.sock")}
+    inbox = {**row, "messagingSocketPath": str(tmp_path / "inbox.sock"), "unimatrixMirror": True, "unimatrixReplyInbox": True}
+    rows = run_roster(relay, monkeypatch, capsys, [exported, impostor, inbox])
+    assert [item[FIELD] for item in rows] == ["group-em" if fault is None else "none", "none", "none"]
+    expected = [] if fault == "wrong_target" else [({"op": "codex-seat-face", "session_id": SID}, 0.15)]
+    assert calls == expected
+
+
+@pytest.mark.parametrize("sid", ["peer-unowned", SID])
+def test_unowned_codex_row_cannot_attest_using_the_holder_uuid(relay, monkeypatch, capsys, sid):
+    holder(monkeypatch, LIVE)
+    row = session(sid, vendor="codex", target=SID, **{FIELD: "group-em"})
+    assert run_roster(relay, monkeypatch, capsys, [row])[0][FIELD] == "none"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="real Unix socket inode replacement control")
+def test_real_roster_attests_the_router_owned_face_and_rejects_a_replacement(relay, monkeypatch, capsys):
+    holder(monkeypatch, LIVE)
+    monkeypatch.setattr(relay, "codex_export_refused", lambda *args: False)
+    monkeypatch.setattr(relay, "codex_holder_dead", lambda *args: False)
+    monkeypatch.setattr(relay, "engine_fields", lambda: {})
+
+    async def discard(reader, writer):
+        writer.close()
+
+    async def check(root):
+        router_module, router, registration, _ = make_codex_seat(relay, root, monkeypatch)
+        control = str(root / "r")
+        monkeypatch.setattr(router_module, "endpoint_path", lambda *args: control)
+        monkeypatch.setattr(relay, "SESS", registration.sessions_dir)
+        face = router_module.HostedFace(registration)
+        router.faces = {registration.data["name"]: face}
+        listener = await router_module.start_private_server(router._on_ctl, control)
+        face.server = await router_module.start_private_server(discard, registration.endpoint)
+        info = os.lstat(registration.endpoint)
+        face.socket_id = (info.st_dev, info.st_ino)
+        registration.write()
+        replacement = None
+        try:
+            assert stat.S_IMODE(os.stat(control).st_mode) == 0o600
+            await asyncio.to_thread(relay.roster)
+            owned, = [json.loads(line)["entry"] for line in capsys.readouterr().out.splitlines()]
+            assert owned["sessionId"] == registration.data["sessionId"] and owned[FIELD] == "group-em"
+
+            os.unlink(registration.endpoint)
+            replacement = await router_module.start_private_server(discard, registration.endpoint)
+            await asyncio.to_thread(relay.roster)
+            stale, = [json.loads(line)["entry"] for line in capsys.readouterr().out.splitlines()]
+            assert stale[FIELD] == "none"
+        finally:
+            servers = [listener, face.server] + ([replacement] if replacement is not None else [])
+            for server in servers:
+                server.close()
+            for server in servers:
+                await server.wait_closed()
+
+    with tempfile.TemporaryDirectory(prefix="um-seat-", dir="/tmp") as folder:
+        asyncio.run(check(Path(folder)))

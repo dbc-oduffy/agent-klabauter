@@ -2469,10 +2469,30 @@ class Router:
                     candidates.append((address, owner, address))
         return candidates, self.roster_rows(sender, snapshot=self._external_session_snapshot(rows))[0], route
 
+    def _codex_seat_face(self, session_id) -> dict:
+        if self.draining or not self.owner_start or not _contract().canonical_session_uuid(session_id):
+            return {"ok": False}
+        owned = []
+        for name, face in self.faces.items():
+            peer = self.peers.get(name)
+            if (not peer or peer.get("vendor") != "codex" or peer.get("target") != session_id
+                    or name in self.dead_holders or face.poll() is not None):
+                continue
+            row = face.reg.data
+            if (row.get("unimatrixRouterPid") != os.getpid() or row.get("unimatrixRouterStart") != self.owner_start
+                    or row.get("target") != session_id or self._registered_codex_binding(peer) is None):
+                continue
+            owned.append({key: row[key] for key in (
+                "name", "sessionId", "pid", "messagingSocketPath", "unimatrixRouterPid", "unimatrixRouterStart",
+            )})
+        return {"ok": True, "face": owned[0]} if len(owned) == 1 else {"ok": False}
+
     async def _dispatch_once(self, req) -> dict:
         op = req.get("op") if isinstance(req, dict) else None
         if op == "ping":
             return {"ok": True}
+        if op == "codex-seat-face":
+            return self._codex_seat_face(req.get("session_id"))
         if op == "daemon-roster":
             ready = await self._daemon_list_ready()
             return {"ok": True, "pid": os.getpid(), "peers": [

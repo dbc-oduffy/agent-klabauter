@@ -173,7 +173,8 @@ def test_a_plain_sender_gets_no_role_line_and_the_old_bytes(tmp_path, sessions, 
     write_rows(sessions, far_row(name="ops-1", role="none", sock=MIRROR_B))
     router, seen = route_case(tmp_path, sessions, path)
     deliver(router, path, frame_from(MIRROR_B, name="ops-1"))
-    assert seen[0] == pr.wrap_inbound("ops-1", "please act", None)
+    vendor = "codex" if path == "daemon-inbound" else None
+    assert seen[0] == pr.wrap_inbound("ops-1", "please act", None, vendor=vendor)
     assert not seen[0].startswith("[Unimatrix sender role")
 
 

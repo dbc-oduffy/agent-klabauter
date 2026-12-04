@@ -468,14 +468,27 @@ def relay_sha():
         return None
 
 
-def _attest_rows(exported_rows, inbox_ids) -> None:
+_SEAT_FACE_FIELDS = ("name", "sessionId", "pid", "messagingSocketPath", "unimatrixRouterPid", "unimatrixRouterStart")
+
+
+def _codex_seat_proof(session_id) -> dict:
+    try:
+        result = _router_request({"op": "codex-seat-face", "session_id": session_id}, 0.15)
+    except (OSError, ValueError, ImportError):
+        return {}
+    face = result.get("face") if isinstance(result, dict) and result.get("ok") is True else None
+    return face if isinstance(face, dict) and all(face.get(key) for key in _SEAT_FACE_FIELDS) else {}
+
+
+def _attest_rows(exported_rows, inbox_ids, daemon_ids=frozenset()) -> None:
     """Set `unimatrixSenderRole` on every exported row from the engine's box holder, read once and only
     when a non-inbox row exists. A reply-inbox row is "none": its sessionId came from the pushing client.
-    An unreadable holder is "unknown"; a value already on the row is always overwritten."""
+    An unreadable holder is "unknown". Codex rows need a router-owned face or daemon roster proof.
+    Any existing role on a row is overwritten."""
     if not exported_rows:
         return
     module = _core_module("sender_role")
-    holder, read = None, False
+    holder, read, proof = None, False, None
     for exported in exported_rows:
         if id(exported) in inbox_ids:
             role = "none"
@@ -487,7 +500,18 @@ def _attest_rows(exported_rows, inbox_ids) -> None:
                     holder = nomination.box_holder() or {}
                 except Exception:  # noqa: BLE001 - an unreadable holder is "could not verify", not "no role"
                     holder = None
-            role = "unknown" if holder is None else module.attest(exported.get("sessionId"), holder)["role"]
+            if holder is None:
+                role = "unknown"
+            elif exported.get("vendor") != "codex" or id(exported) in daemon_ids:
+                role = module.attest(exported.get("sessionId"), holder)["role"]
+            else:
+                role = "none"
+                sid = holder.get("session_id") if isinstance(holder, dict) and holder.get("live") is True else None
+                if isinstance(sid, str) and sid and exported.get("target") == sid and exported.get("unimatrixRouterPid"):
+                    if proof is None:
+                        proof = _codex_seat_proof(sid)
+                    if proof and all(exported.get(key) == proof[key] for key in _SEAT_FACE_FIELDS):
+                        role = module.attest(sid, holder)["role"]
         exported[module.ROLE_FIELD] = role
 
 
@@ -519,9 +543,10 @@ def roster(mirrors=False) -> None:
         # `key` stays as an empty string for one release so an old receiver indexing row["key"] mints a
         # local token instead of KeyError-ing; a key body never leaves this box.
         rows.append((pid, exported, {"entry": exported, "key_name": key, "key": "", **fields}))
-    for entry in _daemon_entries([e for _, e, _ in rows]):
+    daemon_rows = _daemon_entries([e for _, e, _ in rows])
+    for entry in daemon_rows:
         rows.append((entry["pid"], entry, {"entry": entry, "key_name": "", "key": "", **fields}))
-    _attest_rows([exported for _, exported, _ in rows], inbox_rows)
+    _attest_rows([exported for _, exported, _ in rows], inbox_rows, {id(entry) for entry in daemon_rows})
     holders = {}
     for pid, exported, _ in rows:
         if exported.get("messagingSocketPath") is not None:
