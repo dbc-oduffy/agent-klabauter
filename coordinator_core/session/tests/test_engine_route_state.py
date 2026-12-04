@@ -163,6 +163,57 @@ def test_native_guard_uses_bound_fire_without_harness_record(
     assert _em_post_fire.live_run_ids(sid, str(tmp_path)) == []
 
 
+def test_exited_bound_fire_yields_to_current_owned_stage(tmp_path, monkeypatch):
+    from coordinator_core.hooks import _em_post_fire
+    from coordinator_core.ops.dispatch_emit.ask_contract import write_run_stage
+    from coordinator_core.ops.workflow_fire import fire, headless
+    from coordinator_core.tui_status import session_status
+
+    sid = "00000000-0000-4000-8000-000000000002"
+    run_id = "ask-native"
+    owner = session_status.SessionOwner(sid, "registration", repo_root=tmp_path)
+    store = session_status.SessionStatusStore(tmp_path / "status", resolve_owner=lambda _: owner)
+    monkeypatch.setattr(session_status, "SessionStatusStore", lambda: store)
+    monkeypatch.setattr(session_status, "registered_session_owner", lambda _: owner)
+    _route(monkeypatch, [], None)
+    registry = tmp_path / "fires"
+    registry.mkdir()
+    monkeypatch.setattr(fire, "_registry_dir", lambda _: registry)
+    monkeypatch.setattr(fire, "_driver_live", lambda _: True)
+    monkeypatch.setattr(fire, "_list_records", lambda _: pytest.fail("listed the fire registry"))
+
+    store.bind_run(owner, tmp_path, run_id, fire_id="old-fire")
+    write_run_stage(tmp_path, run_id, "staged")
+    old = {
+        "fire_id": "old-fire", "run_id": run_id, "executor": "headless",
+        "caller_session_id": sid, "registration_generation": owner.generation,
+        "repo_root": str(tmp_path), "state": "exited", "exit_code": 1,
+    }
+    (registry / "old-fire.json").write_text(json.dumps(old), encoding="utf-8")
+    current = dict(old, fire_id="current-fire", state="running", pid=1, execution_started=True)
+    with monkeypatch.context() as failed_binding:
+        def busy(*args, **kwargs):
+            raise OSError("status publication busy")
+
+        failed_binding.setattr(store, "bind_run", busy)
+        headless._publish_owned_fire(current, tmp_path, "current-fire", run_id, sid)
+    assert store.bound_run(sid, tmp_path)[2] == "old-fire"
+
+    entry = registry / "current-fire.json"
+    entry.write_text(json.dumps(current), encoding="utf-8")
+    phase = session_route_phase(tmp_path, sid, run_id)
+    assert (phase, phase.run_id) == ("in_flight", run_id)
+    assert _em_post_fire.live_run_ids(sid, str(tmp_path)) == [run_id]
+
+    for field, value in (
+        ("caller_session_id", "foreign"), ("registration_generation", "retired"),
+        ("run_id", "ask-foreign"), ("repo_root", str(tmp_path / "foreign")),
+    ):
+        entry.write_text(json.dumps({**current, field: value}), encoding="utf-8")
+        assert session_route_phase(tmp_path, sid, run_id) == "halted", field
+        assert _em_post_fire.live_run_ids(sid, str(tmp_path)) == [], field
+
+
 @pytest.mark.parametrize("caller, same_repo, started, driver_live, expected", [
     ("requesting-codex", True, True, True, "in_flight"),
     ("other-codex", True, True, True, "unfired"),

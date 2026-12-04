@@ -76,6 +76,8 @@ def compact_staging(sink: dict[str, str], record_dir: str) -> tuple[Stager, str]
 @functools.lru_cache(maxsize=4096)
 def _decode(content: str) -> str | None:
     """The text a single-quoted literal's escaped ``content`` denotes, or None on an escape not decoded."""
+    if "\\" not in content:
+        return content
     for m in _ESC.finditer(content):
         if m.group(1) not in _ESCAPES:
             return None

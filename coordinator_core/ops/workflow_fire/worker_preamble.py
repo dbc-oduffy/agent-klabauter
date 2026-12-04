@@ -94,6 +94,8 @@ def _absent_argv0(match: re.Match) -> bool:
 def needs_binding(text: str) -> bool:
     """True when `text` carries a portable engine command, or a bare `python`/`python3` argv0 this host lacks
     (Linux with only `python3`: the bare word is `command not found`). In-process: no spawn."""
+    if "python" not in text and "pytest" not in text:
+        return False
     return bool(_PORTABLE_MODULE.search(text) or _BARE_PYTEST.search(text)) or any(_absent_argv0(m) for m in _BARE_ARGV0.finditer(text))
 
 

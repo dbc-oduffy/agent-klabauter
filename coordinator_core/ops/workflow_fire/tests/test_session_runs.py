@@ -252,6 +252,24 @@ def test_headless_nonzero_exit_is_failed_from_the_fire_record_alone(tmp_path, re
         "run-a", "exited", "clean", "f1", 0)
 
 
+def test_title_distinguishes_a_verified_plan_stop_from_failure(tmp_path, registry):
+    from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
+    from coordinator_core.tui_status.fields import footer
+
+    reason = "parked after plan: stop_after=plan"
+    receipt = dict(executor="headless", registration_generation="current", run_id="run-a",
+                   repo_root=str(tmp_path), state="exited", exit_code=1, outcome="failed")
+    marker = record_dir(tmp_path, "run-a") / "halted.json"
+    marker.parent.mkdir(parents=True)
+    error = f"RuntimeError: engine wake digest halted: {reason}"
+    put(registry, "f1", **receipt, error=error)
+    assert footer(scoped_session_run_status(tmp_path, SESSION, "current", None)) == "wf run-a failed exit 1"
+    marker.write_text(json.dumps(dict(status="halted", halted="parked", reason=reason, waits_on={"stop_after": "plan"})))
+    assert footer(scoped_session_run_status(tmp_path, SESSION, "current", None)) == "wf run-a parked exit 1"
+    put(registry, "f1", **receipt, error="RuntimeError: private engine cleanup failed")
+    assert footer(scoped_session_run_status(tmp_path, SESSION, "current", None)) == "wf run-a failed exit 1"
+
+
 @pytest.mark.parametrize(("stage", "outcome"), [("staged", None), ("landed", "landed"), ("halted", "halted")])
 def test_session_run_status_reads_exact_owner_and_keeps_terminals(tmp_path, monkeypatch, stage, outcome):
     def fail_scan(*args):

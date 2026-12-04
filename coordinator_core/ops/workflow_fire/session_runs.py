@@ -215,6 +215,23 @@ def _observe_headless_state(record: dict) -> dict:
     return _refresh_headless(record)
 
 
+def _parked_after_plan(record: dict) -> bool:
+    error = record.get("error")
+    prefix = "RuntimeError: engine wake digest halted: "
+    if not isinstance(error, str) or not error.startswith(prefix + "parked after plan:"):
+        return False
+    root = record.get("repo_root")
+    if not isinstance(root, str) or not Path(root).is_absolute() or not safe_id(record["run_id"]):
+        return False
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PARKED, HALT_WAITS_ON_FIELD, STOP_AFTER_KEY, STOP_AFTER_PLAN, record_dir
+
+    marker = halted_run._read(record_dir(Path(root), record["run_id"])) or {}
+    return (marker.get("status") == "halted" and marker.get("halted") == HALT_PARKED
+            and marker.get(HALT_WAITS_ON_FIELD) == {STOP_AFTER_KEY: STOP_AFTER_PLAN}
+            and marker.get("reason") == error.removeprefix(prefix))
+
+
 def _project_fire(registry: Path, record: dict, stage: dict) -> SessionRun:
     fire_id = record["fire_id"]
     run_id, state = record["run_id"], record["state"]
@@ -222,7 +239,8 @@ def _project_fire(registry: Path, record: dict, stage: dict) -> SessionRun:
     exit_code = exit_code if type(exit_code) is int else None
     outcome = record.get("outcome")
     if state == "exited" and (outcome == "failed" or exit_code not in (None, 0)):
-        return SessionRun(run_id, state, "failed", fire_id, exit_code)
+        terminal = "parked" if _parked_after_plan(record) else "failed"
+        return SessionRun(run_id, state, terminal, fire_id, exit_code)
     if stage.get("fire_id") == fire_id:
         current = _run_stage(run_id, stage, include_phase=True)
         if current is not None and (state != "exited" or current.terminal_outcome is not None):

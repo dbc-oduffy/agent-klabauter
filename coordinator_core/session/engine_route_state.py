@@ -54,7 +54,8 @@ def native_session_route_phase(repo_root: Path, session_id: str) -> RoutePhase |
             fire_id = stage.get("fire_id")
         if not isinstance(fire_id, str) or not safe_id(fire_id):
             return None
-        record = fire._read_record(fire._record_path(fire._registry_dir(str(repo_root)), fire_id))
+        registry = fire._registry_dir(str(repo_root))
+        record = fire._read_record(fire._record_path(registry, fire_id))
         if (not _owned_fire(record, fire_id, session_id) or record.get("run_id") != run_id
                 or record.get("registration_generation") != owner.generation):
             return None
@@ -67,10 +68,22 @@ def native_session_route_phase(repo_root: Path, session_id: str) -> RoutePhase |
         if status == "pending" and 0 <= time.time() - record.get("reserved_at", 0) <= fire._PENDING_RECLAIM_TIMEOUT_S:
             return RoutePhase(PHASE_IN_FLIGHT, run_id)
         if status == "exited":
+            stage = read_run_stage(repo_root, run_id) or {}
+            current_id = stage.get("fire_id")
+            if (
+                isinstance(current_id, str) and safe_id(current_id) and current_id != fire_id
+                and stage.get("stage") not in ("halted", "landed")
+                and stage.get("registration_generation") == owner.generation
+            ):
+                current = fire._read_record(fire._record_path(registry, current_id))
+                if (
+                    isinstance(current, dict) and current.get("registration_generation") == owner.generation
+                    and _owned_native_fire_live(current, repo_root, session_id, run_id, current_id)
+                ):
+                    return RoutePhase(PHASE_IN_FLIGHT, run_id)
             exit_code = record.get("exit_code")
             if record.get("outcome") == "failed" or exit_code not in (0, None):
                 return RoutePhase(PHASE_HALTED, run_id)
-            stage = read_run_stage(repo_root, run_id) or {}
             if stage.get("fire_id") == fire_id:
                 if stage.get("stage") == "halted":
                     return RoutePhase(PHASE_HALTED, run_id)
