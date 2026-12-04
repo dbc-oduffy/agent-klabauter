@@ -842,7 +842,7 @@
     "coordinator/bin/lib/doe_pipeline_forward.py": "806986d7bf8022470292c6f90dec6119187955e3",
     "coordinator/bin/lib/dr_allocator.py": "d34d6a653faf1e343dbef2c36234aa6626268ca8",
     "coordinator/bin/lib/emit-lesson-summaries.py": "50eb5338854acf2e2e2cf1b535eb56c092d5025b",
-    "coordinator/bin/lib/engine_bootstrap.py": "5dd0455912695fd28eb4933ee9fb6874f0e0f059",
+    "coordinator/bin/lib/engine_bootstrap.py": "62d243f59219f6b62ad91ec193212d695a9cfcf5",
     "coordinator/bin/lib/engine_failure.py": "c57f567a1b446c55e516d7dd66c9e5d7bfa1eaad",
     "coordinator/bin/lib/entry_point_shim.py": "557b5d5e44475a7847a08b8a8ff87880f5962658",
     "coordinator/bin/lib/file_cache_contract.py": "bcb96cd1615382bb1ed962f04ba1e5fb5c513c53",
@@ -2994,9 +2994,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "b0703e5f476b8d712817411531b5eb8c5bc28f3e",
-    "coordinator_core/_engine_source_head": "6c0d360ab672a0c890dbeb695973222d8b7d8ab5",
-    "coordinator_core/_engine_stamp": "6c0d360ab672a0c890dbeb695973222d8b7d8ab5",
+    "coordinator_core/_engine_published_at": "d27e161b8e52d692f90d98c4d9b9160ae15ecb79",
+    "coordinator_core/_engine_source_head": "3af68f3f5e9e9ff99317c106db93ddea25c2626d",
+    "coordinator_core/_engine_stamp": "3af68f3f5e9e9ff99317c106db93ddea25c2626d",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -7335,7 +7335,7 @@
     "coordinator_core/ops/dispatch_emit/run_write_set.py": "9c2bb381ba4df70ee02c5baf5717de9e46690527",
     "coordinator_core/ops/dispatch_emit/schemas/pipeline-manifest.schema.json": "23fb9c7cd30cd97186e2ae0ef2bdb88f07ff406f",
     "coordinator_core/ops/dispatch_emit/script_minify.py": "28ffb937f5e9ee80226e91473481c0515696313e",
-    "coordinator_core/ops/dispatch_emit/script_rename.py": "cc64c9dc8ed2cc261bcb763b2c42f5cd1facfa66",
+    "coordinator_core/ops/dispatch_emit/script_rename.py": "945d52fd482e3cbac74587ef43cc4f6f037e8f92",
     "coordinator_core/ops/dispatch_emit/seam_repair.py": "b7e824da6f11bb192d9e7fd0b491f5aed6080b9c",
     "coordinator_core/ops/dispatch_emit/self_correction.py": "0aaa73bcfe5d1312445a655c9ad91f5131b8420b",
     "coordinator_core/ops/dispatch_emit/self_dr_discharge.py": "32fdc6b74bbcfedb7e6725d0b51234bcf10b3f34",
@@ -14919,5 +14919,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "ee56c0db789bab87c3b99e7adc2ad9bab7fc4478"
+  "source_head": "001f8e06a48dea26cb3180c63f1d493781c07397"
 }

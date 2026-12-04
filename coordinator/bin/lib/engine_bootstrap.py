@@ -85,6 +85,17 @@ class _RegistryReadTimeout(RuntimeError):
     the IPC-timeout prefix/discriminator above.
     """
 
+    cause = "timed_out"
+
+
+class _EngineRootError(RuntimeError):
+    """A resolver miss carrying its `engine_failure` cause; still a RuntimeError with unchanged text."""
+
+    def __init__(self, message: str, cause: str, searched: str = "") -> None:
+        super().__init__(message)
+        self.cause = cause
+        self.searched = searched
+
 
 _AGENT_KLABAUTER_ROOT_REMEDIATION = (
     "cc_invoke: cannot resolve the engine root — every rung missed.\n"
@@ -99,6 +110,11 @@ _AGENT_KLABAUTER_ROOT_REMEDIATION = (
     "    On a cloud/container box with no prior install: "
     "python3 <engine-checkout>/scripts/cloud_setup.py\n"
     "  Reference: plugins/coordinator-claude/coordinator/docs/wiki/machine-local-registry.md §4c"
+)
+
+_ENGINE_ROOT_SEARCHED = (
+    "COORDINATOR_ENGINE_ROOT, the settings-home pointer file .agent-klabauter-root, "
+    "the registry key repos.agent_klabauter and this script's own checkout"
 )
 
 # Back-compat alias, same shape as `cc_invoke._resolve_agent_klabauter_root`
@@ -543,11 +559,12 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
                 try:
                     from coordinator_core.engine_root import coordinator_engine_root_with_class
                 except ImportError as exc:
-                    raise RuntimeError(
+                    raise _EngineRootError(
                         f"cc_invoke: engine-root candidate {candidate!r} (from {source}) is not "
                         f"a valid agent-klabauter checkout — coordinator_core/engine_root.py under it does "
                         f"not define coordinator_engine_root_with_class "
-                        f"(import failed: {exc})"
+                        f"(import failed: {exc})",
+                        "broken_or_old",
                     ) from exc
                 resolved, _resolution_class = coordinator_engine_root_with_class()
             finally:
@@ -555,14 +572,17 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
         else:
             coordinator_engine_root_with_class = _load_foreign_gate_entry_point(candidate)
             if coordinator_engine_root_with_class is None:
-                raise RuntimeError(
+                raise _EngineRootError(
                     f"cc_invoke: engine-root candidate {candidate!r} (from {source}) is not "
                     f"a valid agent-klabauter checkout — no coordinator_core/*_root.py under it defines "
-                    f"a coordinator_*_root_with_class entry point"
+                    f"a coordinator_*_root_with_class entry point",
+                    "broken_or_old",
                 )
             resolved, _resolution_class = coordinator_engine_root_with_class()
         if not resolved:
-            raise RuntimeError(_agent_klabauter_root_gate_empty_remediation(candidate, source=source))
+            raise _EngineRootError(
+                _agent_klabauter_root_gate_empty_remediation(candidate, source=source), "broken_or_old"
+            )
         return resolved
 
     # Rung 1: already in environment — CANDIDATE only now, delegated through
@@ -672,4 +692,12 @@ def _resolve_engine_root(caller_file: str | None = None) -> str:
             f"{_REGISTRY_READ_TIMEOUT_TOKEN} ({_MACHINE_LOCAL_READ_TIMEOUT_SECS}s bound) "
             "resolving repos.agent_klabauter, and self-location also missed."
         )
-    raise RuntimeError(_AGENT_KLABAUTER_ROOT_REMEDIATION)
+    raise _EngineRootError(_AGENT_KLABAUTER_ROOT_REMEDIATION, "not_found", _ENGINE_ROOT_SEARCHED)
+
+
+try:
+    from engine_failure import install_excepthook as _install_excepthook
+except ImportError:
+    pass
+else:
+    _install_excepthook()

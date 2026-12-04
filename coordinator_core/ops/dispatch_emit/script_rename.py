@@ -17,9 +17,10 @@ from itertools import product
 
 from coordinator_core.ops.dispatch_emit.prompt_fragments import _scan, string_end
 
-_TOKEN = re.compile(r"(?<![\w$])[A-Za-z_$][\w$]*")
-_UNDERSCORE = re.compile(r"(?<![\w$])_[\w$]*")
-_STRUCT = re.compile(r"(?<![\w$])_[\w$]*|[(){}\[\]]")
+# invariant: checking the boundary after the underscore lets the regex search start on a literal prefix.
+_PRIVATE_TOKEN = r"_(?<![\w$]_)[\w$]*"
+_UNDERSCORE = re.compile(_PRIVATE_TOKEN)
+_STRUCT = re.compile(_PRIVATE_TOKEN + r"|[(){}\[\]]")
 _SKIP = re.compile(r"[^'\"`/{}]+")
 _DECL_WORDS = ("const", "let", "var", "function", "class")
 _KEY_PREV_WORDS = ("case", "default", "else", "do")
@@ -128,7 +129,7 @@ def shorten_identifiers(script: str, reserved: frozenset[str]) -> str:
         return script
     code, other = _split(script)
     blocked = set(_UNDERSCORE.findall(other)) | set(reserved)
-    taken = set(_TOKEN.findall(script)) | set(reserved)
+    taken = set(_UNDERSCORE.findall(script)) | set(reserved)
 
     occ: list[tuple[int, int, str]] = []
     declared: set[str] = set()
