@@ -258,6 +258,8 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True, observe_liv
     from coordinator_core.locked_write import LockTimeout, held_lock
     from coordinator_core.ops.workflow_fire import fire
 
+    terminal_checkpoint = None
+
     def persist(value: dict) -> dict:
         if value.get("executor") == "headless":
             # Preserve engine-authored run/landing truth instead of parsing a Claude log.
@@ -271,6 +273,7 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True, observe_liv
         return {**current, "status_checked_at": observed_at, "status_checked_at_iso": fire._iso(observed_at)}
 
     def update(current: dict) -> dict:
+        nonlocal terminal_checkpoint
         if current.get("executor") == "headless":
             if _headless_owner_live(current):
                 if observe_live and current.get("state") == "running":
@@ -283,6 +286,8 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True, observe_liv
             refreshed = fire._refresh_record_state(current)
         if refreshed is not current:
             refreshed = persist(refreshed)
+            if refreshed.get("executor") == "headless" and refreshed.get("state") == "exited":
+                terminal_checkpoint = refreshed
         try:
             refreshed = _halt_unlanded(path, current, refreshed)
         except Exception:  # noqa: BLE001 - a halt failure never blocks the notice
@@ -307,8 +312,13 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True, observe_liv
         return record
     try:
         with held_lock(path.resolve(), timeout=0, holder_label="workflow.fire notification"):
-            return update(fire._read_record(path) or record)
+            result = update(fire._read_record(path) or record)
     except LockTimeout:
         return record
     except OSError as exc:
-        return {**record, "notify_error": f"Notification refresh not persisted: {exc}"}
+        result = {**(terminal_checkpoint or record), "notify_error": f"Notification refresh not persisted: {exc}"}
+    if terminal_checkpoint is not None:
+        from coordinator_core.ops.workflow_fire import headless
+
+        headless._refresh_owner_workflow(terminal_checkpoint)
+    return result

@@ -107,6 +107,43 @@ def test_watchdog_delivery_failure_retries_without_caller_status(tmp_path: Path,
     assert fire._read_record(path)['notified_at']
 
 
+def test_watchdog_updates_bound_codex_title_without_a_notification_target(tmp_path, monkeypatch):
+    from coordinator_core.ops.workflow_fire import headless, notify
+
+    path = tmp_path / 'fire.json'
+    headless._save_record(path, {'fire_id': 'fire', 'state': 'running', 'pid': 12345,
+                                 'executor': 'headless', 'backend': 'codex', 'run_id': 'run-a',
+                                 'caller_session_id': 'codex-owner', 'registration_generation': 'generation'})
+    monkeypatch.setattr(fire, '_registry_dir', lambda *_: tmp_path)
+    alive = True
+    titles = []
+
+    def refresh(checkpoint):
+        assert fire._read_record(path) == checkpoint
+        titles.append(checkpoint)
+
+    monkeypatch.setattr(notify, '_headless_owner_live', lambda _: alive)
+    monkeypatch.setattr(headless, '_refresh_owner_workflow', refresh)
+    monkeypatch.setattr(completion, 'recipient_ended', lambda _: pytest.fail('resolved a missing target'))
+    monkeypatch.setattr(notify, 'notify_terminal', lambda _: pytest.fail('sent a title-only notification'))
+
+    assert completion.on_idle_tick([tmp_path], clock=lambda: 1)
+    assert titles == []
+    alive = False
+    assert not completion.on_idle_tick([tmp_path], clock=lambda: 3)
+    assert not completion.on_idle_tick([tmp_path], clock=lambda: 5)
+    assert len(titles) == 1
+    assert (titles[0]['state'], titles[0]['outcome']) == ('exited', 'unknown')
+
+
+@pytest.mark.parametrize('missing', ['executor', 'backend', 'pid', 'caller_session_id', 'registration_generation', 'run_id'])
+def test_watchdog_skips_unaddressed_runs_without_bound_codex_identity(missing):
+    record = {'state': 'running', 'pid': 12345, 'executor': 'headless', 'backend': 'codex',
+              'run_id': 'run-a', 'caller_session_id': 'codex-owner', 'registration_generation': 'generation'}
+    record.pop(missing)
+    assert not completion._pending(record)
+
+
 def test_busy_kernel_lock_skips_delivery_without_changing_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core import locked_write
     from coordinator_core.ops.workflow_fire import notify

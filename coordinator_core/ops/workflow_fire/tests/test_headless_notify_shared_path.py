@@ -91,20 +91,55 @@ def test_post_owner_read_keeps_final_checkpoint_written_during_death_probe(tmp_p
         raise psutil.NoSuchProcess(pid)
     monkeypatch.setattr(psutil, "Process", completed)
     monkeypatch.setattr(bridge, "route", lambda *a: pytest.fail("replayed completed writer"))
+    monkeypatch.setattr(headless, "_refresh_owner_workflow", lambda *a: pytest.fail("replayed the driver's title"))
     assert notify.refresh_record(path, stale) == final
     assert fire._read_record(path) == final
 
 
 def test_dead_before_terminal_write_reports_incomplete_without_claude_envelope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.locked_write import held_lock
+
     path = tmp_path / "fire.json"
     value = record(state="running")
     headless._save(path, value)
-    delivered = []
+    delivered, titles = [], []
+
+    def refresh(checkpoint):
+        with held_lock(path.resolve(), timeout=0):
+            assert fire._read_record(path)["state"] == "exited"
+        titles.append(checkpoint)
+
+    monkeypatch.setattr(headless, "_refresh_owner_workflow", refresh)
     monkeypatch.setattr(bridge, "route", lambda msg: delivered.append(msg) or SimpleNamespace(status="queued"))
     result = notify.refresh_record(path, value)
     assert result["outcome"] == "unknown" and result["exit_code"] is None
     assert result["result"] == value["result"] and result["landing"] == value["landing"]
     assert "Workflow incomplete" in delivered[0].content and "driver-done" not in delivered[0].content
+    notify.refresh_record(path, value)
+    assert len(titles) == 1 and titles[0]["outcome"] == "unknown"
+
+
+def test_delivery_checkpoint_failure_preserves_durable_exit_and_title(tmp_path, monkeypatch):
+    path = tmp_path / "fire.json"
+    original = record(state="running")
+    headless._save(path, original)
+    save_record = headless._save_record
+    titles = []
+
+    def save(target, checkpoint):
+        if checkpoint.get("notified_at"):
+            raise OSError("fixture: delivery checkpoint failed")
+        save_record(target, checkpoint)
+
+    monkeypatch.setattr(headless, "_save_record", save)
+    monkeypatch.setattr(headless, "_refresh_owner_workflow", titles.append)
+    monkeypatch.setattr(notify, "notify_terminal", lambda value: {**value, "notified_at": "fixture-delivered"})
+
+    result = notify.refresh_record(path, original)
+
+    assert result["state"] == "exited" and "delivery checkpoint failed" in result["notify_error"]
+    assert titles == [fire._read_record(path)]
+    assert "notified_at" not in titles[0]
 
 
 VALIDATION = {"em_duty": "Confirm from the evidence that the stated task succeeded; the run ending does not establish it.",
