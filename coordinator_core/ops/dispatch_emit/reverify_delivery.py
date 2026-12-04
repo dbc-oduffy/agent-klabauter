@@ -54,6 +54,10 @@ from coordinator_core.ops.dispatch_emit.verdict_supersession import (  # noqa: F
     DIFF_SHA_KEY,
     RECORD_KIND,
     REJUDGE_KIND,
+    judged_file_hashes,
+    record_final_tree_criterion,
+    review_image,
+    verdict_subject_stem,
     VERDICT_DIR,
     _frontmatter,
     latest_criterion_supersession,
@@ -90,7 +94,8 @@ _TESTS_FIELD = (
 )
 _CRITERION_FIELD = (
     ", criterion: _judge ? { status: _judge.status ?? null, "
-    "observation: _judge.observation ?? null, coverage: _judge.coverage ?? null } : null"
+    "observation: _judge.observation ?? null, coverage: _judge.coverage ?? null, "
+    "register_rows: _judge.register_rows ?? null, judged_files: _judge.judged_files ?? null } : null"
 )
 
 
@@ -440,6 +445,25 @@ _JUDGE_NOW_HEAD = (
 )
 
 
+_JUDGED_FILES_SCHEMA = {
+    "properties": {
+        "judged_files": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"path": {"type": "string"}, "sha256": {"type": "string"}},
+                "required": ["path", "sha256"],
+            },
+        },
+    },
+}
+_JUDGED_FILES_PROMPT = (
+    "\nTo clear findings, include judged_files with one {path, sha256} for every checkout file whose bytes support "
+    "the decisions. Hash the exact bytes you examine with SHA-256; use repo-relative paths with forward slashes.\n"
+)
+
+
 def _head_sha(repo_root: Path) -> str:
     proc = run_git(["rev-parse", "HEAD"], cwd=str(repo_root), timeout=30)
     if proc.returncode != 0:
@@ -617,7 +641,8 @@ def compose_reverify_script(
         run_base_sha=base,
         falsifier=None,
         criterion=criterion,
-        prompt_head=_JUDGE_NOW_HEAD.format(head_sha=head_sha) + owner_repo_clause(engine_rows, {}),
+        prompt_head=_JUDGE_NOW_HEAD.format(head_sha=head_sha) + _JUDGED_FILES_PROMPT + owner_repo_clause(engine_rows, {}),
+        ledger_schema=_JUDGED_FILES_SCHEMA,
         host_degraded=host_degraded,
         evidence_path=evidence_path,
         evidence=_register_evidence(plan_path, repo_root),
@@ -716,6 +741,7 @@ def compose_reverify_script(
     ident = {
         "supersedes": run_record_rel,
         "plan_id": plan_id,
+        **({"review_image": binding} if repo_root and (binding := review_image(repo_root, run_record_rel)) else {}),
         "head_sha": head_sha,
         "plan_path": plan_path,
         **({"diff_sha": diff_sha} if diff_sha else {}),
@@ -851,6 +877,17 @@ def wiring_downgrade(
     return "FAIL", list(unbacked) + entries
 
 
+def _recorded_criterion(repo_root: Path, criterion: dict) -> dict:
+    record = {"status": criterion["status"], "observation": criterion.get("observation"), "sidecar": None}
+    rows = criterion.get("register_rows")
+    if isinstance(rows, list):
+        record["register_rows"] = [row for row in rows if isinstance(row, dict)]
+    hashes = judged_file_hashes(repo_root, criterion.get("judged_files"))
+    if hashes:
+        record["judged_files"] = [{"path": path, "sha256": digest} for path, digest in hashes.items()]
+    return record
+
+
 def record_delivery_verdict(
     *,
     repo_root: Path,
@@ -865,6 +902,7 @@ def record_delivery_verdict(
     foreign_claims: Optional[List[str]] = None,
     diff_sha: Optional[str] = None,
     plan_path: Optional[str] = None,
+    judged_review: Optional[dict] = None,
 ) -> str:
     """Exclusive-create the superseding delivery-verdict record; returns its repo-relative path.
     `diff_sha` binds the record to the reviewed terminal commit a null-slot re-run judged.
@@ -875,7 +913,7 @@ def record_delivery_verdict(
         raise ReverifyRefused(f"reverify-delivery: result verdict {verdict!r} is neither PASS nor FAIL")
     verdict, unbacked = wiring_downgrade(repo_root, plan_path, verdict, unbacked)
     now = datetime.now(timezone.utc)
-    stem = re.sub(r"[^A-Za-z0-9_.-]", "-", Path(supersedes).stem)
+    stem = verdict_subject_stem(Path(supersedes).stem)
     rel = VERDICT_DIR / now.strftime("%Y-%m") / f"{stem}.{now.strftime('%Y%m%dT%H%M%S%fZ')}.md"
     fm = {
         "kind": RECORD_KIND,
@@ -893,7 +931,7 @@ def record_delivery_verdict(
         status = criterion.get("status")
         if status not in _CRITERION_STATUSES:
             raise ReverifyRefused(f"reverify-delivery: criterion status {status!r} is not one of {_CRITERION_STATUSES}")
-        fm["criterion"] = {"status": status, "observation": criterion.get("observation"), "sidecar": None}
+        fm["criterion"] = _recorded_criterion(repo_root, criterion)
     if tests is not None:
         status = charged_status(tests)
         # The re-verify workflow emits `pass-with-skips`; every reader takes the record's status as
@@ -916,6 +954,8 @@ def record_delivery_verdict(
             fm["tests"]["skipped"] = True
     if foreign_claims is not None:
         fm["foreign_claims"] = list(foreign_claims)
+    if isinstance(judged_review, dict) and judged_review.get("record") == supersedes:
+        record_final_tree_criterion(repo_root, judged_review, fm)
     target = repo_root / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     with open(target, "x", encoding="utf-8", newline="\n") as fh:
@@ -1354,9 +1394,11 @@ def _rejudge_judge_kwargs(
         "falsifier": None,
         "criterion": resolve_operative_criterion_for_plan(plan_path, repo_root),
         "prompt_head": _JUDGE_NOW_HEAD.format(head_sha=head_sha)
+        + _JUDGED_FILES_PROMPT
         + prime_clause
         + owner_repo_clause(_engine_rows(plan_path, repo_root), {}),
         "host_degraded": host_degraded,
+        "ledger_schema": _JUDGED_FILES_SCHEMA,
         "evidence_path": _row_evidence_path(plan_path, repo_root),
         "evidence": _register_evidence(plan_path, repo_root),
         "em_owned_rows": _em_owned_rows(plan_path, repo_root),
@@ -1366,11 +1408,13 @@ def _rejudge_judge_kwargs(
 
 
 def _rejudge_ident(
-    plan_id: Optional[str], head_sha: str, plan_path: str, run_base_sha: Optional[str]
+    plan_id: Optional[str], head_sha: str, plan_path: str, run_base_sha: Optional[str],
+    judged_review: Optional[dict] = None,
 ) -> dict:
     return {
         "rejudge": True, "plan_id": plan_id, "head_sha": head_sha, "plan_path": plan_path,
         "run_base_sha": run_base_sha,
+        **({"review_image": judged_review} if judged_review else {}),
     }
 
 
@@ -1384,6 +1428,7 @@ def compose_rejudge_script(
     head_sha: str,
     repo_root: Optional[Path] = None,
     host_degraded: bool = False,
+    judged_review: Optional[dict] = None,
 ) -> str:
     """A Workflow script holding the roster's criterion judge, run at HEAD, behind a test-runner
     phase when the plan's prime criterion names a pytest command (its result is appended to the
@@ -1401,7 +1446,7 @@ def compose_rejudge_script(
     )
     if call is None:
         raise ReverifyRefused("rejudge: the review roster declares no criterion judge")
-    ident = _rejudge_ident(plan_id, head_sha, plan_path, run_base_sha)
+    ident = _rejudge_ident(plan_id, head_sha, plan_path, run_base_sha, judged_review)
     phases = [_js_string_literal(CRITERION_JUDGE_PHASE_TITLE)]
     prime_lines = ""
     if prime:
@@ -1435,7 +1480,8 @@ def compose_rejudge_script(
         f"  const _judge = await {call};\n"
         f"  return {{ reverify_delivery: {json.dumps(ident, sort_keys=True)}, "
         "criterion: _judge ? { status: _judge.status ?? null, observation: _judge.observation ?? null, "
-        "register_rows: _judge.register_rows ?? null, coverage: _judge.coverage ?? null } : null };\n"
+        "register_rows: _judge.register_rows ?? null, coverage: _judge.coverage ?? null, "
+        "judged_files: _judge.judged_files ?? null } : null };\n"
     )
 
 
@@ -1547,8 +1593,30 @@ def _rejudge_subject(repo_root: Path, plan_path: str) -> "tuple[Optional[str], O
     return plan_id, run_base_sha
 
 
+def _rejudge_review(repo_root: Path, plan_id: Optional[str], review_record: Optional[str]) -> Optional[dict]:
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _receipt_session_id
+    from coordinator_core.ops.review_mint.wave_bookkeeping import review_wave_bookkeeping_stem
+
+    if review_record is None:
+        session = _receipt_session_id({})
+        if not plan_id or not session or not safe_id(session):
+            return None
+        stem = review_wave_bookkeeping_stem(plan_id, session)
+        relative = f".coordinator-local/subagent-share/{session}/{stem}.md"
+    else:
+        relative = repo_rel(repo_root, review_record)
+    binding = review_image(repo_root, relative)
+    fm = _frontmatter(repo_root / binding["record"]) if binding else None
+    if not fm or fm.get("plan_id") != plan_id:
+        if review_record is not None:
+            raise ReverifyRefused("rejudge: review record is missing or belongs to another plan")
+        return None
+    return binding
+
+
 def emit_rejudge_brief(
-    *, repo_root: Path, plan_path: str, agent_type_host: Optional[str] = None
+    *, repo_root: Path, plan_path: str, agent_type_host: Optional[str] = None, review_record: Optional[str] = None
 ) -> dict:
     """The criterion judge as an Agent-tool brief `{agent_type, model, prompt, schema, ident}`,
     under the refusals `emit_rejudge` applies; writes nothing and fires nothing. Its prompt and
@@ -1577,7 +1645,8 @@ def emit_rejudge_brief(
         "model": parts.model,
         "prompt": parts.prompt,
         "schema": parts.schema,
-        "ident": _rejudge_ident(plan_id, head_sha, plan_path, run_base_sha),
+        "ident": _rejudge_ident(plan_id, head_sha, plan_path, run_base_sha,
+                                _rejudge_review(repo_root, plan_id, review_record)),
     }
     if prime is not None:
         brief["prime_run"] = {
@@ -1590,7 +1659,8 @@ def emit_rejudge_brief(
 
 
 def emit_rejudge(
-    *, repo_root: Path, plan_path: str, out_path: str, agent_type_host: Optional[str] = None
+    *, repo_root: Path, plan_path: str, out_path: str, agent_type_host: Optional[str] = None,
+    review_record: Optional[str] = None,
 ) -> dict:
     """Emit the judge-only script for a plan whose `review_stamp` records an unmet criterion,
     whose delivery verdict records one, or that carries no `review_stamp` and has every row coded."""
@@ -1609,6 +1679,7 @@ def emit_rejudge(
         head_sha=_head_sha(repo_root),
         repo_root=repo_root,
         host_degraded=agent_type_host == _AGENT_TYPE_HOST_DEGRADED,
+        judged_review=_rejudge_review(repo_root, plan_id, review_record),
     )
     script = _typed_script(script, agent_type_host)
     Path(out_path).write_text(deliver_script(script), encoding="utf-8", newline="\n")
@@ -1625,6 +1696,7 @@ def record_criterion_rejudge(
     session_id: str = "",
     run_base_sha: Optional[str] = None,
     plan_path: Optional[str] = None,
+    judged_review: Optional[dict] = None,
 ) -> str:
     """Exclusive-create the `criterion-rejudge` record from the judge's returned `criterion`;
     returns its repo-relative path. Carries no delivery block, so delivery supersession
@@ -1641,7 +1713,7 @@ def record_criterion_rejudge(
     except ReverifyRefused:
         judged_head = head_sha
     now = datetime.now(timezone.utc)
-    stem = re.sub(r"[^A-Za-z0-9_.-]", "-", plan_id)
+    stem = verdict_subject_stem(plan_id)
     rel = VERDICT_DIR / now.strftime("%Y-%m") / f"{stem}.rejudge.{now.strftime('%Y%m%dT%H%M%S%fZ')}.md"
     fm = {
         "kind": REJUDGE_KIND,
@@ -1651,12 +1723,13 @@ def record_criterion_rejudge(
         "run_base_sha": run_base_sha,
         "recorded_at": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
         "session_id": session_id,
-        "criterion": {"status": status, "observation": criterion.get("observation"), "sidecar": None},
+        "criterion": _recorded_criterion(repo_root, criterion),
     }
-    rows = criterion.get("register_rows")
-    if isinstance(rows, list):
-        # review_stamp.rejudge runs the register gate over these.
-        fm["criterion"]["register_rows"] = [r for r in rows if isinstance(r, dict)]
+    if isinstance(judged_review, dict) and isinstance(record := judged_review.get("record"), str):
+        current = review_image(repo_root, record)
+        review = _frontmatter(repo_root / current["record"]) if current == judged_review else None
+        if review and review.get("plan_id") == plan_id:
+            record_final_tree_criterion(repo_root, judged_review, fm)
     target = repo_root / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     with open(target, "x", encoding="utf-8", newline="\n") as fh:
@@ -1842,10 +1915,11 @@ def main(argv: "Optional[list[str]]" = None) -> int:
                 repo_root=Path(args.repo_root) if args.repo_root else _repo_of_cwd(),
                 plan_id=ident.get("plan_id"),
                 head_sha=ident["head_sha"],
-                criterion={k: judged.get(k) for k in ("status", "observation", "register_rows", "coverage")},
+                criterion={k: judged.get(k) for k in ("status", "observation", "register_rows", "coverage", "judged_files")},
                 session_id=args.session_id,
                 run_base_sha=ident.get("run_base_sha"),
                 plan_path=ident.get("plan_path"),
+                judged_review=ident.get("review_image"),
             ))
             return 0
         if args.result_json is None:
@@ -1863,6 +1937,7 @@ def main(argv: "Optional[list[str]]" = None) -> int:
                 session_id=args.session_id,
                 run_base_sha=ident.get("run_base_sha"),
                 plan_path=ident.get("plan_path"),
+                judged_review=ident.get("review_image"),
             ))
             return 0
         if not args.run_record:
@@ -1883,6 +1958,7 @@ def main(argv: "Optional[list[str]]" = None) -> int:
             foreign_claims=live_foreign_claims(repo_root, frozen or [], ident["head_sha"]),
             diff_sha=ident.get("diff_sha"),
             plan_path=ident.get("plan_path"),
+            judged_review=ident.get("review_image"),
         )
         settle_tests_sidecar(
             repo_root,

@@ -467,3 +467,46 @@ def test_unreliable_directory_stamp_reads_replaced_receipt_without_the_index(tmp
         **scope, "fire_id": "f1", "run_id": "run-new", "state": "exited", "caller_session_id": SESSION,
     })
     assert fire._read_record(registry / "f1.json") == updated
+
+
+def test_receipt_fingerprint_uses_path_identity_for_inventory_and_reseal(registry, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from coordinator_core.ops.workflow_fire import fire_owner_index as idx
+
+    monkeypatch.setattr(idx, "supports_coverage", lambda: True)
+    scope = {"executor": "headless", "registration_generation": "current", "run_id": "run-new"}
+    put(registry, "f1", **scope)
+    assert idx.ensure_bootstrapped(registry)
+    marker = registry / idx.OWNERS_DIRNAME / idx.BOOTSTRAP_MARKER
+    before = json.loads(marker.read_bytes())["fingerprint"]
+    scandir = idx.os.scandir
+
+    def zero_identity(entry):
+        value = entry.stat()
+        return SimpleNamespace(
+            st_dev=0, st_ino=0, st_mtime_ns=value.st_mtime_ns, st_ctime_ns=value.st_ctime_ns,
+            st_size=value.st_size,
+        )
+
+    @contextmanager
+    def enumeration(path):
+        with scandir(path) as entries:
+            if path == registry:
+                yield (
+                    SimpleNamespace(name=entry.name, path=entry.path, stat=lambda entry=entry: zero_identity(entry))
+                    for entry in entries
+                )
+            else:
+                yield entries
+
+    with monkeypatch.context() as inventory:
+        inventory.setattr(idx.os, "scandir", enumeration)
+        fire._write_record(registry / "f1.json", {
+            **scope, "fire_id": "f1", "state": "exited", "caller_session_id": SESSION,
+        })
+        after = json.loads(marker.read_bytes())
+        assert after["fingerprint"] != before
+        assert after["fingerprint"] == format(idx._registry_fingerprint(registry)[1], "064x")
+        assert idx.is_complete(registry)

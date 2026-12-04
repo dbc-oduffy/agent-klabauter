@@ -206,6 +206,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.dispatch_emit.staged_stall_retract", 'registers "dispatch.retract_staged_stall"'),
     ("coordinator_core.ops.dispatch_emit.halted_rows_commit", 'registers "dispatch.commit_halted_rows"'),
     ("coordinator_core.ops.dispatch_emit.restore_evicted_op", 'registers "dispatch.restore_evicted"'),
+    ("coordinator_core.ops.dispatch_emit.review_conformance_op", 'registers "dispatch.review_conformance"'),
     ("coordinator_core.ops.dispatch_emit.sizing_assemble_scouted_op", 'registers "sizing.assemble_scouted"'),
     ("coordinator_core.ops.dispatch_emit.merge_commit", 'registers "dispatch.commit_merge"'),
     ("coordinator_core.ops.dispatch_emit.slice_supersede", 'registers "dispatch.supersede_slice"'),

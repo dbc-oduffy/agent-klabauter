@@ -949,6 +949,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.reemit":                          "common_dir",
     "dispatch.commit_halted_rows":              "common_dir",
     "dispatch.restore_evicted":                "show_top",
+    "dispatch.review_conformance":             "show_top",
     "sizing.assemble_scouted":                 "show_top",
     "dispatch.commit_merge":                    "common_dir",
     "dispatch.supersede_slice":                 "common_dir",

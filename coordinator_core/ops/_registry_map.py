@@ -481,6 +481,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "dispatch.reemit":                         "coordinator_core.ops.dispatch_emit.reemit",
     "dispatch.commit_halted_rows":             "coordinator_core.ops.dispatch_emit.halted_rows_commit",
     "dispatch.restore_evicted":                "coordinator_core.ops.dispatch_emit.restore_evicted_op",
+    "dispatch.review_conformance":             "coordinator_core.ops.dispatch_emit.review_conformance_op",
     "sizing.assemble_scouted":                 "coordinator_core.ops.dispatch_emit.sizing_assemble_scouted_op",
     "dispatch.commit_merge":                   "coordinator_core.ops.dispatch_emit.merge_commit",
     "dispatch.supersede_slice":                "coordinator_core.ops.dispatch_emit.slice_supersede",

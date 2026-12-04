@@ -1974,6 +1974,13 @@
       "name": "dispatch__retract_staged_stall"
     },
     {
+      "description": "Read-only final-tree decision for brief-conformance rows of a named run.\n\nResolve brief-conformance rows against their bound final-tree verdict.",
+      "inputSchema": {
+        "type": "object"
+      },
+      "name": "dispatch__review_conformance"
+    },
+    {
       "description": "The `rag_use` receipt for the workers of run `run_id`, plus the run's `halted_by` when one applies.\n\nParams: ``repo_root``, ``run_id``, optional ``session_id`` (else the caller's session), optional\n``labels``, ``plugin_root`` (gated-roles file home). Returns ``{rag_use, halted_by?}``; an\nunreadable run (no run id, session dir or workflow dir) is ``{error: \"transcript_unreadable\",\nreason}``, never zero counts. Tier none returns the receipt with no agents and never halts.",
       "inputSchema": {
         "type": "object"

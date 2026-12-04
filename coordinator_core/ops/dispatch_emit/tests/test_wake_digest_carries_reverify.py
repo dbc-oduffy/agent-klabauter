@@ -34,6 +34,22 @@ def test_without_the_binding_the_key_is_absent():
     assert REVERIFY_KEY + ":" not in _params(dict(_BASE))
 
 
+def test_brief_items_unmet_uses_the_read_only_verifier_when_a_bookkeeping_session_is_bound():
+    review_vars = {**_BASE, "integration": "_i"}
+    kw = dict(
+        chunks=["C1"], width={"rows": 1, "max_concurrent_rows": 1, "critical_path_rows": 1, "runtime_cap_on_emitting_host": 2},
+        plan_path=None, deliverable_id=None, run_base_sha=None, test_var=None, test_absent_status="not_run",
+        test_absent_note=None, verification_var="_verifications", skipped_rows=[], review_vars=review_vars,
+        has_commit_request=True,
+    )
+    judged = wake_digest.completion_return_js(falsifier_var="_f", session_id="fixture", **kw)
+    unjudged = wake_digest.completion_return_js(falsifier_var=None, **kw)
+    assert "await engineOp('dispatch.review_conformance'" in judged
+    assert "_proof?.verified === true" in judged
+    assert "dispatch.review_conformance" not in unjudged
+    assert "'brief items unmet'" in judged and "'brief items unmet'" in unjudged
+
+
 def test_review_stage_vars_binds_reverify_on_the_plan_route():
     class _Review:
         integration = None

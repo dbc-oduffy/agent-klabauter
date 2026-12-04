@@ -504,15 +504,58 @@ def _unmet_conformance(text: str) -> list:
         if str(row.get("status") or row.get("verdict") or "").lower() in _CONFORMED:
             continue
         files = row.get("files") if isinstance(row.get("files"), list) else [row.get("file")]
-        named = " ".join(str(f) for f in files if isinstance(f, str))
+        named = [f for f in files if isinstance(f, str) and f]
         for key in ("file_line", "evidence"):
             if named or not isinstance(row.get(key), str):
                 continue
             head = row[key].partition(":")[0].strip()
-            named = head if head and not any(c.isspace() for c in head) else ""
-        if named:
-            out.append((str(row.get("item") or row.get("brief_item") or "brief-conformance"), named))
+            if head and not any(c.isspace() for c in head):
+                named.append(head)
+        label = row.get("item") or row.get("brief_item") or row.get("requirement_id") or row.get("requirement")
+        out.extend((str(label or "brief-conformance"), path) for path in named)
     return out
+
+
+def _final_tree_met_rows(root: Path, record_rel: str, plan_id: object) -> tuple[set[str], set[str]]:
+    from coordinator_core.ops.dispatch_emit.verdict_supersession import criterion_at_current_bytes
+
+    try:
+        criterion = criterion_at_current_bytes(root, record_rel, plan_id)
+    except (OSError, TypeError, ValueError):
+        return set(), set()
+    if criterion is None or not isinstance(rows := criterion.get("register_rows"), list):
+        return set(), set()
+    met = {
+        row["id"] for row in rows
+        if isinstance(row, dict) and isinstance(row.get("id"), str) and row.get("status") == "met"
+    }
+    return met, {entry["path"] for entry in criterion["judged_files"]}
+
+
+def _edited_since_review(root: Path, prep_rel: object, path: str) -> bool:
+    """True only when the review's pre-review snapshot holds `path` and the file on disk now
+    hashes differently (EOL-folded). No snapshot, no entry or an unreadable side is False."""
+    import json
+
+    from coordinator_core.git.content_hash import eol_folded_sha256
+    from coordinator_core.ops.pre_review_dir import pre_review_dir
+
+    suffix = ".review-prep.md"
+    if not isinstance(prep_rel, str) or not prep_rel.endswith(suffix):
+        return False
+    prep = root / prep_rel
+    try:
+        if root.resolve() not in prep.resolve().parents:
+            return False
+        snap = pre_review_dir(prep.parent, prep.name[: -len(suffix)])
+        blob_name = json.loads((snap / "manifest.json").read_text(encoding="utf-8"))["files"][path]
+        if not isinstance(blob_name, str) or not blob_name or "/" in blob_name or "\\" in blob_name or blob_name.startswith("."):
+            return False
+        reviewed = (snap / blob_name).read_bytes()
+        current = (root / path).read_bytes()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    return eol_folded_sha256(reviewed) != eol_folded_sha256(current)
 
 
 def landing_holds(
@@ -812,7 +855,9 @@ def _scan_holds(
         from coordinator_core.ops.review_mint.wave_bookkeeping import review_wave_bookkeeping_stem
 
         share = root / ".coordinator-local" / "subagent-share" / session_id
-        record = (share / f"{review_wave_bookkeeping_stem(run_id, None)}.md").read_text(encoding="utf-8")
+        record_path = share / f"{review_wave_bookkeeping_stem(run_id, None)}.md"
+        record_rel = record_path.relative_to(root).as_posix()
+        record = record_path.read_text(encoding="utf-8")
         split = split_frontmatter(record.replace("\r\n", "\n"))
         fm = (yaml.safe_load(split.fm_text) or {}) if split else {}
         stems = fm.get("integrated_from") if isinstance(fm, dict) else None
@@ -821,6 +866,8 @@ def _scan_holds(
         names = [p.rpartition("/")[2] for p in paths]
         holds = set()
         foreign: dict = {}
+        edited: dict[str, bool] = {}
+        final_tree: Optional[tuple[set[str], set[str]]] = None
         for stem in (s for s in stems if isinstance(s, str) and s):
             land_deadline.check("peer_hunk_gate.out_of_ask_holds")
             try:
@@ -835,6 +882,14 @@ def _scan_holds(
                 for path, name in zip(paths, names):
                     if not _names_path(named, path, names.count(name) == 1):
                         continue
+                    if arm == _ARM_CONFORMANCE:
+                        if path not in edited:
+                            edited[path] = _edited_since_review(root, fm.get("prep_sidecar"), path)
+                        if edited[path]:
+                            if final_tree is None:
+                                final_tree = _final_tree_met_rows(root, record_rel, fm.get("plan_id"))
+                            if label in final_tree[0] and path in final_tree[1]:
+                                continue
                     if arm == _ARM_FOREIGN_HUNKS:
                         if path not in foreign:
                             foreign[path] = _carries_foreign_hunks(root, run_id, path)

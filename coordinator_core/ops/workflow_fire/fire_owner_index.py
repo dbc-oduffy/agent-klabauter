@@ -170,7 +170,7 @@ def _registry_fingerprint(registry: Path) -> tuple[int, int]:
         for entry in entries:
             if entry.name.endswith(".json"):
                 count += 1
-                fingerprint ^= _receipt_key(entry.name, _stat_version(entry.stat()))
+                fingerprint ^= _receipt_key(entry.name, _receipt_version(entry.path))
     return count, fingerprint
 
 
@@ -377,8 +377,8 @@ def _stat_version(stat: os.stat_result) -> str:
     return f"{stat.st_dev}:{stat.st_ino}:{stat.st_mtime_ns}:{stat.st_ctime_ns}:{stat.st_size}"
 
 
-def _receipt_version(path: Path) -> str:
-    return _stat_version(path.stat())
+def _receipt_version(path: str | Path) -> str:
+    return _stat_version(os.stat(path))
 
 
 def _checkpoint(

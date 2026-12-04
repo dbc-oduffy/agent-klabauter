@@ -2561,6 +2561,17 @@
       "timeout_s": 30.0
     },
     {
+      "description": "Read-only final-tree decision for brief-conformance rows of a named run.\n\nResolve brief-conformance rows against their bound final-tree verdict.",
+      "module": "coordinator_core.ops.dispatch_emit.review_conformance_op",
+      "name": "dispatch.review_conformance",
+      "op_class": "compute_only",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "Read-only final-tree decision for brief-conformance rows of a named run.",
+      "timeout_s": 30.0
+    },
+    {
       "description": "The `rag_use` receipt for the workers of run `run_id`, plus the run's `halted_by` when one applies.\n\nParams: ``repo_root``, ``run_id``, optional ``session_id`` (else the caller's session), optional\n``labels``, ``plugin_root`` (gated-roles file home). Returns ``{rag_use, halted_by?}``; an\nunreadable run (no run id, session dir or workflow dir) is ``{error: \"transcript_unreadable\",\nreason}``, never zero counts. Tier none returns the receipt with no agents and never halts.",
       "module": "coordinator_core.ops.dispatch_emit.run_rag_use_op",
       "name": "dispatch.run_rag_use",

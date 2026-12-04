@@ -9,6 +9,8 @@ stays out of every minter's import closure.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -170,6 +172,112 @@ def latest_criterion_record(repo_root: Path, plan_id: str, newer_than: datetime)
         if best is None or key > best[0]:
             best = (key, {**fm, "record_path": path.relative_to(repo_root).as_posix()})
     return best[1] if best else None
+
+
+def judged_file_hashes(repo_root: Path, evidence: object) -> dict[str, str]:
+    """Return the judge's byte manifest only while every named checkout file matches it."""
+    if not isinstance(evidence, list) or not evidence:
+        return {}
+    root = repo_root.resolve()
+    matches = {}
+    try:
+        for entry in evidence:
+            if not isinstance(entry, dict):
+                return {}
+            relative, digest = entry.get("path"), entry.get("sha256")
+            if not isinstance(relative, str) or not isinstance(digest, str):
+                return {}
+            parts = relative.split("/")
+            if (any(part in ("", ".", "..", ".git") for part in parts)
+                    or "\\" in relative or ":" in relative or relative in matches
+                    or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+                return {}
+            path = root / relative
+            if path.resolve() != path or not path.is_file():
+                return {}
+            with path.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                    return {}
+            matches[relative] = digest
+    except (OSError, RuntimeError, ValueError):
+        return {}
+    return matches
+
+
+def verdict_subject_stem(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "-", value)
+
+
+def review_image(repo_root: Path, review_record: str) -> Optional[dict]:
+    """Identify the exact review record this judgment supersedes."""
+    root = repo_root.resolve()
+    path = root / review_record
+    try:
+        relative = path.resolve(strict=True).relative_to(root).as_posix()
+        raw = (root / relative).read_bytes()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return {"record": relative, "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def _final_tree_path(repo_root: Path, review_record: str) -> Path:
+    key = hashlib.sha256(review_record.encode("utf-8")).hexdigest()
+    return repo_root / VERDICT_DIR / "by-review" / f"{key}.json"
+
+
+def record_final_tree_criterion(repo_root: Path, binding: object, verdict: dict) -> None:
+    """Publish the latest criterion for one exact review, separate from the history archive."""
+    if not isinstance(binding, dict) or not isinstance(binding.get("record"), str):
+        return
+    criterion = verdict.get("criterion")
+    if not isinstance(criterion, dict):
+        return
+    from coordinator_core.locked_write import locked_rmw
+
+    record = binding["record"]
+    target = _final_tree_path(repo_root, record)
+    payload = {"review": binding, "plan_id": verdict.get("plan_id"),
+               "recorded_at": verdict.get("recorded_at"), "criterion": criterion}
+
+    def replace(old: str) -> str:
+        if review_image(repo_root, record) != binding:
+            return old
+        if old:
+            try:
+                previous = json.loads(old)
+            except ValueError:
+                previous = None
+            if (isinstance(previous, dict) and previous.get("review") == binding
+                    and str(previous.get("recorded_at") or "") > str(payload["recorded_at"])):
+                return old
+        return json.dumps(payload, sort_keys=True) + "\n"
+
+    if review_image(repo_root, record) != binding:
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if locked_rmw(target, replace, repo_root=repo_root, missing_ok=True):
+        declare_write(str(target))
+
+
+def criterion_at_current_bytes(repo_root: Path, run_record_rel: str, plan_id: object) -> Optional[dict]:
+    """Read only the final-tree verdict keyed to this review and verify its current bytes."""
+    binding = review_image(repo_root, run_record_rel)
+    if binding is None:
+        return None
+    try:
+        verdict = json.loads(_final_tree_path(repo_root, binding["record"]).read_bytes())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(verdict, dict) or verdict.get("review") != binding or verdict.get("plan_id") != plan_id:
+        return None
+    floor = _run_record_written_at(repo_root / binding["record"])
+    timestamp = _aware(_instant(verdict.get("recorded_at")))
+    criterion = verdict.get("criterion")
+    if (floor is None or timestamp is None or timestamp <= floor or not isinstance(criterion, dict)
+            or criterion.get("status") != "met"
+            or not judged_file_hashes(repo_root, criterion.get("judged_files"))):
+        return None
+    return criterion
 
 
 TESTS_RECORD_KIND = "tests-reverify"

@@ -407,6 +407,34 @@ def test_unmet_reviewer_schema_row_naming_the_path_in_file_line_is_held(repo) ->
     assert peer_hunk_gate.out_of_ask_holds(repo, SELF, OWN, [PATH]) == [(PATH, "rev-1", "stay inside the ask")]
 
 
+def test_unmet_row_holding_only_a_requirement_id_is_held_under_that_id(repo) -> None:
+    _record(repo, OWN, "rev-1")
+    _conformance_sidecar(repo, "rev-1", {"requirement_id": "R1", "status": "unmet", "file_line": f"{PATH}:12"})
+    assert peer_hunk_gate.out_of_ask_holds(repo, SELF, OWN, [PATH]) == [(PATH, "rev-1", "R1")]
+    _conformance_sidecar(repo, "rev-1", {"requirement": "keep the ask whole", "status": "unmet", "file_line": f"{PATH}:12"})
+    assert peer_hunk_gate.out_of_ask_holds(repo, SELF, OWN, [PATH]) == [(PATH, "rev-1", "keep the ask whole")]
+
+
+def test_unmet_row_stands_when_a_met_verdict_exists_but_no_reviewed_snapshot_is_recorded(repo) -> None:
+    from coordinator_core.ops.dispatch_emit.verdict_supersession import RECORD_KIND, VERDICT_DIR
+
+    _record(repo, OWN, "rev-1")
+    _conformance_sidecar(repo, "rev-1", {"requirement_id": "R2", "status": "unmet", "file_line": f"{PATH}:1"})
+    (repo / "pkg").mkdir(exist_ok=True)
+    (repo / PATH).write_text("changed\n", encoding="utf-8")
+    verdict = repo / VERDICT_DIR / "2026-12" / "v.md"
+    verdict.parent.mkdir(parents=True)
+    record_rel = f".coordinator-local/subagent-share/{SELF}/{OWN}.review-wave-bookkeeping.md"
+    verdict.write_text(
+        "---\n" + json.dumps({
+            "kind": RECORD_KIND, "supersedes": record_rel, "recorded_at": "2999-01-01T00:00:00Z",
+            "delivery": {"verdict": "PASS"},
+            "criterion": {"status": "met", "register_rows": [{"id": "R2", "status": "met"}]},
+        }) + "\n---\n", encoding="utf-8",
+    )
+    assert peer_hunk_gate.out_of_ask_holds(repo, SELF, OWN, [PATH]) == [(PATH, "rev-1", "R2")]
+
+
 def test_met_or_unnamed_brief_conformance_row_is_not_held(repo) -> None:
     _record(repo, OWN, "rev-1")
     _conformance_sidecar(repo, "rev-1", {"item": "i", "status": "met", "evidence": f"{PATH}: ok"})
