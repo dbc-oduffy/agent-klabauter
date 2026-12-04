@@ -20,6 +20,7 @@ from coordinator_core.ops.workflow_fire import headless
 BLOCKER = {"kind": "run_end", "ref": "ask-20261104T090000-aaaaaa"}
 PRINCIPAL = {"session_id": "sess1", "role": "em", "grant_verified": False}
 _evaluate_blocker = blocker_check.evaluate
+_default_fire = drain._default_fire
 
 
 @pytest.fixture(autouse=True)
@@ -784,3 +785,100 @@ def test_legacy_payload_unparsable_is_retired_but_valid_non_legacy_is_kept():
 
     assert drain._legacy_payload({"session_id": "x"}, "{not json") is True
     assert drain._legacy_payload({"session_id": "x"}, '{"tool_use_id": "zzz"}') is False
+
+
+@pytest.mark.parametrize("run_id, suffix", [
+    ("ask-20261024T005053-977f90", "ba9a95"),
+    ("ask-20261023T031315-eb8ea0", "2644c3"),
+    ("ask-20261023T064251-0b04de", "c15cd8"),
+    ("ask-20261024T005053-977f90", None),
+])
+def test_recovery_fires_the_recorded_launcher_or_legacy_canonical_script(
+    tmp_path, monkeypatch, run_id, suffix,
+):
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.workflow_fire import fire
+
+    script_name = f"resume-{run_id}-{suffix}.launcher.workflow.mjs" if suffix else f"{run_id}.workflow.mjs"
+    script = tmp_path / RUN_DIR_ROOT / script_name
+    script.parent.mkdir(parents=True)
+    script.write_bytes(b"// queued recovery launcher")
+    digest = hashlib.sha256(script.read_bytes()).hexdigest()
+    fields = {"script_path": str(script), "sha256": digest} if suffix else {}
+    sid, path = _minted_recovery_fixture(tmp_path, monkeypatch, run_id=run_id, **fields)
+    record_dir(tmp_path, run_id).mkdir(parents=True, exist_ok=True)
+    launches = []
+
+    def fire_workflow(script_path, **kwargs):
+        launches.append((script_path, kwargs))
+        return {"fire_id": "recovered-fire", "state": "running", "execution_started": True}
+
+    monkeypatch.setattr(fire, "fire_workflow", fire_workflow)
+    monkeypatch.setattr(drain, "_default_fire", _default_fire)
+    drain._fire_minted(str(tmp_path), None, 20.0)
+    drain._fire_minted(str(tmp_path), None, 50.0)
+
+    header, _ = record.read_entry(path)
+    assert header["fired"] == "recovered-fire"
+    assert header["recovery_launch_sha256"] == digest
+    assert launches == [(str(script), {"cwd": str(tmp_path), "run_id": run_id, "expected": digest})]
+    receipt = json.loads((record_dir(tmp_path, run_id) / "recovery-launch.jsonl").read_text(encoding="utf-8"))
+    assert receipt["script_path"] == str(script)
+    assert not os.path.exists(drain._retry_path(str(tmp_path), sid))
+
+
+def _minted_recovery_fixture(root, monkeypatch, *, run_id=_RUN, **fields):
+    sid = _hold_refire(root)
+    assert record.claim(str(root), sid)
+    path = record.mark_minted(str(root), sid)
+    _edit(root, sid, record.MINTED_SUFFIX, lambda header: {
+        **header, "minted_here": True, "run_id": run_id, "recovery_event": {"delivery_id": "delivery"}, **fields,
+    })
+    drain._owe_fire(str(root), sid, 10.0)
+    monkeypatch.setattr(drain, "_recovery_gate", lambda *args, **kwargs: None)
+    monkeypatch.setattr(drain.notice, "run_disposition", lambda *args: "minted")
+    return sid, path
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_recovery_without_a_script_records_a_refusal_or_retires_the_terminal_run(tmp_path, monkeypatch, terminal):
+    path_missing = tmp_path / RUN_DIR_ROOT / f"resume-{_RUN}.launcher.workflow.mjs"
+    sid, path = _minted_recovery_fixture(tmp_path, monkeypatch, script_path=str(path_missing))
+    if terminal:
+        monkeypatch.setattr(drain.notice, "run_disposition", lambda *args: "landed")
+
+    def unexpected_fire(*args):
+        pytest.fail("recovery must not dispatch")
+
+    drain._fire_minted(str(tmp_path), unexpected_fire, 20.0)
+    header, _ = record.read_entry(path)
+    assert "recovery_launch_claim" not in header and "recovery_wait" not in header
+    if terminal:
+        assert header["recovery_retired"] == "landed"
+        assert "fire_failed" not in header
+    else:
+        assert header["fire_failed"].startswith("fire_script_absent:")
+        assert path_missing.name in header["fire_failed"]
+    assert not os.path.exists(drain._retry_path(str(tmp_path), sid))
+
+
+def test_recovery_refuses_changed_launcher_before_recording_a_claim(tmp_path, monkeypatch):
+    script = tmp_path / RUN_DIR_ROOT / f"resume-{_RUN}.launcher.workflow.mjs"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_bytes(b"// replacement launcher")
+    original_digest = hashlib.sha256(b"// original launcher").hexdigest()
+    sid, path = _minted_recovery_fixture(tmp_path, monkeypatch, script_path=str(script), sha256=original_digest)
+
+    def unexpected_fire(*args):
+        pytest.fail("recovery must not dispatch a changed launcher")
+
+    drain._fire_minted(str(tmp_path), unexpected_fire, 20.0)
+    drain._fire_minted(str(tmp_path), unexpected_fire, 50.0)
+    header, _ = record.read_entry(path)
+
+    assert "recovery_launch_claim" not in header and "recovery_launch_sha256" not in header
+    assert header["sha256"] == original_digest
+    assert header["fire_failed"].startswith("fire_script_drifted:")
+    assert script.name in header["fire_failed"]
+    assert header["recovery_retired"] == header["fire_failed"]
+    assert not os.path.exists(drain._retry_path(str(tmp_path), sid))

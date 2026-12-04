@@ -563,6 +563,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--stream",
+        action="store_true",
+        help="workflow.fire_wait only: send stage events to stdout before the final receipt. "
+             "By default, stage events go to stderr.",
+    )
+    p.add_argument(
         "--allow-unstamped-dispatch",
         action="store_true",
         default=False,
@@ -1016,11 +1022,11 @@ def _write_stage_line(event: dict, stream: TextIO | None = None) -> None:
         pass
 
 
-def _stage_line_and_title(repo_cwd: str, stage_stderr: TextIO | None = None) -> Callable[[dict], None]:
+def _stage_line_and_title(repo_cwd: str, stage_stream: TextIO | None = None) -> Callable[[dict], None]:
     """`on_transition` for a CLI wait: the stage line, then a title refresh only when `CODEX_SESSION_ID` is set."""
 
     def on_transition(event: dict) -> None:
-        _write_stage_line(event, stage_stderr)
+        _write_stage_line(event, stage_stream)
         sid = os.environ.get("CODEX_SESSION_ID")
         if not sid:
             return
@@ -1127,6 +1133,7 @@ def _wait_for_fire(
 
 def _dispatch_argv(
     argv: list, cwd: str, *, allow_warm: bool = True, stage_stderr: TextIO | None = None,
+    stage_stdout: TextIO | None = None,
 ) -> Tuple[str, str, int]:
     """Parse `argv`, dispatch the named op in-process, return (stdout, stderr, exit_code).
 
@@ -1142,7 +1149,7 @@ def _dispatch_argv(
     Never touches `sys.argv`, never calls `os.getcwd()` (uses `cwd`
     EXPLICITLY everywhere a cwd is needed — repo_root resolution, a
     relative `--repo`/`--params-file` value, the `_caller_cwd` telemetry
-    stamp), buffers output unless the CLI supplies a live `stage_stderr`
+    stamp), buffers output unless the CLI supplies a live stage
     stream for fire-wait transitions, and never calls
     `os._exit()` or terminates the process. This matters beyond testability:
     served from inside the long-lived warm server process, "the caller's
@@ -1174,7 +1181,9 @@ def _dispatch_argv(
     stderr_buf = io.StringIO()
     with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
         try:
-            _dispatch_argv_body(argv, cwd, allow_warm=allow_warm, stage_stderr=stage_stderr)
+            _dispatch_argv_body(
+                argv, cwd, allow_warm=allow_warm, stage_stderr=stage_stderr, stage_stdout=stage_stdout,
+            )
         except SystemExit as exc:
             code = exc.code
             if code is None:
@@ -1191,6 +1200,7 @@ def _dispatch_argv(
 
 def _dispatch_argv_body(
     argv: list, cwd: str, *, allow_warm: bool, stage_stderr: TextIO | None = None,
+    stage_stdout: TextIO | None = None,
 ) -> None:
     """Parse args, build JSON-RPC request, dispatch in-process, print result.
 
@@ -1270,6 +1280,8 @@ def _dispatch_argv_body(
 
     if args.op is None:
         parser.error("the following arguments are required: op (unless --dump-op-timeouts is passed)")
+    if args.stream and args.op != _FIRE_WAIT_OP:
+        parser.error(f"--stream requires {_FIRE_WAIT_OP}")
 
     # 1. Resolve params JSON source — --params-file, positional argv, or default '{}'.
     #    Mutually exclusive: a large params payload (e.g. ceremony.wsc_commit's
@@ -1587,7 +1599,8 @@ def _dispatch_argv_body(
             raise FireWaitNotWarmServedError(
                 f"{_FIRE_WAIT_OP} blocks client-side: not dispatched, run it cold."
             )
-        response, wait_exit_code = _wait_for_fire(msg, on_transition=_stage_line_and_title(cwd, stage_stderr))
+        stage_stream = (stage_stdout or sys.stdout) if args.stream else stage_stderr
+        response, wait_exit_code = _wait_for_fire(msg, on_transition=_stage_line_and_title(cwd, stage_stream))
     if allow_warm and response is None:
         from coordinator_core.warm.settings import is_warm_enabled
 
@@ -1899,7 +1912,9 @@ def main() -> None:
     # (Formerly armed `sys._coordinator_core_lazy_ops` here; retired along
     # with the two-channel flag it fed — see coordinator_core/ops/__init__.py.)
 
-    stdout, stderr, exit_code = _dispatch_argv(sys.argv[1:], os.getcwd(), stage_stderr=sys.stderr)
+    stdout, stderr, exit_code = _dispatch_argv(
+        sys.argv[1:], os.getcwd(), stage_stderr=sys.stderr, stage_stdout=sys.stdout,
+    )
 
     if stdout:
         sys.stdout.write(stdout)

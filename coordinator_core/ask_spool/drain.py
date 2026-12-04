@@ -945,16 +945,16 @@ def _fire_cause(exc: BaseException) -> str:
     }.get(name, "fire_preflight_failed") + f": {name}: {str(exc)[:200]}"
 
 
-def _default_fire(root: Path, run_id: str) -> dict:
+def _default_fire(root: Path, run_id: str, *, script: Optional[Path] = None, expected: Optional[str] = None) -> dict:
     """Fire the minted run's workflow script through the engine's own fire registry; returns the fire record."""
     import hashlib
 
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
     from coordinator_core.ops.workflow_fire import fire
 
-    script = root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
+    script = script or root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
     return fire.fire_workflow(
-        str(script), cwd=str(root), run_id=run_id, expected=hashlib.sha256(script.read_bytes()).hexdigest()
+        str(script), cwd=str(root), run_id=run_id, expected=expected or hashlib.sha256(script.read_bytes()).hexdigest()
     )
 
 
@@ -1060,9 +1060,10 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
     import hashlib
 
     from coordinator_core.locked_write import held_lock
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.op import FiredDriftError
     from coordinator_core.ops.workflow_fire.fire import (
-        ChildSpawnFailedError, ConcurrencyCapExceededError, PluginDirResolutionError,
+        ChildSpawnFailedError, ConcurrencyCapExceededError, PluginDirResolutionError, ScriptNotFoundError,
     )
 
     repo = str(root)
@@ -1083,36 +1084,56 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                 if handle.get("state") == "exited" and handle.get("execution_started") is False:
                     handle = None
                     del header["recovery_launch_claim"]
+            script = _minted_script(root, header, run_id)
             if handle is None:
-                script = root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
-                header["recovery_launch_sha256"] = hashlib.sha256(script.read_bytes()).hexdigest()
+                parsed = json.loads(payload)
+
+                def check_gate() -> bool:
+                    nonlocal owner
+                    obstruction = _recovery_gate(root, header, parsed, successor=run_id)
+                    disposition = notice.run_disposition(repo, run_id, sid)
+                    if disposition in ("complete", "landed"):
+                        obstruction = ("terminal", disposition)
+                    elif disposition not in (None, "minted") and not obstruction:
+                        obstruction = (f"launch state: {disposition}", run_id)
+                    if not obstruction:
+                        return True
+                    if obstruction[0] == "terminal":
+                        header.pop("recovery_launch_claim", None)
+                        header.pop("recovery_wait", None)
+                        header.pop("next_attempt_at", None)
+                        _rewrite(path, {**header, "recovery_retired": obstruction[1]}, payload)
+                        _clear_owed_fire(repo, sid)
+                        return False
+                    owner = obstruction[1]
+                    raise _Ambiguous(f"{obstruction[0]}: {obstruction[1]}")
+
+                if not check_gate():
+                    return
+                try:
+                    script_digest = hashlib.sha256(script.read_bytes()).hexdigest()
+                except FileNotFoundError as exc:
+                    raise ScriptNotFoundError(f"recovery launcher is missing: {script.name}") from exc
+                minted_digest = header.get("sha256")
+                if minted_digest is not None and minted_digest != script_digest:
+                    raise FiredDriftError(f"recovery launcher digest does not match the mint: {script.name}")
+                header["recovery_launch_sha256"] = script_digest
                 header["recovery_claimed_at"] = time.time()
                 header["recovery_launch_claim"] = run_id
                 _rewrite(path, header, payload)
 
-                # A crash after the claim can leave the spawn outcome indeterminate.
-                # Recheck after the write and clear the claim when we know no spawn occurred.
+                # invariant: recheck after recording the claim, before any spawn.
                 try:
-                    obstruction = _recovery_gate(root, header, json.loads(payload), successor=run_id)
-                    disposition = notice.run_disposition(repo, run_id, sid)
+                    if not check_gate():
+                        return
                 except Exception:
                     header.pop("recovery_launch_claim", None)
                     raise
-                if disposition in ("complete", "landed"):
-                    obstruction = ("terminal", disposition)
-                elif disposition not in (None, "minted") and not obstruction:
-                    obstruction = (f"launch state: {disposition}", run_id)
-                if obstruction:
-                    header.pop("recovery_launch_claim", None)
-                if obstruction and obstruction[0] == "terminal":
-                    _rewrite(path, {**header, "recovery_retired": obstruction[1]}, payload)
-                    _clear_owed_fire(repo, sid)
-                    return
-                if obstruction:
-                    owner = obstruction[1]
-                    raise _Ambiguous(f"{obstruction[0]}: {obstruction[1]}")
                 try:
-                    handle = _fire_entry(root, header, run_id, do_fire, payload)
+                    if do_fire is _default_fire and not isinstance(header.get("fire"), dict):
+                        handle = _default_fire(root, run_id, script=script, expected=script_digest)
+                    else:
+                        handle = _fire_entry(root, header, run_id, do_fire, payload, expected=script_digest)
                 except (ChildSpawnFailedError, ConcurrencyCapExceededError, PluginDirResolutionError):
                     header.pop("recovery_launch_claim", None)
                     raise
@@ -1129,7 +1150,7 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
             if handle is not receipt:
                 _write_json_file(receipt_path, {
                     "fire_id": fire_id, "recovery_event": header["recovery_event"],
-                    "script_path": handle.get("script_path") or str(root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"),
+                    "script_path": handle.get("script_path") or str(script),
                     "launched_at": handle.get("started_at") or now,
                 })
             header["fired"] = fire_id
@@ -1137,6 +1158,15 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                 header.pop(field, None)
             _rewrite(path, header, payload)
             _clear_owed_fire(repo, sid)
+        except (ScriptNotFoundError, FiredDriftError) as exc:
+            for field in ("recovery_launch_claim", "recovery_wait", "next_attempt_at"):
+                header.pop(field, None)
+            reason = _fire_cause(exc)
+            _rewrite(path, {**header, "fire_failed": reason, "recovery_retired": reason}, payload)
+            _clear_owed_fire(repo, sid)
+            fields = {"status": "fire_failed", "run_id": run_id, "error": reason}
+            _notify(repo, _addressed_to_reader(repo, header, payload), fields)
+            _notify_gem(repo, sid, header, fields)
         except Exception as exc:
             if type(exc).__name__ == "SpawnIndeterminate":
                 header["fire_indeterminate"] = True
@@ -1161,8 +1191,16 @@ def _token_ttl() -> float:
     return float(run_token.TTL_SECONDS)
 
 
+def _minted_script(root: Path, header: dict, run_id: str) -> Path:
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    recorded = header.get("script_path")
+    return root / recorded if recorded else root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
+
+
 def _fire_entry(
-    root: Path, header: dict, run_id: str, do_fire: Callable[[Path, str], dict], payload: bytes = b""
+    root: Path, header: dict, run_id: str, do_fire: Callable[[Path, str], dict], payload: bytes = b"",
+    *, expected: Optional[str] = None,
 ) -> dict:
     """Fire a minted entry: through `op._fire_authorized` as the recorded principal when it carries a `fire` spec, else `do_fire`.
 
@@ -1173,7 +1211,6 @@ def _fire_entry(
         return do_fire(root, run_id)
     import hashlib
 
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
     from coordinator_core.ops.workflow_fire import authority, op, queue_grant
 
     recorded = spec.get("principal")
@@ -1188,10 +1225,10 @@ def _fire_entry(
     principal = authority.Principal(
         str(recorded["session_id"]), str(recorded.get("role") or "unknown"), {}, bool(recorded.get("grant_verified"))
     )
-    script = Path(header.get("script_path") or root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs")
+    script = _minted_script(root, header, run_id)
     params: dict = {
         "script_path": str(script),
-        "expected": header.get("sha256") or hashlib.sha256(script.read_bytes()).hexdigest(),
+        "expected": expected or header.get("sha256") or hashlib.sha256(script.read_bytes()).hexdigest(),
         "notify_to": spec.get("notify_to"),
         "executor": spec.get("executor") or "headless",
         "backend": spec.get("backend"),
@@ -1209,11 +1246,10 @@ def _reconciled_fire(root: Path, header: dict, *, strict: bool = False, include_
     """Find a matching launch, or a refusal for the current claim when requested."""
     import hashlib
 
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
     from coordinator_core.ops.workflow_fire import fire as fire_registry
 
     run_id = header.get("run_id")
-    script = Path(header.get("script_path") or root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs")
+    script = _minted_script(root, header, run_id)
     try:
         digest = header.get("recovery_launch_sha256") or header.get("sha256") or hashlib.sha256(script.read_bytes()).hexdigest()
         refused = None
