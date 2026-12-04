@@ -281,6 +281,37 @@ def test_journal_phase_at_tail_boundary(registry, cut, expected):
     assert _journal_phase(registry, 'current') == expected
 
 
+@pytest.mark.parametrize(("payload_size", "reads"), [(32, [4097]), (5000, [4097, 131073])])
+def test_journal_phase_starts_with_a_small_tail(registry, monkeypatch, payload_size, reads):
+    from contextlib import contextmanager
+    from coordinator_core.ops.workflow_fire import session_runs
+
+    journal = registry / "headless" / "current" / "journal.jsonl"
+    journal.parent.mkdir(parents=True)
+    journal.write_bytes(b'{}\n' * 50000 + b'{"type":"event","event":"phase","phase":"Review"}\n'
+                        + b'{"payload":"' + b'x' * payload_size + b'"}\n')
+    original = type(journal).open
+    observed = []
+
+    class ObservedJournal:
+        def __init__(self, stream):
+            self.seek = stream.seek
+            self._read = stream.read
+
+        def read(self, size):
+            observed.append(size)
+            return self._read(size)
+
+    @contextmanager
+    def observe(path, *args, **kwargs):
+        with original(path, *args, **kwargs) as stream:
+            yield ObservedJournal(stream)
+
+    monkeypatch.setattr(type(journal), "open", observe)
+    assert session_runs._journal_phase(registry, "current") == "review"
+    assert observed == reads
+
+
 def test_stale_running_receipt_yields_live_survivor_then_unknown_without_writes(tmp_path, registry, monkeypatch):
     from coordinator_core.ops.workflow_fire import notify
     from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
@@ -300,6 +331,27 @@ def test_stale_running_receipt_yields_live_survivor_then_unknown_without_writes(
     live_pids.clear()
     assert read() == SessionRun("run-b", "exited", "unknown", "newer")
     assert {path: path.read_bytes() for path in registry.glob("*.json")} == files
+
+
+def test_status_checks_latest_attempts_until_the_first_live_run(tmp_path, registry, monkeypatch):
+    from coordinator_core.ops.workflow_fire import notify
+    from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
+
+    scope = {"executor": "headless", "registration_generation": "current"}
+    put(registry, "f1", **scope, run_id="run-retried", started_at=1, pid=101)
+    put(registry, "f2", **scope, run_id="run-older", started_at=2, pid=102)
+    put(registry, "f3", **scope, run_id="run-live", started_at=3, pid=103)
+    put(registry, "f4", **scope, run_id="run-retried", started_at=4, pid=104)
+    probes = []
+
+    def owner_live(record):
+        probes.append(record["fire_id"])
+        return record["fire_id"] == "f3"
+
+    monkeypatch.setattr(notify, "_headless_owner_live", owner_live)
+    status = scoped_session_run_status(tmp_path, SESSION, "current", None)
+    assert status == SessionRun("run-live", "running", fire_id="f3")
+    assert probes == ["f4", "f3"]
 
 
 def test_two_active_fires_then_newer_ends_selects_the_survivor_and_keeps_open_only(tmp_path, registry):

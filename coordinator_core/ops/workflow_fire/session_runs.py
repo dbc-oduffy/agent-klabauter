@@ -92,17 +92,23 @@ def journal_phase_event(event: dict) -> str | None:
 
 def _journal_phase(registry: Path, fire_id: str) -> str | None:
     path = registry / "headless" / fire_id / "journal.jsonl"
-    tail_limit = 128 * 1024
     try:
         with path.open("rb") as journal:
             end = journal.seek(0, 2)
-            offset = max(0, end - tail_limit - 1)
-            journal.seek(offset)
-            tail = journal.read(min(end, tail_limit + 1))
+            for tail_limit in (4 * 1024, 128 * 1024):
+                journal.seek(max(0, end - tail_limit - 1))
+                tail = journal.read(min(end, tail_limit + 1))
+                if end > tail_limit:
+                    tail = tail.partition(b"\n")[2]
+                phase = _phase_from_tail(tail)
+                if phase is not None or end <= tail_limit:
+                    return phase
     except OSError:
         return None
-    if end > tail_limit:
-        tail = tail.partition(b"\n")[2]
+    return None
+
+
+def _phase_from_tail(tail: bytes) -> str | None:
     for line in reversed(tail.splitlines()):
         if b'"phase"' not in line and b'"agent"' not in line:
             continue
@@ -205,13 +211,20 @@ def scoped_session_run_status(
             original = _epoch(stage.get("started_at"))
             if observed_at is None or started is None or original is None or min(started, original) < int(observed_at) + 1:
                 continue
-        latest[run_id] = (key, _observe_headless_state(record), stage)
+        latest[run_id] = (key, record, stage)
 
     if not latest:
         return None
-    _, record, stage = max(
-        latest.values(), key=lambda item: (item[1]["state"] != "exited", item[0])
-    )
+    fallback = max(latest.values(), key=lambda item: item[0])
+    active = sorted((item for item in latest.values() if item[1]["state"] != "exited"),
+                    key=lambda item: item[0], reverse=True)
+    for key, record, stage in active:
+        record = _observe_headless_state(record)
+        if record["state"] != "exited":
+            return _project_fire(registry, record, stage)
+        if key == fallback[0]:
+            fallback = (key, record, stage)
+    _, record, stage = fallback
     return _project_fire(registry, record, stage)
 
 
