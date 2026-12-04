@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -35,6 +36,23 @@ CONCURRENCY_KEY = "agents.max_concurrent_threads_per_session"
 CONCURRENCY_DEFAULT = f"{CONCURRENCY_KEY}=8"
 _ENGINE_ROOT = Path(__file__).resolve().parents[2]
 _BIN_DIR = _ENGINE_ROOT / "coordinator" / "bin"
+
+
+def directory_port_file(codex_home: Path, cwd: str | Path) -> Path:
+    key = os.path.normcase(os.path.realpath(cwd))
+    return codex_home / "app-server-control" / f"ws-port-{hashlib.sha256(key.encode()).hexdigest()[:16]}"
+
+
+def read_directory_port(cwd: str) -> int | None:
+    if os.name != "nt":
+        return None
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        with directory_port_file(codex_home, cwd).open(encoding="ascii") as handle:
+            port = int(handle.read(16).strip())
+    except (OSError, ValueError):
+        return None
+    return port if 0 < port <= 65535 else None
 
 
 def _proc() -> object:

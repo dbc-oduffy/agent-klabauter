@@ -92,7 +92,11 @@ def test_missing_registry_is_empty(tmp_path, monkeypatch):
     assert open_runs_for_session(tmp_path, SESSION) == []
 
 
-def test_scoped_status_prefers_current_fire_and_retains_failed_exit(tmp_path, registry):
+@pytest.mark.parametrize("agent_fields", [
+    {"label": "review:coordinator:op-relay"},
+    {"options": {"label": "review:coordinator:op-relay", "phase": "Review"}},
+])
+def test_scoped_status_prefers_current_fire_and_retains_failed_exit(tmp_path, registry, agent_fields):
     from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
     from coordinator_core.ops.workflow_fire.op import _workflow_fire_status
 
@@ -100,7 +104,7 @@ def test_scoped_status_prefers_current_fire_and_retains_failed_exit(tmp_path, re
     write_run_stage_at(run, "halted", session_id=SESSION)
     journal = registry / "headless" / "current" / "journal.jsonl"
     journal.parent.mkdir(parents=True)
-    journal.write_text(json.dumps({"type": "agent", "label": "review:coordinator:op-relay"}) + "\n")
+    journal.write_text(json.dumps({"type": "agent", **agent_fields}) + "\n")
     scope = {"executor": "headless", "run_id": "run-a", "registration_generation": "current"}
     put(registry, "old", **scope, started_at=1, state="exited", outcome="failed", exit_code=1)
     put(registry, "other-owner", **scope, started_at=4, caller_session_id="other")

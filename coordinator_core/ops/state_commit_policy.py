@@ -35,12 +35,18 @@ def is_cross_box_record(rel: str) -> bool:
 
 
 def state_blob_violations(
-    paths: Iterable[str], read_bytes: Callable[[str], Optional[bytes]]
+    paths: Iterable[str],
+    read_bytes: Callable[[str], Optional[bytes]],
+    head_size: Optional[Callable[[str], Optional[int]]] = None,
+    grandfathered: Optional[list[str]] = None,
 ) -> list[str]:
     """Refusal lines for `paths` under `state/` that are binary (NUL in the first 8000 bytes) or oversize.
 
     `read_bytes(path)` returns the blob's bytes, or None when unreadable (skipped, fail-open).
-    Spawns nothing; paths are normalised to posix and non-`state/` paths are ignored.
+    `head_size(path)` returns the size of the blob tracked at HEAD, or None when untracked; an oversize
+    non-binary blob no larger than its HEAD blob is admitted and its path appended to `grandfathered`.
+    Without `head_size` every oversize blob is refused. Spawns nothing; paths are normalised to posix
+    and non-`state/` paths are ignored.
     """
     out: list[str] = []
     seen: set[str] = set()
@@ -55,5 +61,10 @@ def state_blob_violations(
         if b"\x00" in data[:_BINARY_SNIFF_BYTES]:
             out.append(f"{path}: binary")
         elif len(data) > STATE_BLOB_MAX_BYTES:
+            tracked = head_size(path) if head_size is not None else None
+            if tracked is not None and len(data) <= tracked:
+                if grandfathered is not None:
+                    grandfathered.append(path)
+                continue
             out.append(f"{path}: {len(data)} bytes > STATE_BLOB_MAX_BYTES")
     return out

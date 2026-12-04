@@ -14,6 +14,7 @@ import base64
 import json
 import os
 import queue
+import socket
 import struct
 import subprocess
 import threading
@@ -113,8 +114,9 @@ def _read_message(stream) -> tuple[int, bytes]:
 class _Conn:
     """An initialized JSON-RPC connection; a reader thread feeds `inbox` so waits can time out."""
 
-    def __init__(self, proc: subprocess.Popen) -> None:
-        self.proc = proc
+    def __init__(self, reader, send_bytes: Callable[[bytes], None]) -> None:
+        self.reader = reader
+        self.send_bytes = send_bytes
         self.inbox: "queue.Queue[Any]" = queue.Queue()
         self._next_id = 0
         self.upgraded = threading.Event()
@@ -122,12 +124,12 @@ class _Conn:
 
     def _pump(self) -> None:
         try:
-            reply = _read_upgrade_reply(self.proc.stdout)
+            reply = _read_upgrade_reply(self.reader)
             if b" 101 " not in reply.split(b"\r\n", 1)[0]:
                 raise EOFError("upgrade refused")
             self.upgraded.set()
             while True:
-                opcode, payload = _read_message(self.proc.stdout)
+                opcode, payload = _read_message(self.reader)
                 if opcode == 0x8:
                     raise EOFError("ws close")
                 if opcode == 0x9:
@@ -142,15 +144,14 @@ class _Conn:
 
     def _write(self, data: bytes) -> None:
         try:
-            self.proc.stdin.write(data)
-            self.proc.stdin.flush()
+            self.send_bytes(data)
         except (OSError, ValueError) as exc:
             raise AppServerError(-1, f"proxy write failed: {exc}") from exc
 
-    def upgrade(self) -> None:
+    def upgrade(self, host: str = "localhost") -> None:
         key = base64.b64encode(os.urandom(16)).decode()
         self._write(
-            ("GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            (f"GET / HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
              f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode()
         )
 
@@ -202,20 +203,12 @@ def _connect(argv: list[str], *, experimental: bool = False, timeout: float = _H
     except (OSError, SandboxSetupRefused) as exc:
         raise AppServerUnreachable(-1, f"cannot spawn proxy: {exc}") from exc
     try:
-        conn = _Conn(proc)
-        conn.upgrade()
-        # TRAP: the daemon drops frames written before it answers 101; wait for the reply.
-        deadline = time.monotonic() + timeout
-        while not conn.upgraded.wait(0.05):
-            if time.monotonic() > deadline or not conn.inbox.empty():
-                break
-        if not conn.upgraded.is_set():
-            raise AppServerUnreachable(-1, "no upgrade reply from the app-server")
-        init = {"clientInfo": _CLIENT_INFO}
-        if experimental:
-            init["capabilities"] = {"experimentalApi": True}
-        conn.request("initialize", init, deadline, unreachable=True)
-        conn.send({"jsonrpc": "2.0", "method": "initialized"})
+        def write(data: bytes) -> None:
+            proc.stdin.write(data)
+            proc.stdin.flush()
+
+        conn = _Conn(proc.stdout, write)
+        _initialize(conn, timeout, experimental=experimental)
         yield conn
     finally:
         proc.kill()
@@ -223,6 +216,39 @@ def _connect(argv: list[str], *, experimental: bool = False, timeout: float = _H
             proc.wait(timeout=min(5, timeout))
         except subprocess.TimeoutExpired:
             pass
+
+
+def _initialize(conn: _Conn, timeout: float, *, host: str = "localhost", experimental: bool = False) -> None:
+    conn.upgrade(host)
+    # trap: sending frames before the daemon answers 101 drops the initialize request.
+    deadline = time.monotonic() + timeout
+    while not conn.upgraded.wait(min(0.05, max(0, deadline - time.monotonic()))):
+        if time.monotonic() >= deadline or not conn.inbox.empty():
+            raise AppServerUnreachable(-1, "no upgrade reply from the app-server")
+    init = {"clientInfo": _CLIENT_INFO}
+    if experimental:
+        init["capabilities"] = {"experimentalApi": True}
+    conn.request("initialize", init, deadline, unreachable=True)
+    conn.send({"jsonrpc": "2.0", "method": "initialized"})
+
+
+@contextmanager
+def connect_loopback(port: int, *, timeout: float) -> Iterator[_Conn]:
+    """Connect to a directory's existing loopback app-server without launching a proxy."""
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    except OSError as exc:
+        raise AppServerUnreachable(-1, f"cannot connect to the local app-server: {exc}") from exc
+    with sock, sock.makefile("rb", buffering=0) as reader:
+        try:
+            conn = _Conn(reader, sock.sendall)
+            _initialize(conn, timeout, host=f"127.0.0.1:{port}")
+            yield conn
+        finally:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
 
 def enqueue(argv: list[str], thread_id: str, text: str, message_id: str) -> str:

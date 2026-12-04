@@ -542,3 +542,23 @@ def test_no_record_or_a_dead_host_keeps_the_default_proxy_argv(tmp_path, monkeyp
     monkeypatch.setattr(hook.session_server, "host_alive", lambda pid, start: False)
     hook.apply_title(value(), str(tmp_path))
     assert seen == [["native", "app-server", "proxy"]] * 2
+
+
+@pytest.mark.parametrize("loaded", [[SID], ["other-thread"]])
+def test_windows_title_uses_directory_daemon_and_confirms_owner(tmp_path, monkeypatch, loaded):
+    calls = []
+    connection = _connection(calls, loaded, tmp_path)
+    _patch_app_server(monkeypatch, connection)
+    monkeypatch.setattr(hook.session_server, "read_record", lambda sid: None)
+    monkeypatch.setattr(hook.session_server, "read_directory_port", lambda cwd: 32768 if cwd == str(tmp_path) else None)
+
+    def connect(port, *, timeout):
+        assert port == 32768
+        assert timeout <= 0.2
+        return contextlib.nullcontext(connection)
+
+    monkeypatch.setattr(hook.codex_app_server, "connect_loopback", connect)
+    monkeypatch.setattr(hook.CodexAdapter, "proxy_argv", lambda self: pytest.fail("unexpected proxy spawn"))
+    result = hook.apply_title(value(), str(tmp_path))
+    assert result["updated"] is (SID in loaded)
+    assert ("thread/name/set" in [method for method, _ in calls]) is (SID in loaded)

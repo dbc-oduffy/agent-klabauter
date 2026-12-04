@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 from dataclasses import asdict
 import json
 import os
@@ -67,11 +68,20 @@ def apply_title(value: dict, cwd: str) -> dict:
     preserve = getattr(external_registry, "preserve_task_title", None)
     if preserve is None:
         return {"updated": False, "reason": "owned original-task preservation API is unavailable"}
-    argv = CodexAdapter().proxy_argv()
     record = session_server.read_record(sid) or session_server.read_record(value.get("thread_id"))
-    if record:
-        argv = [*argv, "--sock", record["sock"]]
-    with codex_app_server._connect(argv, timeout=HANDSHAKE_TIMEOUT_S) as connection:
+    port = None if record else session_server.read_directory_port(cwd)
+    with ExitStack() as stack:
+        connection = None
+        if port is not None:
+            try:
+                connection = stack.enter_context(codex_app_server.connect_loopback(port, timeout=0.2))
+            except codex_app_server.AppServerError:
+                pass
+        if connection is None:
+            argv = CodexAdapter().proxy_argv()
+            if record:
+                argv = [*argv, "--sock", record["sock"]]
+            connection = stack.enter_context(codex_app_server._connect(argv, timeout=HANDSHAKE_TIMEOUT_S))
         deadline = time.monotonic() + REQUEST_TIMEOUT_S
         params = {"limit": 256}
         rollout_thread = value.get("thread_id")

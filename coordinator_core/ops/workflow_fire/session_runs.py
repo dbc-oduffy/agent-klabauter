@@ -85,6 +85,9 @@ def _journal_phase(registry: Path, fire_id: str) -> str | None:
             continue
         if isinstance(event, dict) and event.get("type") == "agent":
             label = event.get("label")
+            options = event.get("options")
+            if not isinstance(label, str) and isinstance(options, dict):
+                label = options.get("label")
             if isinstance(label, str):
                 prefix = label.partition(":")[0]
                 return prefix if prefix in ("review", "plan-author") else "executing"

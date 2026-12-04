@@ -330,3 +330,37 @@ def test_approval_callback_that_raises_declines(monkeypatch):
 
 def test_plain_deliver_without_on_approval_answers_nothing(monkeypatch):
     assert _approval_run(monkeypatch, None, drive=False) == []
+
+
+def test_loopback_initializes_the_existing_server_without_proxy(monkeypatch):
+    import socket
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(cas.subprocess, "Popen", lambda *a, **kw: pytest.fail("unexpected proxy spawn"))
+    with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as server:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(2)
+
+        def daemon():
+            peer, _ = listener.accept()
+            with peer, peer.makefile("rb", buffering=0) as stream:
+                peer.settimeout(2)
+                assert b"Upgrade: websocket" in cas._read_upgrade_reply(stream)
+                peer.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+                methods = []
+                for _ in range(3):
+                    _, data = cas._read_message(stream)
+                    request = json.loads(data)
+                    methods.append(request["method"])
+                    if "id" in request:
+                        result = {"id": request["id"], "result": {"data": ["loaded"]}}
+                        payload = json.dumps(result).encode()
+                        peer.sendall(bytes([0x81, len(payload)]) + payload)
+                return methods
+
+        served = server.submit(daemon)
+        with cas.connect_loopback(listener.getsockname()[1], timeout=1) as connection:
+            assert connection.request("thread/loaded/list", {}, time.monotonic() + 1) == {"data": ["loaded"]}
+        assert served.result(timeout=2) == ["initialize", "initialized", "thread/loaded/list"]

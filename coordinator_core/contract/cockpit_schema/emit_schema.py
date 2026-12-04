@@ -545,7 +545,12 @@ GENERATES_EXTERNAL = True
 # `ops/emit/tests/test_vendor_pin_version_consistency.py` and
 # `test_committed_emit_drift.py` until DoE regenerates the bundle at 4.16.0 and agent-klabauter
 # re-vendors.
-CONTRACT_VERSION = "4.16.0"
+#
+# MINOR bump 4.16.0 -> 4.17.0: `workflow-run` gains optional `fire_id`, `parent_run_id`
+# and `worker_session_id`; `completion-receipt` gains optional `usage`
+# {tokens, agents, usd}. None is in `required[]`; `session_id` is unchanged. Pure
+# addition.
+CONTRACT_VERSION = "4.17.0"
 
 # ---------------------------------------------------------------------------
 # ProvenanceEnvelope conditional injection — ported verbatim from

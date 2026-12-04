@@ -2752,6 +2752,25 @@
               }
             ]
           },
+          "usage": {
+            "type": "object",
+            "properties": {
+              "tokens": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "agents": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "usd": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          },
           "provenance": {
             "type": "object",
             "properties": {
@@ -3129,6 +3148,15 @@
                 "type": "null"
               }
             ]
+          },
+          "fire_id": {
+            "type": "string"
+          },
+          "parent_run_id": {
+            "type": "string"
+          },
+          "worker_session_id": {
+            "type": "string"
           },
           "started_at": {
             "type": "string",
@@ -11669,5 +11697,5 @@
     "malformed_records"
   ],
   "additionalProperties": false,
-  "version": "4.16.0"
+  "version": "4.17.0"
 }

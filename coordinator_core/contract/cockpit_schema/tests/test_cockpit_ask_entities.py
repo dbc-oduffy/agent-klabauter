@@ -128,3 +128,27 @@ def test_envelope_arrays_optional_and_verdicts_rulings_absent(tmp_path: Path) ->
         assert doc["properties"][key]["type"] == "array"
         assert key not in doc["required"]
     assert not {"delivery_verdicts", "verdicts", "rulings"} & set(doc["properties"])
+
+
+C8_FIELDS = ("fire_id", "parent_run_id", "worker_session_id")
+
+
+def test_workflow_run_old_row_without_c8_fields_validates() -> None:
+    assert not set(C8_FIELDS) & set(RUN)
+    run = WorkflowRun.model_validate(RUN)
+    assert all(getattr(run, k) is None for k in C8_FIELDS)
+
+
+def test_workflow_run_c8_fields_accepted_and_session_id_kept() -> None:
+    row = {**RUN, "fire_id": "f1", "parent_run_id": "p1", "worker_session_id": "w1"}
+    run = WorkflowRun.model_validate(row)
+    assert (run.fire_id, run.parent_run_id, run.worker_session_id) == ("f1", "p1", "w1")
+    assert run.session_id == RUN["session_id"]
+
+
+def test_workflow_run_c8_fields_emitted_non_required(tmp_path: Path) -> None:
+    emit_schemas({"workflow-run": WorkflowRun}, out_dir=tmp_path)
+    doc = json.loads((tmp_path / "workflow-run.schema.json").read_text(encoding="utf-8"))
+    for key in C8_FIELDS:
+        assert doc["properties"][key] == {"type": "string"}
+        assert key not in doc["required"]

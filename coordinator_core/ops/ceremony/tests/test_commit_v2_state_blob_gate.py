@@ -70,6 +70,42 @@ def test_oversize_state_blob_is_refused(repo) -> None:
     assert _head(repo) == before
 
 
+def _seed_oversize(repo: Path, rel: str, data: bytes) -> None:
+    _write(repo, rel, data)
+    _git(["add", "-A"], repo)
+    _git(["commit", "-q", "-m", "seed oversize"], repo)
+
+
+def test_size_neutral_edit_of_tracked_oversize_blob_is_grandfathered(repo) -> None:
+    rel = "state/audits/register.yaml"
+    _seed_oversize(repo, rel, b"a" * (STATE_BLOB_MAX_BYTES + 10))
+    _write(repo, rel, b"b" * (STATE_BLOB_MAX_BYTES + 10))
+    result = _commit(repo, rel)
+    assert result["committed"] is True, result
+    assert result["grandfathered_state_blobs"] == [rel]
+    assert any(rel in w for w in result["warnings"])
+
+
+def test_shrinking_tracked_oversize_blob_is_grandfathered(repo) -> None:
+    rel = "state/audits/register.yaml"
+    _seed_oversize(repo, rel, b"a" * (STATE_BLOB_MAX_BYTES + 10))
+    _write(repo, rel, b"b" * (STATE_BLOB_MAX_BYTES + 1))
+    result = _commit(repo, rel)
+    assert result["committed"] is True, result
+    assert result["grandfathered_state_blobs"] == [rel]
+
+
+def test_grown_tracked_oversize_blob_is_refused(repo) -> None:
+    rel = "state/audits/register.yaml"
+    _seed_oversize(repo, rel, b"a" * (STATE_BLOB_MAX_BYTES + 10))
+    _write(repo, rel, b"b" * (STATE_BLOB_MAX_BYTES + 11))
+    before = _head(repo)
+    result = _commit(repo, rel)
+    assert result["committed"] is False, result
+    assert "state_blob_gate" in result["error"]
+    assert _head(repo) == before
+
+
 def test_small_text_state_blob_is_accepted(repo) -> None:
     _write(repo, "state/warp/w/halted.json", b'{"a": 1}\n')
     result = _commit(repo, "state/warp/w/halted.json")

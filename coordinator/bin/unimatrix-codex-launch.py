@@ -22,7 +22,6 @@ unix://<sock>`. Registration happens in the SessionStart hook, not here.
 """
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import os
 import shutil
@@ -121,13 +120,11 @@ def ensure_daemon(codex, sock, default_sock, run=subprocess.run, popen=subproces
 
 
 WS_HOST = "127.0.0.1"
-WS_PORT_DIR = "app-server-control"
 
 
 def ws_port_file(codex_home, cwd) -> Path:
     """The port file under `codex_home` for the ws app-server serving launch directory `cwd`: one file, so one server, per directory."""
-    key = os.path.normcase(os.path.realpath(os.fspath(cwd)))
-    return codex_home / WS_PORT_DIR / f"ws-port-{hashlib.sha256(key.encode()).hexdigest()[:16]}"
+    return session_server.directory_port_file(codex_home, cwd)
 
 
 def ws_live(port) -> bool:

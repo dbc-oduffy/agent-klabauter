@@ -108,7 +108,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Optional, Tuple
+from typing import Any, Callable, Optional, Tuple
 
 from coordinator_core.invoke.warm_miss import (  # noqa: F401 -- re-exported for existing importers
     WARM_BOOT_WAIT_SECS,
@@ -848,6 +848,11 @@ def _in_band_failure_line(response: dict, method: object, prior_stderr: str) -> 
     fire_error = _submit_fire_error(method, result)
     if fire_error:
         return f"[invoke] {method} launch unconfirmed for run {result.get('run_id')}: {fire_error}"
+    if _is_fire_status_lookup_failure(method, result):
+        return (
+            f"[invoke] {method} LOOKUP FAILED with process exit 1: fire "
+            f"{result.get('fire_id')} not found"
+        )
     refused = _refusal_code(result) if method in _REFUSAL_FAILS_PROCESS else None
     if refused is not None:
         reason = result.get("reason")
@@ -880,6 +885,15 @@ _IN_BAND_EXIT_FAILS_PROCESS = frozenset({"memo.send", "workflow.fire_wait"})
 #: Ops whose gate refusal (`{"refused": code, "reason": ...}`, no `exit_code`) is a
 #: process failure; every other op keeps exit 0 on a JSON-RPC success.
 _REFUSAL_FAILS_PROCESS = frozenset({"engine_ask.submit"})
+
+
+def _is_fire_status_lookup_failure(method: object, result: object) -> bool:
+    """True for a `workflow.fire_status` reply naming no fire (`found: false`).
+
+    A lookup failure exits 1; a found fire that itself failed exits 0 with its
+    `exit_code` and outcome in the payload and an in-band FAILED line on stderr.
+    """
+    return method == "workflow.fire_status" and isinstance(result, dict) and result.get("found") is False
 
 
 def _submit_fire_error(method: object, result: object) -> Optional[str]:
@@ -924,6 +938,8 @@ def _exit_code_for_response(
             return 1
         if method in _REFUSAL_FAILS_PROCESS and _refusal_code(result) is not None:
             return 1
+        if _is_fire_status_lookup_failure(method, result):
+            return 1
         if method in _IN_BAND_EXIT_FAILS_PROCESS:
             code = result.get("exit_code") if isinstance(result, dict) else None
             if isinstance(code, int) and not isinstance(code, bool) and code != 0:
@@ -962,12 +978,69 @@ def _fire_wait_poll_interval(params: dict) -> float:
     return float(min(max(raw, _FIRE_WAIT_POLL_MIN_S), _FIRE_WAIT_POLL_MAX_S))
 
 
+#: trap: `_dispatch_argv` captures stdout until the op returns; `main()` sets this to the real stdout so stage lines stream.
+_LIVE_STDOUT = None
+
+
+def _stage_event(result: dict) -> Optional[dict]:
+    """The `{"event": "stage"}` line for one fire_wait reply, or None when it names no run.
+
+    A `found: false` reply is a failed lookup (`lookup: "error: ..."`); a found fire carries
+    `lookup: "ok"` and, for an observed failed fire, `terminal_outcome: "failed"`.
+    """
+    view = result.get("run_view")
+    view = view if isinstance(view, dict) else {}
+    if result.get("found") is False:
+        reason = result.get("reason")
+        lookup = f"error: {reason}" if isinstance(reason, str) and reason else "error: fire not found"
+    elif view:
+        lookup = "ok"
+    else:
+        return None
+    return {
+        "event": "stage",
+        "lookup": lookup,
+        "fire_id": view.get("fire_id") or result.get("fire_id"),
+        "run_id": view.get("run_id"),
+        "stage": view.get("stage"),
+        "phase": view.get("phase"),
+        "freshness": view.get("freshness"),
+        "terminal_outcome": view.get("terminal_outcome"),
+        "next_action": view.get("next_action"),
+        "observed_at": view.get("observed_at"),
+    }
+
+
+def _write_stage_line(event: dict) -> None:
+    stream = _LIVE_STDOUT or sys.stdout
+    stream.write(json.dumps(event, ensure_ascii=False) + "\n")
+    stream.flush()
+
+
+def _stage_line_and_title(repo_cwd: str) -> Callable[[dict], None]:
+    """`on_transition` for a CLI wait: the stage line, then a title refresh only when `CODEX_SESSION_ID` is set."""
+
+    def on_transition(event: dict) -> None:
+        _write_stage_line(event)
+        if not os.environ.get("CODEX_SESSION_ID"):
+            return
+        try:
+            from coordinator_core.codex_status import hook
+
+            hook.refresh_for_transition(event, repo_cwd)
+        except Exception:  # noqa: BLE001 -- a title failure never fails the wait
+            pass
+
+    return on_transition
+
+
 def _wait_for_fire(
     msg: dict,
     *,
     dispatch_tick=None,
     sleep=None,
     monotonic=None,
+    on_transition=None,
 ) -> Tuple[dict, Optional[int]]:
     """Re-dispatch the non-blocking `workflow.fire_wait` read until the fire exits.
 
@@ -976,9 +1049,18 @@ def _wait_for_fire(
     (the caller's usual exit-code mapping applies). Each tick is one in-process
     dispatch; the client deadline is ``timeout_s`` of ``time.monotonic()`` from the
     first tick, a backstop for a record with no start stamp.
+
+    ``on_transition(event)`` is called with a `{"event": "stage", ...}` dict on the first
+    tick (so a restarted wait names the current stage first) and on every later tick whose
+    `(stage, phase, freshness)` differs. ``event["lookup"]`` is `ok` for a found fire and
+    `error: <reason>` for a failed lookup, so an unknown fire is told apart from an
+    observed failed one (`terminal_outcome`). The default writes one JSON line to stdout.
     """
     import time as _time
 
+    on_transition = on_transition or _write_stage_line
+    last_view = None
+    seen_first = False
     sleep = sleep or _time.sleep
     monotonic = monotonic or _time.monotonic
     interval = _fire_wait_poll_interval(msg.get("params") or {})
@@ -1011,6 +1093,12 @@ def _wait_for_fire(
             result = response.get("result") if isinstance(response, dict) else None
             if not isinstance(result, dict):
                 return response, None
+            event = _stage_event(result)
+            if event is not None:
+                view = (event["lookup"], event["stage"], event["phase"], event["freshness"])
+                if not seen_first or view != last_view:
+                    seen_first, last_view = True, view
+                    on_transition(event)
             if result.get("found") is False:
                 return response, 1
             if result.get("state") == "exited":
@@ -1373,6 +1461,17 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
     else:
         repo_root = None
 
+    if args.params_file == "-" and args.op == "dispatch.land_run" and repo_root is not None:
+        from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as _tcpc
+
+        run_params_path = _tcpc.params_path(repo_root, params.get("run_id"))
+        if run_params_path is not None and run_params_path.is_file():
+            _fatal_stderr(
+                f"dispatch.land_run refuses --params-file - for run {params.get('run_id')}: "
+                f"its params file {run_params_path} already exists. Not dispatched; nothing "
+                f"committed. Pass --params-file {run_params_path}."
+            )
+
     # 5. Op registration is now LAZY (F6 / agent-klabauter-windows-portability § C4):
     #    dispatch_message's registry-MISS path (ipc.py::_lazy_import_and_lookup)
     #    imports only the dispatched op's owning module on first lookup, instead
@@ -1480,7 +1579,7 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
             raise FireWaitNotWarmServedError(
                 f"{_FIRE_WAIT_OP} blocks client-side: not dispatched, run it cold."
             )
-        response, wait_exit_code = _wait_for_fire(msg)
+        response, wait_exit_code = _wait_for_fire(msg, on_transition=_stage_line_and_title(cwd))
     if allow_warm and response is None:
         from coordinator_core.warm.settings import is_warm_enabled
 
@@ -1795,6 +1894,8 @@ def main() -> None:
     # (Formerly armed `sys._coordinator_core_lazy_ops` here; retired along
     # with the two-channel flag it fed — see coordinator_core/ops/__init__.py.)
 
+    global _LIVE_STDOUT
+    _LIVE_STDOUT = sys.stdout
     stdout, stderr, exit_code = _dispatch_argv(sys.argv[1:], os.getcwd())
 
     if stdout:

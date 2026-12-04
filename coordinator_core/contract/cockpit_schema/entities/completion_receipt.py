@@ -58,6 +58,16 @@ class CompletionReceiptLoe(BaseModel):
     actual: CompletionReceiptTshirt | None
 
 
+class CompletionReceiptUsage(BaseModel):
+    """Run cost; every key optional, matching DoE schema candidate cdb80b68a3."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tokens: int | None = None
+    agents: int | None = None
+    usd: float | None = None
+
+
 class CompletionReceipt(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -85,6 +95,8 @@ class CompletionReceipt(BaseModel):
     """Repo-relative path of the receipt file; a provenance pointer, never a transport."""
     supersedes: str | None = Field(pattern=_RECEIPT_ID_PATTERN)
     approved_by: str | None
+    usage: CompletionReceiptUsage | None = None
+    """Optional; what the run cost. Absent on receipts written before 4.17.0."""
     provenance: ProvenanceEnvelope
 
     @model_validator(mode="after")

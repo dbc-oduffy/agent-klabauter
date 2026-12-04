@@ -50,6 +50,41 @@ def test_blob_binary_and_oversize_and_clean():
     ]
 
 
+def test_oversize_blob_no_larger_than_head_is_grandfathered():
+    size = p.STATE_BLOB_MAX_BYTES + 100
+    blobs = {"state/a.txt": b"x" * size, "state/b.txt": b"x" * (size - 5)}
+    kept: list[str] = []
+    got = p.state_blob_violations(list(blobs), lambda q: blobs[q], head_size=lambda q: size, grandfathered=kept)
+    assert got == []
+    assert kept == ["state/a.txt", "state/b.txt"]
+
+
+def test_oversize_blob_grown_past_head_is_refused():
+    size = p.STATE_BLOB_MAX_BYTES + 100
+    kept: list[str] = []
+    got = p.state_blob_violations(
+        ["state/a.txt"], lambda q: b"x" * (size + 1), head_size=lambda q: size, grandfathered=kept
+    )
+    assert got == [f"state/a.txt: {size + 1} bytes > STATE_BLOB_MAX_BYTES"]
+    assert kept == []
+
+
+def test_new_oversize_blob_is_refused_when_untracked():
+    size = p.STATE_BLOB_MAX_BYTES + 1
+    got = p.state_blob_violations(["state/a.txt"], lambda q: b"x" * size, head_size=lambda q: None)
+    assert got == [f"state/a.txt: {size} bytes > STATE_BLOB_MAX_BYTES"]
+
+
+def test_binary_is_refused_even_when_tracked_at_head():
+    kept: list[str] = []
+    got = p.state_blob_violations(
+        ["state/a.bin"], lambda q: b"\x00" * (p.STATE_BLOB_MAX_BYTES + 1),
+        head_size=lambda q: p.STATE_BLOB_MAX_BYTES + 1, grandfathered=kept,
+    )
+    assert got == ["state/a.bin: binary"]
+    assert kept == []
+
+
 def test_blob_paths_normalised_and_deduped():
     got = p.state_blob_violations(["state\\x.bin", "state/x.bin"], lambda q: b"\x00")
     assert got == ["state/x.bin: binary"]

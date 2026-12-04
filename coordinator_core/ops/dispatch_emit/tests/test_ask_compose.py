@@ -244,12 +244,12 @@ def test_return_carries_the_plan_routes_terminal_commit_next_action():
 
 def test_size_phase_schema_and_prompt_require_gated_rows():
     script = _expand_body_blocks(_compose())
-    size_stage = script.split("const _scoutedFirst = await", 1)[1].split("_writes = _scouted", 1)[0]
+    size_stage = script.split("const _scoutedRaw = _keptScout ?? await", 1)[1].split("_writes = _scouted", 1)[0]
     assert '"gated"' in size_stage and '"owner_repo"' in size_stage
     assert "`gated`" in size_stage
 
 
-def test_degraded_host_ask_review_stages_emit_no_coordinator_review_type_and_keep_every_stage():
+def test_degraded_host_ask_review_stages_keep_their_narrow_types_and_every_stage():
     import re
 
     def types(script):
@@ -259,7 +259,8 @@ def test_degraded_host_ask_review_stages_emit_no_coordinator_review_type_and_kee
     normal = _compose()
     degraded = _compose(agent_type_host="host")
     assert review_types <= types(normal)
-    assert not review_types & types(degraded)
+    assert review_types <= types(degraded)
+    assert "general-purpose" not in degraded
     assert _titles(degraded) == _titles(normal)
 
 
@@ -319,8 +320,8 @@ def test_the_verdict_follows_the_verify_agents_own_scoped_test_run():
     assert script.index("(1) TESTS.") < script.index("(2) DOCS.") < script.index("(3) VERDICT.")
     assert "Run the scoped test targets: [" in script and "_manifest.test_targets" in script
     assert "_testLeg" not in script and "await _testLeg" not in script
-    assert script.count("_testResult = _verify.test") == 1 and "_testResult = await agent(" not in script
-    assert script.count("_verify = await _runVerify();") == 2
+    assert script.count("_testResult = _verify.test") == 2 and "_testResult = await agent(" not in script
+    assert script.count("_verify = await _runVerify();") == 3
     flat = ask_compose._LEDGER_ITEMS_RULES.replace("\n", " ")
     assert "set tests_ran_at to that run's finish time (ISO-8601 UTC)" in flat
     assert "an earlier run, or an existing test not re-run, is not evidence and the item is 'not_met'" in flat
@@ -761,7 +762,7 @@ def test_a_scout_reply_without_exit_code_is_redispatched_once_then_halts_distinc
     assert script.count("label: 'size-retry'") == 1
     assert "you did not run sizing-assemble" in script
     assert script.index("label: 'size-retry'") < script.index("if (!_scoutAssembled) { _halted")
-    assert "(_assembleProven(_scoutedFirst) || _execDeclined(_scoutedFirst) || _execHalt) ? _scoutedFirst : { ..._scoutedFirst, ...(await " in script
+    assert "(_assembleProven(_scoutedFirst) || _execRefused(_scoutedFirst) || _execHalt) ? _scoutedFirst : { ..._scoutedFirst, ...(_noShellCall(_scoutedFirst) ? { exec_status: undefined } : {}), ...(await " in script
     assert "_scoutHasValues(_scoutedFirst) ? (" in script
     assert script.index("const _assembleProven") < script.index("label: 'size-retry'")
     assert "if (!_scoutAssembled) { _halted" in script
@@ -885,6 +886,7 @@ def test_chain_emit_prompt_declares_session_chat_no_veto():
     from coordinator_core.ops.dispatch_emit.fan_launcher import EMIT_RELAY_AUTHORITY
 
     script = "\n".join(ask_compose._chain_emit_start_lines(sizing_js="SZ", head="H", anchor="A", run_id="r1"))
+    script = script.replace("\\'", "'")
     assert EMIT_RELAY_AUTHORITY in script
     assert script.index(EMIT_RELAY_AUTHORITY) < script.index("dispatch.emit")
 
@@ -973,10 +975,16 @@ _POSIX_ROOT = "/home/u/proj"
 @pytest.mark.parametrize(
     "root,path,expected",
     [
-        (_WIN_ROOT, f"{_W}/scratch/warp/r1/s.workflow.mjs", f"{_W}/scratch/warp/r1/s.workflow.mjs"),
-        (_WIN_ROOT, "scratch/warp/r1/s.workflow.mjs", f"{_W}/scratch/warp/r1/s.workflow.mjs"),
-        (_WIN_ROOT, "./scratch/warp/r1/s.workflow.mjs", f"{_W}/scratch/warp/r1/s.workflow.mjs"),
-        (_WIN_ROOT, "scratch\\warp\\r1\\s.workflow.mjs", f"{_W}/scratch/warp/r1/s.workflow.mjs"),
+        (_WIN_ROOT, f"{_W}/scratch/warp/r1/s.workflow.mjs", f"{_Wl}/scratch/warp/r1/s.workflow.mjs"),
+        (_WIN_ROOT, "scratch/warp/r1/s.workflow.mjs", f"{_Wl}/scratch/warp/r1/s.workflow.mjs"),
+        (_WIN_ROOT, "./scratch/warp/r1/s.workflow.mjs", f"{_Wl}/scratch/warp/r1/s.workflow.mjs"),
+        (_WIN_ROOT, "scratch\\warp\\r1\\s.workflow.mjs", f"{_Wl}/scratch/warp/r1/s.workflow.mjs"),
+        (_WIN_ROOT, "Z:\\proj\\scratch\\warp\\r1\\s.workflow.mjs", f"{_Wl}/scratch/warp/r1/s.workflow.mjs"),
+        (_WIN_ROOT, "Z:\\\\proj\\\\scratch\\\\warp\\\\r1\\\\s.workflow.mjs", f"{_Wl}/scratch/warp/r1/s.workflow.mjs"),
+        (_WIN_ROOT, "Z:/proj//scratch//warp/r1/s.workflow.mjs", f"{_Wl}/scratch/warp/r1/s.workflow.mjs"),
+        (_WIN_ROOT + "\\", "z:/proj/scratch/warp/r1/s.workflow.mjs", f"{_Wl}/scratch/warp/r1/s.workflow.mjs"),
+        ("z:/proj/", "Z:\\proj\\scratch\\warp\\r1\\s.workflow.mjs", f"{_Wl}/scratch/warp/r1/s.workflow.mjs"),
+        ("Z:\\proj\\\\", "z:\\proj\\scratch\\warp\\r1\\s.workflow.mjs", f"{_Wl}/scratch/warp/r1/s.workflow.mjs"),
         (_WIN_ROOT, _Wl.replace("/", "\\") + "\\scratch\\warp\\r1\\s.workflow.mjs", f"{_Wl}/scratch/warp/r1/s.workflow.mjs"),
         (_WIN_ROOT, "/z/proj/scratch/warp/r1/s.workflow.mjs", f"{_Wl}/scratch/warp/r1/s.workflow.mjs"),
         (_POSIX_ROOT, "/home/u/proj/scratch/warp/r1/s.workflow.mjs", "/home/u/proj/scratch/warp/r1/s.workflow.mjs"),
