@@ -54,7 +54,7 @@ def test_cutoff_prepares_at_execution_start_then_replays_and_appends(ledger, mon
     assert _checkpoint(path) == (path.stat().st_size, None, 2)
 
 
-def test_recovers_fsynced_rows_from_exact_tail(ledger, monkeypatch):
+def test_recovers_fsynced_rows_after_checkpoint_failure(ledger, monkeypatch):
     path, receipt = ledger
     assert _publish(receipt)['status'] == 'appended'
     old_offset = path.stat().st_size
@@ -74,7 +74,42 @@ def test_recovers_fsynced_rows_from_exact_tail(ledger, monkeypatch):
     assert (offset, count) == (old_offset, 1)
     assert path.read_bytes()[offset:] == pending
     assert _publish(receipt, 2)['status'] == 'duplicate'
-    assert offsets == [old_offset, old_offset]
+    assert offsets == [old_offset, 0]
+    assert _checkpoint(path) == (path.stat().st_size, None, 2)
+
+
+@pytest.mark.parametrize('large', [False, True])
+def test_interrupted_append_rebuilds_edited_prefix_even_with_expected_suffix(ledger, monkeypatch, large):
+    path, receipt = ledger
+    assert _publish(receipt)['status'] == 'appended'
+    if large:
+        with path.open('ab') as stream:
+            stream.write(b'{"type":"coordinator_execution","padding":"' + b'x' * (64 * 1024) + b'"}\n')
+        workflow._record_execution(receipt['broker_root_session_id'], 'prime', 1, 'started')
+    before = path.stat().st_size
+
+    def interrupt(index, offset):
+        raise OSError('interrupted after source fsync')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(usage_index.UsageIndex, '_index_from', interrupt)
+        assert _publish(receipt, 2)['status'] == 'failed'
+    offset, pending, rows = _checkpoint(path)
+    assert (offset, rows) == (before, 1)
+    assert path.read_bytes()[before:] == pending
+    with path.open('r+b') as stream:
+        prefix = stream.readline()
+        edited = prefix.replace(b'"output_tokens": 12', b'"output_tokens": 13')
+        assert len(edited) == len(prefix) and edited != prefix
+        stream.seek(0)
+        stream.write(edited)
+    assert path.read_bytes()[before:] == pending
+    if large:
+        assert _publish(receipt)['needs_index_preparation']
+        assert _checkpoint(path) == (before, pending, 1)
+    conflict = workflow._publish_canonical_usage(receipt)
+    assert conflict['status'] == 'failed' and 'different counters' in conflict['reason']
+    assert _publish(receipt, 2)['status'] == 'duplicate'
     assert _checkpoint(path) == (path.stat().st_size, None, 2)
 
 

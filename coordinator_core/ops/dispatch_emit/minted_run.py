@@ -1,6 +1,6 @@
 """``dispatch.minted_run``: start or abandon a run left at stage ``minted``.
 
-Params: ``{run_id: str, action: "start" | "abandon", dry_run?: bool}``; ``{sizing: str}`` stands for ``run_id``
+Params: ``{run_id: str, action: "start" | "recompose" | "abandon", dry_run?: bool}``; ``{sizing: str}`` stands for ``run_id``
 and names the halted run of that sizing (``halted_run.halted_run_to_resume``). A ``run_failed`` halt of a run that
 never staged is startable and abandonable.
 Reply: ``{ok, run_id, action, fire_args | null, landed_sha | null, refusal | null}``; a refusal
@@ -19,6 +19,10 @@ ok; with no token either it refuses ``run-not-found``. ``start`` on it always re
 refuses ``never-created`` (reply ``cause: never_created``) naming the ``dispatch.emit`` refire and the abandon;
 with no token, ``run-not-found``. While the run's emit holds its liveness record (``emit_scope``, a live pid),
 ``start`` instead answers ``emit-pending`` with ``status: emit_pending`` and ``retry_after``; a dead pid reads gone.
+
+``recompose`` rebuilds an unfired run using its recorded EM context and rebinds the token to
+the rewritten script. If emit fails, the prior token is restored when no replacement exists.
+Use the same recompose action to retry. ``dry_run`` leaves the emit and token untouched.
 
 A run is startable or abandonable only while it is minted-only (``halted_run._is_shell``: no halt
 marker, progress record absent or at ``minted``); a run past ``minted`` is refused. In-process file
@@ -42,6 +46,7 @@ from typing import Iterator, Optional
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops.dispatch_emit import em_context_record
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.halted_run import (
     _is_shell, is_unstarted_mint_halt, revive_unstarted_supersede, write_halt_marker,
@@ -51,7 +56,14 @@ from coordinator_core.ops.dispatch_emit.nested_run_contract import RUN_SCRIPT_SU
 OP_NAME = "dispatch.minted_run"
 ACTION_START = "start"
 ACTION_ABANDON = "abandon"
-ACTIONS = (ACTION_START, ACTION_ABANDON)
+ACTION_RECOMPOSE = em_context_record.RECOMPOSE_ACTION
+ACTIONS = (ACTION_START, ACTION_ABANDON, ACTION_RECOMPOSE)
+
+REFUSAL_RUN_STARTED = "run-started"
+REFUSAL_PARAMS_UNRECORDED = "params-unrecorded"
+REFUSAL_NO_EM_CONTEXT = "no-em-context"
+REFUSAL_RECORD_MISSING = "record-missing"
+REFUSAL_RECOMPOSE_FAILED = "recompose-failed"
 
 REFUSAL_BAD_PARAMS = "bad-params"
 REFUSAL_NO_REPO = "no-repo-root"
@@ -356,6 +368,167 @@ def _run_sizing(repo_root: Path, run_id: str) -> Optional[str]:
     return rel if isinstance(rel, str) and rel else None
 
 
+def _mtime_or_zero(path: Path) -> float:
+    """The file's mtime, 0.0 when it vanished between the glob and the stat."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _newest_json(paths: "list[Path]") -> Optional[dict]:
+    """The newest-modified readable JSON object among ``paths``, else None."""
+    for path in sorted(paths, key=_mtime_or_zero, reverse=True):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data:
+            return data
+    return None
+
+
+def _recorded_emit_params(repo_root: Path, run_id: str) -> Optional[dict]:
+    """The ``dispatch.emit`` params the run was emitted with, as far as the repo recorded them, else None.
+    Sources: a deferred emit's ``defer-params-*.json`` naming the run as ``preminted_run_id``/``reserved_run_id``,
+    else the run's ``*.carry.json`` (its brief and launcher context) with the ask from ``relayed-ask.md``.
+    Trap: the carry holds no ask text; the run's ``relayed-ask.md`` is the ask the emit recorded."""
+    warp = repo_root / "scratch" / "warp"
+    try:
+        spills = [p for p in warp.glob("defer-params-*.json")]
+    except OSError:
+        spills = []
+    named = []
+    for path in spills:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and run_id in (data.get("preminted_run_id"), data.get("reserved_run_id")):
+            named.append(path)
+    found = _newest_json(named)
+    if found is not None:
+        return found
+    run_dir = repo_root / RECORD_DIR_ROOT / run_id
+    carry = _newest_json(list(run_dir.glob("*.carry.json"))) if run_dir.is_dir() else None
+    if carry is None:
+        return None
+    try:
+        ask = (run_dir / "relayed-ask.md").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return {**carry, "ask": ask, "ask_source": "relayed"} if ask else None
+
+
+def _recomposed_params(repo_root: Path, run_id: str) -> "tuple[Optional[dict], Optional[str]]":
+    """``(emit params with ask_brief re-composed from the recorded EM context, None)`` or ``(None, refusal)``."""
+    from coordinator_core.ops.sizing_intake_contract import EM_CONTEXT_MARKER, em_context_digest, with_em_context
+
+    params = _recorded_emit_params(repo_root, run_id)
+    if params is None:
+        return None, (f"{REFUSAL_PARAMS_UNRECORDED}: no recorded emit params for {run_id} (no defer-params file names it and "
+                      f"its run dir holds no carry); refire the ask with dispatch.emit "
+                      f'{{"preminted_run_id": "{run_id}", ...the original ask params}}')
+    digest = params.get("em_context_digest")
+    if not isinstance(digest, str) or not digest:
+        return None, f"{REFUSAL_NO_EM_CONTEXT}: the recorded emit params of {run_id} carry no em_context_digest; nothing to recompose"
+    body = em_context_record.recorded(repo_root, digest)
+    if body is None:
+        return None, (f"{REFUSAL_RECORD_MISSING}: em_context {digest[:12]} has no record under "
+                      f"{em_context_record.RECORD_DIR}/{digest}.md; resubmit with em_context")
+    base = params.get("ask_brief")
+    if not base and params.get("ask_brief_file"):
+        try:
+            base = (repo_root / str(params["ask_brief_file"])).read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            base = None
+    if isinstance(base, str) and EM_CONTEXT_MARKER in base:
+        base = base.rsplit(EM_CONTEXT_MARKER, 1)[0].rstrip() or None
+    out = {k: v for k, v in params.items() if k not in ("ask_brief", "ask_brief_file", "_bind_chain_carry")}
+    out["ask_brief"] = with_em_context(base, body)
+    out["em_context_digest"] = em_context_digest(body)
+    out["preminted_run_id"] = run_id
+    out.setdefault("target_root", repo_root.as_posix())
+    return out, None
+
+
+def _restore_token(repo_root: Path, run_id: str, held: Optional[dict], held_token: Optional[str]) -> bool:
+    """Restore the discarded live record and available escrow when no replacement or claim exists."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    if held is None or any(run_token._present(repo_root, run_id, **kind) for kind in ({}, {"claimed": True}, {"spent": True})):
+        return False
+    path = run_token._record_path(repo_root, run_id)
+    if path is None:
+        return False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        run_token._publish_record(path, json.dumps(held, sort_keys=True))
+    except (OSError, run_token.RecordWriteCancelled):
+        return False
+    minted_at = held.get("minted_at")
+    if isinstance(minted_at, (int, float)):
+        run_token._index("index_mint", repo_root, run_id, minted_at)
+    return held_token is None or run_token.escrow(repo_root, run_id, held_token)
+
+
+def _recompose(repo_root: Path, run_id: str, dry_run: bool) -> dict:
+    """Re-run the run's emit with its recorded params and ``ask_brief`` re-composed from the recorded EM context,
+    re-mint the token bound to the rewritten script (run id kept), then answer as ``start``.
+    Refuses ``run-started`` for a claimed or spent token, ``params-unrecorded`` with no recorded emit params and
+    ``record-missing`` (naming the digest) when no body is recorded under it."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    if any(run_token._present(repo_root, run_id, **kind) for kind in ({"claimed": True}, {"spent": True})):
+        return reply(run_id, ACTION_RECOMPOSE, refusal=(
+            f"{REFUSAL_RUN_STARTED}: {run_id} was started (its token is claimed or spent), so it is never "
+            f'recomposed; discard it: {OP_NAME} {{"run_id":"{run_id}","action":"abandon"}}'))
+    if emit_live(repo_root, run_id):
+        return emit_pending_reply(run_id, ACTION_RECOMPOSE)
+    params, refusal = _recomposed_params(repo_root, run_id)
+    if refusal is not None:
+        return reply(run_id, ACTION_RECOMPOSE, refusal=refusal)
+    if dry_run:
+        return reply(run_id, ACTION_RECOMPOSE, note="dry-run: emit not re-run")
+    from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
+
+    script_rel = f"{RUN_DIR_ROOT}/{run_id}{RUN_SCRIPT_SUFFIX}"
+    held = run_token._read_rec(repo_root, run_id)
+    held_token = run_token.escrowed(repo_root, run_id)
+    prior = held or {}
+    # Trap: a held unfired token for the same ask makes the emit answer the existing script as a resend;
+    # the token is retired first so the emit rewrites the script, and a failed emit restores it.
+    run_token.discard(repo_root, run_id, wake=False)
+    failure = None
+    try:
+        emitted = _dispatch_emit(params, repo_root=repo_root)
+    except Exception as exc:  # noqa: BLE001 - the emit's own refusal types vary; the reply names it
+        failure = f"{type(exc).__name__}: {exc}"
+    else:
+        if not isinstance(emitted, dict) or emitted.get("error") or emitted.get("run_id") != run_id:
+            failure = f"emit answered {emitted.get('error') if isinstance(emitted, dict) and emitted.get('error') else emitted!r} for {run_id}"
+    if failure is not None:
+        restored = _restore_token(repo_root, run_id, held, held_token)
+        disposition = "prior token restored" if restored else "prior token restoration unconfirmed"
+        return reply(run_id, ACTION_RECOMPOSE, refusal=(
+            f"{REFUSAL_RECOMPOSE_FAILED}: {failure}; {disposition}; retry: {OP_NAME} "
+            f'{{"run_id":"{run_id}","action":"{ACTION_RECOMPOSE}"}}'))
+    prior = prior or run_token._read_rec(repo_root, run_id) or {}
+    try:
+        token = run_token.mint(
+            repo_root, run_id, script_rel, session_id=prior.get("session_id"),
+            sizing_rel=prior.get("sizing_rel") or _run_sizing(repo_root, run_id), carry_prior=False,
+        )
+    except (OSError, ValueError) as exc:
+        return reply(run_id, ACTION_RECOMPOSE, refusal=f"{REFUSAL_BAD_PARAMS}: token re-mint failed: {exc}")
+    run_token.escrow(repo_root, run_id, token)
+    out = _start(repo_root, run_id)
+    if out.get("ok"):
+        out["action"] = ACTION_RECOMPOSE
+        out["note"] = "emit re-run with the recorded EM context; token rebound to the rewritten run script; run id kept"
+    return out
+
+
 def _failed_before_staging(run_dir: Path) -> bool:
     """True for a `run_failed` halt of a run that never staged (the fire died before its script ran): nothing to resume."""
     from coordinator_core.ops.dispatch_emit import halted_run
@@ -472,7 +645,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         if refusal:
             return reply("", action, refusal=refusal)
     if not isinstance(run_id, str) or not run_id or not safe_id(run_id):
-        return reply(shown, None, refusal=f'{REFUSAL_BAD_PARAMS}: run_id must be a run id; pass {{"run_id": "<id>", "action": "start|abandon"}} or {{"sizing": "<sizing_rel>", "action": ...}}')
+        return reply(shown, None, refusal=f'{REFUSAL_BAD_PARAMS}: run_id must be a run id; pass {{"run_id": "<id>", "action": "start|recompose|abandon"}} or {{"sizing": "<sizing_rel>", "action": ...}}')
     if action not in ACTIONS:
         return reply(run_id, None, refusal=f"{REFUSAL_BAD_PARAMS}: action must be one of {', '.join(ACTIONS)}")
     # Trap: the engine keys this op `common_dir`, so repo_root arrives as `<repo>/.git`, not the worktree root.
@@ -490,9 +663,11 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return reply(run_id, action, refusal=f"{REFUSAL_NOT_FOUND}: no {RECORD_DIR_ROOT}/{run_id}")
     # A refire close whose successor never launched is voided here, so the prior run is not stranded past minted.
     revived = action == ACTION_START and _never_staged(run_dir) and revive_unstarted_supersede(root, run_id)
-    if not (revived or is_minted_only(run_dir) or (action == ACTION_START and is_unstarted_mint_halt(run_dir))
+    if not (revived or is_minted_only(run_dir) or (action in (ACTION_START, ACTION_RECOMPOSE) and is_unstarted_mint_halt(run_dir))
             or _failed_before_staging(run_dir)):
         return reply(run_id, action, refusal=f"{REFUSAL_PAST_MINTED}: {run_id} is past stage minted or halt-marked")
+    if action == ACTION_RECOMPOSE:
+        return _recompose(root, run_id, bool(p.get("dry_run")))
     if action == ACTION_START:
         return _start(root, run_id)
     return _abandon(root, run_id, bool(p.get("dry_run")))

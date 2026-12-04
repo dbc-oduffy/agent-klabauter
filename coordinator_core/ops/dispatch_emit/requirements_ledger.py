@@ -245,6 +245,21 @@ def _parent_lists_run(root: Path, run_id: str) -> bool:
     return False
 
 
+def _run_is_minted(root: Path, run_id: str) -> bool:
+    """True when the engine minted `run_id`: a run token record, a defer-params spill naming it, or a
+    parent record listing it. Cheapest witness first; the parent-record glob last."""
+    if run_token.minted_at(root, run_id) is not None:
+        return True
+    for path in (root / "scratch" / "warp").glob("defer-params-*.json"):
+        try:
+            params = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(params, dict) and run_id in (params.get("preminted_run_id"), params.get("reserved_run_id")):
+            return True
+    return _parent_lists_run(root, run_id)
+
+
 def _blitz_run_paths(root: Path, run_id: str) -> tuple[Optional[Path], Optional[str]]:
     """``(script path, revisions rel)`` of an emitted bug-blitz run, or ``(None, None)`` (unsafe id or no script)."""
     from coordinator_core.bug_blitz.contract import blitz_revisions_rel, blitz_script_rel
@@ -2853,9 +2868,10 @@ def revise(
             )
         if not text and not has_note:
             return Ledger((), False), dir_, None
-        if not _parent_lists_run(root, run_id):
+        if not _run_is_minted(root, run_id):
             raise LedgerRefused(
-                f"unknown run {run_id!r}: no engine-minted parent record under scratch/warp lists it "
+                f"unknown run {run_id!r}: no engine-minted parent record under scratch/warp lists it, "
+                "no run token is minted for it and no defer-params spill names it "
                 "(check the run id); nothing was held"
             )
         from coordinator_core.atomic_append import append_line

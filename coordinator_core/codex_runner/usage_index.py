@@ -91,6 +91,7 @@ class UsageIndex:
     def reconcile(self, *, rebuild=False):
         current = _fingerprint(self.stream)
         row = self.db.execute('SELECT fingerprint, pending FROM checkpoint WHERE slot = 1').fetchone()
+        pending = None
         if row is not None:
             previous, pending = json.loads(row[0]), row[1]
             if previous == current:
@@ -98,31 +99,17 @@ class UsageIndex:
                     with self.db:
                         self._checkpoint(current)
                 return
-            if pending is not None and self._recover_append(previous, current, pending):
-                return
         if not rebuild and current[2] > _INLINE_REBUILD_BYTES:
             raise IndexNeedsPreparation('usage index needs preparation')
+        # invariant: a matching pending suffix cannot prove the older bytes are unchanged.
+        if pending is not None:
+            os.fsync(self.stream.fileno())
         with self.db:
             self.db.execute('DELETE FROM usage')
             self._index_from(0)
             if _fingerprint(self.stream) != current:
                 raise ValueError('usage ledger changed during index rebuild')
             self._checkpoint(current)
-
-    def _recover_append(self, previous, current, pending):
-        written = current[2] - previous[2]
-        if previous[:2] != current[:2] or not 0 < written <= len(pending):
-            return False
-        self.stream.seek(previous[2])
-        if self.stream.read(written) != pending[:written] or pending[written - 1] != 10:
-            return False
-        os.fsync(self.stream.fileno())
-        with self.db:
-            self._index_from(previous[2])
-            if _fingerprint(self.stream) != current:
-                raise ValueError('usage ledger changed during recovery')
-            self._checkpoint(current)
-        return True
 
     def request(self, child, request):
         row = self.db.execute('SELECT payload FROM usage WHERE child = ? AND request = ?',

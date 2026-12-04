@@ -865,9 +865,15 @@ def _in_band_failure_line(response: dict, method: object, prior_stderr: str) -> 
         text = reason.strip() if isinstance(reason, str) and reason.strip() else "no reason given"
         return f"[invoke] {method} REFUSED ({refused}) with process exit 1. Reason (result.reason): {text}"
     code = result.get("exit_code")
+    has_error = _result_error_text(result) is not None
     if isinstance(code, bool) or not isinstance(code, int) or code == 0:
+        if has_error:
+            return (
+                f"[invoke] {method} FAILED in-band: result carries an error with "
+                f"process exit 1. Reason (result.error): {_result_error_text(result)}"
+            )
         return None
-    proc = 1 if method in _IN_BAND_EXIT_FAILS_PROCESS else 0
+    proc = 1 if has_error or method in _IN_BAND_EXIT_FAILS_PROCESS else 0
     for field in ("error", "message", "reason"):
         value = result.get(field)
         if isinstance(value, str) and value.strip():
@@ -892,6 +898,20 @@ _IN_BAND_EXIT_FAILS_PROCESS = frozenset({"memo.send", "workflow.fire_wait"})
 #: process failure; every other op keeps exit 0 on a JSON-RPC success.
 _REFUSAL_FAILS_PROCESS = frozenset({"engine_ask.submit"})
 
+
+def _result_error_text(result: object) -> Optional[str]:
+    """The non-empty top-level `error` of a dict result as text, else None.
+
+    A blank string, an empty container, None and False are no error.
+    """
+    if not isinstance(result, dict):
+        return None
+    error = result.get("error")
+    if isinstance(error, str):
+        return error.strip() or None
+    if isinstance(error, (dict, list, tuple)) and error:
+        return json.dumps(error, ensure_ascii=False, default=str)
+    return None
 
 def _is_fire_status_lookup_failure(method: object, result: object) -> bool:
     """True for a `workflow.fire_status` reply naming no fire (`found: false`).
@@ -930,8 +950,9 @@ def _exit_code_for_response(
     Pure/testable in-process (unlike main(), which os._exit()s and can only be
     regression-tested via subprocess — see test_invoke_main.py's module docstring).
 
-    0 — no 'error' key (success), except a `method` in `_IN_BAND_EXIT_FAILS_PROCESS`
-        whose result carries a nonzero integer `exit_code`: that exits 1.
+    0 — no 'error' key (success), except a result dict carrying a non-empty
+        top-level `error` (any op), and a `method` in `_IN_BAND_EXIT_FAILS_PROCESS`
+        whose result carries a nonzero integer `exit_code`: those exit 1.
     2 — 'error' present and error.code == structural_pin_error_code (STRUCTURAL_PIN_ERROR)
         — a structurally-wedged contract-pin failure; see the module docstring's
         "Exit codes" section for why this is distinct from the generic exit 1.
@@ -940,6 +961,8 @@ def _exit_code_for_response(
     error = response.get("error")
     if error is None:
         result = response.get("result")
+        if _result_error_text(result) is not None:
+            return 1
         if _submit_fire_error(method, result):
             return 1
         if method in _REFUSAL_FAILS_PROCESS and _refusal_code(result) is not None:

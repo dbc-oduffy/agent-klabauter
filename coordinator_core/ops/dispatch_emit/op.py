@@ -348,14 +348,17 @@ from coordinator_core.ops.review_mint.roster import (
 from coordinator_core.session.record_homes import home_dir
 from coordinator_core.ops._param_alias import aliased_param, spellings
 
-def _require_em_context_arrival(params: dict, em_brief: Any, root: Path) -> None:
-    """Refuse a run whose params name an `em_context_digest` when no EM-context block in its brief matches it.
-    No digest, no check. Trap: the digest names the full brief, which `load_em_brief` truncates past its byte cap."""
-    from coordinator_core.ops.sizing_intake_contract import EM_CONTEXT_MARKER, em_context_digest
+def _require_em_context_arrival(params: dict, em_brief: Any, root: Path) -> Any:
+    """Return the EmBrief the emit composes, carrying the EM-context block named by `em_context_digest`.
+    No digest, no check. A block missing from the brief is recomposed from the recorded body (and `params["ask_brief"]`
+    updated when the inline brief was the carrier); a digest with no record refuses, naming the drop site.
+    Trap: the digest names the full brief, which `load_em_brief` truncates past its byte cap."""
+    from coordinator_core.ops.dispatch_emit import em_context_record
+    from coordinator_core.ops.sizing_intake_contract import EM_CONTEXT_MARKER, em_context_digest, with_em_context
 
     digest = params.get("em_context_digest")
     if not digest:
-        return
+        return em_brief
     text = params.get("ask_brief")
     if not text and params.get("ask_brief_file"):
         try:
@@ -366,12 +369,25 @@ def _require_em_context_arrival(params: dict, em_brief: Any, root: Path) -> None
         text = em_brief.text
     if isinstance(text, str) and EM_CONTEXT_MARKER in text:
         if em_context_digest(text.rsplit(EM_CONTEXT_MARKER, 1)[1]) == digest:
-            return
+            return em_brief
+    from coordinator_core.ops.dispatch_emit import ask_brief as _ask_brief
     from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused
 
+    body = em_context_record.recorded(root, str(digest))
+    if body is not None:
+        if params.get("ask_brief"):
+            params["ask_brief"] = with_em_context(params["ask_brief"], body)
+            return _ask_brief.EmBrief(
+                text=params["ask_brief"], source="inline", context=em_brief.context if em_brief is not None else ()
+            )
+        if em_brief is not None:
+            return replace(em_brief, text=with_em_context(em_brief.text, body))
+        return _ask_brief.EmBrief(text=with_em_context(None, body), source="inline", context=())
+    site = em_context_record.drop_site(params, em_brief.text if em_brief is not None else None, root)
     raise SizingFireRefused([
-        f"em_context {str(digest)[:12]} did not arrive: the loaded brief has no matching EM-context block. "
-        "Resubmit with em_context."
+        f"em_context {str(digest)[:12]} did not arrive at {site}: no EM-context block matches it and no body is "
+        "recorded under it. Recover with "
+        f"`dispatch.minted_run {{\"run_id\":\"<run>\",\"action\":\"{em_context_record.RECOMPOSE_ACTION}\"}}`."
     ])
 
 
@@ -3434,7 +3450,7 @@ def _dispatch_emit_body(
                     text=sizing_brief, source=sizing_rel,
                     context=em_brief.context if em_brief is not None else (),
                 )
-        _require_em_context_arrival(params, em_brief, ask_root)
+        em_brief = _require_em_context_arrival(params, em_brief, ask_root)
         if em_brief is not None:
             ask_ctx["em_brief"] = em_brief
             receipt_extras = {"em_brief": _ask_brief.receipt_fields(em_brief)}

@@ -6,13 +6,19 @@ import re
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.ops.dispatch_emit import ask_compose, emit
 from coordinator_core.ops.dispatch_emit.ask_brief import EM_BRIEF_VAR, EmBrief
 from coordinator_core.ops.dispatch_emit.ask_compose import AskComposeRefused, compose_ask_script
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from pathlib import Path
 
 pytestmark = pytest.mark.usefixtures("m_plus_known_arm")
+
+
+@pytest.fixture(autouse=True)
+def _runner_cap_lifted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests read brief carriage in the unhoisted, unstaged script; the byte cap is pinned in test_ask_script_byte_headroom."""
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _BRIEF = EmBrief(text="Frame: it's \\ the plan\nline2", source="inline", context=("docs/ctx.md",))
@@ -42,8 +48,9 @@ def _compose(wrap=None, **over):
 
 # Deliberately unbriefed: the per-wave committer is mechanical (exact message and paths, no task
 # judgement), and the blinded falsifier-integrity reviewer row (schema-bearing `work:` call) is
-# handed only its brief file so the EM's framing cannot colour its verdict.
-_UNBRIEFED = {"commit:wave-", "work:blinded-reviewer"}
+# handed only its brief file so the EM's framing cannot colour its verdict. `status-reask:` only
+# classifies a finished reply, and verify-tests-sidecar reads exact evidence without interpretation.
+_UNBRIEFED = {"commit:wave-", "work:blinded-reviewer", "status-reask:", "verify-tests-sidecar"}
 
 
 def _row_prompt_definition(script: str) -> str:
@@ -51,8 +58,13 @@ def _row_prompt_definition(script: str) -> str:
     return script[start : script.index("\n", start)]
 
 
+def _review_prompt_definition(script: str) -> str:
+    start = script.index("const _reviewPrompt = ")
+    return script[start : script.index(" const worker = ", start)]
+
+
 def _agent_prompts(script: str) -> list[str]:
-    """Each agent() prompt expression, with a `_rowPrompt(`/`_groupPrompt(` call resolved to the row-prompt definition it renders."""
+    """Each agent() prompt expression, with a `_rowPrompt(`/`_groupPrompt(` call or a `_reviewPrompt` reference resolved to the definition it renders."""
     prompts = []
     for m in re.finditer(r"(?<![\w.])agent\(", script):
         end = script.index("label:", m.end())
@@ -61,8 +73,10 @@ def _agent_prompts(script: str) -> list[str]:
             label = "work:blinded-reviewer"
         if label not in _UNBRIEFED:
             prompt = script[m.end():end]
-            if prompt.lstrip().startswith(("_rowPrompt(", "_groupPrompt(")):
-                prompt = _row_prompt_definition(script)
+            if re.search(r"\b_(?:row|group)Prompt\(", prompt):
+                prompt += _row_prompt_definition(script)
+            if "_reviewPrompt" in prompt:
+                prompt += _review_prompt_definition(script)
             prompts.append(prompt)
     return prompts
 
@@ -72,6 +86,21 @@ def test_every_composed_agent_prompt_carries_the_brief() -> None:
     prompts = _agent_prompts(script)
     assert len(prompts) >= 9
     assert [p for p in prompts if EM_BRIEF_VAR not in p] == []
+
+
+def _reverify_prompt(script: str) -> str:
+    for m in re.finditer(r"(?<![\w.])agent\(", script):
+        end = script.index("label:", m.end())
+        if "phase: 'Review re-verify'" in script[end : script.index("})", end)]:
+            return script[m.end() : end] + _review_prompt_definition(script)
+    raise AssertionError("no review re-verify agent() call composed")
+
+
+def test_the_review_reverify_test_runner_prompt_carries_the_brief_only_with_one() -> None:
+    briefed, _ = _compose(em_brief=_BRIEF, accept_pending=True)
+    assert EM_BRIEF_VAR in _reverify_prompt(briefed)
+    plain, _ = _compose(accept_pending=True)
+    assert EM_BRIEF_VAR not in _reverify_prompt(plain)
 
 
 def test_every_agent_prompt_on_a_sized_xs_script_carries_the_brief(monkeypatch: pytest.MonkeyPatch) -> None:

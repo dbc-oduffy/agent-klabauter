@@ -6617,7 +6617,8 @@ def _revise_register_rows(repo_root: str, run_id: str, prior_run_ids: Sequence[s
     """The revise-added register rows of ``run_id`` and its halted predecessors as ``{id, text}``, arrival order.
 
     A refire's inbox carry runs after compose, so the predecessors' ledgers are read directly; a row
-    the run's own ledger also holds keeps the run's id. ``[]`` with no readable ledger.
+    the run's own ledger also holds keeps the run's id. A run with an inbox and no run.json yet (a
+    deferred mint revised before its emit) contributes its queued ``Q<n>`` rows. ``[]`` with no readable ledger.
     """
     from coordinator_core.ops.dispatch_emit import requirements_ledger as _rl
 
@@ -6625,7 +6626,10 @@ def _revise_register_rows(repo_root: str, run_id: str, prior_run_ids: Sequence[s
     by_text: dict[str, dict] = {}
     for source in (*prior_run_ids, run_id):
         try:
-            ledger = _rl.read_ledger(root, _rl.run_dir(root, source))
+            source_dir = _rl.run_dir(root, source)
+            ledger = _rl.read_ledger(root, source_dir)
+            if ledger is None and (source_dir / _rl.INBOX_FILE).is_file():
+                ledger = _rl._queued_ledger(source_dir, False)
         except (_rl.LedgerRefused, OSError, ValueError):
             continue
         for i in ledger.items if ledger else ():

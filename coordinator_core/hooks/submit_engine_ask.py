@@ -443,6 +443,21 @@ def _brief_params(tool_input: Mapping[str, Any]) -> tuple[dict, Optional[str]]:
     return params, None
 
 
+def _record_em_context(root: Path, body: Any, stamped: Optional[str]) -> None:
+    """Records the EM-context body under its stamped digest; a failed write or a digest mismatch is logged and never refuses the submit."""
+    if not stamped or not isinstance(body, str) or not body.strip():
+        return
+    try:
+        from coordinator_core.ops.dispatch_emit import em_context_record
+
+        digest = em_context_record.record(root, body)
+    except OSError as exc:
+        _log_fail_open(f"em_context record write failed: {exc}")
+        return
+    if digest != stamped:
+        _log_fail_open(f"em_context record digest {digest[:12]} != stamped {stamped[:12]}")
+
+
 def _context_items(context: Any, where: str) -> tuple[list[str], Optional[str]]:
     """(items, refusal): `context` is a string (a path or inline prose) or a list of them."""
     items = [context] if isinstance(context, str) else context
@@ -4694,6 +4709,10 @@ def _evaluate(
         base = (call_args or {}).get("brief")
         brief["ask_brief"] = with_em_context(base if isinstance(base, str) and base.strip() else None, joined)
         brief[EM_CONTEXT_DIGEST_PARAM] = em_context_digest(joined)
+        em_body = joined
+    else:
+        em_body = item_em_context if item_em_context is not None else (call_args.get("em_context") if isinstance(call_args, dict) else None)
+    _record_em_context(root, em_body, brief.get(EM_CONTEXT_DIGEST_PARAM))
 
     from coordinator_core import warp_live
 
