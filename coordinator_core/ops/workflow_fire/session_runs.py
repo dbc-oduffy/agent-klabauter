@@ -160,6 +160,13 @@ def scoped_session_run_status(
                 if record.get("state") in ("pending", "running"):
                     return _project_fire(registry, record, stage)
 
+    remembered_run = only_run_id or bound_run_id
+    if remembered_run:
+        record = _recover_admitted_fire(repo_root, registry, session_id, generation, remembered_run)
+        if record is not None:
+            stage = read_run_stage(repo_root, remembered_run) or {}
+            return _project_fire(registry, record, stage)
+
     latest: dict[str, tuple[tuple[float, str], dict, dict]] = {}
     for path in registry.glob("*.json"):
         try:
@@ -179,6 +186,8 @@ def scoped_session_run_status(
             continue
         fire_root = record.get("repo_root")
         root = Path(fire_root) if isinstance(fire_root, str) and Path(fire_root).is_absolute() else repo_root
+        if root != repo_root and root.resolve() != repo_root.resolve():
+            continue
         stage = read_run_stage(root, run_id) or {}
         submitter = stage.get(SUBMITTER_FIELD, stage.get("session_id"))
         if submitter and submitter != session_id:
@@ -201,6 +210,51 @@ def scoped_session_run_status(
         latest.values(), key=lambda item: (item[1]["state"] != "exited", item[0])
     )
     return _project_fire(registry, record, stage)
+
+
+def _recover_admitted_fire(repo_root: Path, registry: Path, session_id: str, generation: str, run_id: str) -> dict | None:
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.emission_receipt import read_script_admission
+    from coordinator_core.ops.workflow_fire import fire
+    from coordinator_core.ops.workflow_fire.receipt import read_host_fire
+
+    token = run_token.live_record(repo_root, run_id)
+    if token is None or token.get("session_id") != session_id or not isinstance(token.get("script_path"), str):
+        return None
+    try:
+        binding = read_script_admission(repo_root, token["script_path"])
+        if binding is None:
+            return None
+        script, admission = binding
+        fire_id = admission.get("fire_id") if isinstance(admission, dict) else None
+        host = None
+        if fire_id is None:
+            host = read_host_fire(repo_root, script)
+            if host and host.get("minted_at") == token.get("minted_at"):
+                fire_id = host.get("fire_id")
+        if not isinstance(fire_id, str) or not safe_id(fire_id):
+            return None
+        record = fire._read_record(fire._record_path(registry, fire_id))
+        if (not _owned_fire(record, fire_id, session_id) or record.get("run_id") != run_id
+                or record.get("registration_generation") != generation
+                or record.get("state") not in ("pending", "running")
+                or not isinstance(record.get("repo_root"), str) or not Path(record["repo_root"]).is_absolute()
+                or Path(record["repo_root"]).resolve() != repo_root.resolve()):
+            return None
+        source = record
+        if host:
+            source = record.get("emitted_root")
+            if (not isinstance(source, dict) or source.get("run_id") != run_id
+                    or source.get("caller_session_id") != session_id
+                    or not isinstance(host.get("script_sha256"), str)
+                    or source.get("script_sha256") != host["script_sha256"]):
+                return None
+        if not isinstance(source.get("script_path"), str) or Path(source["script_path"]).resolve() != script:
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    observed = _observe_headless_state(record)
+    return observed if observed.get("state") in ("pending", "running") else None
 
 
 def _owned_fire(record: dict | None, fire_id: str, session_id: str) -> bool:

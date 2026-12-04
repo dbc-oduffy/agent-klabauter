@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from io import StringIO
 import time
 from pathlib import Path
 
@@ -83,7 +84,15 @@ def test_failed_fire_returns_nonzero_with_terminal_receipt(monkeypatch):
     assert len(calls) == 2 and len(sleeps) == 1
 
 
-def test_headless_views_stream_stage_lines_before_the_final_receipt(monkeypatch):
+def test_headless_views_stream_on_stderr_and_refresh_the_owned_title(monkeypatch):
+    from coordinator_core.codex_status import hook
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    session_id = "test-codex-session"
+    monkeypatch.setenv("CODEX_SESSION_ID", session_id)
+    monkeypatch.setattr(SessionStatusStore, "bound_run", lambda _self, _sid, _cwd: (None, "run-1", FIRE_ID))
+    refreshes = []
+    monkeypatch.setattr(hook, "handle", lambda payload, event: refreshes.append((payload, event)))
     identity = {"fire_id": FIRE_ID, "run_id": "run-1"}
     working = dict(_reply("running"), run_view={**identity, "stage": "staged", "phase": "review"})
     failed = dict(
@@ -92,15 +101,34 @@ def test_headless_views_stream_stage_lines_before_the_final_receipt(monkeypatch)
     )
     calls, sleeps = _install_fake_engine(monkeypatch, [working, working, failed])
 
-    stdout, _stderr, code = _run({"fire_id": FIRE_ID})
+    stdout, stderr, code = _run({"fire_id": FIRE_ID})
 
     assert code == 1
     assert len(calls) == 3 and sleeps == [5.0, 5.0]
-    started, terminal, receipt = map(json.loads, stdout.splitlines())
+    started, terminal = (json.loads(line) for line in stderr.splitlines() if line.startswith('{"event": "stage"'))
     assert (started["event"], started["lookup"], started["phase"]) == ("stage", "ok", "review")
     assert (terminal["event"], terminal["stage"], terminal["terminal_outcome"]) == ("stage", "exited", "failed")
     assert all(event["fire_id"] == FIRE_ID and event["run_id"] == "run-1" for event in (started, terminal))
-    assert receipt == failed
+    assert json.loads(stdout) == failed
+    assert refreshes == [({"session_id": session_id, "cwd": REPO}, hook.WORKFLOW_PROGRESS)] * 2
+
+
+def test_cli_stage_stream_is_live_before_the_poll_finishes(monkeypatch):
+    stage_stderr = StringIO()
+    running = dict(_reply("running"), run_view={"run_id": "run-1", "stage": "staged"})
+    final = _reply("exited")
+    _install_fake_engine(monkeypatch, [running, final])
+
+    def observe_during_sleep(_seconds):
+        assert json.loads(stage_stderr.getvalue())["stage"] == "staged"
+
+    monkeypatch.setattr(time, "sleep", observe_during_sleep)
+    stdout, stderr, code = invoke_main._dispatch_argv(
+        [invoke_main._FIRE_WAIT_OP, json.dumps({"fire_id": FIRE_ID})], REPO, stage_stderr=stage_stderr,
+    )
+    assert code == 0
+    assert json.loads(stdout) == final
+    assert '"event": "stage"' not in stderr
 
 
 @pytest.mark.parametrize(("outcome", "reason", "expected"), [
@@ -183,16 +211,17 @@ def test_client_deadline_bounds_a_record_the_engine_never_times_out():
 def test_unknown_fire_returns_at_once_with_exit_one(monkeypatch):
     calls, sleeps = _install_fake_engine(monkeypatch, [_reply(None, found=False)])
 
-    stdout, _stderr, code = _run({"fire_id": FIRE_ID})
+    stdout, stderr, code = _run({"fire_id": FIRE_ID})
 
     assert code == 1
     assert len(calls) == 1
     assert sleeps == []
-    lookup, receipt = map(json.loads, stdout.splitlines())
+    lookup, = (json.loads(line) for line in stderr.splitlines() if line.startswith('{"event": "stage"'))
     assert (lookup["event"], lookup["lookup"], lookup["fire_id"]) == (
         "stage", "error: fire not found", FIRE_ID,
     )
-    assert receipt == _reply(None, found=False)
+    assert lookup["terminal_outcome"] is None
+    assert json.loads(stdout) == _reply(None, found=False)
 
 
 def test_warm_server_leg_refuses_so_the_door_runs_it_cold(monkeypatch):

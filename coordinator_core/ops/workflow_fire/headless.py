@@ -18,7 +18,7 @@ import uuid
 
 from coordinator_core.ops.workflow_fire import fire
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
-from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, stamp_fire_ownership
+from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, publish_host_fire, stamp_fire_ownership
 from coordinator_core.ops.workflow_fire.session_runs import journal_phase_event
 from coordinator_core.ops.workflow_fire.wait import DEFAULT_TIMEOUT_S
 
@@ -1513,6 +1513,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                                                 'sha256': emitted_root['script_sha256']}, record)
                             record['emitted_root'] = emitted_root
                             _save(record_path, record)
+                            publish_host_fire(Path(record['repo_root']), emitted_root, record['fire_id'])
                             reply['result'] = {**emitted_root, 'source': source.decode('utf-8'),
                                                'args': {'repoRoot': record['repo_root']}}
                         elif event['op'] == 'gate.host_run':

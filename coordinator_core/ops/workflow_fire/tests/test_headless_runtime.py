@@ -27,6 +27,7 @@ def test_refire_after_emitted_root_failure(repo, monkeypatch, tmp_path, smoke_ro
     from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
     from coordinator_core.ops.workflow_fire import authority, fire, headless
     from coordinator_core.ops.workflow_fire.op import _workflow_fire, _workflow_fire_status
+    from coordinator_core.ops.workflow_fire.receipt import read_host_fire
 
     caller = "11111111-2222-3333-4444-555555555555"
     monkeypatch.setattr(authority, "caller_principal", lambda cwd: authority.Principal(caller, "em", {}))
@@ -80,6 +81,10 @@ def test_refire_after_emitted_root_failure(repo, monkeypatch, tmp_path, smoke_ro
     def agent(prompt, options, *, backend, fire_id, **kwargs):
         assert backend == "codex"
         assert root.is_file() and receipt.is_file()
+        assert read_host_fire(repo, root) == {
+            "fire_id": fire_id, "script_sha256": hashlib.sha256(root.read_bytes()).hexdigest(),
+            "minted_at": run_token.minted_at(repo, run_id),
+        }
         reached.append((fire_id, options["label"]))
         if len(reached) == 1:
             raise RuntimeError("injected failure after root emission")

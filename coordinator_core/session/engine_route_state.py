@@ -98,7 +98,7 @@ def _live_indexed_native_fire(
     repo_root: Path, session_id: str, run_id: str, script_path: str | None = None,
 ) -> bool | None:
     """Join an exact owned fire receipt. None means the available evidence cannot resolve liveness."""
-    from coordinator_core.ops._path_guard import contained_path, safe_id
+    from coordinator_core.ops._path_guard import safe_id
     from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
     from coordinator_core.ops.workflow_fire import fire
 
@@ -117,12 +117,12 @@ def _live_indexed_native_fire(
 
     if not script_path:
         return indexed_live
-    from coordinator_core.ops.dispatch_emit.emission_receipt import _read_receipt, emission_receipt_path
+    from coordinator_core.ops.dispatch_emit.emission_receipt import read_script_admission
 
-    script = (repo_root / script_path).resolve()
-    if contained_path(emission_receipt_path(script), [repo_root]) is None:
+    admitted = read_script_admission(repo_root, script_path)
+    if admitted is None:
         return None
-    admission = (_read_receipt(script) or {}).get("fire")
+    script, admission = admitted
     if not isinstance(admission, dict):
         return indexed_live if indexed_id else False
     fire_id = admission.get("fire_id")

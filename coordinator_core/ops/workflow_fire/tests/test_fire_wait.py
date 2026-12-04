@@ -80,20 +80,21 @@ def test_cli_wait_streams_headless_phase_and_terminal_without_git(tmp_path, regi
     ]
 
 
-def test_cli_wait_refreshes_only_the_matching_bound_codex_title(tmp_path, monkeypatch):
+def test_cli_wait_refreshes_only_the_matching_bound_codex_title(tmp_path, monkeypatch, capsys):
     from coordinator_core.codex_status import hook
     from coordinator_core.invoke import __main__ as invoke
     from coordinator_core.tui_status.session_status import SessionStatusStore
 
-    lines, titles = [], []
+    titles = []
     monkeypatch.setenv("CODEX_SESSION_ID", "fixture")
-    monkeypatch.setattr(invoke, "_write_stage_line", lines.append)
     monkeypatch.setattr(SessionStatusStore, "bound_run", lambda *_: (None, "r1", "f1"))
     monkeypatch.setattr(hook, "handle", lambda payload, event: titles.append((payload, event)))
     transition = invoke._stage_line_and_title(str(tmp_path))
     transition({"run_id": "r1", "fire_id": "other"})
     transition({"run_id": "r1", "fire_id": "f1"})
-    assert len(lines) == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert [json.loads(line)["fire_id"] for line in captured.err.splitlines()] == ["other", "f1"]
     assert titles == [({"session_id": "fixture", "cwd": str(tmp_path)}, hook.WORKFLOW_PROGRESS)]
 
 

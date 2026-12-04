@@ -108,7 +108,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Optional, TextIO, Tuple
 
 from coordinator_core.invoke.warm_miss import (  # noqa: F401 -- re-exported for existing importers
     WARM_BOOT_WAIT_SECS,
@@ -978,10 +978,6 @@ def _fire_wait_poll_interval(params: dict) -> float:
     return float(min(max(raw, _FIRE_WAIT_POLL_MIN_S), _FIRE_WAIT_POLL_MAX_S))
 
 
-#: trap: `_dispatch_argv` captures stdout until the op returns; `main()` sets this to the real stdout so stage lines stream.
-_LIVE_STDOUT = None
-
-
 def _stage_event(result: dict) -> Optional[dict]:
     """The `{"event": "stage"}` line for one fire_wait reply, or None when it names no run.
 
@@ -1011,17 +1007,20 @@ def _stage_event(result: dict) -> Optional[dict]:
     }
 
 
-def _write_stage_line(event: dict) -> None:
-    stream = _LIVE_STDOUT or sys.stdout
-    stream.write(json.dumps(event, ensure_ascii=False) + "\n")
-    stream.flush()
+def _write_stage_line(event: dict, stream: TextIO | None = None) -> None:
+    stream = stream if stream is not None else sys.stderr
+    try:
+        stream.write(json.dumps(event, ensure_ascii=False) + "\n")
+        stream.flush()
+    except (OSError, UnicodeError):
+        pass
 
 
-def _stage_line_and_title(repo_cwd: str) -> Callable[[dict], None]:
+def _stage_line_and_title(repo_cwd: str, stage_stderr: TextIO | None = None) -> Callable[[dict], None]:
     """`on_transition` for a CLI wait: the stage line, then a title refresh only when `CODEX_SESSION_ID` is set."""
 
     def on_transition(event: dict) -> None:
-        _write_stage_line(event)
+        _write_stage_line(event, stage_stderr)
         sid = os.environ.get("CODEX_SESSION_ID")
         if not sid:
             return
@@ -1058,7 +1057,7 @@ def _wait_for_fire(
     tick (so a restarted wait names the current stage first) and on every later tick whose
     `(stage, phase, freshness)` differs. ``event["lookup"]`` is `ok` for a found fire and
     `error: <reason>` for a failed lookup, so an unknown fire is told apart from an
-    observed failed one (`terminal_outcome`). The default writes one JSON line to stdout.
+    observed failed one (`terminal_outcome`). The default writes transitions to stderr.
     """
     import time as _time
 
@@ -1126,7 +1125,9 @@ def _wait_for_fire(
 # Reusable core — argv in, (stdout, stderr, exit_code) out
 # ---------------------------------------------------------------------------
 
-def _dispatch_argv(argv: list, cwd: str, *, allow_warm: bool = True) -> Tuple[str, str, int]:
+def _dispatch_argv(
+    argv: list, cwd: str, *, allow_warm: bool = True, stage_stderr: TextIO | None = None,
+) -> Tuple[str, str, int]:
     """Parse `argv`, dispatch the named op in-process, return (stdout, stderr, exit_code).
 
     The served-callable core behind BOTH `main()` (real CLI process,
@@ -1141,7 +1142,8 @@ def _dispatch_argv(argv: list, cwd: str, *, allow_warm: bool = True) -> Tuple[st
     Never touches `sys.argv`, never calls `os.getcwd()` (uses `cwd`
     EXPLICITLY everywhere a cwd is needed — repo_root resolution, a
     relative `--repo`/`--params-file` value, the `_caller_cwd` telemetry
-    stamp), never writes to the real stdout/stderr, and never calls
+    stamp), buffers output unless the CLI supplies a live `stage_stderr`
+    stream for fire-wait transitions, and never calls
     `os._exit()` or terminates the process. This matters beyond testability:
     served from inside the long-lived warm server process, "the caller's
     cwd" is the DOOR's cwd (the `cwd` argument), never this function's own
@@ -1172,7 +1174,7 @@ def _dispatch_argv(argv: list, cwd: str, *, allow_warm: bool = True) -> Tuple[st
     stderr_buf = io.StringIO()
     with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
         try:
-            _dispatch_argv_body(argv, cwd, allow_warm=allow_warm)
+            _dispatch_argv_body(argv, cwd, allow_warm=allow_warm, stage_stderr=stage_stderr)
         except SystemExit as exc:
             code = exc.code
             if code is None:
@@ -1187,7 +1189,9 @@ def _dispatch_argv(argv: list, cwd: str, *, allow_warm: bool = True) -> Tuple[st
     raise AssertionError("_dispatch_argv_body must always raise SystemExit")
 
 
-def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
+def _dispatch_argv_body(
+    argv: list, cwd: str, *, allow_warm: bool, stage_stderr: TextIO | None = None,
+) -> None:
     """Parse args, build JSON-RPC request, dispatch in-process, print result.
 
     Always exits via `raise SystemExit(<code>)` — never returns normally.
@@ -1583,7 +1587,7 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
             raise FireWaitNotWarmServedError(
                 f"{_FIRE_WAIT_OP} blocks client-side: not dispatched, run it cold."
             )
-        response, wait_exit_code = _wait_for_fire(msg, on_transition=_stage_line_and_title(cwd))
+        response, wait_exit_code = _wait_for_fire(msg, on_transition=_stage_line_and_title(cwd, stage_stderr))
     if allow_warm and response is None:
         from coordinator_core.warm.settings import is_warm_enabled
 
@@ -1898,9 +1902,7 @@ def main() -> None:
     # (Formerly armed `sys._coordinator_core_lazy_ops` here; retired along
     # with the two-channel flag it fed — see coordinator_core/ops/__init__.py.)
 
-    global _LIVE_STDOUT
-    _LIVE_STDOUT = sys.stdout
-    stdout, stderr, exit_code = _dispatch_argv(sys.argv[1:], os.getcwd())
+    stdout, stderr, exit_code = _dispatch_argv(sys.argv[1:], os.getcwd(), stage_stderr=sys.stderr)
 
     if stdout:
         sys.stdout.write(stdout)

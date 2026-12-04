@@ -102,6 +102,16 @@ def _read_receipt(guarded_script_path: Path) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
+def read_script_admission(repo_root: Path, script_path: str) -> tuple[Path, object] | None:
+    """Return a repo-contained script and its fire stamp, if any."""
+    from coordinator_core.ops._path_guard import contained_path
+
+    script = (repo_root / script_path).resolve()
+    if contained_path(emission_receipt_path(script), [repo_root]) is None:
+        return None
+    return script, (_read_receipt(script) or {}).get("fire")
+
+
 def receipt_landing_text(guarded_script_path: Path) -> Optional[str]:
     """The receipt's ``landing_markers`` joined by newlines, or ``None`` when the receipt is
     absent, unreadable, or carries no non-empty marker list."""

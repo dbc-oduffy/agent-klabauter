@@ -54,6 +54,39 @@ def fire_token_matches(receipt: Mapping, env: object) -> bool:
     return fire_token_digest(token) == recorded
 
 
+def _host_fire_path(script: Path) -> Path:
+    return script.with_name(script.name + ".host-fire.json")
+
+
+def publish_host_fire(repo_root: Path, root: dict, fire_id: str) -> None:
+    """Link the root handed to a running host back to its launcher for status reads."""
+    from coordinator_core.atomic_replace import atomic_write_bytes
+    from coordinator_core.ops.dispatch_emit.run_token import minted_at
+
+    mint = minted_at(repo_root, root["run_id"])
+    if mint is None:
+        return
+    pointer = {"fire_id": fire_id, "script_sha256": root["script_sha256"], "minted_at": mint}
+    try:
+        atomic_write_bytes(_host_fire_path(Path(root["script_path"])), json.dumps(pointer).encode("utf-8"))
+    except OSError:
+        pass
+
+
+def read_host_fire(repo_root: Path, script: Path) -> dict | None:
+    from coordinator_core.ops._path_guard import contained_path
+
+    path = contained_path(_host_fire_path(script), [repo_root])
+    if path is None:
+        return None
+    try:
+        with path.open("rb") as stream:
+            pointer = json.loads(stream.read(512))
+    except (OSError, ValueError):
+        return None
+    return pointer if isinstance(pointer, dict) else None
+
+
 def write_fire_receipt(
     script_path: Path,
     plan_path: "str | None" = None,

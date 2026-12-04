@@ -158,6 +158,78 @@ def test_active_canonical_binding_reads_the_keyed_fire(tmp_path, registry, monke
     )
 
 
+@pytest.mark.parametrize("hosted_root", [False, True], ids=["direct-admission", "hosted-root"])
+def test_recovery_reads_the_owned_admission_without_listing_fire_history(tmp_path, registry, monkeypatch, hosted_root):
+    import os
+    from time import time
+
+    import psutil
+
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.workflow_fire.receipt import publish_host_fire, stamp_fire_ownership
+    from coordinator_core.ops.workflow_fire.session_runs import _recover_admitted_fire, scoped_session_run_status
+
+    run_id, fire_id, generation = "run-a", "current", "registration"
+    script = tmp_path / "defer.workflow.mjs"
+    script.with_name(script.name + ".emitted.json").write_text("{}", encoding="utf-8")
+    assert stamp_fire_ownership(script, fire_id, "fixture-token")
+    token_script = script
+    root_binding = {}
+    minted = time()
+    if hosted_root:
+        token_script = tmp_path / f"{run_id}.workflow.mjs"
+        root_binding["emitted_root"] = dict(run_id=run_id, caller_session_id=SESSION,
+                                            script_path=str(token_script), script_sha256="a" * 64)
+    token_home = tmp_path / "tokens"
+    monkeypatch.setattr(run_token, "_record_home", lambda _: token_home)
+    monkeypatch.setattr(run_token, "legacy_record_dir", lambda _: None)
+    token = run_token._record_path(tmp_path, run_id)
+    token.parent.mkdir(parents=True)
+    token_record = {"run_id": run_id, "session_id": SESSION, "script_path": token_script.name, "minted_at": minted}
+    token.write_text(json.dumps(token_record), encoding="utf-8")
+    if hosted_root:
+        publish_host_fire(tmp_path, root_binding["emitted_root"], fire_id)
+    active = dict(executor="headless", run_id=run_id, repo_root=str(tmp_path), script_path=str(script),
+                  registration_generation=generation, execution_started=True, pid=os.getpid(),
+                  pid_birth=psutil.Process().create_time(), **root_binding)
+    put(registry, fire_id, **active)
+    for index in range(300):
+        put(registry, f"other-{index}", executor="headless", run_id=f"older-{index}", state="exited")
+    stage_path = write_run_stage_at(record_dir(tmp_path, run_id), "staged", session_id=SESSION)
+    stage = json.loads(stage_path.read_bytes())
+    stage_path.write_text(json.dumps({**stage, "fire_id": "prior", "registration_generation": "old"}),
+                          encoding="utf-8")
+
+    read = fire._read_record
+    inspected = []
+
+    def read_one(path):
+        inspected.append(path.name)
+        return read(path)
+
+    def no_listing(*args):
+        pytest.fail("recovery enumerated receipts or tokens")
+
+    monkeypatch.setattr(fire, "_read_record", read_one)
+    monkeypatch.setattr(type(registry), "glob", no_listing)
+    monkeypatch.setattr(run_token, "live_records", no_listing)
+    assert scoped_session_run_status(tmp_path, SESSION, generation, None, only_run_id=run_id) == SessionRun(
+        run_id, "running", fire_id=fire_id
+    )
+    assert inspected == [f"{fire_id}.json"]
+    if hosted_root:
+        token.write_text(json.dumps({**token_record, "minted_at": minted + 1}), encoding="utf-8")
+        assert _recover_admitted_fire(tmp_path, registry, SESSION, generation, run_id) is None
+        token.write_text(json.dumps(token_record), encoding="utf-8")
+    other_script = str(tmp_path / "another.workflow.mjs")
+    script_mismatch = ({"emitted_root": {**active["emitted_root"], "script_path": other_script}}
+                       if hosted_root else {"script_path": other_script})
+    for mismatch in ({"caller_session_id": "another-session"}, {"registration_generation": "retired"},
+                     {"run_id": "another-run"}, {"repo_root": str(tmp_path / "other")}, script_mismatch):
+        put(registry, fire_id, **{**active, **mismatch})
+        assert _recover_admitted_fire(tmp_path, registry, SESSION, generation, run_id) is None
+
+
 @pytest.mark.parametrize("stamp", ["minted", "staged"])
 def test_generic_run_stage_shows_latest_workflow_phase(tmp_path, registry, stamp):
     from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_fire
