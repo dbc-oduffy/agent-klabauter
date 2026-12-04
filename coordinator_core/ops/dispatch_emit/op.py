@@ -3430,11 +3430,15 @@ def _dispatch_emit_body(
             ask_ctx["baton"] = ask_baton
         from coordinator_core.ops.dispatch_emit import ask_brief as _ask_brief
 
+        brief_file = params.get("ask_brief_file")
         try:
+            if (params.get("em_context_digest") and not params.get("ask_brief")
+                    and _ask_brief.brief_file_missing(ask_root, brief_file)):
+                brief_file = None
             em_brief = _ask_brief.load_em_brief(
                 ask_root,
                 brief=params.get("ask_brief"),
-                brief_file=params.get("ask_brief_file"),
+                brief_file=brief_file,
                 context=params.get("ask_context")
                 or (read_em_context_paths(intake_doc) if intake_doc is not None else ()),
                 session_id=_receipt_session_id(params),

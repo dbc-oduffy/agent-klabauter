@@ -116,6 +116,47 @@ def test_deferred_fire_without_the_brief_carrier_still_carries_the_block(repo, m
     assert SENTINEL in _emit_script(repo, _without_carrier(params))
 
 
+def _with_deleted_spill(root: Path, monkeypatch) -> dict:
+    params = _deferred_params(root, ARGS, monkeypatch)
+    (root / params["ask_brief_file"]).unlink()
+    return params
+
+
+def test_a_deleted_named_spill_recovers_the_block_from_the_record(repo, monkeypatch):
+    params = _with_deleted_spill(repo, monkeypatch)
+    rec.record(repo, SENTINEL)
+    assert rec.recorded(repo, DIGEST) == SENTINEL
+    assert SENTINEL in _emit_script(repo, params)
+
+
+def test_a_deleted_named_spill_without_a_record_refuses_naming_the_drop_site(repo, monkeypatch):
+    params = _with_deleted_spill(repo, monkeypatch)
+    (repo / rec.RECORD_DIR / f"{DIGEST}.md").unlink(missing_ok=True)
+    assert rec.recorded(repo, DIGEST) is None
+    with pytest.raises(SizingFireRefused) as exc:
+        _emit_script(repo, params)
+    text = str(exc.value)
+    assert f"brief-file-missing:{params['ask_brief_file']}+record-missing" in text
+    assert f'"action":"{rec.RECOMPOSE_ACTION}"' in text
+    assert "no such file" not in text
+
+
+def test_a_deleted_named_spill_without_a_digest_still_refuses_as_no_such_file(repo, monkeypatch):
+    params = _with_deleted_spill(repo, monkeypatch)
+    params.pop(contract.EM_CONTEXT_DIGEST_PARAM)
+    with pytest.raises(SizingFireRefused) as exc:
+        _emit_script(repo, params)
+    assert "no such file" in str(exc.value)
+
+
+def test_a_named_spill_outside_the_repo_cannot_use_record_recovery(repo, monkeypatch):
+    params = _with_deleted_spill(repo, monkeypatch)
+    params["ask_brief_file"] = "../missing.md"
+    assert rec.recorded(repo, DIGEST) == SENTINEL
+    with pytest.raises(SizingFireRefused, match="outside the repo root"):
+        _emit_script(repo, params)
+
+
 def test_guard_forced_fire_of_a_minted_run_without_the_brief_carrier_still_carries_the_block(repo, monkeypatch):
     params = _inline_params(repo, ARGS, monkeypatch)
     run_id = _mint(repo, params)

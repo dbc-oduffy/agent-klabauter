@@ -141,6 +141,11 @@ def load_em_brief(
     return EmBrief(text=text, source=source, context=tuple(ctx_rel), advisories=tuple(advisories))
 
 
+def brief_file_missing(repo_root: Path, brief_file: str | None) -> bool:
+    """True when `brief_file` names an in-repo path that is not a file; a path outside the repo still refuses."""
+    return bool(brief_file) and not _rel(repo_root, brief_file, "--brief-file")[0].is_file()
+
+
 def check_em_brief_paths(repo_root: Path, *, brief_file: str | None, context: Sequence[str] = ()) -> None:
     """Refuse a --brief-file or --context path that is outside the repo or absent: stats only, no read."""
     named = [("--brief-file", brief_file)] if brief_file else []
