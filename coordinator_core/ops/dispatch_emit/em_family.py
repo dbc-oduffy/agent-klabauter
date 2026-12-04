@@ -76,12 +76,12 @@ def em_family(repo_root: Optional[Path]) -> Optional[str]:
     sid = env.get("COORDINATOR_SESSION_ID")
     if isinstance(sid, str) and sid.strip():
         return next((f for f in HEADLESS_EM_FAMILIES if headless_em_grant_matches(env, sid, f) and f in BACKENDS), None)
-    thread = env.get("CODEX_THREAD_ID")
-    if thread:
+    if env.get("CODEX_THREAD_ID") or env.get("CODEX_SESSION_ID"):
         from coordinator_core.ops.workflow_fire.authority import caller_principal
 
         principal = caller_principal(str(repo_root) if repo_root else None)
-        if principal.session_id == thread and principal.role == "em":
+        thread = principal.env.get("CODEX_THREAD_ID")
+        if thread and principal.session_id == thread and principal.role == "em":
             return "codex"
     return None
 

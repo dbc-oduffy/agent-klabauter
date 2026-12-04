@@ -55,3 +55,32 @@ def test_em_family_none_without_an_em_session(monkeypatch: pytest.MonkeyPatch, t
 def test_em_family_takes_no_override_parameter() -> None:
     with pytest.raises(TypeError):
         ef.em_family(Path("."), "mistral")  # type: ignore[call-arg]
+
+
+def _codex_env(monkeypatch: pytest.MonkeyPatch, env: dict, principal: Principal, calls: list) -> None:
+    from coordinator_core.ops.workflow_fire import authority
+    monkeypatch.setattr(ef, "interactive_em_family", lambda root, sid=None: None)
+    monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: dict(env))
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: calls.append(a) or principal)
+
+
+def test_em_family_codex_for_a_session_id_only_shell(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops.workflow_fire.authority import Principal
+    calls: list = []
+    _codex_env(monkeypatch, {"CODEX_SESSION_ID": "s1"}, Principal("t1", "em", {"CODEX_THREAD_ID": "t1"}), calls)
+    assert ef.em_family(tmp_path) == "codex"
+
+
+@pytest.mark.parametrize("principal_args", [("", "unknown", {}), ("t1", "worker", {"CODEX_THREAD_ID": "t1"}),
+                                            ("t2", "em", {"CODEX_THREAD_ID": "t1"})])
+def test_em_family_none_for_an_unresolved_codex_caller(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, principal_args) -> None:
+    from coordinator_core.ops.workflow_fire.authority import Principal
+    _codex_env(monkeypatch, {"CODEX_SESSION_ID": "s1"}, Principal(*principal_args), [])
+    assert ef.em_family(tmp_path) is None
+
+
+def test_em_family_without_codex_vars_never_asks_caller_principal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops.workflow_fire.authority import Principal
+    calls: list = []
+    _codex_env(monkeypatch, {}, Principal("t1", "em", {"CODEX_THREAD_ID": "t1"}), calls)
+    assert ef.em_family(tmp_path) is None and calls == []

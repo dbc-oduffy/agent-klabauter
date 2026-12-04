@@ -117,7 +117,10 @@ def test_completion_delivery_is_durable(tmp_path: Path, monkeypatch: pytest.Monk
     assert json.loads(path.read_text())['notify_status'] == 'queued'
 
 
-def test_source_operation_retains_unstamped_guard(tmp_path: Path) -> None:
+def test_source_operation_retains_unstamped_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "unstamped-engine"
+    source.mkdir()
+    monkeypatch.setattr(headless, "_executor_root", lambda: source)
     with pytest.raises(RuntimeError, match='not a published engine'):
         headless._invoke_source('dispatch.emit', {'ask': 'unused'}, str(tmp_path), tmp_path / 'operation', 15)
 
@@ -723,19 +726,27 @@ def test_workflow_phase_and_terminal_wake_the_bound_codex_owner_without_a_proxy(
     store.bind_run(owner, tmp_path, "run-a", fire_id="test")
     monkeypatch.setattr(session_status, "SessionStatusStore", lambda: store)
     seen = []
-    observed = Event()
+    observed, release, followup = Event(), Event(), Event()
 
     def refresh(payload, event):
         state = json.loads(path.read_bytes())["state"]
         journal = [json.loads(line) for line in Path(data["journal_path"]).read_text().splitlines()]
-        seen.append((payload, event, state, journal[-1].get("phase") or journal[-1]["type"]))
-        observed.set()
+        latest = headless.journal_phase_event(journal[-1]) or journal[-1]["type"]
+        seen.append((payload, event, state, latest))
+        if len(seen) == 1:
+            observed.set()
+            assert release.wait(2)
+        else:
+            followup.set()
 
     def stdout():
         event = {"type":"event", "event":"phase", "phase":"Review"}
         yield json.dumps(event)
         assert observed.wait(1)
-        yield json.dumps(event)
+        yield json.dumps({**event, "phase":"Execution"})
+        yield json.dumps({"type":"event", "event":"agent-start", "phase":"plan", "label":"research-leg:game-dev/G1"})
+        release.set()
+        assert followup.wait(2)
         yield json.dumps({"type":"result", "result":{}})
 
     monkeypatch.setattr(codex_lifecycle, "refresh_status_warm", refresh)
@@ -744,8 +755,9 @@ def test_workflow_phase_and_terminal_wake_the_bound_codex_owner_without_a_proxy(
                         lambda *a, **k: SimpleNamespace(pid=10, stdout=stdout(), wait=lambda:0, poll=lambda:0))
     assert headless.execute(path, terminal_runner=lambda *args: None)["outcome"] == "clean"
     payload = {"session_id":sid,"cwd":str(tmp_path),"transcript_path":str(trace)}
-    assert seen == [(payload,"WorkflowProgress","running","Review"),
+    assert seen == [(payload,"WorkflowProgress","running","review"),
+                    (payload,"WorkflowProgress","running","research-leg"),
                     (payload,"WorkflowProgress","exited","completed")]
     store.bind_run(owner, tmp_path, "run-a", fire_id="another-fire")
     headless._refresh_owner_workflow(data)
-    assert len(seen) == 2
+    assert len(seen) == 3

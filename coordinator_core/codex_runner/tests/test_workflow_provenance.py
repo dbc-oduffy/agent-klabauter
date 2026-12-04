@@ -161,7 +161,9 @@ def test_exec_thread_totals_resume_replay_and_fresh_child(tmp_path):
     receipt.update(broker_request_id=3, usage_events=[unit])
     assert workflow._append_canonical_usage(receipt)['status'] == 'incomplete'
     receipt['native_thread_id'] = '00000000-0000-4000-8000-000000000001'
+    receipt['broker_request_id'] = 1
     assert workflow._append_canonical_usage(receipt)['status'] == 'appended'
+    assert workflow._append_canonical_usage(receipt)['status'] == 'duplicate'
     rows = [json.loads(line)['payload'] for line in Path(first['path']).read_text().splitlines()]
     assert len(rows) == 3
     assert all(r['usage'] == dict(input_tokens=10000, output_tokens=1000,
@@ -205,11 +207,16 @@ def test_multiple_turns_keep_individual_tier_thresholds_and_service_tier(tmp_pat
     assert workflow._append_canonical_usage(receipt)['status'] == 'duplicate'
 
 
-def test_event_provenance_retains_observed_service_tier(tmp_path):
+def test_event_provenance_streams_codex_with_legacy_line_separators(tmp_path, monkeypatch):
     path = tmp_path / 'stdout.jsonl'
-    path.write_text(json.dumps({'type': 'session.configured', 'session': {
-        'model': 'gpt-6.1-sol', 'service_tier': 'ultrafast'}}))
-    assert workflow._event_provenance(path, 'codex')['service_tier'] == 'ultrafast'
+    start = json.dumps({'type': 'session.configured', 'session': {
+        'model': 'gpt-6.1-sol', 'service_tier': 'ultrafast'}})
+    turn = json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 42}})
+    path.write_bytes(f'{start}\u2028invalid event\r\n{turn}'.encode('utf-8'))
+    monkeypatch.setattr(Path, 'read_text', lambda *a, **k: pytest.fail('buffered all worker output'))
+    result = workflow._event_provenance(path, 'codex')
+    assert result['service_tier'] == 'ultrafast'
+    assert result['usage'] == {'input_tokens': 42}
 
 
 @pytest.mark.parametrize('usage_owner', [None, '00000000-0000-4000-8000-000000000002'])

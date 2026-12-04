@@ -4,8 +4,8 @@
   "dispatch": {
     "one_per": "cluster carrying a KEEP or MERGE-target verdict in reconciliation.md",
     "max_concurrent": 8,
-    "agent_type": "general-purpose",
-    "model": "sonnet"
+    "agent_type": "coordinator:lean-web-researcher",
+    "model": "zai-glm-5-3"
   },
   "brief": {
     "preamble_source": "coordinator/snippets/internet-research-scout.md",

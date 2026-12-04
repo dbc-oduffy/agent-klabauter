@@ -25,14 +25,18 @@ class _Router:
         return self.resp
 
 
-@pytest.fixture
-def run(monkeypatch, tmp_path):
+@pytest.fixture(params=["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"])
+def run(monkeypatch, tmp_path, request):
     for key, sub in (("CLAUDE_CONFIG_DIR", "claude"), ("VIBE_HOME", "vibe"), ("COORDINATOR_SETTINGS_HOME", "settings"),
                      ("XDG_DATA_HOME", "xdg")):
         monkeypatch.setenv(key, str(tmp_path / sub))
-    for key in ("COORDINATOR_PARENT_SESSION_ID", "MUSE_SESSION_ID", "MUSE_THREAD_ID", "VIBE_SESSION_ID"):
+    for key in (
+        "COORDINATOR_PARENT_SESSION_ID", "MUSE_SESSION_ID", "MUSE_THREAD_ID", "VIBE_SESSION_ID",
+        "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "UNIMATRIX_GROK_SESSION_ID",
+        "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "GROK_SESSION_ID",
+    ):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "worker-own")
+    monkeypatch.setenv(request.param, "worker-own")
     monkeypatch.setattr(us, "own_session_name", lambda *a, **k: "")
     monkeypatch.setattr(us, "_muse_ancestor_root", lambda *a, **k: "")
 

@@ -183,6 +183,11 @@ def test_generic_run_stage_shows_latest_workflow_phase(tmp_path, registry, stamp
     phase = {"type": "event", "event": "phase", "phase": "Specialists"}
     assert observed(phase) == "wf run-a Specialists"
     assert observed(phase, {**phase, "phase": "\x1b[1mInvalid"}) == "wf run-a Specialists"
+    start = {"type": "event", "event": "agent-start", "phase": "plan", "label": "pre-planning:game-dev"}
+    assert observed(phase, start) == "wf run-a pre-planning"
+    worker = {"type": "agent", "options": {"phase": "Plan", "label": "research-leg:game-dev/G1"}}
+    assert observed(phase, start, worker) == "wf run-a research-leg"
+    assert observed(phase, {**start, "label": "arbitrary:private"}) == "wf run-a Specialists"
     put(registry, "current", **scope, state="exited", outcome="failed", exit_code=1)
     assert observed(phase) == "wf run-a failed exit 1"
 

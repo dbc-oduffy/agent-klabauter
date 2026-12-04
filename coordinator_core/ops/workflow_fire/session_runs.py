@@ -66,6 +66,23 @@ def _epoch(value: object) -> float | None:
     return None
 
 
+def _planning_activity(phase: object, label: object) -> str | None:
+    if isinstance(phase, str) and phase.casefold() == "plan" and isinstance(label, str):
+        activity = label.partition(":")[0]
+        if activity in ("pre-planning", "research-leg", "plan-author"):
+            return activity
+    return None
+
+
+def journal_phase_event(event: dict) -> str | None:
+    if event.get("type") == "event":
+        if event.get("event") == "phase":
+            return _display_phase(event.get("phase"))
+        if event.get("event") == "agent-start":
+            return _planning_activity(event.get("phase"), event.get("label"))
+    return None
+
+
 def _journal_phase(registry: Path, fire_id: str) -> str | None:
     path = registry / "headless" / fire_id / "journal.jsonl"
     try:
@@ -87,19 +104,18 @@ def _journal_phase(registry: Path, fire_id: str) -> str | None:
             continue
         if not isinstance(event, dict):
             continue
-        if event.get("type") == "event" and event.get("event") == "phase":
-            phase = _display_phase(event.get("phase"))
-            if phase is not None:
-                return phase
+        phase = journal_phase_event(event)
+        if phase is not None:
+            return phase
         if event.get("type") == "agent":
             label = event.get("label")
             options = event.get("options")
             if isinstance(options, dict):
-                phase = _display_phase(options.get("phase"))
-                if phase is not None:
-                    return phase
                 if not isinstance(label, str):
                     label = options.get("label")
+                phase = _display_phase(options.get("phase"))
+                if phase is not None:
+                    return _planning_activity(phase, label) or phase
             if isinstance(label, str):
                 prefix = label.partition(":")[0]
                 return prefix if prefix in ("review", "plan-author") else "executing"

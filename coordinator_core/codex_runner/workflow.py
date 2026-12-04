@@ -6,6 +6,7 @@ configured default. Caller identity is lineage, never a child's own session ID.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from contextlib import nullcontext
 import json
 import hashlib
@@ -910,8 +911,11 @@ def _event_provenance(path: Path, backend: str) -> dict:
         "native_total_usage": "unknown", "model": "unknown", "effort": "unknown",
         "usage": "unknown", "observed_turn_usage_total": "unknown", "service_tier": None,
     }
-    usages = []
     try:
+        if backend == "codex":
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                lines = (line for chunk in stream for line in chunk.splitlines())
+                return _observe_provenance(lines, backend, result.copy())
         raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return result
@@ -922,6 +926,11 @@ def _event_provenance(path: Path, backend: str) -> dict:
         result["model"] = _agy_log_model(path.with_name(_AGY_LOG_NAME)) or "unknown"
     elif backend == "muse":
         result["model"] = _muse_event_model(lines) or "unknown"
+    return _observe_provenance(lines, backend, result)
+
+
+def _observe_provenance(lines: Iterable[str], backend: str, result: dict) -> dict:
+    usages = []
     for line in lines:
         try:
             event = json.loads(line)
@@ -1089,30 +1098,28 @@ def _append_canonical_usage(receipt: dict) -> dict:
                         raise ValueError('usage ledger has an incomplete final line')
                     previous = json.loads(line)
                     previous_payload = previous.get('payload', {}) if isinstance(previous, dict) else {}
-                    if isinstance(previous, dict) and previous.get('type') == 'coordinator_usage':
-                        seen[(previous_payload.get('session_id'), previous_payload.get('request_id'))] = previous_payload
-                child_history = [p for (sid, _), p in seen.items() if sid == child]
+                    if (isinstance(previous, dict) and previous.get('type') == 'coordinator_usage'
+                            and previous_payload.get('session_id') == child):
+                        seen[previous_payload.get('request_id')] = previous_payload
+                latest_child = next(reversed(seen.values()), None)
                 for event in records:
                     payload = event['payload']
-                    prior_payload = seen.get((child, payload['request_id']))
+                    prior_payload = seen.get(payload['request_id'])
                     if prior_payload and payload.get('model_evidence', {}).get('source') == 'provider_terminal_response':
                         if prior_payload.get('model') != payload['model']:
                             raise ValueError('existing provider response has a different served model')
                     original = payload.get('exec_thread_total', payload['usage'])
-                    if prior_payload and payload.get('model_evidence', {}).get('source') == 'provider_terminal_response':
-                        if prior_payload.get('model') != payload['model']:
-                            raise ValueError('existing provider response has a different served model')
                     if prior_payload and prior_payload.get('exec_thread_total', prior_payload.get('usage')) != original:
                         raise ValueError('existing request has different counters; legacy aggregate or conflicting replay')
-                    if not prior_payload and child_history and 'exec_thread_total' in payload:
-                        previous_total = child_history[-1].get('exec_thread_total')
+                    if not prior_payload and latest_child is not None and 'exec_thread_total' in payload:
+                        previous_total = latest_child.get('exec_thread_total')
                         if not previous_total or original.keys() != previous_total.keys() or any(original[k] < previous_total[k] for k in original):
                             return {'status': 'incomplete', 'reason': 'Codex thread has no comparable previous total'}
                         delta = {k: value - previous_total[k] for k, value in original.items()}
                         if delta.get('ttl_12h_tokens', 0) > delta['cache_creation_input_tokens']:
                             return {'status': 'incomplete', 'reason': '12h writes exceed incremental writes'}
                         payload['usage'] = delta
-                missing = [event for event in records if (child, event['payload']['request_id']) not in seen]
+                missing = [event for event in records if event['payload']['request_id'] not in seen]
                 for event in missing:
                     stream.write(json.dumps(event, ensure_ascii=False) + '\n')
                 stream.flush()

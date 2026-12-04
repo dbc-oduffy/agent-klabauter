@@ -62,7 +62,7 @@ def live_run_ids(session_id: str, root: str) -> list:
         deadline = _now() + SCAN_BUDGET_S
         harness_ids = flag_em_poll_in_flight.session_workflow_run_ids(session_id)
         if not harness_ids and root:
-            native = _native_live_run_id(session_id, root)
+            native = _native_live_run_id(session_id, root, deadline=deadline)
             return [native] if native else []
         engine_ids = _engine_run_id_map(session_id)
         for run_id in harness_ids:
@@ -93,12 +93,28 @@ def live_run_ids(session_id: str, root: str) -> list:
         return []
 
 
-def _native_live_run_id(session_id: str, root: str) -> str | None:
+def _native_live_run_id(session_id: str, root: str, *, deadline: float | None = None) -> str | None:
     from pathlib import Path
 
-    from coordinator_core.session.engine_route_state import PHASE_IN_FLIGHT, native_session_route_phase
+    from coordinator_core.session import em_turn_count
+    from coordinator_core.session.engine_route_state import (
+        PHASE_IN_FLIGHT,
+        native_session_route_phase,
+        unbound_native_route_phase,
+    )
 
-    phase = native_session_route_phase(Path(root), session_id)
+    repo_root = Path(root)
+    phase = native_session_route_phase(repo_root, session_id)
+    if phase is None:
+        deadline = _now() + SCAN_BUDGET_S if deadline is None else deadline
+        if _now() >= deadline:
+            return None
+        prior = (em_turn_count.read_state(repo_root, session_id, None) or {}).get("last_engine_run_id")
+        if _now() >= deadline:
+            return None
+        phase = unbound_native_route_phase(repo_root, session_id, prior if isinstance(prior, str) else None)
+        if _now() >= deadline:
+            return None
     return phase.run_id if phase == PHASE_IN_FLIGHT else None
 
 

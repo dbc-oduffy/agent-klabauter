@@ -36,11 +36,28 @@ def caller_principal(cwd: str | None = None) -> Principal:
 
     env = effective_caller_env()
     sid = core.attributable_session_id(cwd)
+    if (not sid and not core.in_warm_served_request() and not env.get('CODEX_THREAD_ID')
+            and env.get('CODEX_SESSION_ID')):
+        import os
+        from coordinator_core.session import external_registry
+
+        thread = external_registry.codex_thread_for_session(env['CODEX_SESSION_ID'], os.getpid())
+        if thread:
+            sid = thread
+            env = {**env, 'CODEX_THREAD_ID': thread}
     try:
         role = role_for_caller(env, sid)
     except (ImportError, OSError, ValueError, TypeError):
         role = 'unknown'
     return Principal(sid or '', role, env)
+
+
+def _main() -> None:
+    """Read-only live replay: print the caller principal's session id and role and the resolved em_family as JSON."""
+    from coordinator_core.ops.dispatch_emit.em_family import em_family
+
+    principal = caller_principal()
+    print(json.dumps({'session_id': principal.session_id, 'role': principal.role, 'em_family': em_family(None)}))
 
 
 def require_submission_em(session_id: str, cwd: str) -> str | None:
@@ -291,3 +308,7 @@ def assigned_script_delegation(script_path: str, expected: str | None,
     except (OSError, ValueError, TypeError, AttributeError, fire.RepoRootUnresolvableError,
             fire.ScriptOutsideRepoRootError):
         return False, 'assigned script delegation evidence is unreadable or invalid'
+
+
+if __name__ == '__main__':
+    _main()

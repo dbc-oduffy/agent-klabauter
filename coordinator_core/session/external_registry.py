@@ -895,6 +895,20 @@ def lookup(session_id: str, directory: Path | None = None) -> dict | None:
         return None
 
 
+def codex_thread_for_session(session_id: str, caller_pid: int, directory: Path | None = None) -> str | None:
+    """Canonical sid of the live, birth-verified Codex row named by `session_id` whose host is an
+    ancestor of `caller_pid`; any miss, mismatch or error is None."""
+    try:
+        sid = _sid(session_id)
+        for folder in _search_dirs(directory):
+            row = _verified_row(sid, folder, "codex")
+            if row is not None and _caller_shares_codex_host(caller_pid, row):
+                return sid
+        return None
+    except Exception:
+        return None
+
+
 def claude_registry_dir(directory: Path | None = None) -> Path:
     return Path(directory) if directory is not None else settings_home() / "host-sessions" / "claude"
 

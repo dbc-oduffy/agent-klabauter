@@ -18,14 +18,15 @@ Spec backlink: docs/plans/2026-08-21-engine-half-of-the-roadmap-sprint-spine-spl
 chunk C10. Source memo:
 cross-repo/inbox/2026-08-20-coordinator-content-repo-em-roadmap-sprint-split-assembler-ops.md.
 
-Consumes manifest (13 ops, corrected census — NOT 25, DoE's original count
-was wrong): 3 literal-name (`roadmap-number-stubs`, `audit-roadmap`,
+Consumes manifest (12 ops, corrected census — NOT 25, DoE's original count
+was wrong; `dispatch-cluster-scout` was gravestoned, see
+docs/decisions/DR-cluster-scout-planner-gravestone.md): 3 literal-name (`roadmap-number-stubs`, `audit-roadmap`,
 `coordinator-doc-new`), 3 capability matches under a different name
 (`read-authoring-session-path`, `stamp-deployment-state`,
-`reject-path-shaped-gate-dependency`), 7 adapted-not-bound
+`reject-path-shaped-gate-dependency`), 6 adapted-not-bound
 (`inventory-corpus-files`, `read-sizing-object-fields`,
 `detect-pm-gate-signal`, `generate-stub-index-query-callout`,
-`dispatch-cluster-scout`, `stamp-problem-set-field`,
+`stamp-problem-set-field`,
 `stamp-sizing-object-field`). This module names candidate ops in
 `directives[].cli` for the spine/both rows it reaches; it never imports or
 calls any of them (an assembler `brief` is read-only per the contract, same
@@ -153,7 +154,6 @@ CLASS_A_GLUE = (
 ENTRY_POINTS = ("A", "B", "C", "D")
 
 _SPINE_CANDIDATE_OPS: dict[str, str] = {
-    "p1.5.1-dispatch-scouts": "dispatch-cluster-scout",
     "p2.1.5-number-stubs": "roadmap-number-stubs",
     "p2.4-disjointness-audit": "audit-roadmap",
     "p2.6-2.7-audit-roadmap-close": "audit-roadmap",
@@ -377,7 +377,7 @@ def _spine_mechanical_directives(entry_point: Optional[str], run_id: Optional[st
     directives.append(
         _directive(
             "d-dispatch-cluster-scout",
-            _SPINE_CANDIDATE_OPS["p1.5.1-dispatch-scouts"],
+            None,
             ["--run-id", run_id or ""],
             None,
             False,

@@ -19,6 +19,7 @@ import uuid
 from coordinator_core.ops.workflow_fire import fire
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, stamp_fire_ownership
+from coordinator_core.ops.workflow_fire.session_runs import journal_phase_event
 from coordinator_core.ops.workflow_fire.wait import DEFAULT_TIMEOUT_S
 
 
@@ -1763,16 +1764,31 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                 journal({'type': 'started', 'pid': process.pid, 'script_path': str(script)})
                 with ThreadPoolExecutor(max_workers=8) as workers:
                     pending_agents = []
-                    last_phase, refresh = None, None
+                    last_phase, refreshing = None, False
+                    phase_lock = threading.Lock()
+
+                    def refresh_phases() -> None:
+                        nonlocal refreshing
+                        observed = None
+                        while True:
+                            with phase_lock:
+                                if last_phase == observed:
+                                    refreshing = False
+                                    return
+                                observed = last_phase
+                            _refresh_owner_workflow(record)
+
                     try:
                         for line in process.stdout:
                             event = json.loads(line)
                             journal(event)
-                            if event.get("type") == "event" and event.get("event") == "phase":
-                                phase = event.get("phase")
-                                if isinstance(phase, str) and phase != last_phase and (refresh is None or refresh.done()):
+                            phase = journal_phase_event(event)
+                            if phase is not None and phase != last_phase:
+                                with phase_lock:
                                     last_phase = phase
-                                    refresh = workers.submit(_refresh_owner_workflow, record)
+                                    if not refreshing:
+                                        refreshing = True
+                                        workers.submit(refresh_phases)
                             if event.get('event') == 'workflow-start':
                                 child_path = event.get('script_path')
                                 if isinstance(child_path, str) and child_path not in child_workflows:

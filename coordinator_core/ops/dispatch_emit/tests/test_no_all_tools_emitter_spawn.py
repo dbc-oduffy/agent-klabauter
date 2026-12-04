@@ -59,9 +59,6 @@ _READER_ALLOWLIST = {
     "coordinator_core/ops/dispatch_emit/pipeline_compose.py": (
         "the manifest value a stage may still carry; _narrow_type rewrites it to a narrow type before emitting"
     ),
-    "coordinator_core/roadmap/cluster_scout.py": (
-        "the fragment value a scout may still carry; the dispatch decision resolves it to a narrow type"
-    ),
 }
 
 
@@ -213,7 +210,7 @@ def test_an_injected_typed_call_is_not_reported():
 
 def _bare_general_purpose_constants() -> dict[str, list[int]]:
     paths = [p for sub in ("ops/dispatch_emit", "ops/review_mint") for p in (_REPO / "coordinator_core" / sub).rglob("*.py")]
-    paths += [_REPO / "coordinator_core/ops/_research_contract.py", _REPO / "coordinator_core/roadmap/cluster_scout.py"]
+    paths += [_REPO / "coordinator_core/ops/_research_contract.py"]
     found: dict[str, list[int]] = {}
     for path in paths:
         if "tests" in path.parts:
