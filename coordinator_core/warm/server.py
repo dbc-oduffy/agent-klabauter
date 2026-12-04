@@ -5921,7 +5921,13 @@ def _prepare_fire_owners(repo_root: Any) -> None:
     try:
         from coordinator_core.ops.workflow_fire import fire, fire_owner_index
 
-        fire_owner_index.ensure_bootstrapped(fire._registry_dir(str(repo_root)))
+        registry = fire._registry_dir(str(repo_root))
+        if os.name == "nt":
+            from coordinator_core.ops.workflow_fire import ntfs_receipt_owners
+
+            ntfs_receipt_owners.prepare(registry)
+        else:
+            fire_owner_index.ensure_bootstrapped(registry)
     except (OSError, RuntimeError):
         pass
 

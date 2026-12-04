@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from datetime import datetime
 from math import isfinite
@@ -178,10 +179,17 @@ def scoped_session_run_status(
 
     from coordinator_core.ops.workflow_fire import fire_owner_index
 
-    ids = fire_owner_index.list_owner_fires(registry, session_id, generation) if fire_owner_index.ready_for_read(registry) else None
-    candidates = (
-        registry.glob("*.json") if ids is None else (fire._record_path(registry, fire_id) for fire_id in ids)
-    )
+    candidates = None
+    if os.name == "nt":
+        from coordinator_core.ops.workflow_fire import ntfs_receipt_owners
+
+        candidates = ntfs_receipt_owners.candidates(registry, session_id)
+    elif fire_owner_index.ready_for_read(registry):
+        ids = fire_owner_index.list_owner_fires(registry, session_id, generation)
+        if ids is not None:
+            candidates = (fire._record_path(registry, fire_id) for fire_id in ids)
+    if candidates is None:
+        candidates = registry.glob("*.json")
     latest: dict[str, tuple[tuple[float, str], dict, dict]] = {}
     for path in candidates:
         try:

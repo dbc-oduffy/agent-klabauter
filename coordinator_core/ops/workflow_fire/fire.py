@@ -599,11 +599,29 @@ def _write_record(path: Path, record: dict) -> dict:
         tmp = path.with_suffix(path.suffix + f".tmp{os.getpid()}-{uuid.uuid4().hex}")
         data = json.dumps(record, indent=2, sort_keys=True).encode("utf-8")
         tmp.write_bytes(data)
-        os.replace(tmp, path)
+        try:
+            _replace_receipt(tmp, path)
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         return data
 
     write_record(path, record, replace)
     return record
+
+
+def _replace_receipt(source: Path, target: Path) -> None:
+    for delay in (0.002, 0.004, 0.008, None):
+        try:
+            os.replace(source, target)
+            return
+        except OSError as error:
+            if delay is None or os.name != "nt" or getattr(error, "winerror", None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
 
 
 def _read_record(path: Path) -> Optional[dict]:
