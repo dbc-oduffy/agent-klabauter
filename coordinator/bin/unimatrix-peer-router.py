@@ -39,6 +39,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -122,6 +123,114 @@ def _drain_queued_sessions() -> list:
         except Exception as e:
             failures.append((path.stem, f"{type(e).__name__}: {e}"))
     return failures
+
+
+DISCOVERY_CYCLE_RING = 64
+DISCOVERY_CYCLE_LOG_CPU_MS = 50
+DISCOVERY_FLOOR_SECONDS = 30
+
+
+def _stat_stamp(path) -> tuple | None:
+    """`(st_mtime_ns, st_size)` of `path`, or None when it cannot be stat'ed."""
+    try:
+        st = os.stat(path)
+    except (OSError, TypeError, ValueError):
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+_FILE_EVENTS = [0]
+_FILE_HOOK_INSTALLED = []
+
+
+def _install_file_counter() -> None:
+    """Install, once per module copy, the process-wide audit hook counting `open` and `sqlite3.connect` events."""
+    if _FILE_HOOK_INSTALLED:
+        return
+    _FILE_HOOK_INSTALLED.append(True)
+    counter = _FILE_EVENTS
+
+    def hook(event, args) -> None:
+        if event == "open" or event == "sqlite3.connect":
+            counter[0] += 1
+
+    sys.addaudithook(hook)
+
+
+def _cumulative_bytes_read() -> tuple:
+    """`(bytes, kind, reason)`: cumulative bytes read, `kind` `syscall` or `disk` (macOS); bytes None with a reason on failure."""
+    try:
+        if sys.platform.startswith("linux"):
+            with open("/proc/self/io", "rb") as f:
+                for line in f.read().decode("ascii", "replace").splitlines():
+                    if line.startswith("rchar:"):
+                        return int(line.split(":", 1)[1]), "syscall", None
+            return None, "syscall", "rchar missing from /proc/self/io"
+        import ctypes
+        if sys.platform == "win32":
+            class _IoCounters(ctypes.Structure):
+                _fields_ = [(n, ctypes.c_ulonglong) for n in (
+                    "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                    "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel32.GetProcessIoCounters.argtypes = [ctypes.c_void_p, ctypes.POINTER(_IoCounters)]
+            counters = _IoCounters()
+            if not kernel32.GetProcessIoCounters(kernel32.GetCurrentProcess(), ctypes.byref(counters)):
+                return None, "syscall", f"GetProcessIoCounters failed: {ctypes.get_last_error()}"
+            return int(counters.ReadTransferCount), "syscall", None
+        if sys.platform == "darwin":
+            class _RusageInfoV2(ctypes.Structure):
+                _fields_ = [("ri_uuid", ctypes.c_ubyte * 16)] + [(n, ctypes.c_uint64) for n in (
+                    "ri_user_time", "ri_system_time", "ri_pkg_idle_wkups", "ri_interrupt_wkups", "ri_pageins",
+                    "ri_wired_size", "ri_resident_size", "ri_phys_footprint", "ri_proc_start_abstime",
+                    "ri_proc_exit_abstime", "ri_child_user_time", "ri_child_system_time",
+                    "ri_child_pkg_idle_wkups", "ri_child_interrupt_wkups", "ri_child_pageins",
+                    "ri_child_elapsed_abstime", "ri_diskio_bytesread", "ri_diskio_byteswritten")]
+
+            libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+            info = _RusageInfoV2()
+            rc = libproc.proc_pid_rusage(ctypes.c_int(os.getpid()), ctypes.c_int(2), ctypes.byref(info))
+            if rc != 0:
+                return None, "disk", f"proc_pid_rusage failed: {ctypes.get_errno()}"
+            return int(info.ri_diskio_bytesread), "disk", None
+        return None, "syscall", f"no byte counter on {sys.platform}"
+    except Exception as exc:
+        kind = "disk" if sys.platform == "darwin" else "syscall"
+        return None, kind, f"{type(exc).__name__}: {exc}"
+
+
+def _discovery_probe() -> tuple:
+    """`(cpu_seconds, file_events, bytes_read, bytes_kind, bytes_reason)` at this instant, process-wide."""
+    read, kind, reason = _cumulative_bytes_read()
+    return time.process_time(), _FILE_EVENTS[0], read, kind, reason
+
+
+class _PhaseMeter:
+    """Context manager recording one phase's cpu_ms, files and bytes into `phases[name]` on exit, raise included."""
+
+    def __init__(self, phases: dict, name: str) -> None:
+        self.phases, self.name = phases, name
+
+    def __enter__(self) -> "_PhaseMeter":
+        self.start = _discovery_probe()
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        self.phases[self.name] = _probe_delta(self.start, _discovery_probe())
+        return False
+
+
+def _probe_delta(start: tuple, end: tuple) -> dict:
+    out = {"cpu_ms": round((end[0] - start[0]) * 1000.0, 3), "files": end[1] - start[1]}
+    if start[2] is None or end[2] is None:
+        out["bytes"] = None
+        out["bytes_reason"] = end[4] or start[4]
+    else:
+        out["bytes"] = end[2] - start[2]
+    out["bytes_kind"] = end[3]
+    return out
 
 
 def _roster():
@@ -1508,6 +1617,9 @@ class Router:
         self.unlegged_scans = {}
         self.pending_faces = set()  # pending_legs names whose face this router spawned; a pending face never enters self.peers
         self.scanner = None
+        self.discovery_cycles = deque(maxlen=DISCOVERY_CYCLE_RING)
+        self.discovery_skipped = 0
+        self.activity = 0
         self.transport_sources = {}  # infrastructure face name -> registered caller name or None
         self.transport_targets = {}  # each infrastructure face is one source/destination conversation
         self.transport_origins = {}  # face name -> the sender name it carried, registered or not
@@ -2130,23 +2242,73 @@ class Router:
         self.discovered.discard(name)
         self.log("retired", name)
 
-    async def _scan_discovered(self):
+    async def _scan_discovered(self) -> None:
+        _install_file_counter()
+        seen = None
+        seen_activity = self.activity
+        last_floor = time.monotonic()
         while True:
             await asyncio.sleep(LEG_SCAN_SECONDS)
+            phases = {}
+            cycle_start = _discovery_probe()
+            fingerprint, activity = self._discovery_fingerprint(), self.activity
+            unchanged = fingerprint == seen and activity == seen_activity
+            floor_due = time.monotonic() - last_floor >= DISCOVERY_FLOOR_SECONDS
+            seen, seen_activity = fingerprint, activity
+            if unchanged:
+                self.discovery_skipped += 1
+            if floor_due:
+                last_floor = time.monotonic()
             try:
-                await self.check_control_socket()
-                await self.refresh_discovered()
-                await self._repair_faces()
+                with _PhaseMeter(phases, "check_control_socket"):
+                    await self.check_control_socket()
+                if floor_due or not unchanged:
+                    with _PhaseMeter(phases, "refresh_discovered"):
+                        await self.refresh_discovered()
+                    with _PhaseMeter(phases, "repair_faces"):
+                        await self._repair_faces()
                 async with self.mirror_lock:
-                    self._expire_mirror_routes()
-                await self._reconcile_transports()
+                    with _PhaseMeter(phases, "expire_mirror_routes"):
+                        self._expire_mirror_routes()
+                if floor_due or not unchanged:
+                    with _PhaseMeter(phases, "reconcile_transports"):
+                        await self._reconcile_transports()
             except Exception as e:
                 self.log("DISCOVER-SCAN-FAILED", type(e).__name__, e)
             try:
-                for failure in await asyncio.to_thread(_drain_queued_sessions):
-                    self.log("QUEUE-DRAIN-FAILED", *failure)
+                with _PhaseMeter(phases, "queue_drain"):
+                    for failure in await asyncio.to_thread(_drain_queued_sessions):
+                        self.log("QUEUE-DRAIN-FAILED", *failure)
             except Exception as e:
                 self.log("QUEUE-DRAIN-FAILED", type(e).__name__, e)
+            self._record_discovery_cycle(cycle_start, phases, skipped=unchanged)
+
+    def _discovery_fingerprint(self) -> tuple:
+        """Stat stamps of the Router's own discovery inputs: no reads, one stat per path, a missing path stamps None."""
+        paths = [self.sessions_dir, self.legs_dir, self.codex_locks_dir, self.presence_dir, self.peers_file,
+                 Path(self.state_dir) / FOOTER_ROUTES_FILE]
+        databases = []
+        try:
+            for db in Path(self.codex_home).glob("state_*.sqlite"):
+                version = re.fullmatch(r"state_(\d+)\.sqlite", db.name)
+                if version:
+                    databases.append((int(version.group(1)), db))
+        except OSError:
+            pass
+        if databases:
+            newest = max(databases)[1]
+            paths += [newest, f"{newest}-wal"]
+        return tuple(_stat_stamp(p) for p in paths if p is not None)
+
+    def _record_discovery_cycle(self, cycle_start: tuple, phases: dict, skipped: bool = False) -> None:
+        cycle = _probe_delta(cycle_start, _discovery_probe())
+        cycle["ts"] = time.time()
+        cycle["skipped"] = skipped
+        cycle["phases"] = phases
+        self.discovery_cycles.append(cycle)
+        if cycle["cpu_ms"] > DISCOVERY_CYCLE_LOG_CPU_MS:
+            self.log("DISCOVER-CYCLE", f"cpu_ms={cycle['cpu_ms']}", f"files={cycle['files']}",
+                     f"bytes={cycle['bytes']}", " ".join(f"{n}={p['cpu_ms']}" for n, p in phases.items()))
 
     async def _repair_faces(self):
         """Restore missing listeners and replace listeners that lost their endpoint."""
@@ -2261,8 +2423,9 @@ class Router:
         face = HostedFace(reg)
         handler = face_handler(reg, self._dispatch, lambda: self.faces.get(name) is face and not self.draining)
 
-        async def receive(reader, writer):
+        async def receive(reader, writer) -> None:
             self.inflight += 1
+            self.activity += 1
             try:
                 await handler(reader, writer)
             finally:
@@ -2391,8 +2554,9 @@ class Router:
             await asyncio.sleep(0.02)
         return True
 
-    async def _on_ctl(self, reader, writer):
+    async def _on_ctl(self, reader, writer) -> None:
         self.inflight += 1
+        self.activity += 1
         try:
             await self._serve_ctl(reader, writer)
         finally:
@@ -2491,6 +2655,8 @@ class Router:
         op = req.get("op") if isinstance(req, dict) else None
         if op == "ping":
             return {"ok": True}
+        if op == "discovery-stats":
+            return {"ok": True, "cycles": list(self.discovery_cycles), "skipped": self.discovery_skipped}
         if op == "codex-seat-face":
             return self._codex_seat_face(req.get("session_id"))
         if op == "daemon-roster":
@@ -3076,14 +3242,20 @@ class Router:
                 names.add(e["name"])
         return sorted(names)
 
-    def _external_session_snapshot(self, loaded=None):
+    def _external_session_snapshot(self, loaded=None) -> tuple:
         if loaded is None:
             loaded = self._session_rows()
-        eligible = [entry for entry in loaded
-                    if isinstance(entry.get("name"), str) and entry["name"] not in self.peers
-                    and entry["name"] not in self.transport_sources and not entry.get("unimatrixTransport")
-                    and isinstance(entry.get("pid"), int) and _roster().pid_alive(entry["pid"])
-                    and self.external_codex_sendable(entry)]
+        candidates = [entry for entry in loaded
+                      if isinstance(entry.get("name"), str) and entry["name"] not in self.peers
+                      and entry["name"] not in self.transport_sources and not entry.get("unimatrixTransport")
+                      and isinstance(entry.get("pid"), int) and _roster().pid_alive(entry["pid"])]
+        uuids = {}
+        for entry in candidates:
+            decided, value = Router._external_codex_local_verdict(entry)
+            if not decided:
+                uuids[value] = None
+        metadata = codex_thread_metadata(self.codex_home, uuids) if uuids else {}
+        eligible = [entry for entry in candidates if self.external_codex_sendable(entry, metadata=metadata)]
         return loaded, eligible
 
     def session_details(self, eligible=None):
@@ -3338,8 +3510,9 @@ class Router:
         reg.data.update(unimatrixRouterPid=reg.pid, unimatrixRouterStart=self.owner_start, unimatrixTransport=True)
         handler = face_handler(reg, self._dispatch)
 
-        async def receive(reader, writer):
+        async def receive(reader, writer) -> None:
             self.inflight += 1
+            self.activity += 1
             self._transport_started(name)
             try:
                 await handler(reader, writer)
@@ -3533,8 +3706,9 @@ class Router:
         route.reg.data = route.entry = data
         route.key, route.tunnel_remote = key, tunnel
 
-    async def _serve_mirror(self, route, reader, writer):
+    async def _serve_mirror(self, route, reader, writer) -> None:
         self.inflight += 1
+        self.activity += 1
         try:
             try:
                 raw = await reader.readexactly(FRAME_LIMIT + 1)
@@ -3905,15 +4079,12 @@ class Router:
         self.log("SENT", peer, "->", to, frame["msg_id"])
         return {"ok": True, "msg_id": frame["msg_id"], "written": True, **_receipt(reached, frame, far)}
 
-    def external_codex_sendable(self, entry):
-        """Gate resolved roster identity, never infer native UUID from a face/name/PID.
-
-        Remote mirrors carry a live local bridge generation plus explicit far
-        socket/box fields. Their native source belongs to that box, not our DB.
-        """
+    @staticmethod
+    def _external_codex_local_verdict(entry) -> tuple:
+        """Pure (no DB) gate: (True, verdict) when decided, else (False, local Codex thread UUID) awaiting its metadata row."""
         roster = _roster()
         if roster.session_identity(entry).get('vendor') != 'codex':
-            return not roster.claude_worker(entry)
+            return True, not roster.claude_worker(entry)
         remote_fields = ('unimatrixRemote', 'macSocketPath', 'unimatrixMirror')
         if any(entry.get(key) for key in remote_fields):
             remote, far_socket, box = (entry.get('unimatrixRemote'), entry.get('macSocketPath'), entry.get('box'))
@@ -3921,20 +4092,34 @@ class Router:
             if not (isinstance(remote, str) and remote.strip() and isinstance(far_socket, str) and far_socket
                     and isinstance(box, str) and box.strip() and _contract().box_id(box) != _contract().local_box()
                     and type(pid) is int and pid > 0 and type(far_pid) is int and far_pid > 0):
-                return False
+                return True, False
             try:
-                return (roster.pid_alive(pid) and entry.get('procStart') is not None
-                        and entry['procStart'] == roster.proc_start(pid)
-                        and entry.get('pidDomain') == roster.pid_domain())
+                return True, (roster.pid_alive(pid) and entry.get('procStart') is not None
+                              and entry['procStart'] == roster.proc_start(pid)
+                              and entry.get('pidDomain') == roster.pid_domain())
             except (OSError, ValueError, TypeError):
-                return False
+                return True, False
         target, session_id = entry.get('target'), entry.get('session_id')
         if target is not None and session_id is not None and target != session_id:
-            return False
+            return True, False
         target = target if target is not None else session_id
         if not isinstance(target, str) or not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', target):
-            return False
-        return codex_is_sendable_root(codex_thread_metadata(self.codex_home, [target]).get(target, {}))
+            return True, False
+        return False, target
+
+    def external_codex_sendable(self, entry, metadata=None) -> bool:
+        """Gate resolved roster identity, never infer native UUID from a face/name/PID.
+
+        Remote mirrors carry a live local bridge generation plus explicit far
+        socket/box fields. Their native source belongs to that box, not our DB.
+        `metadata` is a caller-local codex_thread_metadata mapping for a batched snapshot; None looks the target up alone.
+        """
+        decided, value = Router._external_codex_local_verdict(entry)
+        if decided:
+            return value
+        if metadata is None:
+            metadata = codex_thread_metadata(self.codex_home, [value])
+        return codex_is_sendable_root(metadata.get(value, {}))
 
     def codex_subagent_root(self, ident):
         """None when `ident` is not a known Codex sub-agent; else its sendable root thread id, or "" if unresolvable."""
@@ -4378,6 +4563,20 @@ def cmd_send(argv) -> int:
     return 0
 
 
+def cmd_discovery_stats(argv) -> int:
+    p = argparse.ArgumentParser(prog="unimatrix-peer-router.py discovery-stats")
+    p.add_argument("--endpoint-dir", default=None)
+    a = p.parse_args(argv)
+    ctl = endpoint_path(ROUTER_ENDPOINT_SEED, a.endpoint_dir)
+    try:
+        resp = request_line(ctl, {"op": "discovery-stats"})
+    except OSError as e:
+        print(f"router not reachable at {ctl}: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(resp))
+    return 0 if resp.get("ok") else 1
+
+
 def cmd_face(argv) -> int:
     p = argparse.ArgumentParser(prog="unimatrix-peer-router.py face")
     p.add_argument("--name", required=True)
@@ -4450,12 +4649,14 @@ def cmd_serve(argv):
     return 0
 
 
-def main(argv=None):
+def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv and argv[0] == "face":
         return cmd_face(argv[1:])
     if argv and argv[0] == "send":
         return cmd_send(argv[1:])
+    if argv and argv[0] == "discovery-stats":
+        return cmd_discovery_stats(argv[1:])
     if "--restart" in argv:
         return cmd_restart(argv)
     return cmd_serve(argv)

@@ -2206,9 +2206,9 @@ def test_list_op_names_peers_and_live_sessions_but_not_the_router_faces(box, mon
             checked = []
             original = r.external_codex_sendable
 
-            def check(entry):
+            def check(entry, **kw):
                 checked.append(entry["name"])
-                return original(entry)
+                return original(entry, **kw)
 
             monkeypatch.setattr(r, "external_codex_sendable", check)
             resp = await r._dispatch({"op": "list"})
