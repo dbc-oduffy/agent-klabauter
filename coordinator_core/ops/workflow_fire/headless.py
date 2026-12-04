@@ -1768,18 +1768,20 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                         process.stdin.flush()
             child_workflows = record.setdefault('child_workflows', [])
 
-            def pump() -> None:
+            def pump(*, announce_start: bool = False) -> None:
                 nonlocal result, terminal, error
                 journal({'type': 'started', 'pid': process.pid, 'script_path': str(script)})
                 # invariant: a full agent fanout cannot queue the owner's progress behind its own work.
                 with ThreadPoolExecutor(max_workers=1) as status, ThreadPoolExecutor(max_workers=8) as workers:
                     pending_agents = []
-                    last_phase, refreshing = None, False
+                    last_phase = None
+                    refreshing = bool(announce_start and record.get('backend') == 'codex'
+                                      and record.get('registration_generation'))
                     phase_lock = threading.Lock()
 
                     def refresh_phases() -> None:
                         nonlocal refreshing
-                        observed = None
+                        observed = object()
                         while True:
                             with phase_lock:
                                 if last_phase == observed:
@@ -1788,6 +1790,8 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                                 observed = last_phase
                             _refresh_owner_workflow(record)
 
+                    if refreshing:
+                        status.submit(refresh_phases)
                     try:
                         for line in process.stdout:
                             event = json.loads(line)
@@ -1818,7 +1822,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                 if code or error or not terminal:
                     raise RuntimeError(error or f'runtime exited {code} without a completed result')
 
-            pump()
+            pump(announce_start=True)
             from coordinator_core.ops.dispatch_emit.fan_launcher import MAX_STAGE_ROUNDS
             for _ in range(MAX_STAGE_ROUNDS):
                 twin_sha = _pending_staged_twin(result, staged_binding, Path(record['repo_root']),

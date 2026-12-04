@@ -733,20 +733,23 @@ def test_workflow_phase_and_terminal_wake_the_bound_codex_owner_without_a_proxy(
     store.bind_run(owner, tmp_path, "run-a", fire_id="test")
     monkeypatch.setattr(session_status, "SessionStatusStore", lambda: store)
     seen = []
-    observed, release, followup = Event(), Event(), Event()
+    started, observed, release, followup = Event(), Event(), Event(), Event()
 
     def refresh(payload, event):
         state = json.loads(path.read_bytes())["state"]
         journal = [json.loads(line) for line in Path(data["journal_path"]).read_text().splitlines()]
         latest = headless.journal_phase_event(journal[-1]) or journal[-1]["type"]
         seen.append((payload, event, state, latest))
-        if len(seen) == 1:
+        if latest == "started":
+            started.set()
+        elif latest == "review":
             observed.set()
             assert release.wait(2)
         else:
             followup.set()
 
     def stdout():
+        assert started.wait(1), "title did not refresh before the first phase"
         event = {"type":"event", "event":"phase", "phase":"Review"}
         yield json.dumps(event)
         assert observed.wait(1)
@@ -762,12 +765,13 @@ def test_workflow_phase_and_terminal_wake_the_bound_codex_owner_without_a_proxy(
                         lambda *a, **k: SimpleNamespace(pid=10, stdout=stdout(), wait=lambda:0, poll=lambda:0))
     assert headless.execute(path, terminal_runner=lambda *args: None)["outcome"] == "clean"
     payload = {"session_id":sid,"cwd":str(tmp_path),"transcript_path":str(trace)}
-    assert seen == [(payload,"WorkflowProgress","running","review"),
+    assert seen == [(payload,"WorkflowProgress","running","started"),
+                    (payload,"WorkflowProgress","running","review"),
                     (payload,"WorkflowProgress","running","research-leg"),
                     (payload,"WorkflowProgress","exited","completed")]
     store.bind_run(owner, tmp_path, "run-a", fire_id="another-fire")
     headless._refresh_owner_workflow(data)
-    assert len(seen) == 3
+    assert len(seen) == 4
 
 
 def test_workflow_phase_refreshes_while_every_agent_slot_is_busy(tmp_path, monkeypatch):
