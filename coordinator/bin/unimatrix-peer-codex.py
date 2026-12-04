@@ -978,10 +978,10 @@ async def _steer_active_turn(sock, thread_id, text) -> str | None:
                 "threadId": thread_id, "expectedTurnId": turn_id,
                 "input": [{"type": "text", "text": text}],
             }), 0.4)
-        except RpcError as exc:
-            if exc.code in (-32601, -32602):
+        except (OSError, EOFError, ValueError, RuntimeError) as exc:
+            if isinstance(exc, RpcError) and exc.code in (-32601, -32602):
                 return None
-            raise
+            raise RuntimeError("Codex steering acknowledgement unavailable; delivery is uncertain") from exc
         if not isinstance(receipt, dict) or receipt.get("turnId") != turn_id:
             raise RuntimeError("Codex steering receipt did not identify the active turn; delivery is uncertain")
         return f"[unimatrix-peer-codex] accepted by active turn {turn_id}; application reply pending"

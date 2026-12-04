@@ -5,8 +5,10 @@
 `--dangerously-bypass-approvals-and-sandbox` first (a caller `--yolo` folds into it, never
 stacks) unless the caller states a sandbox, approval or profile policy, which is kept as given,
 and hand the rest to `unimatrix-codex-launch.main`. That launcher owns the thread-concurrency
-cap (the caller's `-c agents.max_concurrent_threads_per_session=N` or its default of 8): it goes to the
-app-server on POSIX and to the direct client on Windows, which has no app-server. It also owns the EM model
+cap (the caller's `-c agents.max_concurrent_threads_per_session=N` or its default of 8).
+An interactive Windows TUI attaches to the loopback app-server for its launch directory by default.
+Attached launches use the app-server's cap. Embedded and non-terminal launches pass the cap to the client.
+The launcher also owns the EM model
 (`select_model` also sets COORDINATOR_CODEX_EXPECTED_MODEL), the daemon, and the exec: on
 Windows a console-inheriting `subprocess.call` with no timeout, on POSIX the daemon then
 `execv`. On a POSIX terminal a TUI launch (not exec, login or the other launcher non-TUI

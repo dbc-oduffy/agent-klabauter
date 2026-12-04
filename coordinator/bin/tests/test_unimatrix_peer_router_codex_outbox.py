@@ -2,6 +2,7 @@
 import asyncio
 import importlib.util
 import json
+import sys
 
 import pytest
 from pathlib import Path
@@ -364,6 +365,30 @@ def test_an_oversized_envelope_keeps_the_socket_route(monkeypatch):
     reply = asyncio.run(pc.codex_turn("/sock", RECV, "[" + "x" * (pc.NATIVE_SLOT_PROMPT_LIMIT + 64) + "]"))
     assert reply == "socket-route-reply"
     assert "mcpServerStatus/list" not in _methods(ws)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="private-session steering is POSIX-only")
+@pytest.mark.parametrize("error", [TimeoutError(), EOFError(), pc.RpcError("turn/steer", {"code": -32602})])
+def test_active_turn_receipt_failure_only_queues_on_a_proven_refusal(monkeypatch, error):
+    ws = _socket_route(monkeypatch)
+    monkeypatch.setattr(pc, "_private_session_socket", lambda thread_id: "/private")
+
+    def answer(method, params):
+        if method == "thread/turns/list":
+            return {"data": [{"id": "active", "status": "inProgress"}]}
+        if method == "turn/steer":
+            raise error
+        assert method == "initialize"
+        return {}
+
+    monkeypatch.setattr(ws, "_answer", answer)
+    monkeypatch.setattr(pc, "queue_turn", lambda *args, **kwargs: _reply("queued"))
+    if isinstance(error, pc.RpcError):
+        assert asyncio.run(pc.codex_turn("/sock", RECV, ENVELOPE, tui_held=True)) == "queued"
+    else:
+        with pytest.raises(RuntimeError, match="delivery is uncertain"):
+            asyncio.run(pc.codex_turn("/sock", RECV, ENVELOPE, tui_held=True))
+    assert _methods(ws).count("turn/steer") == 1
 
 
 def test_a_tui_held_thread_is_queued_and_never_offered_the_native_slot(monkeypatch):

@@ -11434,7 +11434,7 @@ def _hoist_stage_passes(script: str) -> str:
 
 # external-constraint: the twin writer and the const-reading helpers match these names by spelling.
 _MINIFY_RESERVED = frozenset({"_STAGED_INLINE", "_STAGED_RESUME", "_RUN_TOKEN"})
-_MINIFY_RESERVED_REF = re.compile(r"\b_(?:PFC?|BB)\d*\b")
+_MINIFY_RESERVED_REF = re.compile(r"_(?<!\w_)(?:PFC?|BB)\d*\b")
 # external-constraint: the slot line is matched whole and `resolve_fragment_refs` splits const declarations on ` + `.
 _MINIFY_PROTECTED_DECL = re.compile(r"\s*const (?:_PFC?\d+|_BB\d+) = ")
 

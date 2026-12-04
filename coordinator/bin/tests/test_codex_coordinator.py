@@ -20,6 +20,13 @@ CONCURRENCY = "agents.max_concurrent_threads_per_session=8"
 EXPECTED_ENV = "COORDINATOR_CODEX_EXPECTED_MODEL"
 
 
+def test_help_describes_windows_app_server_and_embedded_concurrency(capsys):
+    assert cc.main(["--help"]) == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "Windows TUI attaches to the loopback app-server for its launch directory" in help_text
+    assert "Embedded and non-terminal launches pass the cap to the client" in help_text
+
+
 def test_interactive_argv_leads_with_bypass_then_the_callers_args():
     argv = cc.interactive_argv("codex", ["--cd", "/work"])
     assert argv == ["codex", BYPASS, "--cd", "/work"]
