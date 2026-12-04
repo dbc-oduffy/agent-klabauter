@@ -10,6 +10,56 @@ from coordinator_core.ops.workflow_fire import headless
 pytestmark = pytest.mark.skipif(not shutil.which('node'), reason='node unavailable')
 
 
+def test_driver_checkpoint_cannot_overwrite_a_newer_owner_binding(tmp_path, monkeypatch):
+    import threading
+
+    from coordinator_core.ops.workflow_fire import fire, fire_owner_index
+
+    monkeypatch.setattr(fire_owner_index, "supports_coverage", lambda: False)
+    path = tmp_path / "receipt.json"
+    live = {"state": "running"}
+    checkpoint = headless._driver_checkpoint(path, live)
+    before_replace = threading.Event()
+    release_replace = threading.Event()
+    second_started = threading.Event()
+    second_done = threading.Event()
+    order = []
+
+    def publish(dest, data):
+        snapshot = json.loads(data)
+        if "emitted_root" not in snapshot:
+            before_replace.set()
+            if not release_replace.wait(3):
+                return data
+        dest.write_bytes(data)
+        order.append("new" if "emitted_root" in snapshot else "old")
+        return data
+
+    def save_newer():
+        second_started.set()
+        checkpoint()
+        second_done.set()
+
+    monkeypatch.setattr(fire, "_publish_receipt_bytes", publish)
+    first = threading.Thread(target=checkpoint)
+    second = threading.Thread(target=save_newer)
+    first.start()
+    try:
+        assert before_replace.wait(2)
+        live["emitted_root"] = {"run_id": "owned-run"}
+        second.start()
+        assert second_started.wait(2)
+        assert not second_done.wait(0.15)
+    finally:
+        release_replace.set()
+        first.join(3)
+        if second.ident is not None:
+            second.join(3)
+    assert not first.is_alive() and not second.is_alive()
+    assert order == ["old", "new"]
+    assert json.loads(path.read_bytes())["emitted_root"] == {"run_id": "owned-run"}
+
+
 def record(tmp_path, script):
     source = tmp_path / 'run.mjs'
     source.write_text(script if script.startswith('export') else 'export const meta={};\n' + script, encoding='utf-8')

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ask_spool import drain, held, record
+from coordinator_core.hooks.postuse_advisory_dispatch import _ask_spool_notice_sync
 from coordinator_core.ops.dispatch_emit import blocker_check
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, write_run_stage_at
 from coordinator_core.ops.workflow_fire import authority, headless_em_grant, queue_grant
@@ -26,6 +27,7 @@ _default_fire = drain._default_fire
 @pytest.fixture(autouse=True)
 def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
+    (tmp_path / ".git").mkdir(exist_ok=True)
     monkeypatch.setattr(drain, "_gem_session", lambda: None)
     monkeypatch.setattr(drain, "_default_fire", lambda root, run_id: {"fire_id": "default-" + run_id, "state": "running"})
     state ={"state": blocker_check.LIVE}
@@ -103,18 +105,39 @@ def _notices(root, session="sess1"):
 
 
 class Start:
-    """Stands in for `headless.start`: raises for the first `fail` calls, then answers a running fire."""
+    """Stand in for the headless adapter and publish its durable startup evidence."""
 
     def __init__(self, fail=0, reply=None, exc=None):
         self.calls, self.fail, self.reply, self.exc = [], fail, reply, exc
 
     def __call__(self, script_path, **kw):
         self.calls.append({"script_path": script_path, **kw})
+        fire_id = f"fire-{len(self.calls)}"
         if len(self.calls) <= self.fail:
+            if self.exc is None:
+                _stub_reservation(script_path, kw, fire_id, started=False)
             raise self.exc or TimeoutError("launch timed out")
         if self.reply is not None:
-            return self.reply
-        return {"fire_id": f"fire-{len(self.calls)}", "state": "running", "notify_to": "peer"}
+            if self.reply.get("execution_started") is False:
+                _stub_reservation(script_path, kw, self.reply["fire_id"], started=False)
+            return {**self.reply, "notify_to": kw.get("notify_to")}
+        return _stub_reservation(script_path, kw, fire_id, started=True)
+
+
+def _stub_reservation(script_path, args, fire_id, *, started):
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_fire
+
+    root, run_id = Path(args["cwd"]), args["run_id"]
+    stage_dir = root / RECORD_DIR_ROOT / run_id
+    if not (stage_dir / "run-stage.json").exists():
+        write_run_stage_at(stage_dir, "minted", session_id="sess1")
+    assert stamp_run_fire(root, run_id, fire_id)
+    registry = fire_registry._registry_dir(str(root))
+    return fire_registry._write_record(fire_registry._record_path(registry, fire_id), {
+        "fire_id": fire_id, "run_id": run_id, "script_path": str(Path(script_path).resolve()),
+        "sha256": args["expected"], "state": "exited", "execution_started": started,
+        "notify_to": args.get("notify_to"), "exit_code": 0 if started else 1,
+    })
 
 
 def test_a_held_entry_is_not_claimed_counted_or_noticed_until_its_blocker_clears(tmp_path, gate):
@@ -127,6 +150,269 @@ def test_a_held_entry_is_not_claimed_counted_or_noticed_until_its_blocker_clears
     assert drain.run(str(tmp_path), evaluate=engine) == _counts(minted=1, notified=1)
     minted = _read(tmp_path, sid, record.MINTED_SUFFIX)
     assert minted["released"] is True and engine.calls == 1
+
+
+@pytest.fixture
+def native_reservations(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    launches = []
+    outcome = {"execution_started": True}
+    monkeypatch.setattr(headless, "_worker_engine_root", lambda: root)
+    monkeypatch.setattr(fire_registry, "_LIVENESS_POLL_ATTEMPTS", 1)
+
+    class Child:
+        pid = os.getpid()
+
+        def poll(self):
+            if outcome["execution_started"] is None:
+                return None
+            path = launches[-1]
+            launch = fire_registry._read_record(path)
+            fire_registry._write_record(path, {**launch, **outcome, "state": "exited", "exit_code": 0})
+            return 0
+
+    def spawn(command, **kwargs):
+        launches.append(Path(command[-1]))
+        return Child()
+
+    monkeypatch.setattr(headless, "_spawn_worker", spawn)
+    return root, launches, outcome
+
+
+@pytest.fixture
+def held_reservation(native_reservations, gate):
+    root, launches, outcome = native_reservations
+    sid = _hold(root, fire={**_spec(), "notify_to": None})
+    reader = lambda: _ask_spool_notice_sync("sess1", root)
+    assert reader() == ""
+    gate["state"] = blocker_check.CLEARED
+    return root, sid, launches, outcome, reader
+
+
+def _run_held_reservation(root, now=None):
+    from coordinator_core.ops.workflow_fire.receipt import write_fire_receipt
+
+    def mint(payload):
+        emitted = Engine(root)(payload)
+        script = Path(emitted["hookSpecificOutput"]["updatedInput"]["scriptPath"])
+        run_id = script.name.split(".workflow.mjs")[0]
+        write_run_stage_at(root / RECORD_DIR_ROOT / run_id, "minted", session_id="sess1")
+        write_fire_receipt(script)
+        return emitted
+
+    drain.run(str(root), evaluate=mint, now=now)
+
+
+def _assert_follow(text, sid, launch):
+    fire_id, run_id = launch["fire_id"], launch["run_id"]
+    assert sid in text and run_id in text and fire_id in text
+    assert f"""coordinator-invoke workflow.fire_status '{{"fire_id":"{fire_id}"}}'""" in text
+    assert "Start it" not in text
+
+
+def test_engine_ask_submit_promotes_through_warm_drain_and_runs_the_follow_command(native_reservations, monkeypatch):
+    import asyncio
+    import shlex
+
+    from coordinator_core.ipc import dispatch_message
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.warm.server import _run_ask_spool_drain
+
+    root, launches, _ = native_reservations
+    blocker = "ask-20261104T090000-aaaaaa"
+    script = root / RUN_DIR_ROOT / (blocker + ".workflow.mjs")
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("// blocker", encoding="utf-8")
+    run_token.mint(root, blocker, str(script), session_id="other")
+    monkeypatch.setattr(blocker_check, "evaluate", _evaluate_blocker)
+    monkeypatch.setattr(authority, "caller_principal", lambda *args: authority.Principal("sess1", "em", {}))
+    monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
+
+    def invoke(method, params):
+        reply = asyncio.run(dispatch_message({
+            "jsonrpc": "2.0", "id": 1, "method": method, "params": params, "_origin_worktree": str(root),
+        }))
+        return reply["result"]
+
+    submitted = invoke("engine_ask.submit", {
+        "ask": "Update the approved smoke repository marker to ready and verify it.",
+        "ask_source": "pm", "session_id": "sess1", "caller": "codex-em", "cwd": str(root),
+        "after_run": {"run_id": blocker},
+    })
+    assert submitted["queued"] is True
+    assert _ask_spool_notice_sync("sess1", root) == ""
+    run_token.consume(root, blocker)
+    _run_ask_spool_drain(root)
+    (path,) = launches
+    launch = fire_registry._read_record(path)
+    text = _ask_spool_notice_sync("sess1", root)
+    _assert_follow(text, submitted["spool_id"], launch)
+    _, op, params = shlex.split(text.split("Follow: ", 1)[1])
+    result = invoke(op, json.loads(params))
+    assert (result["fire_id"], result["run_id"]) == (launch["fire_id"], launch["run_id"])
+    _run_ask_spool_drain(root)
+    assert _ask_spool_notice_sync("sess1", root) == "" and len(launches) == 1
+
+
+@pytest.mark.parametrize("notice_interrupted", [False, True])
+def test_held_authorization_io_failure_without_a_reservation_surfaces_blocked_state(
+    held_reservation, monkeypatch, notice_interrupted,
+):
+    from coordinator_core.ops.workflow_fire import op
+
+    root, sid, launches, _, reader = held_reservation
+    attempts = []
+
+    def fail(params, *args):
+        attempts.append(params["run_id"])
+        raise OSError("registry unavailable before reservation")
+
+    monkeypatch.setattr(op, "_fire_authorized", fail)
+    notify = drain._notify
+
+    def interrupt(root, header, fields):
+        if fields["status"] == "fire_indeterminate":
+            raise OSError("blocked notice unavailable")
+        return notify(root, header, fields)
+
+    if notice_interrupted:
+        monkeypatch.setattr(drain, "_notify", interrupt)
+    now = time.time()
+    _run_held_reservation(root, now)
+    header = _read(root, sid, record.MINTED_SUFFIX)
+    assert header["fire_indeterminate"] is True
+    assert header["fire_failed"].startswith("fire_indeterminate:")
+    if notice_interrupted:
+        assert "confirmation is blocked" not in reader()
+        monkeypatch.setattr(drain, "_notify", notify)
+        drain.run(str(root), now=now + drain.FIRE_RETRY_FIRST_S + 1)
+    text = reader()
+    assert "confirmation is blocked" in text and "registry unavailable before reservation" in text
+    assert "Start it" not in text and "workflow.fire_status" not in text
+    drain.run(str(root), now=now + drain._token_ttl() + 1)
+    assert _read(root, sid, record.MINTED_SUFFIX)["fire_failed"] == header["fire_failed"]
+    assert queue_grant._grant_file(header["fire"]["token"]).exists()
+    assert Path(drain._retry_path(str(root), sid)).is_file()
+    assert reader() == "" and attempts == [header["run_id"]] and launches == []
+
+
+def test_held_binding_failure_recovers_the_same_exited_fire_before_cleanup(held_reservation, monkeypatch):
+    root, sid, launches, _, reader = held_reservation
+    minted = record.entry_path(str(root), sid, record.MINTED_SUFFIX)
+    rewrite = drain._rewrite
+    failures = []
+
+    def interrupt(path, header, payload):
+        if path == minted and header.get("fired") and not failures:
+            failures.append(header["fired"])
+            assert "Start it" not in (queued := reader())
+            assert "workflow.fire_status" not in queued
+            assert queue_grant._grant_file(header["fire"]["token"]).exists()
+            assert Path(drain._retry_path(str(root), sid)).is_file()
+            raise OSError("before binding replace")
+        rewrite(path, header, payload)
+
+    monkeypatch.setattr(drain, "_rewrite", interrupt)
+    _run_held_reservation(root)
+    launch = fire_registry._read_record(launches[0])
+    assert launch["state"] == "exited" and launch["execution_started"] is True
+    assert failures == [launch["fire_id"]]
+    header = _read(root, sid, record.MINTED_SUFFIX)
+    assert "fired" not in header
+    grant = queue_grant._grant_file(header["fire"]["token"])
+    assert grant.exists()
+    write_run_stage_at(root / RECORD_DIR_ROOT / launch["run_id"], "landed")
+    Path(launch["script_path"]).unlink()
+    drain.run(str(root), now=time.time() + drain._token_ttl() + 1)
+    header = _read(root, sid, record.MINTED_SUFFIX)
+    assert header["fired"] == launch["fire_id"] and header["run_id"] == launch["run_id"]
+    assert not {"fire_failed", "next_attempt_at", "fire_indeterminate"} & header.keys()
+    assert not grant.exists() and not Path(drain._retry_path(str(root), sid)).exists()
+    _assert_follow(reader(), sid, launch)
+    assert reader() == "" and len(launches) == 1
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_held_notice_retry_delivers_once_across_reader_consumption(held_reservation, monkeypatch, published):
+    from coordinator_core.ask_spool import notice
+
+    root, sid, launches, _, reader = held_reservation
+    append = getattr(notice, "append_follow_notice", None)
+    observed = []
+
+    def interrupt(*args):
+        if not observed:
+            if published:
+                append(*args)
+            observed.append(reader())
+            raise OSError("interrupted follow notice delivery")
+        return append(*args)
+
+    monkeypatch.setattr(notice, "append_follow_notice", interrupt, raising=False)
+    _run_held_reservation(root)
+    launch = fire_registry._read_record(launches[0])
+    header = _read(root, sid, record.MINTED_SUFFIX)
+    assert header["fired"] == launch["fire_id"] and header["follow_notice"] == "pending"
+    assert not queue_grant._grant_file(header["fire"]["token"]).exists()
+    assert Path(drain._retry_path(str(root), sid)).is_file()
+    if published:
+        _assert_follow(observed[0], sid, launch)
+    else:
+        assert "workflow.fire_status" not in observed[0]
+    write_run_stage_at(root / RECORD_DIR_ROOT / launch["run_id"], "landed")
+    drain.run(str(root), now=time.time() + drain._token_ttl() + 1)
+    if not published:
+        _assert_follow(reader(), sid, launch)
+    assert reader() == "" and len(launches) == 1
+
+
+@pytest.mark.parametrize("identity", [
+    "same", "wrong-run", "missing-run", "wrong-reservation", "conflicting-stamp", "missing-stamps",
+    "wrong-script", "wrong-digest", "refused",
+])
+def test_held_launch_waits_for_exact_durable_execution(held_reservation, identity):
+    root, sid, launches, outcome, reader = held_reservation
+    outcome["execution_started"] = None
+    _run_held_reservation(root)
+    (path,) = launches
+    launch = fire_registry._read_record(path)
+    text = reader()
+    assert sid in text and "workflow.fire_status" not in text and "Start it" not in text
+    assert _read(root, sid, record.MINTED_SUFFIX)["fire_indeterminate"] is True
+    confirmed = {**launch, "execution_started": True, "state": "exited", "exit_code": 0}
+    if identity == "wrong-run":
+        confirmed["run_id"] = "another-run"
+    elif identity == "missing-run":
+        del confirmed["run_id"]
+    elif identity == "wrong-reservation":
+        confirmed["fire_id"] = "another-fire"
+    elif identity == "conflicting-stamp":
+        from coordinator_core.ops.workflow_fire.receipt import stamp_fire_ownership
+
+        assert stamp_fire_ownership(Path(launch["script_path"]), "another-fire", "token")
+    elif identity == "missing-stamps":
+        script = Path(launch["script_path"])
+        script.with_name(script.name + ".emitted.json").unlink()
+        (root / RECORD_DIR_ROOT / launch["run_id"] / "run-stage.json").unlink()
+    elif identity == "wrong-script":
+        confirmed["script_path"] += ".other"
+    elif identity == "wrong-digest":
+        confirmed["sha256"] = "0" * 64
+    elif identity == "refused":
+        confirmed["execution_started"] = False
+    fire_registry._write_record(path, confirmed)
+    drain.run(str(root))
+    header = _read(root, sid, record.MINTED_SUFFIX)
+    if identity == "same":
+        _assert_follow(reader(), sid, launch)
+        assert header["fired"] == launch["fire_id"]
+    else:
+        assert "fired" not in header and "workflow.fire_status" not in reader()
+        if identity == "refused":
+            assert "fire_indeterminate" not in header and header["fire_failed"]
+        else:
+            assert header["fire_indeterminate"] is True
+    assert len(launches) == 1
 
 
 def test_a_mint_that_reholds_rewrites_the_header_once_and_counts_no_failure(tmp_path, gate):
@@ -181,7 +467,11 @@ def test_a_start_false_entry_mints_and_is_never_fired(tmp_path, gate, monkeypatc
     monkeypatch.setattr(headless, "start", start)
     sid = _hold(tmp_path, fire={"start": False, "backend": "codex", "executor": "headless"})
     drain.run(str(tmp_path), evaluate=Engine(tmp_path))
-    assert start.calls == [] and "minted_here" not in _read(tmp_path, sid, record.MINTED_SUFFIX)
+    header = _read(tmp_path, sid, record.MINTED_SUFFIX)
+    assert start.calls == [] and "minted_here" not in header
+    write_run_stage_at(tmp_path / RECORD_DIR_ROOT / header["run_id"], "minted")
+    text = _ask_spool_notice_sync("sess1", tmp_path)
+    assert "Start it" in text and "workflow.fire_status" not in text
 
 
 def test_thirty_five_timed_out_launches_then_a_success_fire_exactly_once_and_no_sweep_halts_it(tmp_path, gate, monkeypatch):
@@ -228,13 +518,17 @@ def test_a_failed_fire_keeps_the_entry_and_stamps_fire_failed_with_a_doubling_ne
     "reply",
     [{"refused": "bad-request", "reason": "no"}, {"state": "exited", "execution_started": False, "fire_id": "f"}, {"state": "running"}],
 )
-def test_a_refused_unstarted_or_idless_fire_is_a_failure_not_a_fire(tmp_path, gate, monkeypatch, reply):
+def test_only_a_durable_unstarted_reservation_can_be_retried(tmp_path, gate, monkeypatch, reply):
     gate["state"] = blocker_check.CLEARED
     monkeypatch.setattr(headless, "start", Start(reply=reply))
     sid = _hold(tmp_path, fire=_spec())
     drain.run(str(tmp_path), evaluate=Engine(tmp_path))
     header = _read(tmp_path, sid, record.MINTED_SUFFIX)
-    assert "fired" not in header and header["fire_failed"] and os.path.exists(drain._retry_path(str(tmp_path), sid))
+    assert "fired" not in header and os.path.exists(drain._retry_path(str(tmp_path), sid))
+    if reply.get("execution_started") is False:
+        assert header["fire_failed"] and "fire_indeterminate" not in header
+    else:
+        assert header["fire_indeterminate"] is True
 
 
 def test_a_spawn_indeterminate_is_reconciled_against_the_fire_registry_before_another_fire(tmp_path, gate, monkeypatch):
@@ -247,10 +541,8 @@ def test_a_spawn_indeterminate_is_reconciled_against_the_fire_registry_before_an
     moment = time.time()
     drain.run(str(tmp_path), evaluate=Engine(tmp_path), now=moment)
     header = _read(tmp_path, sid, record.MINTED_SUFFIX)
-    assert header["fire_indeterminate"] is True and header["fire_failed"].startswith("fire_indeterminate")
-    registered = {"fire_id": "reg1", "sha256": header["sha256"], "script_path": header["script_path"], "state": "running"}
-    monkeypatch.setattr(fire_registry, "_registry_dir", lambda cwd=None: tmp_path)
-    monkeypatch.setattr(fire_registry, "_list_records", lambda directory: [registered])
+    assert header["fire_indeterminate"] is True and "fired" not in header
+    _stub_reservation(header["script_path"], start.calls[0], "reg1", started=True)
     drain.run(str(tmp_path), evaluate=Engine(tmp_path), now=moment + 31.0)
     assert len(start.calls) == 1 and _read(tmp_path, sid, record.MINTED_SUFFIX)["fired"] == "reg1"
 
@@ -261,7 +553,7 @@ def recovery_entry(tmp_path, monkeypatch):
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     root = tmp_path.resolve()
-    (root / ".git").mkdir()
+    (root / ".git").mkdir(exist_ok=True)
     sizing = "sizing.yaml"
     (root / sizing).write_text("deliverable_id: delivery\n", encoding="utf-8")
     monkeypatch.setattr(blocker_check, "evaluate", lambda root, blocker: blocker_check.Verdict(
@@ -414,7 +706,7 @@ def test_reopened_stage_wait_prevents_mint_or_launch(tmp_path, monkeypatch, reop
     from coordinator_core.ops.dispatch_emit import pending_oracle, stage_wait
 
     root = tmp_path.resolve()
-    (root / ".git").mkdir()
+    (root / ".git").mkdir(exist_ok=True)
     sizing = "sizing.yaml"
     (root / sizing).write_text("deliverable_id: delivery\n", encoding="utf-8")
     monkeypatch.setattr(blocker_check, "evaluate", _evaluate_blocker)

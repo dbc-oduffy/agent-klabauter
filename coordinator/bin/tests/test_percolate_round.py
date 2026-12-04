@@ -385,11 +385,22 @@ def _install_sibling_cli_stub(monkeypatch, spy: "_SubprocessSpy") -> None:
             # The round's up-front field-7 gate; its own tests own the red case.
             _round_pin_source_sha = staticmethod(lambda root, pins: None)
             _field7_declaration_check = staticmethod(lambda pinned: (True, "", None))
+            _verified_manifest_push_head = staticmethod(lambda root, sha: None)
 
         return _StubModule
 
     monkeypatch.setattr(_mod, "_sibling_cli", _fake_sibling_cli)
     monkeypatch.setattr(_mod, "_SIBLING_CLI_MODULES", {})
+
+
+def _stub_destination_head(monkeypatch, dest):
+    from coordinator_core.git import git_state
+
+    real_head_sha = git_state.head_sha
+    monkeypatch.setattr(
+        git_state, "head_sha",
+        lambda repo, **kwargs: "1" * 40 if Path(repo) == dest else real_head_sha(repo, **kwargs),
+    )
 
 
 def _install_manifest_stub(monkeypatch, spy: "_SubprocessSpy") -> None:
@@ -537,6 +548,7 @@ def _run_round(tmp_path, monkeypatch, *, ci_returncode=0, ci_exists=True, gate_f
     )
     _install_manifest_stub(monkeypatch, spy)
     _install_sibling_cli_stub(monkeypatch, spy)
+    _stub_destination_head(monkeypatch, dest)
     monkeypatch.setattr(_mod.subprocess, "run", spy)
     monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
     monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
@@ -1617,6 +1629,7 @@ def test_lock_spans_real_run_and_commit(tmp_path, monkeypatch):
     )
     _install_manifest_stub(monkeypatch, spy)
     _install_sibling_cli_stub(monkeypatch, spy)
+    _stub_destination_head(monkeypatch, dest)
 
     def _recording_run(cmd, **kwargs):
         joined = " ".join(str(c) for c in cmd)
@@ -2277,6 +2290,7 @@ def test_realrun_noop_with_unpushed_dest_commits_still_publishes(tmp_path, monke
     )
     _install_manifest_stub(monkeypatch, spy)
     _install_sibling_cli_stub(monkeypatch, spy)
+    _stub_destination_head(monkeypatch, dest)
     monkeypatch.setattr(_mod.subprocess, "run", spy)
     monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
     monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
@@ -2323,6 +2337,7 @@ def test_push_happens_inside_held_lock(tmp_path, monkeypatch):
     )
     _install_manifest_stub(monkeypatch, spy)
     _install_sibling_cli_stub(monkeypatch, spy)
+    _stub_destination_head(monkeypatch, dest)
 
     def _recording_run(cmd, **kwargs):
         joined = " ".join(str(c) for c in cmd)
@@ -3988,10 +4003,12 @@ class TestResolveCloneShaOneSpawn:
         assert _mod._resolve_clone_sha(src, "ship") == shipped
         assert len(calls) == 1
 
-    def test_unresolvable_ref_falls_back_to_head_in_one_git_call(self, tmp_path, monkeypatch):
+    def test_unresolvable_ref_refuses_naming_ref_and_head_in_one_git_call(self, tmp_path, monkeypatch):
         src, _shipped, head = _detached_git_repo(tmp_path)
         calls = self._count(monkeypatch)
-        assert _mod._resolve_clone_sha(src, "no-such-ref") == head
+        with pytest.raises(RuntimeError, match="no-such-ref") as caught:
+            _mod._resolve_clone_sha(src, "no-such-ref")
+        assert head in str(caught.value)
         assert len(calls) == 1
 
     def test_no_ref_resolves_head(self, tmp_path):

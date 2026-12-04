@@ -816,16 +816,37 @@ def ask_identity_hash(ask: str, brief: Optional[dict] = None) -> str:
     return normalized_ask_hash(f"{ask}\0{json.dumps(given, sort_keys=True)}")
 
 
+def _holder_source(root: Path, run_id: str) -> Optional[str]:
+    """The ask source a run's record dir stamps (relayed-ask.md: relayed; ask.md: pm); None when it holds neither."""
+    try:
+        rec = record_dir(root, run_id)
+        if (rec / RELAYED_ASK_FILE).is_file():
+            return ASK_SOURCE_RELAYED
+        if (rec / ASK_TEXT_FILE).is_file():
+            return ASK_SOURCE_PM
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+
 def _resend_holder(
-    root: Path, sizing_rel: Optional[str], ask: object, exclude: Optional[str] = None, brief: Optional[dict] = None
+    root: Path, sizing_rel: Optional[str], ask: object, exclude: Optional[str] = None, brief: Optional[dict] = None,
+    ask_source: Optional[str] = None,
 ) -> Optional[str]:
     """Run id already minted for this emit's key (the sizing, else the normalized ask hash): a minted
     run nothing has fired yet inside `_UNFIRED_RESEND_WINDOW_SECS` (the lost-reply case: the caller
     never learned the id, so never fired it), else a live one. None when no held token carries the
     key. The live lookup runs only when a token carries the key, so a first emit lists nothing extra.
-    `exclude` is the emit's `chain_parent`: a successor is never a resend of the run it chains from."""
+    `exclude` is the emit's `chain_parent`: a successor is never a resend of the run it chains from.
+    `ask_source` (raw ask only): a holder whose record stamps the other source is no holder, so a submit
+    stating `pm` never folds into a run minted `relayed` (nor the reverse); an unstamped holder still folds."""
     from coordinator_core import warp_live
     from coordinator_core.ops.dispatch_emit import run_token
+
+    def same_source(run_id: str) -> bool:
+        stamped = None if sizing_rel or ask_source is None else _holder_source(root, run_id)
+        return stamped is None or stamped == ask_source
 
     if sizing_rel:
         key = lambda r: isinstance(r.get("sizing_rel"), str) and run_token.normalize_sizing_rel(root, r["sizing_rel"]) == sizing_rel  # noqa: E731
@@ -851,6 +872,7 @@ def _resend_holder(
             isinstance(minted, (int, float)) and now - minted <= _UNFIRED_RESEND_WINDOW_SECS
             and _script_written(root, record)
             and warp_live._unfired(root, record, dirs)
+            and same_source(record["run_id"])
         ):
             return record["run_id"]
     if sizing_rel:
@@ -858,6 +880,8 @@ def _resend_holder(
     else:
         found = warp_live.run_for_ask(root, digest)
         live = found[1] if found is not None and found[0] == "live" else None
+    if isinstance(live, str) and not same_source(live):
+        return None
     return None if live == exclude else live
 
 
@@ -875,7 +899,10 @@ def _resent_live_emit(
     if params.get("reserved_run_id") is not None:
         return None
     chain_parent = params.get("chain_parent")
-    holder = _resend_holder(root, sizing_rel, ask, chain_parent if isinstance(chain_parent, str) else None, params)
+    holder = _resend_holder(
+        root, sizing_rel, ask, chain_parent if isinstance(chain_parent, str) else None, params,
+        params.get("ask_source") or ASK_SOURCE_RELAYED,
+    )
     if holder is None:
         return None
     from coordinator_core import warp_live

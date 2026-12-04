@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -43,6 +44,17 @@ def _save_record(path: Path, record: dict) -> None:
         return fire._publish_receipt_bytes(path, text.encode('utf-8'))
 
     write_record(path, record, publish)
+
+
+def _driver_checkpoint(path: Path, record: dict) -> Callable[[], None]:
+    lock = threading.Lock()
+
+    def save() -> None:
+        # invariant: an older serialized snapshot cannot replace a newer receipt.
+        with lock:
+            _save_record(path, record)
+
+    return save
 
 
 def _write_driver_receipt(record_path: Path, record: dict, pid: int, exit_code: int) -> None:
@@ -1460,6 +1472,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
         _save_record(record_path, record)
     except Exception as exc:
         return _preflight_failed(record_path, record, exc, driver_exit=(os.getpid(), 1))
+    checkpoint = _driver_checkpoint(record_path, record)
     journal_lock, input_lock = threading.Lock(), threading.Lock()
     quota_lock = threading.Lock()
     def journal(event) -> None:
@@ -1492,12 +1505,12 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                               door_provenance=spec['door_provenance'])
             private.roster['terminal_contract'] = contract
             record['private_engine_resources'] = private.resource_plan()
-            _save_record(record_path, record)
+            checkpoint()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError('workflow deadline expired before private engine startup')
             record['private_engine_ready'] = private.start(timeout_s=min(10, remaining))
-            _save_record(record_path, record)
+            checkpoint()
             journal({'type': 'private-engine-ready', 'binding': record['private_engine_ready']})
         kwargs = {'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0)} if os.name == 'nt' else {}
         args_path = artifacts / 'args.json'
@@ -1554,7 +1567,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                             _emitted_host_root({'path': str(path), 'run_id': emitted_root['run_id'],
                                                 'sha256': emitted_root['script_sha256']}, record)
                             record['emitted_root'] = emitted_root
-                            _save_record(record_path, record)
+                            checkpoint()
                             publish_host_fire(Path(record['repo_root']), emitted_root, record['fire_id'])
                             reply['result'] = {**emitted_root, 'source': source.decode('utf-8'),
                                                'args': {'repoRoot': record['repo_root']}}
@@ -1775,7 +1788,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                                 previous = (record.get('quota_limit'), record.get('quota_clear'))
                                 fire._observe_quota_log(record, str(agent_dir / 'stdout.jsonl'), record['backend'])
                                 if previous != (record.get('quota_limit'), record.get('quota_clear')):
-                                    _save_record(record_path, record)
+                                    checkpoint()
                             if print_tailer is not None:
                                 print_tailer.stop()
                             if reply_stream is not None:
@@ -1794,7 +1807,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                         if not halt_outcome['committed']:
                             halt_outcome.setdefault('refused', 'halt-worker-refused')
                         record['halt_commit_outcome'] = halt_outcome
-                        _save_record(record_path, record)
+                        checkpoint()
                     if process.poll() is None:
                         if product_request:
                             refused_product = product_refusal if 'error' not in reply else None
@@ -1923,7 +1936,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
     record.update(state='exited', ended_at=time.time(), status_checked_at=time.time(),
                   _annotation_version=fire._ANNOTATION_VERSION)
     record['notify_owner_released'] = True
-    _save_record(record_path, record)
+    checkpoint()
     _write_driver_receipt(record_path, record, os.getpid(), record['exit_code'])
     journal({'type': 'completed', 'exit_code': record['exit_code']})
     _refresh_owner_workflow(record)

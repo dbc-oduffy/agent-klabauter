@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from pathlib import Path
@@ -40,6 +41,86 @@ def _call(root, run_dir=None):
 
 def _expect(reply, terminal, resumable, reason) -> None:
     assert reply == {"ok": True, "run_id": RUN, "terminal": terminal, "resumable": resumable, "reason": reason}
+
+
+@pytest.fixture
+def receipt_checkouts(tmp_path):
+    primary = tmp_path / "primary"
+    common = primary / ".git"
+    linked = tmp_path / "linked"
+    private = common / "worktrees" / "linked"
+    private.mkdir(parents=True)
+    linked.mkdir()
+    (linked / ".git").write_text("gitdir: ../primary/.git/worktrees/linked\n", encoding="utf-8")
+    (private / "commondir").write_text("../..\n", encoding="utf-8")
+    for root, status in ((common, "resumed"), (primary, "closed"), (linked, "landed")):
+        run = root / ask_contract.RECORD_DIR_ROOT / RUN
+        run.mkdir(parents=True)
+        halted_run._write(run, {"status": status, "halted": RUN})
+    return common, primary, linked
+
+
+@pytest.fixture
+def warm_receipt_request(monkeypatch):
+    from coordinator_core.warm import dispatch_ack, server
+
+    monkeypatch.setattr(server, "_ack_store", dispatch_ack.AckStore(boot_ns=0))
+    token = "receipt-test-token"
+    version = SimpleNamespace(is_skewed=lambda presented: presented != token)
+
+    def dispatch(frame, *, caller):
+        return server._pool_dispatch_worker_body(frame, caller)
+
+    def request(cwd, method, params, *, authenticated=True):
+        frame = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "invoke.from_argv",
+            "params": {"cwd": str(cwd), "argv": [method, json.dumps(params)]},
+        }
+        if authenticated:
+            frame["_engine_token"] = token
+        replies = []
+        server._serve_line(
+            (json.dumps(frame) + "\n").encode(),
+            write=replies.append,
+            version_state=version,
+            server_sha=None,
+            close_listener=lambda: None,
+            drain=lambda: None,
+            release_in_flight=lambda: None,
+            dispatch=dispatch,
+        )
+        [reply] = replies
+        return json.loads(reply)
+
+    return request
+
+
+def test_warm_terminality_uses_request_checkout(receipt_checkouts, warm_receipt_request):
+    from coordinator_core.ipc import resolve_op_repo_key
+    from coordinator_core.warm.server import UNTRUSTED_CALLER_ERROR
+
+    common, primary, linked = receipt_checkouts
+    for neighbor in ("dispatch.research_belt_gate", "dispatch.docs_check_rag_gate"):
+        assert resolve_op_repo_key(neighbor, linked.resolve()) == common.resolve()
+    run_dir = f"{ask_contract.RECORD_DIR_ROOT}/{RUN}"
+    params = {"run_dir": run_dir}
+    refused = warm_receipt_request(linked, op.OP_NAME, params, authenticated=False)
+    assert refused["error"]["code"] == UNTRUSTED_CALLER_ERROR
+
+    invalid = {"run_dir": "../outside"}
+    result = warm_receipt_request(linked, op.OP_NAME, invalid)["result"]
+    assert result["exit_code"] == 1
+    assert json.loads(result["stdout"])["result"] == op._handler(invalid, linked)
+
+    for root, path, reason in (
+        (linked, run_dir, "halt marker landed"),
+        (primary, run_dir.replace("/", "\\"), "halt marker closed"),
+    ):
+        result = warm_receipt_request(root, op.OP_NAME, {"run_dir": path})["result"]
+        assert result["exit_code"] == 0, result
+        _expect(json.loads(result["stdout"])["result"], True, False, reason)
 
 
 def test_halted_run_is_terminal_and_not_resumable(tmp_path: Path, record) -> None:

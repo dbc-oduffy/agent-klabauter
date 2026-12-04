@@ -413,11 +413,14 @@ def _recorded_emit_params(repo_root: Path, run_id: str) -> Optional[dict]:
     carry = _newest_json(list(run_dir.glob("*.carry.json"))) if run_dir.is_dir() else None
     if carry is None:
         return None
-    try:
-        ask = (run_dir / "relayed-ask.md").read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return {**carry, "ask": ask, "ask_source": "relayed"} if ask else None
+    for name, source in (("relayed-ask.md", "relayed"), ("ask.md", "pm")):
+        try:
+            ask = (run_dir / name).read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if ask:
+            return {**carry, "ask": ask, "ask_source": source}
+    return None
 
 
 def _recomposed_params(repo_root: Path, run_id: str) -> "tuple[Optional[dict], Optional[str]]":

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import time
 
+import pytest
+
 from coordinator_core.ops.dispatch_emit import abandoned_runs, halted_run, minted_run, run_token
 
 RUN = "ask-20261102T120000-abcdef"
@@ -513,3 +515,18 @@ def test_an_ambiguous_sizing_refuses_naming_the_candidate_runs(tmp_path, monkeyp
     assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_BAD_PARAMS)
     assert WARP_RUN in out["refusal"] and other in out["refusal"]
     assert json.loads((rdir / halted_run.HALTED_FILE).read_text(encoding="utf-8"))["halted"] == "run_failed"
+
+
+@pytest.mark.parametrize("name,source", [("ask.md", "pm"), ("relayed-ask.md", "relayed")])
+def test_recorded_emit_params_without_a_spill_carry_the_source_the_run_dir_stamps(tmp_path, name, source):
+    rdir = _repo(tmp_path)
+    (rdir / "x.carry.json").write_text(json.dumps({"target_root": str(tmp_path)}), encoding="utf-8")
+    (rdir / name).write_text("the ask words\n", encoding="utf-8")
+    params = minted_run._recorded_emit_params(tmp_path, RUN)
+    assert params["ask"] == "the ask words" and params["ask_source"] == source
+
+
+def test_recorded_emit_params_without_a_spill_or_ask_file_record_nothing(tmp_path):
+    rdir = _repo(tmp_path)
+    (rdir / "x.carry.json").write_text(json.dumps({"target_root": str(tmp_path)}), encoding="utf-8")
+    assert minted_run._recorded_emit_params(tmp_path, RUN) is None

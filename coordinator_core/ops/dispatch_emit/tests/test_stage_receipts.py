@@ -6,6 +6,11 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import run_truth_contract as rtc
 from coordinator_core.ops.dispatch_emit import stage_receipts as sr
+from coordinator_core.ops.dispatch_emit.tests.test_run_terminality_op import (
+    RUN,
+    receipt_checkouts,
+    warm_receipt_request,
+)
 from pathlib import Path
 
 
@@ -72,3 +77,36 @@ def test_op_writes_under_state_warp_and_refuses_bad_input(tmp_path: Path) -> Non
     assert sr._handler({"run_id": "../x", "stage": "kira", "verdict": "v"}, repo_root=tmp_path)["ok"] is False
     assert sr._handler({"run_id": "r2", "stage": "nope", "verdict": "v"}, repo_root=tmp_path)["ok"] is False
     assert sr._handler({"run_id": "r2"}, repo_root=None)["ok"] is False
+
+
+def test_warm_receipt_writes_only_to_request_checkout(receipt_checkouts, warm_receipt_request):
+    from coordinator_core.warm.server import UNTRUSTED_CALLER_ERROR
+
+    common, primary, linked = receipt_checkouts
+    run_dir = f"state/warp/{RUN}"
+    path = f"{run_dir}/receipts/kira.json"
+    params = {"run_id": RUN, "stage": "kira", "verdict": "clean"}
+
+    refused = warm_receipt_request(primary, sr.OP_NAME, params, authenticated=False)
+    assert refused["error"]["code"] == UNTRUSTED_CALLER_ERROR
+    assert all(not (root / path).exists() for root in receipt_checkouts)
+
+    invalid = {**params, "run_id": "../outside"}
+    result = warm_receipt_request(linked, sr.OP_NAME, invalid)["result"]
+    assert result["exit_code"] == 1
+    assert json.loads(result["stdout"])["result"] == sr._handler(invalid, linked)
+
+    result = warm_receipt_request(linked, sr.OP_NAME, params)["result"]
+    assert result["exit_code"] == 0, result
+    assert json.loads(result["stdout"])["result"] == {"ok": True, "path": path}
+    assert (linked / path).is_file()
+    assert sr.read_receipt(linked / run_dir, "kira").verdict == "clean"
+    assert not (primary / path).exists()
+    assert not (common / path).exists()
+
+    result = warm_receipt_request(primary, sr.OP_NAME, {**params, "verdict": "revised"})["result"]
+    assert result["exit_code"] == 0, result
+    assert json.loads(result["stdout"])["result"] == {"ok": True, "path": path}
+    assert sr.read_receipt(primary / run_dir, "kira").verdict == "revised"
+    assert sr.read_receipt(linked / run_dir, "kira").verdict == "clean"
+    assert not (common / path).exists()

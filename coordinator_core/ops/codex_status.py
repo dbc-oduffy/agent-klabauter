@@ -1,6 +1,7 @@
 """Bounded observed Codex status and derived lifetime spend cache."""
 import sys
 import threading
+import uuid
 
 from coordinator_core.codex_status import WORKFLOW_PROGRESS
 from coordinator_core.ipc import register_op, CallerFacingValidationError
@@ -28,10 +29,36 @@ REFRESH_PARAMS_SCHEMA = {
 
 MAX_CONCURRENT_REFRESHES = 4
 MAX_PENDING_PROGRESS = 64
+MAX_PENDING_LIFECYCLE = 64
 _refresh_slots = threading.BoundedSemaphore(MAX_CONCURRENT_REFRESHES)
 _refresh_lock = threading.Lock()
-_active_progress: set[str] = set()
-_pending_progress: dict[str, dict] = {}
+_active_sessions: set[str] = set()
+_pending_refreshes: list[tuple[str, dict, str]] = []
+
+
+def _session_key(sid: str | None) -> str:
+    if not sid:
+        return ""
+    try:
+        return str(uuid.UUID(sid))
+    except ValueError:
+        return sid
+
+
+def _queue_refresh(key: str, payload: dict, event: str) -> dict:
+    progress = event == WORKFLOW_PROGRESS
+    if progress:
+        for index, (queued_key, _, queued_event) in enumerate(_pending_refreshes):
+            if queued_key == key and queued_event == WORKFLOW_PROGRESS:
+                _pending_refreshes[index] = (key, payload, event)
+                return {"accepted": True, "queued": True}
+    limit = MAX_PENDING_PROGRESS if progress else MAX_PENDING_LIFECYCLE
+    if sum((queued_event == WORKFLOW_PROGRESS) == progress for _, _, queued_event in _pending_refreshes) >= limit:
+        if progress:
+            return {"accepted": False, "skipped": "progress queue full"}
+        return {"accepted": True, "skipped": "busy"}
+    _pending_refreshes.append((key, payload, event))
+    return {"accepted": True, "queued": True}
 
 
 def _apply_refresh(payload: dict, event: str) -> None:
@@ -49,22 +76,23 @@ def _apply_refresh(payload: dict, event: str) -> None:
 
 
 def _refresh_worker(payload: dict, event: str) -> None:
+    key = _session_key(payload.get("session_id"))
     try:
         while True:
             _apply_refresh(payload, event)
             with _refresh_lock:
-                if event == WORKFLOW_PROGRESS:
-                    _active_progress.discard(payload["session_id"])
-                sid = next((key for key in _pending_progress if key not in _active_progress), None)
-                if sid is None:
+                _active_sessions.discard(key)
+                for index, (next_key, _, _) in enumerate(_pending_refreshes):
+                    if next_key not in _active_sessions:
+                        key, payload, event = _pending_refreshes.pop(index)
+                        _active_sessions.add(key)
+                        break
+                else:
                     _refresh_slots.release()
                     return
-                _active_progress.add(sid)
-                payload, event = _pending_progress.pop(sid), WORKFLOW_PROGRESS
     except BaseException:
         with _refresh_lock:
-            if event == WORKFLOW_PROGRESS:
-                _active_progress.discard(payload["session_id"])
+            _active_sessions.discard(key)
             _refresh_slots.release()
         raise
 
@@ -73,8 +101,9 @@ def _refresh_worker(payload: dict, event: str) -> None:
 def refresh(params, repo_root=None) -> dict:
     """Run the Codex lifecycle status refresh (rollout snapshot, app-server title set) off the caller's wait.
 
-    Acknowledges at once and applies on a daemon thread, so a hook that dials this op never
-    waits on the app-server proxy. Failures other than a benign skip go to the engine's stderr and the session's last-refresh.json.
+    Acknowledges at once. Refreshes for one session are applied sequentially so a delayed
+    lifecycle snapshot cannot overwrite newer workflow progress. Different sessions share the
+    four daemon workers. Failures go to stderr and the session's last-refresh.json.
     """
     p = params if isinstance(params, dict) else {}
     unknown = set(p) - {"event", *REFRESH_PAYLOAD_KEYS}
@@ -88,23 +117,18 @@ def refresh(params, repo_root=None) -> dict:
     sid = payload.get("session_id")
     if progress and not sid:
         raise CallerFacingValidationError("codex_status.refresh: missing progress session_id")
+    key = _session_key(sid)
     with _refresh_lock:
-        if (progress and sid in _active_progress) or not _refresh_slots.acquire(blocking=False):
-            if not progress:
-                return {"accepted": True, "skipped": "busy"}
-            if sid not in _pending_progress and len(_pending_progress) >= MAX_PENDING_PROGRESS:
-                return {"accepted": False, "skipped": "progress queue full"}
-            _pending_progress[sid] = payload
-            return {"accepted": True, "queued": True}
-        if progress:
-            _pending_progress.pop(sid, None)
-            _active_progress.add(sid)
+        if key in _active_sessions:
+            return _queue_refresh(key, payload, event)
+        if not _refresh_slots.acquire(blocking=False):
+            return _queue_refresh(key, payload, event) if progress else {"accepted": True, "skipped": "busy"}
+        _active_sessions.add(key)
     try:
         threading.Thread(target=_refresh_worker, args=(payload, event), name="codex-status-refresh", daemon=True).start()
     except BaseException:
         with _refresh_lock:
-            if progress:
-                _active_progress.discard(sid)
+            _active_sessions.discard(key)
             _refresh_slots.release()
         raise
     return {"accepted": True}

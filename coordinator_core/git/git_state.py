@@ -944,6 +944,7 @@ PUBLISH_TRAILER_ROUND = "Percolate-Round"
 PUBLISH_TRAILER_SOURCE_HEAD = "Percolate-Source-Head"
 PUBLISH_TRAILER_SIGNATURE = "Percolate-Signature"
 PUBLISH_TRAILER_SHIPPED_HEAD = "Percolate-Shipped-Head"
+PUBLISH_TRAILER_PUBLISHER_HEAD = "Publisher-Head"
 
 
 class PublishTrailers(NamedTuple):
@@ -951,6 +952,7 @@ class PublishTrailers(NamedTuple):
     source_head: Optional[str]
     signature: Optional[str]
     shipped_head: Optional[str] = None
+    publisher_head: Optional[str] = None
 
 
 class PublishStamp(NamedTuple):
@@ -968,16 +970,20 @@ def format_publish_trailers(
     source_head: Optional[str],
     signature: Optional[str],
     shipped_head: Optional[str] = None,
+    publisher_head: Optional[str] = None,
 ) -> str:
     """`"\\n\\n"`-prefixed git-trailer block, one key per line; a falsy
-    `source_head`/`signature` is omitted, as is a `shipped_head` that is falsy
-    or equal to `source_head`. Inverse of `parse_publish_trailers`.
+    `source_head`/`signature`/`publisher_head` is omitted, as is a `shipped_head` that is falsy
+    or equal to `source_head`. `publisher_head` is the commit the publisher ran from.
+    Inverse of `parse_publish_trailers`.
     """
     lines = [f"{PUBLISH_TRAILER_ROUND}: {round_id}"]
     if source_head:
         lines.append(f"{PUBLISH_TRAILER_SOURCE_HEAD}: {source_head}")
     if shipped_head and shipped_head != source_head:
         lines.append(f"{PUBLISH_TRAILER_SHIPPED_HEAD}: {shipped_head}")
+    if publisher_head:
+        lines.append(f"{PUBLISH_TRAILER_PUBLISHER_HEAD}: {publisher_head}")
     if signature:
         lines.append(f"{PUBLISH_TRAILER_SIGNATURE}: {signature}")
     return "\n\n" + "\n".join(lines)
@@ -998,6 +1004,7 @@ def parse_publish_trailers(message: str) -> PublishTrailers:
                 PUBLISH_TRAILER_SOURCE_HEAD,
                 PUBLISH_TRAILER_SIGNATURE,
                 PUBLISH_TRAILER_SHIPPED_HEAD,
+                PUBLISH_TRAILER_PUBLISHER_HEAD,
             ):
                 found[key] = value.strip()
     return PublishTrailers(
@@ -1005,6 +1012,7 @@ def parse_publish_trailers(message: str) -> PublishTrailers:
         found.get(PUBLISH_TRAILER_SOURCE_HEAD),
         found.get(PUBLISH_TRAILER_SIGNATURE),
         found.get(PUBLISH_TRAILER_SHIPPED_HEAD),
+        found.get(PUBLISH_TRAILER_PUBLISHER_HEAD),
     )
 
 

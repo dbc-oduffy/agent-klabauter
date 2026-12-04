@@ -1566,14 +1566,14 @@ def test_an_unchanged_holder_recheck_leaves_the_next_reminder_slot_free(repo, li
 
 def test_a_roster_row_with_a_foreign_cwd_is_not_a_repo_em(monkeypatch) -> None:
     _roster(monkeypatch, [
-        {"sessionId": "a", "cwd": "D:\\agent-klabauter\\sub"},
-        {"sessionId": "b", "cwd": "d:/Project-Agent-Klabauter"},
-        {"sessionId": "c", "cwd": "D:/agent-klabauter-other"},
-        {"sessionId": "d", "cwd": "E:/agent-klabauter"},
+        {"sessionId": "a", "cwd": "D:\\widget-repo\\sub"},
+        {"sessionId": "b", "cwd": "d:/Widget-Repo"},
+        {"sessionId": "c", "cwd": "D:/widget-repo-other"},
+        {"sessionId": "d", "cwd": "E:/widget-repo"},
         {"sessionId": "e", "cwd": None},
     ])
 
-    assert unlanded_ask._live_repo_ems(Path("D:/agent-klabauter")) == ["a", "b"]
+    assert unlanded_ask._live_repo_ems(Path("D:/widget-repo")) == ["a", "b"]
 
 
 def _ask_with_warp(root: Path, now: float, warp_stage: str | None, *, stamp: bool = True) -> tuple:

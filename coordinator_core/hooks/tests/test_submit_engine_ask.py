@@ -726,6 +726,25 @@ def test_a_repo_argument_that_is_not_a_repo_is_refused_naming_it(tmp_path: Path)
     assert emit.calls == []
 
 
+@pytest.mark.parametrize("source", ["pm", "relayed"])
+def test_a_direct_codex_submit_carries_its_stated_source_to_the_emit(tmp_path: Path, source: str) -> None:
+    from coordinator_core.hooks._engine_ask_gates import submit_ask
+
+    root = _repo(tmp_path)
+    emit = _Emit()
+    seen: list = []
+
+    def evaluate(payload: dict) -> dict:
+        seen.append(payload)
+        return mod.evaluate(payload, emit=emit)
+
+    submit_ask(
+        ask="a", ask_source=source, session_id="sess-1", caller="codex-em", cwd=str(root), evaluate=evaluate,
+    )
+    assert seen[0]["tool_input"]["args"]["source"] == source
+    assert emit.calls[0][0]["ask_source"] == source
+
+
 def test_relayed_source_forwards_ask_source(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     emit = _Emit()

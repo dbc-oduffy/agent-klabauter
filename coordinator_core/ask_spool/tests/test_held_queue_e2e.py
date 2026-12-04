@@ -37,7 +37,9 @@ class Box:
         monkeypatch.setattr(drain, "_refresh_commits_in_background", lambda r: held.refresh_commits(r, now=self.clock))
         monkeypatch.setattr(hook, "_default_emit", self._emit)
         monkeypatch.setattr(fire_registry, "fire_workflow", self._claude_fire)
-        monkeypatch.setattr(headless, "start", self._headless_start)
+        monkeypatch.setattr(headless, "_worker_engine_root", lambda: self.root)
+        monkeypatch.setattr(headless, "_spawn_worker", self._spawn_headless)
+        monkeypatch.setattr(fire_registry, "_LIVENESS_POLL_ATTEMPTS", 1)
 
     def _emit(self, params: dict, root: Path) -> dict:
         self.emits += 1
@@ -47,6 +49,9 @@ class Box:
         (Path(root) / RUN_DIR_ROOT / run_id).mkdir(parents=True, exist_ok=True)
         (Path(root) / RECORD_DIR_ROOT / run_id).mkdir(parents=True, exist_ok=True)
         script.write_text(f"// {run_id}\n", encoding="utf-8")
+        from coordinator_core.ops.workflow_fire.receipt import write_fire_receipt
+
+        write_fire_receipt(script)
         run_token.mint(Path(root), run_id, str(script), session_id=params.get("session_id"))
         return {"path": str(script), "run_id": run_id, "fire_args": {"runToken": "t"}}
 
@@ -54,13 +59,25 @@ class Box:
         self.fires.append(("claude", kw["run_id"]))
         return {"fire_id": f"claude-{kw['run_id']}", "state": "running"}
 
-    def _headless_start(self, script_path, **kw) -> dict:
+    def _spawn_headless(self, command, **kwargs):
         if self.fail:
             self.fail -= 1
-            raise TimeoutError("launch timed out")
-        run_id = Path(script_path).name.split(".workflow.")[0]
-        self.fires.append((kw["backend"], run_id))
-        return {"fire_id": f"{kw['backend']}-{run_id}", "state": "running", "notify_to": kw.get("notify_to")}
+            raise OSError("worker creation refused before the start gate")
+        record_path = Path(command[-1])
+        initial = fire_registry._read_record(record_path)
+        self.fires.append((initial["backend"], initial["run_id"]))
+
+        class Child:
+            pid = os.getpid()
+
+            def poll(self):
+                current = fire_registry._read_record(record_path)
+                fire_registry._write_record(record_path, {
+                    **current, "execution_started": True, "state": "exited", "exit_code": 0,
+                })
+                return 0
+
+        return Child()
 
     def tick(self, now: float = None) -> bool:
         """One idle tick: the held pass, which forces the drain trigger for a released entry or a due retry."""
@@ -214,7 +231,7 @@ def test_a_chain_submitted_together_fires_in_order(box):
     assert box.status(c)["status"] == "fired"
 
 
-def test_five_timed_out_launches_keep_the_entry_and_the_sixth_fires_it_once(box, em):
+def test_five_proven_unstarted_launches_keep_the_entry_and_the_sixth_fires_it_once(box, em):
     blocker = box.live_run()
     result = box.dispatch(
         {"sizing": OPERATING_GUIDE, "session_id": "sess-1", "caller": "codex-em", "cwd": str(box.root),

@@ -471,20 +471,85 @@ def test_the_copys_stamp_write_is_pinned_back_until_the_successor_start(tmp_path
     assert handed == [(b"sha:old\n", b"sha:new\n")]
 
 
-def test_scratch_clone_leaves_the_copied_stamp_for_commit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("explicit_override", [False, True])
+def test_scratch_clone_leaves_the_copied_stamp_for_commit(tmp_path, monkeypatch, explicit_override):
     from coordinator_core.warm import skew
 
     env = _setup(tmp_path, monkeypatch, True)
     stamp = env.repo / "coordinator_core" / skew.ENGINE_STAMP_FILENAME
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_bytes(b"sha:old\n")
-    monkeypatch.setattr(env.publish_mod, "_is_scratch_clone_root", lambda root: root == env.repo)
+    if explicit_override:
+        env.publish_mod._bootstrap_engine()
+        override = env.publish_mod.DestRootOverride.of(tmp_path / "live-mirror", env.repo)
+        monkeypatch.setattr(env.publish_mod, "_DEST_ROOT_OVERRIDE", override)
+    else:
+        monkeypatch.setattr(env.publish_mod, "_round_mirror_key", lambda root: "mirror" if root == env.repo else None)
 
     with env.publish_mod._quiesced_engine_roots([env.repo]):
         stamp.write_bytes(b"sha:new\n")
 
     assert stamp.read_bytes() == b"sha:new\n"
     assert env.names("stop", "successor") == [("stop", True)]
+
+
+@pytest.mark.parametrize("scenario", ["cold", "live-refused", "stale-copy"])
+def test_outer_publish_sync_must_preserve_the_measured_stamp(tmp_path, monkeypatch, scenario):
+    from coordinator_core.percolate import round as round_mod
+    from coordinator_core.warm import breadcrumb, skew
+
+    env = _setup(tmp_path, monkeypatch, True)
+    from percolate.diff_commit import DestWrite, land_diff
+
+    stamp_rel = f"coordinator_core/{skew.ENGINE_STAMP_FILENAME}"
+    stamp = env.repo / stamp_rel
+    stamp.parent.mkdir(parents=True)
+    old = b"sha:7cb084f0b94e4257480a15ffe08a6622f955b4fb\n"
+    measured = b"sha:a3b8c06a24522673a5e40530d596b5aeecc68d78\n"
+    stamp.write_bytes(old)
+    _git(env.repo, "add", stamp_rel)
+    _git(env.repo, "commit", "-qm", "old mirror")
+    pair = [object()] if scenario == "live-refused" else []
+    monkeypatch.setattr(env.ps, "probe_pair_terminable", lambda *a, **k: [])
+    monkeypatch.setattr(env.ps, "find_pair_processes", lambda root: pair)
+    assert not breadcrumb.breadcrumb_path(env.repo).exists()
+    starts = []
+
+    def start(root, *, old_stamp, new_stamp):
+        starts.append((old_stamp, new_stamp))
+        assert stamp.read_bytes() == old
+        return False
+
+    monkeypatch.setattr(round_mod, "start_successor_pair_in_hold", start)
+    if scenario == "stale-copy":
+        from percolate import diff_commit
+
+        real_swap = diff_commit._staged.swap_root
+
+        def swap(staged, root):
+            graveyard = real_swap(staged, root)
+            stamp.write_bytes(old)
+            return graveyard
+
+        monkeypatch.setattr(diff_commit._staged, "swap_root", swap)
+
+    def sync():
+        return land_diff(
+            env.repo, [DestWrite(stamp_rel, measured, 0o100644)], [], "fixture",
+            commit=False,
+            hold=lambda: env.publish_mod._quiesced_engine_roots([env.repo], publish_stamp=measured),
+        )
+
+    if scenario == "cold":
+        assert sync().written == (stamp_rel,)
+        assert stamp.read_bytes() == measured
+    else:
+        with pytest.raises(env.publish_mod._QuiesceRefused, match="_engine_stamp differs from the measured source stamp"):
+            sync()
+        assert stamp.read_bytes() == old
+    assert starts == ([(old, measured)] if scenario == "live-refused" else [])
+    assert env.names("stop") == []
+    assert not env.held()
 
 
 @pytest.mark.parametrize("mismatch", [False, True])

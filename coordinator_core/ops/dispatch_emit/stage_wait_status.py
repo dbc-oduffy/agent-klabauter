@@ -4,9 +4,10 @@ view of one parked run's typed blockers and how its wait ended or stands.
 
 Params: ``{run_id}`` xor ``{spool_id}``. A ``spool_id`` names a queued ask-spool entry and replies
 ``{exit_code, applied: false, spool_id, status: held|ready|fired|attention, blockers: [{kind, ref, state}],
-held_s, run_id, fire_attempts, fire_failed, flag, on_blocker_dead}``: ``held`` while a blocker lives,
+held_s, run_id, fire_id, fire_attempts, fire_failed, flag, on_blocker_dead}``: ``held`` while a blocker lives,
 ``ready`` once the engine may release it (or has minted it and owes the launch), ``fired`` once the launch
 landed, ``attention`` for a never-clearing blocker held for the PM (``flag`` names the PM flag once written).
+A withdrawn entry replies ``{exit_code: 0, applied: false, spool_id, status: withdrawn, reason}``.
 A ``run_id`` reply is
 ``{exit_code, applied: false, run_id, status: waiting|resumed|attention|
 expired, blockers: [{kind, ref, state}], resumed_by, session, action, sha, waited_s, flag, resume_action,
@@ -19,7 +20,7 @@ wait that is not held for the PM.
 Negative-spec:
   - Writes no file: no wake, no sweep, no flag, no spool entry.
   - Unknown or unsafe run id, or a run with no wait record, is a refusal, never a guess; so is a spool id
-    that is unsafe, unknown, withdrawn, or a pending entry that was never queued.
+    that is unsafe, unknown, or a pending entry that was never queued.
   - A dead blocker is reported, never flagged: the PM flag is the drain's write, not this read's.
 """
 
@@ -80,19 +81,18 @@ def _flag_of(root: Path, record: dict) -> Optional[str]:
 
 
 def _spool_entry(base: Path, spool_id: str) -> tuple[Optional[dict], Optional[str], Optional[str]]:
-    """`(header, suffix, refusal)` of the spool entry: minted first, then pending or claimed."""
+    """`(header, suffix, refusal)` of the spool entry: active state first, then a terminal withdrawal."""
     from coordinator_core.ask_spool import record
 
     repo = str(base)
-    for suffix in (record.MINTED_SUFFIX, record.PENDING_SUFFIX, record.CLAIMED_SUFFIX):
+    for suffix in (
+        record.MINTED_SUFFIX, record.PENDING_SUFFIX, record.CLAIMED_SUFFIX,
+        record.WITHDRAWN_SUFFIX, record.LEGACY_WITHDRAWN_SUFFIX,
+    ):
         try:
             return record.read_entry(record.entry_path(repo, spool_id, suffix))[0], suffix, None
         except (OSError, ValueError):
             continue
-    if any(
-        Path(record.entry_path(repo, spool_id, s)).exists() for s in (record.WITHDRAWN_SUFFIX, record.LEGACY_WITHDRAWN_SUFFIX)
-    ):
-        return None, None, f"dispatch.stage_wait_status: spool entry {spool_id} was withdrawn"
     return None, None, f"dispatch.stage_wait_status: no spool entry {spool_id}"
 
 
@@ -132,7 +132,13 @@ def _spool_status(spool_id: str, base: Path, moment: float) -> dict:
     header, suffix, refusal = _spool_entry(base, spool_id)
     if header is None:
         return _err(refusal or f"dispatch.stage_wait_status: no spool entry {spool_id}")
+    if suffix in (record.WITHDRAWN_SUFFIX, record.LEGACY_WITHDRAWN_SUFFIX):
+        return {
+            "exit_code": 0, "applied": False, "spool_id": spool_id,
+            "status": "withdrawn", "reason": header.get("withdraw_reason"),
+        }
     minted = suffix == record.MINTED_SUFFIX
+    fire_id = header.get("fired") if minted else None
     if not minted and not header.get("queued"):
         return _err(f"dispatch.stage_wait_status: spool entry {spool_id} was never queued behind a blocker")
     from coordinator_core.ops.dispatch_emit import stage_wait
@@ -160,6 +166,7 @@ def _spool_status(spool_id: str, base: Path, moment: float) -> dict:
         "blockers": blockers,
         "held_s": round(max(0.0, float(end) - float(held_at)), 1) if isinstance(held_at, (int, float)) else None,
         "run_id": header.get("run_id"),
+        "fire_id": fire_id if isinstance(fire_id, str) and safe_id(fire_id) else None,
         "fire_attempts": int(header.get("fire_attempts") or 0),
         "fire_failed": header.get("fire_failed"),
         "flag": flag,

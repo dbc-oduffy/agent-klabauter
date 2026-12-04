@@ -87,7 +87,7 @@ _LEGACY_RECOVERY_SOURCES = ("pending-oracle", "stranded-wait", "stage-wait-holde
 #: trap: a launcher or deferred submission names a run whose `scratch/warp` dir only the launcher Workflow writes, which a
 #: headless drain never runs, so each retry re-mints a fresh script and still finds no dir. Terminal after `FIRE_ATTEMPT_CAP`.
 _NO_RUN_DIR = "has no run dir"
-#: invariant: `<id>.fireretry` exists exactly while a minted queued entry's fire is owed; it holds `{"next_attempt_at"}` so the idle tick never reads `.minted` history.
+#: The idle tick indexes owed fires and follow deliveries without reading `.minted` history.
 FIRE_RETRY_SUFFIX = ".fireretry"
 FIRE_RETRY_FIRST_S = 30.0
 FIRE_RETRY_MAX_S = 300.0
@@ -756,7 +756,7 @@ def _clear_owed_fire(root: str, sid: str) -> None:
 
 
 def _owed_fires(root: str) -> dict:
-    """`{spool_id: next_attempt_at}` of every minted queued entry whose fire is owed; one directory listing."""
+    """`{spool_id: next_attempt_at}` for queued launches or follow notices still owed."""
     out: dict = {}
     try:
         with os.scandir(record.spool_dir(root)) as it:
@@ -809,7 +809,7 @@ def _unmint(root: str, sid: str, header: dict, payload: bytes) -> None:
     path = record.entry_path(root, sid, record.MINTED_SUFFIX)
     drop = {
         "run_id", "minted_at", "minted_here", "fired", "fire_failed", "fire_attempts", "next_attempt_at",
-        "script_path", "sha256", "fire_args", "coalesced_into", "fire_indeterminate",
+        "script_path", "sha256", "fire_args", "coalesced_into", "fire_indeterminate", "fire_refused_id",
     }
     _rewrite(path, {k: v for k, v in header.items() if k not in drop}, payload)
     old = header.get("run_id")
@@ -1005,7 +1005,192 @@ def _default_fire(root: Path, run_id: str, *, script: Optional[Path] = None, exp
     )
 
 
-def _fire_minted(repo_root: str, fire: Optional[Callable[[Path, str], dict]], now: float) -> None:
+def _held_headless(header: dict) -> bool:
+    spec = header.get("fire")
+    return (
+        bool(header.get("queued")) and "recovery_event" not in header and isinstance(spec, dict)
+        and spec.get("start") is not False and (spec.get("executor") or "headless") == "headless"
+    )
+
+
+def _held_reservation(root: Path, header: dict, payload: bytes) -> Optional[dict]:
+    """Read only the reservation named by the mint's ownership stamps."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+    from coordinator_core.ops.workflow_fire import fire
+
+    run_id = header.get("run_id")
+    if not isinstance(run_id, str) or not safe_id(run_id) or not _verified_mint(root, header, run_id, payload):
+        return None
+    script_path, digest = header.get("script_path"), header.get("sha256")
+    if not script_path or not digest:
+        return None
+    script = _minted_script(root, header, run_id).resolve()
+    stage_id = (read_run_stage(root, run_id) or {}).get("fire_id")
+    try:
+        receipt = json.loads(script.with_name(script.name + ".emitted.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        receipt = {}
+    except (OSError, ValueError):
+        return None
+    if not isinstance(receipt, dict):
+        return None
+    ownership = receipt.get("fire")
+    receipt_id = ownership.get("fire_id") if isinstance(ownership, dict) else None
+    if ownership is not None and (not receipt_id or receipt.get("sha256") != digest):
+        return None
+    if stage_id is not None and receipt_id is not None and stage_id != receipt_id:
+        return None
+    fire_id = stage_id if stage_id is not None else receipt_id
+    if not isinstance(fire_id, str) or not safe_id(fire_id) or fire_id == header.get("fire_refused_id"):
+        return None
+    try:
+        found = fire._read_record(fire._record_path(fire._registry_dir(str(root)), fire_id))
+    except (OSError, RuntimeError):
+        return None
+    if isinstance(found, dict) and (
+        found.get("fire_id"), found.get("run_id"), found.get("script_path"), found.get("sha256")
+    ) == (fire_id, run_id, str(script), digest):
+        return found
+    return None
+
+
+def _deliver_held_follow(root: str, sid: str, path: str, header: dict, payload: bytes) -> None:
+    _revoke_grant(header)
+    if header["follow_notice"] == "pending":
+        notice.append_follow_notice(root, header.get("session_id"), sid, header["run_id"], header["fired"])
+        _rewrite(path, {**header, "follow_notice": "delivered"}, payload)
+    _clear_owed_fire(root, sid)
+
+
+def _held_fire_failure(root: str, sid: str, path: str, header: dict, payload: bytes, now: float, cause: str) -> None:
+    attempts = int(header.get("fire_attempts") or 1)
+    at = now + _backoff(attempts)
+    header = {**header, "next_attempt_at": at, "fire_failed": cause}
+    _rewrite(path, header, payload)
+    _owe_fire(root, sid, at)
+    blocked = header.get("fire_indeterminate")
+    if blocked or attempts == 1 or attempts % _FAILURE_NOTICE_EVERY == 0:
+        fields = {"status": "fire_indeterminate" if blocked else "fire_failed",
+                  "run_id": header["run_id"], "attempts": attempts, "error": cause}
+        _notify(root, header, fields)
+        _notify_gem(root, sid, header, fields)
+        if blocked:
+            _rewrite(path, {**header, "fire_indeterminate_notified": True}, payload)
+
+
+def _settle_held_fire(root: Path, sid: str, path: str, header: dict, payload: bytes, now: float) -> bool:
+    found = _held_reservation(root, header, payload)
+    if found is None:
+        return False
+    if found.get("execution_started") is True:
+        bound = {**header, "fired": found["fire_id"], "follow_notice": "pending"}
+        for key in (
+            "fire_failed", "next_attempt_at", "fire_indeterminate", "fire_refused_id", "fire_indeterminate_notified",
+        ):
+            bound.pop(key, None)
+        _rewrite(path, bound, payload)
+        _deliver_held_follow(str(root), sid, path, bound, payload)
+        return True
+    elif found.get("state") == "exited" and found.get("execution_started") is False:
+        refused = {**header, "fire_refused_id": found["fire_id"]}
+        refused.pop("fire_indeterminate", None)
+        refused.pop("fire_indeterminate_notified", None)
+        cause = found.get("error") or found.get("startup_log_tail") or "execution did not start"
+        _held_fire_failure(str(root), sid, path, refused, payload, now, f"fire_preflight_failed: {cause}"[:300])
+        return True
+    return False
+
+
+def _reconcile_held_fires(root: Path, owed: dict, now: float) -> dict:
+    """Settle owed launches and notices before any sweep, without starting a workflow."""
+    from coordinator_core.locked_write import held_lock
+
+    handled: dict = {}
+    for sid in owed:
+        path = record.entry_path(str(root), sid, record.MINTED_SUFFIX)
+        try:
+            header, _ = record.read_entry(path)
+            if not _held_headless(header) or not (header.get("fire_indeterminate") or header.get("follow_notice")):
+                continue
+            handled[sid] = header.get("run_id")
+            with held_lock(Path(path), timeout=0):
+                header, payload = record.read_entry(path)
+                if owed[sid] <= now:
+                    _owe_fire(str(root), sid, now + FIRE_RETRY_FIRST_S)
+                if header.get("follow_notice"):
+                    _deliver_held_follow(str(root), sid, path, header, payload)
+                elif header.get("fire_indeterminate") and not _settle_held_fire(root, sid, path, header, payload, now):
+                    if owed[sid] <= now and not header.get("fire_indeterminate_notified"):
+                        cause = header.get("fire_failed") or (
+                            "fire_indeterminate: no matching reservation confirms whether execution started"
+                        )
+                        _held_fire_failure(str(root), sid, path, header, payload, now, cause)
+        except Exception:  # noqa: BLE001 - the owed entry remains available to the next drain
+            continue
+    return handled
+
+
+def _mint_ready(root: Path, sid: str, header: dict, payload: bytes, now: float) -> bool:
+    run_id = header["run_id"]
+    queued = header.get("queued")
+    disposition = notice.run_disposition(str(root), run_id, sid)
+    script = _minted_script(root, header, run_id)
+    has_script = script.is_file()
+    if queued and (
+        disposition == "halted" or not has_script
+        or now - float(header.get("minted_at") or now) > _token_ttl()
+    ):
+        _unmint(str(root), sid, header, payload)
+        return False
+    if not has_script:
+        return False
+    if disposition not in (None, "minted"):
+        if queued:
+            _clear_owed_fire(str(root), sid)
+        return False
+    return True
+
+
+def _start_held_fire(root: Path, sid: str, path: str, do_fire: Callable[[Path, str], dict], now: float) -> None:
+    from coordinator_core.locked_write import held_lock
+    from coordinator_core.ops.workflow_fire.fire import ConcurrencyCapExceededError
+
+    with held_lock(Path(path), timeout=0):
+        header, payload = record.read_entry(path)
+        if header.get("fired") or header.get("fire_indeterminate") or float(header.get("next_attempt_at") or 0) > now:
+            return
+        if not _mint_ready(root, sid, header, payload, now):
+            return
+        header["fire_attempts"] = int(header.get("fire_attempts") or 0) + 1
+        claimed = False
+
+        def claim() -> None:
+            nonlocal claimed
+            _write_json_file(Path(_retry_path(str(root), sid)), {"next_attempt_at": now + FIRE_RETRY_FIRST_S})
+            _rewrite(path, {**header, "fire_indeterminate": True}, payload)
+            header["fire_indeterminate"] = claimed = True
+
+        try:
+            _fire_entry(root, header, header["run_id"], do_fire, payload, before_launch=claim)
+        except Exception as exc:  # noqa: BLE001 - after the claim, only the reservation can settle startup
+            if not claimed or isinstance(exc, ConcurrencyCapExceededError):
+                header.pop("fire_indeterminate", None)
+                _held_fire_failure(str(root), sid, path, header, payload, now, _fire_cause(exc))
+                return
+            if not _settle_held_fire(root, sid, path, header, payload, now):
+                _held_fire_failure(
+                    str(root), sid, path, header, payload, now,
+                    f"fire_indeterminate: {type(exc).__name__}: {str(exc)[:200]}",
+                )
+        else:
+            _settle_held_fire(root, sid, path, header, payload, now)
+
+
+def _fire_minted(
+    repo_root: str, fire: Optional[Callable[[Path, str], dict]], now: float,
+    owed: Optional[dict] = None, handled: Optional[dict] = None,
+) -> None:
     """Fire each run this drain minted that no launcher holds: at most once per run, bounded retries on a typed failure.
 
     Candidates are `.minted` entries stamped `minted_here` with no `fired` and fewer than `FIRE_ATTEMPT_CAP` attempts, whose
@@ -1013,12 +1198,14 @@ def _fire_minted(repo_root: str, fire: Optional[Callable[[Path, str], dict]], no
     registry dedupes by digest); a failure stamps `fire_failed` (typed cause) and `fire_attempts`, which the sweep quotes in
     the halt. A fire record that exited with `execution_started` false is a failure, not a fire. Never raises.
 
-    A queued entry (`queued` in its header) is owed its fire until it lands: no attempt cap, no mint-age window, retried
-    from `next_attempt_at` (`_backoff`) by any drain, and a fire that raises, refuses or returns no `fire_id` keeps it.
-    One carrying a `fire` spec fires through `op._fire_authorized` as the principal the submission recorded."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
-
+    A queued entry stays owed without an attempt cap. A queued headless launch with uncertain startup is reconciled
+    against its reservation. A proven unstarted reservation can retry after backoff. A confirmed launch keeps its
+    follow notice owed until delivery. A `fire` spec uses the submission's recorded principal."""
     root = Path(repo_root)
+    if owed is None:
+        owed = _owed_fires(repo_root)
+    if handled is None:
+        handled = _reconcile_held_fires(root, owed, now)
     try:
         with os.scandir(record.spool_dir(repo_root)) as it:
             names = [
@@ -1027,21 +1214,24 @@ def _fire_minted(repo_root: str, fire: Optional[Callable[[Path, str], dict]], no
             ]
     except OSError:
         return
-    owed = _owed_fires(repo_root)
     names += [sid for sid in owed if sid not in names]
     do_fire = fire or _default_fire
     for sid in names:
+        if sid in handled:
+            continue
         try:
             path = record.entry_path(repo_root, sid, record.MINTED_SUFFIX)
             try:
                 header, payload = record.read_entry(path)
-            except (OSError, ValueError):
+            except FileNotFoundError:
                 _clear_owed_fire(repo_root, sid)
                 raise
             run_id = header.get("run_id")
             queued = bool(header.get("queued"))
             spec = header.get("fire") if isinstance(header.get("fire"), dict) else None
             if not (header.get("minted_here") and isinstance(run_id, str) and _SAFE_NAME.match(run_id)):
+                continue
+            if _held_headless(header) and (header.get("fire_indeterminate") or header.get("follow_notice")):
                 continue
             if header.get("fired") or header.get("recovery_retired") or (spec is not None and spec.get("start") is False):
                 _clear_owed_fire(repo_root, sid)
@@ -1057,19 +1247,10 @@ def _fire_minted(repo_root: str, fire: Optional[Callable[[Path, str], dict]], no
                 _rewrite(path, {**header, "recovery_retired": "legacy entry requires fresh recovery evidence"}, payload)
                 _clear_owed_fire(repo_root, sid)
                 continue
-            disposition = notice.run_disposition(repo_root, run_id, sid)
-            script = root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
-            if queued and (
-                disposition == "halted" or not script.is_file()
-                or now - float(header.get("minted_at") or now) > _token_ttl()
-            ):
-                _unmint(repo_root, sid, header, payload)
+            if _held_headless(header):
+                _start_held_fire(root, sid, path, do_fire, now)
                 continue
-            if not script.is_file():
-                continue
-            if disposition not in (None, "minted"):
-                if queued:
-                    _clear_owed_fire(repo_root, sid)
+            if not _mint_ready(root, sid, header, payload, now):
                 continue
             attempts = int(header.get("fire_attempts") or 0) + 1
             try:
@@ -1084,8 +1265,6 @@ def _fire_minted(repo_root: str, fire: Optional[Callable[[Path, str], dict]], no
                 header = {**header, "fired": fire_id or True, "fire_attempts": attempts}
                 for key in ("fire_failed", "next_attempt_at", "fire_indeterminate"):
                     header.pop(key, None)
-                _clear_owed_fire(repo_root, sid)
-                _revoke_grant(header)
             except Exception as exc:  # noqa: BLE001 - typed onto the entry; the next drain retries, the sweep quotes it
                 header = {**header, "fire_attempts": attempts, "fire_failed": _fire_cause(exc)}
                 if type(exc).__name__ == "SpawnIndeterminate":
@@ -1098,6 +1277,9 @@ def _fire_minted(repo_root: str, fire: Optional[Callable[[Path, str], dict]], no
                         _notify(repo_root, header, fields)
                         _notify_gem(repo_root, sid, header, fields)
             _rewrite(path, header, payload)
+            if header.get("fired"):
+                _clear_owed_fire(repo_root, sid)
+                _revoke_grant(header)
         except Exception:  # noqa: BLE001 - one unreadable entry never blocks the rest
             continue
 
@@ -1378,9 +1560,18 @@ def _minted_script(root: Path, header: dict, run_id: str) -> Path:
     return root / recorded if recorded else root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
 
 
+def _verified_mint(root: Path, header: dict, run_id: str, payload: bytes) -> bool:
+    import hashlib
+
+    from coordinator_core.ops.workflow_fire import queue_grant
+
+    minted = {key: header.get(key) for key in ("script_path", "sha256", "fire_args")}
+    return queue_grant.verify(header["fire"], hashlib.sha256(payload).hexdigest(), str(root), {**minted, "run_id": run_id})
+
+
 def _fire_entry(
     root: Path, header: dict, run_id: str, do_fire: Callable[[Path, str], dict], payload: bytes = b"",
-    *, expected: Optional[str] = None,
+    *, expected: Optional[str] = None, before_launch: Optional[Callable[[], None]] = None,
 ) -> dict:
     """Fire a minted entry: through `op._fire_authorized` as the recorded principal when it carries a `fire` spec, else `do_fire`.
 
@@ -1391,16 +1582,12 @@ def _fire_entry(
         return do_fire(root, run_id)
     import hashlib
 
-    from coordinator_core.ops.workflow_fire import authority, op, queue_grant
+    from coordinator_core.ops.workflow_fire import authority, op
 
     recorded = spec.get("principal")
     if not (isinstance(recorded, dict) and recorded.get("session_id")):
         raise ValueError("the held entry recorded no principal to fire as")
-    minted = {
-        "run_id": run_id, "script_path": header.get("script_path"), "sha256": header.get("sha256"),
-        "fire_args": header.get("fire_args"),
-    }
-    if not queue_grant.verify(spec, hashlib.sha256(payload).hexdigest(), str(root), minted):
+    if not _verified_mint(root, header, run_id, payload):
         raise ValueError("the held entry's queue grant does not verify: its principal, spec, payload or mint changed")
     principal = authority.Principal(
         str(recorded["session_id"]), str(recorded.get("role") or "unknown"), {}, bool(recorded.get("grant_verified"))
@@ -1419,6 +1606,8 @@ def _fire_entry(
         params["private_engine"] = spec["private_engine"]
     if header.get("fire_args"):
         params["args"] = header["fire_args"]
+    if before_launch is not None:
+        before_launch()
     return op._fire_authorized(params, root, principal)
 
 
@@ -1513,7 +1702,7 @@ def _sweep_minted_without_dispatch(repo_root: str, now: float) -> None:
             age = now - float(header.get("minted_at") or 0)
             if not (isinstance(run_id, str) and _SAFE_NAME.match(run_id)) or age < MINTED_DISPATCH_DEADLINE_SECONDS:
                 continue
-            if os.path.exists(_retry_path(repo_root, sid)):
+            if header.get("follow_notice") or os.path.exists(_retry_path(repo_root, sid)):
                 continue
             if notice.run_disposition(repo_root, run_id, sid) != "minted":
                 continue
@@ -1911,6 +2100,7 @@ def _sweep_minted_never_launched(
     now: float,
     fire: Optional[Callable[[Path, str], dict]] = None,
     reemit: Optional[Callable[[Path, dict], dict]] = None,
+    *, protected_runs: Iterable[str] = (),
 ) -> dict:
     """Name, notify and refire each ask record dir quiet over `NEVER_LAUNCHED_SECONDS` that never launched; counts `{never_launched, refired, closed}`.
 
@@ -1930,11 +2120,12 @@ def _sweep_minted_never_launched(
     cursor_done = bool(_read_json_file(Path(spool) / _BACKLOG_CURSOR_FILE).get("done"))
     window: list = []
     old: list = []
+    protected = set(protected_runs)
     try:
         with os.scandir(root / RECORD_DIR_ROOT) as it:
             for e in it:
                 try:
-                    if not (e.name.startswith("ask-") and _SAFE_NAME.match(e.name)):
+                    if e.name in protected or not (e.name.startswith("ask-") and _SAFE_NAME.match(e.name)):
                         continue
                     age = now - e.stat().st_mtime
                     if age < NEVER_LAUNCHED_SECONDS or not e.is_dir():
@@ -2215,19 +2406,23 @@ def run(
         except OSError:
             pass
         fields = {"status": "coalesced" if coalesced else "minted", "run_id": run_id}
-        if minted_now and notice.run_disposition(repo_root, run_id, sid) in (None, "minted"):
+        if stamped.get("minted_here") and stamped.get("queued"):
+            fields["status"] = "queued"
+        elif minted_now and notice.run_disposition(repo_root, run_id, sid) in (None, "minted"):
             fields["unstarted"] = True  # minted here, so no session holds a launcher for it; a terminal run has nothing to start
         if _notify(repo_root, header, fields):
             counts["notified"] += 1
         record.mark_minted(repo_root, sid)
         counts["coalesced" if coalesced else "minted" if minted_now else "skipped"] += 1
     sweep_now = time.time() if now is None else now
+    owed = _owed_fires(repo_root)
+    handled = _reconcile_held_fires(root, owed, sweep_now)
     _sweep_minted_without_dispatch(repo_root, sweep_now)
     _sweep_stalled_launcher_children(repo_root, sweep_now)
-    swept = _sweep_minted_never_launched(repo_root, sweep_now, fire, reemit)
+    swept = _sweep_minted_never_launched(repo_root, sweep_now, fire, reemit, protected_runs=handled.values())
     if swept["never_launched"] or swept["closed"]:
         counts.update(swept)
-    _fire_minted(repo_root, fire, sweep_now)  # last: the fire call has no timeout of its own and must not delay a sweep; a hung fire still holds the drain
+    _fire_minted(repo_root, fire, sweep_now, owed, handled)
     _sweep_continuations(repo_root, sweep_now, counts, attempted)
     return counts
 

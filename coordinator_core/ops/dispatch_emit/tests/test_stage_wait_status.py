@@ -195,6 +195,10 @@ def test_a_minted_entry_is_ready_until_its_launch_lands_then_fired(repo, states)
     held._rewrite_header(path, {**header, "fired": "fire-3", "fire_attempts": 3}, body)
     done = _spool(repo, sid)
     assert (done["status"], done["fire_attempts"], done["run_id"]) == ("fired", 3, "ask-1")
+    assert owed["fire_id"] is None and done["fire_id"] == "fire-3"
+    held._rewrite_header(path, {**header, "fired": True}, body)
+    legacy = _spool(repo, sid)
+    assert legacy["status"] == "fired" and legacy["fire_id"] is None
 
 
 def test_a_never_clearing_blocker_under_surface_is_attention_and_writes_no_flag(repo, states) -> None:
@@ -223,12 +227,27 @@ def test_a_dead_blocker_under_proceed_does_not_hold_a_spool_entry(repo, states) 
     assert _spool(repo, sid)["status"] == "ready"
 
 
-def test_a_spool_id_is_refused_when_unsafe_unknown_withdrawn_or_never_queued(repo, states) -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_withdrawal_is_terminal_with_a_reason_and_no_fire(repo, states, legacy) -> None:
+    sid = _hold(repo)
+    assert _spool(repo, sid)["status"] == "held"
+    assert record.withdraw(str(repo), sid, "original owner is still live")["withdrawn"]
+    if legacy:
+        os.rename(
+            record.entry_path(str(repo), sid, record.WITHDRAWN_SUFFIX),
+            record.entry_path(str(repo), sid, record.LEGACY_WITHDRAWN_SUFFIX),
+        )
+    before = _spool_files(repo)
+    assert _spool(repo, sid) == {
+        "exit_code": 0, "applied": False, "spool_id": sid, "status": "withdrawn",
+        "reason": "original owner is still live",
+    }
+    assert _spool_files(repo) == before
+
+
+def test_a_spool_id_is_refused_when_unsafe_unknown_or_never_queued(repo, states) -> None:
     assert _spool(repo, "../x")["exit_code"] == 1
     assert _spool(repo, "nobody")["exit_code"] == 1
-    sid = _hold(repo)
-    assert record.withdraw(str(repo), sid, "test")["withdrawn"]
-    assert "withdrawn" in _spool(repo, sid)["error"]
     plain, _ = record.spool_ask(str(repo), b'{"a":1}', session_id="s", tool_use_id="plain", reason="engine_unreachable")
     assert "never queued" in _spool(repo, plain)["error"]
 

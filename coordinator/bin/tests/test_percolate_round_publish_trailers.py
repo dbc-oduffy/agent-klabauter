@@ -78,6 +78,20 @@ def test_withholding_round_commits_shipped_head_trailer_and_stamp_subject(tmp_pa
     assert "c" * 12 not in message
 
 
+def test_publisher_head_trailer_follows_the_stamped_round_commit(tmp_path, monkeypatch):
+    monkeypatch.setattr(_mod, "_publisher_head", lambda: SHA_B)
+    message, _ = _drive(tmp_path, monkeypatch, stamp_source_head=SHA_A)
+    assert parse_publish_trailers(message).publisher_head == SHA_B
+    assert f"Publisher-Head: {SHA_B}" in message
+
+
+def test_no_publisher_head_trailer_when_the_round_ran_from_no_commit(tmp_path, monkeypatch):
+    monkeypatch.setattr(_mod, "_publisher_head", lambda: "")
+    message, _ = _drive(tmp_path, monkeypatch, stamp_source_head=SHA_A)
+    assert parse_publish_trailers(message).publisher_head is None
+    assert "Publisher-Head" not in message
+
+
 def test_unstamped_manifest_subject_carries_no_pin_or_head_stamp(tmp_path, monkeypatch):
     message, _ = _drive(tmp_path, monkeypatch, source_sha="c" * 40)
     assert "[source-head" not in message.splitlines()[0]
