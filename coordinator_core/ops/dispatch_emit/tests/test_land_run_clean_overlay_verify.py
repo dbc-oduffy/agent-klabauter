@@ -2314,3 +2314,88 @@ def test_foreign_dependency_never_names_a_file_the_mirror_carries_whole(tmp_path
     tlr._name_foreign_dependency(result, root, lambda: {"pkg/lit.py"})
 
     assert ltt.ZERO_RUN_CAUSE_KEY not in result
+
+
+def _record_measured(root, run_id, head, base, paths):
+    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+
+    record = measured_rev_record_path(root, run_id)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"sha": head, "base_sha": base, "paths": paths}), encoding="utf-8")
+
+
+def _commit_after_warm(tmp_path, *, strip_alternates):
+    root, base = _repo(tmp_path)
+    _record_measured(root, "run-warm", base, base, [READER])
+    assert cov.main(["--run-id", "run-warm", "--repo-root", str(root)]) == 0
+    mirror = cov.mirror_root(root, 0) / root.resolve().name
+    if strip_alternates:
+        (mirror / ".git" / "objects" / "info" / "alternates").unlink()
+    _write(root, "t/test_after_sync.py", "def test_after_sync():\n    assert True\n")
+    _git(root, "add", "-A")
+    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "after sync")
+    head = _git(root, "rev-parse", "HEAD").strip()
+    if strip_alternates:
+        probe = subprocess.run(
+            ["git", "-C", str(mirror), "cat-file", "-e", f"{head}^{{tree}}"], capture_output=True, **no_console_creationflags(),
+        )
+        assert probe.returncode != 0
+    return root, base, head
+
+
+@pytest.mark.parametrize("strip_alternates", [False, True])
+def test_a_commit_made_in_the_source_after_the_mirror_sync_is_unpacked_and_tested(tmp_path, capsys, monkeypatch, strip_alternates):
+    root, base, head = _commit_after_warm(tmp_path, strip_alternates=strip_alternates)
+    clones = _clone_dests(monkeypatch)
+    _record_measured(root, "run-new", head, base, [READER, "t/test_after_sync.py"])
+
+    assert cov.main(["--run-id", "run-new", "--repo-root", str(root)]) == 0
+
+    out = capsys.readouterr().out
+    assert "overlay verdict: green" in out, out
+    assert json.loads(cov.verdict_path(root, "run-new").read_text(encoding="utf-8"))["verdict"] == "green"
+    mirror = cov.mirror_root(root, 0) / root.resolve().name
+    assert _git(mirror, "cat-file", "-t", head).strip() == "commit"
+    assert clones == []
+
+
+def test_a_measured_commit_the_mirror_and_source_cannot_resolve_halts_typed_naming_the_sha_and_remedy(tmp_path, monkeypatch, capsys):
+    root, base = _repo(tmp_path)
+    ghost = "ab" * 20
+    monkeypatch.setattr(cov, "_commit_sha", lambda _root, _rev: ghost)
+    _record_measured(root, "run-ghost", ghost, base, [READER])
+
+    code = cov.main(["--run-id", "run-ghost", "--repo-root", str(root)])
+
+    verdict = json.loads(cov.verdict_path(root, "run-ghost").read_text(encoding="utf-8"))
+    assert code == 2, capsys.readouterr()
+    assert verdict["verdict"] == "inconclusive"
+    assert ghost in verdict["detail"] and "test_infra" in verdict["detail"] and "remedy" in verdict["detail"], verdict
+    assert "collected zero tests" not in verdict["detail"]
+
+
+def test_verify_returns_a_non_green_typed_verdict_for_an_unresolvable_measured_commit(tmp_path, monkeypatch):
+    root, _base = _repo(tmp_path)
+    ghost = "cd" * 20
+    monkeypatch.setattr(cov, "_commit_sha", lambda _root, _rev: ghost)
+
+    out = cov.verify(root, "run-ghost2", ghost, [READER])
+
+    assert out.verdict == "inconclusive", out
+    assert ghost in out.detail and "test_infra" in out.detail and "remedy" in out.detail, out.detail
+    assert cov._EMPTY_CAUSE.strip() not in out.detail
+
+
+def test_measured_commit_fetch_timeout_uses_source_object_store(tmp_path, monkeypatch):
+    root, _, head = _commit_after_warm(tmp_path, strip_alternates=True)
+    mirror = cov.mirror_root(root, 0) / root.resolve().name
+    run = cov._run
+
+    def timeout_fetch(argv, *args, **kwargs):
+        if argv[1] == "fetch":
+            raise subprocess.TimeoutExpired(argv, args[1])
+        return run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(cov, "_run", timeout_fetch)
+    cov._ensure_commit(root, mirror, head)
+    assert _git(mirror, "cat-file", "-t", head).strip() == "commit"

@@ -747,6 +747,18 @@ class MirrorBusy(ExportError):
     """Every mirror slot stayed held through `MIRROR_WAIT_S`: a wait to resume, not a defect in the export."""
 
 
+class MeasuredCommitMissing(ExportError):
+    """The mirror cannot resolve the measured commit and neither the bounded fetch from the source nor the source's
+    object store as an alternate supplied it. A test-infra halt naming the sha and the remedy; never a zero-test pass."""
+
+    def __init__(self, sha: str, source: Path, mirror: Path, why: str) -> None:
+        self.sha = sha
+        super().__init__(
+            f"test_infra: overlay mirror cannot resolve measured commit {sha} ({why}); remedy: confirm the commit exists "
+            f"in the source repo ({source}) then re-run, or delete the mirror slot {mirror.parent} so it is rebuilt"
+        )
+
+
 class ColdCause(str, Enum):
     """Why `_prepare` fills a slot from empty instead of advancing it."""
 
@@ -1510,6 +1522,51 @@ def _reject_removed_imports(
                     raise ExportError(f"clean export would split dirty imports: {importer} needs {target}: {', '.join(missing)}")
 
 
+def _mirror_has(dest: Path, sha: str) -> bool:
+    """One git probe: the mirror resolves `sha` to a commit and its tree."""
+    return run_git(["cat-file", "-e", f"{sha}^{{tree}}"], cwd=str(dest)).returncode == 0
+
+
+def _ensure_commit(root: Path, dest: Path, sha: str) -> None:
+    """Make the mirror resolve the measured `sha` before any unpack. A hit costs one probe. A miss fetches that
+    one sha from the source into the mirror (no refs, no tags, no reclone), under `export_step_timeout_s`; when the
+    fetch cannot supply it, the source's object store is appended to the mirror's `objects/info/alternates`.
+    `MeasuredCommitMissing` when the mirror still cannot resolve it."""
+    if _mirror_has(dest, sha):
+        return
+    try:
+        fetched = _run(
+            [_git_exe(), "fetch", "-q", "--no-tags", "--no-auto-gc", "--no-write-fetch-head", str(root), sha],
+            dest, export_step_timeout_s(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        why = f"fetch from the source failed: {type(exc).__name__}"
+    else:
+        if fetched.returncode == 0 and _mirror_has(dest, sha):
+            return
+        why = f"fetch from the source failed: {fetched.stderr.strip()[-_OUTPUT_TAIL:] or fetched.returncode}"
+    src_objects = run_git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], cwd=str(root))
+    objects = Path(src_objects.stdout.strip()) if src_objects.returncode == 0 and src_objects.stdout.strip() else root / ".git" / "objects"
+    if objects.is_dir():
+        info = dest / ".git" / "objects" / "info"
+        alternates = info / "alternates"
+        try:
+            info.mkdir(parents=True, exist_ok=True)
+            known = alternates.read_text(encoding="utf-8").splitlines() if alternates.exists() else []
+            line = str(objects.resolve())
+            if line not in known:
+                alternates.write_text("".join(f"{k}\n" for k in [*known, line]), encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            why += f"; cannot update mirror alternates: {type(exc).__name__}"
+        else:
+            if _mirror_has(dest, sha):
+                return
+            why += "; the source object store as an alternate did not resolve it"
+    else:
+        why += "; the source has no object store to use as an alternate"
+    raise MeasuredCommitMissing(sha, root, dest, why)
+
+
 def _prepare(
     root: Path, mroot: Path, sha: str, leg: LegHook, overlay: Sequence[str] = (), closure: Optional[Collection[str]] = None,
     overrides: Optional[Mapping[str, bytes]] = None,
@@ -1563,6 +1620,9 @@ def _prepare(
                     dest = _build(root, mroot, leg, scoped=closure is not None)
             else:
                 dest = mroot / root.resolve().name
+            step = "ensure_commit"
+            _ensure_commit(root, dest, sha)
+            step = "advance"
             try:
                 with leg("checkout") as extra:
                     if cause is not None:
