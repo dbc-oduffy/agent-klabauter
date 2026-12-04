@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import halted_run
 from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_stage
 from coordinator_core.ops.dispatch_emit.halted_hold_release import supersession_reason
@@ -30,6 +31,7 @@ REFUSE_BATON_UNRESOLVED = "resume-baton-unresolved"
 BATON_CHAIN_MAX = 8
 BOOT_MARGIN_S = 120
 _PROCESS_GONE_BASES = ("stable-pid", "harness-registry-superseded", "host-gone")
+TERMINAL_RECEIPT_BASIS = "terminal-receipt-pid-gone"
 
 
 class ResumeRefused(ValueError):
@@ -117,11 +119,59 @@ def _process_evidence(root: Path, sid: str) -> dict:
     return out
 
 
-def driver_verdict(root: Path, sid: str) -> dict:
+def _matches_driver_session(root: Path, sid: str, record: dict, pid: int) -> bool:
+    if sid in (record.get("caller_session_id"), record.get("usage_owner_session_id")):
+        return False
+    if sid == record["fire_id"]:
+        return True
+    if sid != record.get("driver_session_id"):
+        return False
+    evidence = _process_evidence(root, sid)
+    birth = record.get("pid_birth")
+    if evidence.get("stable_pid") != str(pid) or type(birth) not in (int, float):
+        return False
+    try:
+        return abs(float(evidence["stable_pid_start_epoch"]) - birth) <= 0.000001
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _terminal_receipt_evidence(root: Path, sid: str, run_id: str) -> dict | None:
+    from coordinator_core.ops.dispatch_emit.staged_stall import fire_records_for_run
+    from coordinator_core.ops.workflow_fire.fire import _pid_alive
+
+    fires = fire_records_for_run(root, run_id)
+    if not fires:
+        return None
+    record_path, record = fires[0]
+    fire_id, pid = record.get("fire_id"), record.get("pid")
+    if (record.get("executor") != "headless" or record.get("state") != "exited"
+            or record.get("run_id") != run_id or not isinstance(fire_id, str) or not safe_id(fire_id)
+            or record_path.stem != fire_id or type(pid) is not int or pid <= 0
+            or not _matches_driver_session(root, sid, record, pid)):
+        return None
+    relative_receipt = Path("headless") / fire_id / "process.json"
+    path = record_path.parent / relative_receipt
+    if record.get("driver_receipt_path") != str(path):
+        return None
+    try:
+        if path.resolve(strict=True) != record_path.parent.resolve(strict=True) / relative_receipt:
+            return None
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(receipt, dict) or type(receipt.get("pid")) is not int or receipt["pid"] != pid
+            or type(receipt.get("exit_code")) is not int or _pid_alive(pid)):
+        return None
+    return {"receipt": str(path), "pid": pid, "exit_code": receipt["exit_code"]}
+
+
+def driver_verdict(root: Path, sid: str, run_id: str | None = None) -> dict:
     """Is `sid`, a recorded driver, proven dead on this box? `{session, live, basis, dead, evidence}`.
 
     Dead only on local evidence: `stable-pid`, `harness-registry-superseded`, or a dead external host
-    identity (`host-gone`); or no process or registry record behind a not-live verdict and the
+    identity (`host-gone`); or a matching terminal headless-driver receipt with a dead PID;
+    or no process or registry record behind a not-live verdict and the
     newest activity this box holds for the session predates its last boot by `BOOT_MARGIN_S`. A live
     verdict, an absent local record, basis `unknown` without boot evidence or any read error is not dead."""
     from coordinator_core.session import liveness
@@ -135,6 +185,11 @@ def driver_verdict(root: Path, sid: str) -> dict:
         if basis in _PROCESS_GONE_BASES:
             out.update(dead=True, evidence=_process_evidence(root, sid))
             return out
+        if run_id:
+            receipt = _terminal_receipt_evidence(Path(root), sid, run_id)
+            if receipt is not None:
+                out.update(dead=True, basis=TERMINAL_RECEIPT_BASIS, evidence=receipt)
+                return out
         boot, last = _boot_epoch(), _last_activity(root, sid)
         if boot is not None and last is not None and last < boot - BOOT_MARGIN_S:
             out.update(dead=True, evidence={
@@ -188,7 +243,7 @@ def resolve_resume(
     adopted = stage.get("adopted_from")
     lost = {s for s in adopted if isinstance(s, str)} if isinstance(adopted, list) else set()
     others = sorted(_owners(stage, Path(root), run_id) - lost - {driver})
-    verdicts = [driver_verdict(Path(root), sid) for sid in [driver, *others]]
+    verdicts = [driver_verdict(Path(root), sid, run_id) for sid in [driver, *others]]
     for verdict in verdicts:
         if not verdict["dead"]:
             raise _refuse_foreign(run_id, verdict)

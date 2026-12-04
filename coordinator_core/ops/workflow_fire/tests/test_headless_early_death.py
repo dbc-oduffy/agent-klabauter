@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from coordinator_core.install.engine_root_for_install import InstallEngineRoot
 from coordinator_core.ops.workflow_fire import headless
@@ -54,3 +58,55 @@ def test_worker_that_outlives_the_window_stays_running(tmp_path, monkeypatch):
         for child in children:
             child.kill()
             child.wait()
+
+
+def test_parent_observed_fast_exit_records_driver_pid_and_actual_code(tmp_path, monkeypatch):
+    source, registry = _isolate(tmp_path, monkeypatch, InstallEngineRoot('published', tmp_path / 'published', None))
+    monkeypatch.setattr(headless, '_pid_birth', lambda _: None)
+    monkeypatch.setattr(headless, '_spawn_worker', lambda *a, **k: SimpleNamespace(pid=12345, poll=lambda: 17))
+    monkeypatch.setattr('coordinator_core.bash_guards._heavy_command_class.admit_before_spawn_in_process',
+                        lambda *a: SimpleNamespace(admitted=True))
+
+    result = headless.start(str(source))
+
+    receipt = registry / 'headless' / result['fire_id'] / 'process.json'
+    saved = json.loads((registry / f"{result['fire_id']}.json").read_bytes())
+    assert saved['driver_receipt_path'] == str(receipt)
+    assert saved['state'] == 'exited' and saved['execution_started'] is None
+    assert json.loads(receipt.read_bytes()) == {'pid': 12345, 'exit_code': 17}
+
+
+@pytest.mark.parametrize('owned', [True, False])
+def test_driver_terminal_receipt_is_written_only_for_its_own_pid_after_checkpoint(tmp_path, monkeypatch, owned):
+    from coordinator_core.ops.workflow_fire.tests.test_headless import record
+
+    registry = tmp_path / 'registry'
+    artifacts = registry / 'headless' / 'test'
+    artifacts.mkdir(parents=True)
+    bootstrap = record(tmp_path, 'return {};')
+    fire_path = registry / 'test.json'
+    receipt = artifacts / 'process.json'
+    row = json.loads(bootstrap.read_bytes())
+    row.update(artifact_dir=str(artifacts), journal_path=str(artifacts / 'journal.jsonl'),
+               driver_receipt_path=str(receipt), state='running', pid=os.getpid() + (not owned))
+    fire_path.write_text(json.dumps(row), encoding='utf-8')
+    (artifacts / 'start').touch()
+    assert not receipt.exists()
+    monkeypatch.setattr(headless.subprocess, 'Popen', lambda *a, **k: SimpleNamespace(
+        pid=10, stdout=[json.dumps({'type': 'result', 'result': {}})], poll=lambda: 0, wait=lambda: 0))
+    real_publish = headless.fire._publish_receipt_bytes
+
+    def publish(path, data):
+        if path == receipt:
+            assert json.loads(fire_path.read_bytes())['state'] == 'exited'
+        return real_publish(path, data)
+
+    monkeypatch.setattr(headless.fire, '_publish_receipt_bytes', publish)
+
+    finished = headless.execute(fire_path, terminal_runner=lambda *args: None)
+
+    assert finished['outcome'] == 'clean'
+    if owned:
+        assert json.loads(receipt.read_bytes()) == {'pid': os.getpid(), 'exit_code': 0}
+    else:
+        assert not receipt.exists()

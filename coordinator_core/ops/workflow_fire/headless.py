@@ -16,6 +16,7 @@ import tempfile
 import time
 import uuid
 
+from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.workflow_fire import fire
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, publish_host_fire, stamp_fire_ownership
@@ -42,6 +43,22 @@ def _save_record(path: Path, record: dict) -> None:
         return fire._publish_receipt_bytes(path, text.encode('utf-8'))
 
     write_record(path, record, publish)
+
+
+def _write_driver_receipt(record_path: Path, record: dict, pid: int, exit_code: int) -> None:
+    fire_id = record.get('fire_id')
+    if (record.get('state') != 'exited' or type(pid) is not int or pid <= 0
+            or record.get('pid') != pid or type(exit_code) is not int
+            or not isinstance(fire_id, str) or not safe_id(fire_id)):
+        return
+    receipt = record_path.parent / 'headless' / fire_id / 'process.json'
+    if record.get('driver_receipt_path') != str(receipt):
+        return
+    try:
+        data = json.dumps({'pid': pid, 'exit_code': exit_code}).encode('utf-8')
+        fire._publish_receipt_bytes(receipt, data)
+    except OSError as exc:
+        print(f'headless driver receipt for {fire_id}: {exc}', file=sys.stderr)
 
 
 def _spawn_worker(command: list[str], *, cwd, env, stdout, popen=None, windows: bool | None = None) -> subprocess.Popen:
@@ -263,7 +280,7 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
         # execution_started=True after observing the released gate, so the parent
         # never overwrites a quickly completed child's terminal record.
         record.update(pid=child.pid, pid_birth=_pid_birth(child.pid), state='running', started_at=time.time(), log_path=str(log), command=command,
-                      execution_started=None)
+                      execution_started=None, driver_receipt_path=str(artifacts / 'process.json'))
         fire._write_record(record_path, record)
         (artifacts / 'start').touch()
         for _ in range(fire._LIVENESS_POLL_ATTEMPTS):
@@ -273,16 +290,21 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
                 if record.get('state') == 'running':
                     record.update(state='exited', exit_code=exit_code,
                                   startup_log_tail=fire._startup_log_tail(log))
-                    fire._write_record(record_path, record)
+                    record = fire._write_record(record_path, record)
+                    _write_driver_receipt(record_path, record, child.pid, exit_code)
                 break
             time.sleep(fire._LIVENESS_POLL_INTERVAL_S)
         return record
     except Exception as exc:
-        if child is not None and child.poll() is None:
-            child.kill()
-            child.wait()
+        driver_exit = None
+        if child is not None:
+            exit_code = child.poll()
+            if exit_code is None:
+                child.kill()
+                exit_code = child.wait()
+            driver_exit = (child.pid, exit_code)
         record['execution_started'] = None if (artifacts / 'start').exists() else False
-        _preflight_failed(record_path, record, exc)
+        _preflight_failed(record_path, record, exc, driver_exit=driver_exit)
         raise
 
 
@@ -1342,7 +1364,8 @@ def _refresh_owner_workflow(record: dict) -> None:
         return
 
 
-def _preflight_failed(record_path: Path, record: dict, exc: Exception) -> dict:
+def _preflight_failed(record_path: Path, record: dict, exc: Exception, *,
+                      driver_exit: tuple[int, int] | None = None) -> dict:
     """Release a failed reservation and retain the error before a driver starts."""
     record.update(state='exited', exit_code=1, outcome='failed',
                   error=f'{type(exc).__name__}: {exc}', ended_at=time.time(),
@@ -1350,6 +1373,8 @@ def _preflight_failed(record_path: Path, record: dict, exc: Exception) -> dict:
                   outcome_basis='headless preflight failed before execution')
     record['notify_owner_released'] = True
     _save_record(record_path, record)
+    if driver_exit is not None:
+        _write_driver_receipt(record_path, record, *driver_exit)
     _refresh_owner_workflow(record)
     if record.get('notify_to'):
         try:
@@ -1428,7 +1453,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
         record['execution_started'] = True
         _save_record(record_path, record)
     except Exception as exc:
-        return _preflight_failed(record_path, record, exc)
+        return _preflight_failed(record_path, record, exc, driver_exit=(os.getpid(), 1))
     journal_lock, input_lock = threading.Lock(), threading.Lock()
     quota_lock = threading.Lock()
     def journal(event) -> None:
@@ -1893,6 +1918,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                   _annotation_version=fire._ANNOTATION_VERSION)
     record['notify_owner_released'] = True
     _save_record(record_path, record)
+    _write_driver_receipt(record_path, record, os.getpid(), record['exit_code'])
     journal({'type': 'completed', 'exit_code': record['exit_code']})
     _refresh_owner_workflow(record)
     if record.get('outcome') == 'failed' and record.get('run_id'):
