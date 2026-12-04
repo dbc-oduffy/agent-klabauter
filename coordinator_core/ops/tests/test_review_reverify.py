@@ -105,7 +105,88 @@ def test_snapshot_is_not_found_under_another_sessions_key(world, monkeypatch: py
     root, _orig, _ = world
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "sess-other")
     out = rr.review_reverify(root, base=BASE, slice_prefix=PREFIX)
+    assert out["error"] is None
+    assert out["snapshot"] is None
+    assert out["snapshot_missing"] == f"no pre-review snapshot for {PREFIX}"
+    assert out["degraded"] == [f"no pre-review snapshot for {PREFIX}"]
+    assert out["edited_unmeasured"] == out["edited"]
+
+
+def test_missing_snapshot_still_errors_in_revert_and_probe_modes(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _orig, _ = world
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", "sess-other")
+    out = rr.review_reverify(root, base=BASE, slice_prefix=PREFIX, failing=["tests/test_mod.py::test_v"])
     assert out["error"] == f"no pre-review snapshot for {PREFIX}"
+    out = rr.review_reverify(root, base=BASE, slice_prefix=PREFIX, failing=[], probe="open")
+    assert out["error"] == f"no pre-review snapshot for {PREFIX}"
+
+
+def _stage_run_snapshot(root, run_id: str, base: str) -> str:
+    from coordinator_core.ops.review_slice_id import run_prep_slice_prefix
+
+    prefix = run_prep_slice_prefix(run_id, base)
+    snap = Path(share_dir(str(root), SESSION)) / f"{prefix}.pre-review"
+    snap.mkdir(parents=True)
+    data = b"VALUE = 1\n"
+    (snap / _sha(data)).write_bytes(data)
+    (snap / "manifest.json").write_text(
+        json.dumps({"base": base, "paths": ["pkg/mod.py"], "files": {"pkg/mod.py": _sha(data)}}), encoding="utf-8"
+    )
+    return prefix
+
+
+def test_a_foreign_run_prep_prefix_resolves_to_the_current_runs_own_snapshot(world) -> None:
+    root, _orig, _ = world
+    own = _stage_run_snapshot(root, "ask-new", BASE)
+    older = "manifest-ask-old-007584dab8e0-prep"
+    out = rr.review_reverify(root, base=BASE, slice_prefix=older, session_id=SESSION, run_key="ask-new")
+    assert out["error"] is None
+    assert out["snapshot"].endswith(f"{own}.pre-review/manifest.json")
+    assert "snapshot_missing" not in out
+
+
+def test_a_foreign_run_prep_prefix_never_reads_the_other_runs_snapshot(world) -> None:
+    root, _orig, _ = world
+    older = _stage_run_snapshot(root, "ask-old", BASE)
+    out = rr.review_reverify(root, base=BASE, slice_prefix=older, session_id=SESSION, run_key="ask-new")
+    assert out["error"] is None
+    assert out["snapshot"] is None
+    assert out["snapshot_missing"].startswith("no pre-review snapshot for manifest-ask-new-")
+
+
+def test_a_missing_own_snapshot_falls_back_to_the_runs_declared_paths(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _orig, _ = world
+    from coordinator_core.ops import review_prep
+
+    monkeypatch.setattr(review_prep, "declared_paths_and_held", lambda *_a, **_k: (["pkg/mod.py"], {}))
+    stage(root, ["tests/test_mod.py"])
+    out = rr.review_reverify(root, base=BASE, slice_prefix="manifest-ask-old-x-prep", session_id=SESSION, run_key="ask-new")
+    assert out["error"] is None
+    assert out["edited"] == ["pkg/mod.py"]
+    assert "tests/test_mod.py" in out["owned"]
+    assert out["snapshot_missing"]
+
+
+def test_a_path_bearing_run_key_is_refused_and_a_bare_one_is_not(world) -> None:
+    root, _orig, _ = world
+    own = "manifest-ask-new-x-prep"
+    refused = rr.review_reverify(root, base=BASE, slice_prefix=own, session_id=SESSION, run_key="../x")
+    assert "run_key must be a bare name" in refused["error"]
+    accepted = rr.review_reverify(root, base=BASE, slice_prefix=own, session_id=SESSION, run_key="ask-new")
+    assert accepted["error"] is None
+
+
+def test_handler_slice_prefixes_degrade_per_entry_when_a_snapshot_is_missing(world) -> None:
+    root, _orig, _ = world
+    out = rr._handler(
+        {"base": BASE, "slice_prefixes": [PREFIX, "manifest-ask-old-x-prep"], "session_id": SESSION, "run_key": "ask-new"},
+        root,
+    )
+    assert out["error"] is None
+    first, second = out["inventories"]
+    assert first["error"] is None and first["snapshot"].endswith(f"{PREFIX}.pre-review/manifest.json")
+    assert second["error"] is None and second["snapshot"] is None
+    assert second["snapshot_missing"].startswith("no pre-review snapshot for manifest-ask-new-")
 
 
 def test_explicit_session_id_wins_over_the_resolved_one(world, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -368,10 +449,11 @@ def test_revert_refuses_while_a_probe_is_open(world, monkeypatch: pytest.MonkeyP
     assert (root / "tests/test_plain.py").read_text(encoding="utf-8") == "def test_p():\n    assert nope\n"
 
 
-def test_no_manifest_is_an_error(world) -> None:
+def test_no_manifest_is_reported_not_an_error(world) -> None:
     root, _orig, _ = world
     out = rr.review_reverify(root, base=BASE, slice_prefix="missing", session_id=SESSION)
-    assert out["error"] and out["edited"] == []
+    assert out["error"] is None and out["edited"] == []
+    assert out["snapshot_missing"] == "no pre-review snapshot for missing"
 
 
 @pytest.mark.parametrize("prefix", ["../x", "a/b", "a\\b", ".."])

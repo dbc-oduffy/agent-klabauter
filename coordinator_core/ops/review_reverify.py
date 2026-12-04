@@ -216,6 +216,50 @@ def _fail(message: str, revert: bool, probe: Optional[str] = None) -> dict:
     return {"edited": [], "created": [], "snapshot": None, "error": message}
 
 
+def _own_run_prefix(slice_prefix: str, run_key: str, base: str) -> str:
+    """``slice_prefix`` itself, except a run-mode prep prefix (``manifest-<run>-<base12>-prep``) of a run other than
+    ``run_key``, which becomes ``run_key``'s own canonical prefix: another run's snapshot is never read."""
+    from coordinator_core.ops.review_slice_id import RUN_PREP_PLAN_STEM, run_prep_slice_prefix
+
+    if run_key and slice_prefix.startswith(f"{RUN_PREP_PLAN_STEM}-") and slice_prefix.endswith("-prep"):
+        return run_prep_slice_prefix(run_key, base)
+    return slice_prefix
+
+
+def _inventory_without_snapshot(repo_root: Path, run_key: str, session: str, message: str) -> dict:
+    """The list-mode reply when no snapshot exists: ``error`` stays None so the test leg runs, ``snapshot_missing`` and
+    ``degraded`` name the gap, and the run's declared paths (when ``run_key`` names a readable run) stand in for the edits."""
+    declared: List[str] = []
+    if run_key:
+        try:
+            from coordinator_core.ops.review_prep import declared_paths_and_held
+
+            declared = [p for p in declared_paths_and_held(repo_root, run_key, own_session=session)[0]
+                        if _contained(repo_root, [_norm(p)]) and (repo_root / p).is_file()]
+        except Exception:  # noqa: BLE001 -- an unreadable run record must not zero the test leg
+            declared = []
+    picked = {"owned": [], "tripwires": [], "tripwires_not_selected": [], "notice": ""}
+    scan_error = None
+    if declared:
+        try:
+            imports: dict = {}
+            picked = select_for_paths(
+                repo_root, declared,
+                tracked_test_bytes(repo_root, set(declared), scan_tokens(declared, leaves=False), imports),
+                namers=[], imports=imports,
+            )
+        except TripwireScanUnavailable as exc:
+            scan_error = f"tripwire scan unavailable: {exc}"
+    return {
+        "edited": declared, "created": [], "foreign": [], "outside_declared": [], "scope_files": [],
+        "owned": picked["owned"], "tripwires": picked["tripwires"],
+        "tripwires_not_selected": picked["tripwires_not_selected"], "notice": picked["notice"],
+        "snapshot": None, "snapshot_missing": message, "edited_unmeasured": list(declared),
+        "comment_findings": [], "provenance_findings": [],
+        "error": scan_error, "degraded": [message],
+    }
+
+
 #: Wall-clock cap on the one isolated rerun of the implicated reds; past it nothing is vouched flaky.
 _FLAKY_RERUN_BUDGET_S = 120.0
 
@@ -1450,14 +1494,17 @@ def review_reverify(
     session = session_id or resolve_session_id(str(repo_root))
     if not session:
         return _fail("no session id: pass session_id or run under a session", revert, shape)
-    for label, value in (("slice_prefix", slice_prefix), ("session_id", session)):
+    for label, value in (("slice_prefix", slice_prefix), ("session_id", session), ("run_key", run_key)):
         if "/" in value or "\\" in value or ".." in value:
             return _fail(f"{label} must be a bare name, not a path", revert, shape)
     share = Path(share_dir(str(repo_root), session))
+    slice_prefix = _own_run_prefix(slice_prefix, run_key, base)
     snapshot_dir = pre_review_dir(share, slice_prefix)
     manifest = _read_manifest(snapshot_dir)
     if manifest is None:
-        return _fail(f"no pre-review snapshot for {slice_prefix}", revert, shape)
+        if revert or shape:
+            return _fail(f"no pre-review snapshot for {slice_prefix}", revert, shape)
+        return _inventory_without_snapshot(repo_root, run_key, session, f"no pre-review snapshot for {slice_prefix}")
     recorded_base = manifest.get("base")
     if isinstance(recorded_base, str) and recorded_base and recorded_base != base:
         return _fail(f"base {base} does not match the snapshot base {recorded_base}", revert, shape)
