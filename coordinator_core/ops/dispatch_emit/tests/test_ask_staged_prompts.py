@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
+import hashlib
 import re
+from pathlib import Path
 
 import pytest
 
@@ -122,6 +122,17 @@ def test_without_staged_out_every_body_stays_inline() -> None:
 
 
 _BB_DECL = re.compile(r"^const (_BB\d+) = `((?:[^`\\]|\\.)*)`;\n", re.M | re.S)
+_COMPACT_DECL = re.compile(r"^const _readStagedPrompt = [^\n]+;\n", re.M)
+_COMPACT_READ = re.compile(r"_readStagedPrompt\('(p-[0-9a-f]{16})'\)")
+
+
+@pytest.fixture
+def compact_floor():
+    token = ask_compose._STAGE_FLOOR.set(300)
+    try:
+        yield
+    finally:
+        ask_compose._STAGE_FLOOR.reset(token)
 
 
 def _unshare_precedence(script: str) -> str:
@@ -146,35 +157,64 @@ def _unshare_precedence(script: str) -> str:
     return re.sub(rf"' \+ {fn}(?![A-Za-z0-9_])", lambda _m: tail + "'", body)
 
 
-def test_pointer_replaced_text_equals_the_inline_script(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pointer_replaced_text_equals_the_inline_script(monkeypatch: pytest.MonkeyPatch, compact_floor) -> None:
     monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", False)
     # Binding rewrites staged text by design; this test pins only that staging moves text verbatim.
     monkeypatch.setattr(ask_staged_prompts, "bind_engine_commands", lambda text: text)
     sink: dict[str, str] = {}
     staged = _compose(staged_out=sink)
     inline = _compose()
+    (declaration,) = _COMPACT_DECL.findall(staged)
+    assert f"Read REPO/{RECORD_DIR_ROOT}/{_RUN}/prompts/" in declaration
+    assert ".md in full and follow it as the rest of this brief." in declaration
+    staged = _COMPACT_DECL.sub("", staged)
+    references = set(_COMPACT_READ.findall(staged))
+    assert references and references <= sink.keys()
     for name, text in sink.items():
-        pointer = _js_string_literal(
-            f"Read REPO/{RECORD_DIR_ROOT}/{_RUN}/prompts/{name}.md in full and follow it as the rest of this brief.\n"
-        )
-        assert pointer in staged
+        if name.startswith("p-"):
+            assert name == "p-" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+            pointer = f"_readStagedPrompt('{name}')"
+        else:
+            pointer = _js_string_literal(
+                f"Read REPO/{RECORD_DIR_ROOT}/{_RUN}/prompts/{name}.md in full and follow it as the rest of this brief.\n"
+            )
         staged = staged.replace("${" + pointer + "}", ask_staged_prompts._template_encode(text))
         staged = staged.replace(pointer, _js_string_literal(text))
+    assert "_readStagedPrompt" not in staged
     assert prompt_fragments.fold_literals(_unshare_precedence(staged)) == prompt_fragments.fold_literals(_unshare_precedence(inline))
 
 
-def test_emit_writes_each_staged_body_beside_the_ask_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_emit_writes_each_staged_body_beside_the_ask_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compact_floor,
+) -> None:
     (tmp_path / ".git").mkdir()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "11111111-2222-3333-4444-555555555555")
     monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: "export const meta = { phases: [] };\n")
+    staged = {}
+    compose = ask_compose.compose_ask_script
+
+    def record_staging(**params):
+        script = compose(**params)
+        staged.update(params["staged_out"])
+        return script
+
+    monkeypatch.setattr(ask_compose, "compose_ask_script", record_staging)
     assert cli.main(["--ask", "add a thing", "--ask-source", "pm", "--repo-root", str(tmp_path)]) == 0
     (ask_md,) = tmp_path.rglob("ask.md")
     prompts = ask_md.parent / "prompts"
-    written = {p.name for p in prompts.glob("*.md")}
-    assert {f"{n}.md" for n in _STAGED_NAMES} <= written
-    verify = (prompts / "verify.md").read_text(encoding="utf-8")
-    assert "\r" not in verify and "You are the run's one closing agent" in verify
+    written = {p.stem: p.read_bytes() for p in prompts.glob("*.md")}
+    assert written and written == {name: text.encode("utf-8") for name, text in staged.items()}
+    (script,) = (tmp_path / "scratch" / "warp").glob("*.workflow.mjs")
+    script_text = script.read_text(encoding="utf-8")
+    assert len(_COMPACT_DECL.findall(script_text)) == 1
+    compact = {name: body for name, body in written.items() if name.startswith("p-")}
+    assert all(name == "p-" + hashlib.sha256(body).hexdigest()[:16] for name, body in compact.items())
+    references = set(_COMPACT_READ.findall(script_text))
+    assert references and references <= compact.keys()
+    assert all(f"/prompts/{name}.md" in script_text for name in written.keys() - compact.keys())
+    (verify,) = (body for body in written.values() if b"You are the run's one closing agent" in body)
+    assert b"\r" not in verify
 
 
 def test_decode_is_memoised_and_still_refuses_an_unknown_escape() -> None:

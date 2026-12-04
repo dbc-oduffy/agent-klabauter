@@ -271,3 +271,20 @@ def test_importing_engine_bootstrap_installs_the_hook(tmp_path) -> None:
 
 def test_the_two_module_copies_are_byte_identical() -> None:
     assert (_LIB / "engine_failure.py").read_bytes() == _CORE_COPY.read_bytes()
+
+
+def test_empty_engine_gate_names_the_rejected_candidate_and_setup_options(eb, home, monkeypatch):
+    candidate = str(home / "rejected-checkout")
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", candidate)
+    monkeypatch.delenv("COORDINATOR_PYTEST_ALLOW_UNSTAMPED_DISPATCH", raising=False)
+    monkeypatch.setattr(eb, "_is_same_tree_as_canonical", lambda _: False)
+    monkeypatch.setattr(eb, "_load_foreign_gate_entry_point", lambda _: lambda: (None, "unresolved"))
+
+    with pytest.raises(RuntimeError) as refusal:
+        eb._resolve_engine_root()
+    message = str(refusal.value)
+    assert repr(candidate) in message and "COORDINATOR_ENGINE_ROOT environment variable" in message
+    assert "ERROR: no published agent-klabauter engine was resolved." in message
+    assert "git clone" in message
+    assert "machine-local set repos.agent_klabauter" in message
+    assert "set COORDINATOR_ENGINE_ROOT=<stamped engine path>" in message

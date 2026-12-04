@@ -329,13 +329,12 @@ def _agent_klabauter_root_gate_empty_remediation(candidate: str, *, source: str)
     (Rung 3) needs a remedy naming the candidate/source that actually failed,
     not a registry-set instruction unrelated to their problem.
     """
-    # foreign-identity: SUBJECT — agent-klabauter is never an engine; the fix is a stamped published
-    # agent-klabauter, not registering a agent-klabauter checkout.
+    # foreign-identity: SUBJECT — the missing stamped published engine.
     return (
         f"cc_invoke: cannot resolve the engine root — candidate {candidate!r} (from {source}) "
         "imported coordinator_core.engine_root but the gated ladder returned no root "
         "('unresolved').\n"
-        "ERROR: no published agent-klabauter engine; agent-klabauter is never an engine.\n"
+        "ERROR: no published agent-klabauter engine was resolved.\n"
         "  Fetch it (choose one):\n"
         "    git clone https://github.com/dbc-oduffy/agent-klabauter and run its setup\n"
         "    machine-local set repos.agent_klabauter /path/to/agent-klabauter\n"
