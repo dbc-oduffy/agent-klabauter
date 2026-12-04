@@ -3325,7 +3325,7 @@ def _existing_research(root: Path, ask: Optional[str], sizing_rel: Optional[str]
     return sorted(found)
 
 
-_CODEX_ROUTE = "coordinator-invoke engine_ask.submit --params-file - --repo <repo> (docs/reference/codex-engine-ask-route.md)"
+_CODEX_ROUTE = "coordinator-invoke engine_ask.submit --params-file .coordinator-local/em-submit.json"
 
 
 def _caller_is_codex() -> bool:
@@ -3338,7 +3338,7 @@ def _caller_is_codex() -> bool:
 
 def _refuse(text: str) -> dict:
     if _caller_is_codex():
-        return deny("PreToolUse", f"{text}\nInstead: `{_CODEX_ROUTE}`.")
+        return deny("PreToolUse", f"{text}\nInstead: run `{_CODEX_ROUTE}` from the repository root. See docs/reference/codex-engine-ask-route.md.")
     return deny("PreToolUse", f"{text}\nInstead: `Workflow({{name: \"{SUBMIT_WORKFLOW_NAME}\", {_ARGS_SHAPE}}})`.")
 
 

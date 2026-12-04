@@ -21,6 +21,9 @@ import shutil
 import stat
 import sys
 import tempfile
+from contextlib import contextmanager
+from functools import cache
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path, PurePosixPath
 
 DOCTRINE_BEGIN = "<!-- BEGIN coordinator-doctrine (managed by unimatrix-install; edits inside are overwritten) -->"
@@ -486,6 +489,142 @@ def _files_current(dest, files) -> bool:
     return have == files
 
 
+_SKILL_STAGE = ".unimatrix-skill-"
+_SKILL_INTENT = "intent.json"
+
+
+@cache
+def _skill_transport():
+    path = Path(__file__).with_name("_unimatrix") / "transport.py"
+    spec = spec_from_file_location("unimatrix_skill_transport", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@contextmanager
+def _skill_refresh_lock(root):
+    root.parent.mkdir(parents=True, exist_ok=True)
+    path = root.with_name(f".{root.name}.unimatrix-skill.lock")
+    if _is_link(path):
+        raise OSError(f"managed skill refresh lock is a link: {path}")
+    flags = (os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(os.open(path, flags, 0o600), "r+b") as lock:
+        if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
+            raise OSError(f"managed skill refresh lock is not a regular file: {path}")
+        transport = _skill_transport()
+        if not transport.lock_file(lock):
+            raise OSError(f"managed skill refresh in progress: {root}")
+        try:
+            yield
+        finally:
+            transport.unlock_file(lock)
+
+
+def _skill_entry_identity(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not info.st_ino:
+        raise OSError(f"managed skill refresh cannot verify file identity: {path}")
+    return [info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode), getattr(info, "st_birthtime_ns", None)]
+
+
+def _discard_skill_stage(stage):
+    _remove_entry(stage / "prepared")
+    _remove_entry(stage / "previous")
+    shutil.rmtree(stage)
+
+
+def _recover_skill_stage(root, stage):
+    intent = json.loads((stage / _SKILL_INTENT).read_bytes())
+    name = intent["name"]
+    if (not isinstance(name, str) or not name or name in (".", "..")
+            or any(char in name for char in ("/", "\\", ":")) or intent["destination"] != str(root / name)
+            or intent["stage"] != _skill_entry_identity(stage)):
+        raise ValueError(f"invalid managed skill refresh intent: {stage}")
+    if intent["phase"] == "preparing" and not os.path.lexists(stage / "previous"):
+        _discard_skill_stage(stage)
+        return
+    if intent["phase"] != "promoting":
+        raise ValueError(f"invalid managed skill refresh phase: {stage}")
+    target = root / name
+    marker = _marker(target)
+    prepared, previous = stage / "prepared", stage / "previous"
+    old, new = intent["old"], intent["new"]
+    prior, replacement = _skill_entry_identity(previous), _skill_entry_identity(prepared)
+    current, current_marker = _skill_entry_identity(target), _skill_entry_identity(marker)
+    conflict = f"managed skill refresh recovery found different entries: {target}"
+    if new is None or intent["new_marker"] is None or prior not in (None, old) or replacement not in (None, new):
+        raise OSError(conflict)
+    if current_marker == intent["new_marker"]:
+        if current != new or replacement is not None or marker.read_bytes() not in _MARKER_BYTES:
+            raise OSError(conflict)
+    else:
+        if current_marker != intent["old_marker"]:
+            raise OSError(conflict)
+        if current == new:
+            if replacement is not None or prior != old:
+                raise OSError(conflict)
+            os.replace(target, prepared)
+            current = None
+        if prior is not None:
+            if current is not None:
+                raise OSError(conflict)
+            os.replace(previous, target)
+        elif current != old:
+            raise OSError(conflict)
+    _discard_skill_stage(stage)
+
+
+def _recover_skill_refreshes(root):
+    for stage in root.glob(_SKILL_STAGE + "*"):
+        if stage.is_dir() and not _is_link(stage):
+            intent = stage / _SKILL_INTENT
+            if intent.is_file() and not intent.is_symlink():
+                _recover_skill_stage(root, stage)
+
+
+def _replace_skill_entry(root, target, src, files, plugin_root, adoptable):
+    marker = _marker(target)
+    stage = Path(tempfile.mkdtemp(prefix=_SKILL_STAGE, dir=root))
+    prepared, previous, staged_marker = stage / "prepared", stage / "previous", stage / "marker"
+    intent = stage / _SKILL_INTENT
+    try:
+        witness = {"name": target.name, "destination": str(target), "stage": _skill_entry_identity(stage)}
+        preparing = json.dumps({**witness, "phase": "preparing"})
+        _write_rules(intent, preparing, expected=None)
+        if src is None:
+            for rel, data in files.items():
+                path = prepared.joinpath(*rel.split("/"))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+        elif not _link_dir(src.absolute(), prepared):
+            shutil.copytree(src, prepared)
+            _rewrite_copy(src, prepared, plugin_root)
+        staged_marker.write_text(_MARKER_TEXT, encoding="utf-8")
+        old = _skill_entry_identity(target)
+        if old is not None and not adoptable(target, src):
+            raise ValueError(f"retryable drift: foreign skill destination appeared: {target}")
+        _write_rules(intent, json.dumps({
+            **witness, "phase": "promoting", "old": old, "new": _skill_entry_identity(prepared),
+            "old_marker": _skill_entry_identity(marker), "new_marker": _skill_entry_identity(staged_marker),
+        }), expected=preparing.encode("utf-8"))
+        if old is not None:
+            os.replace(target, previous)
+        os.replace(prepared, target)
+        os.replace(staged_marker, marker)
+    except BaseException:
+        if intent.is_file():
+            _recover_skill_stage(root, stage)
+        else:
+            _discard_skill_stage(stage)
+        raise
+    _discard_skill_stage(stage)
+
+
 def seed_host_skills(dest, skills_root, host) -> list[str]:
     """Expose `host`'s skill set (see host_skill_names) under dest; return the names seeded.
 
@@ -497,7 +636,7 @@ def seed_host_skills(dest, skills_root, host) -> list[str]:
     to its names (a listed name with no skill dir is ignored; a listed dir without a readable
     SKILL.md raises).
     """
-    dest_root = Path(dest)
+    dest_root = Path(dest).resolve()
     plugin_root = _plugin_root_of(skills_root)
     if host == CODEX_HOST:
         core = _core_skill_names(skills_root)
@@ -509,6 +648,14 @@ def seed_host_skills(dest, skills_root, host) -> list[str]:
         entries, known = _host_entries(skills_root, plugin_root)
         known = known | {name for name, _s, _f in entries}
         label = host
+    if not entries and not dest_root.is_dir():
+        return []
+    with _skill_refresh_lock(dest_root):
+        _recover_skill_refreshes(dest_root)
+        return _seed_skill_entries(dest_root, skills_root, plugin_root, entries, known, label)
+
+
+def _seed_skill_entries(dest_root, skills_root, plugin_root, entries, known, label):
     live = {name for name, _src, _files in entries}
     if known is not None:
         for marker in dest_root.glob("*" + MANAGED_SUFFIX):
@@ -542,17 +689,7 @@ def seed_host_skills(dest, skills_root, host) -> list[str]:
             seeded.append(name)
             continue
         dest_root.mkdir(parents=True, exist_ok=True)
-        if os.path.lexists(target):
-            _remove_entry(target)
-        if src is None:
-            for rel, data in files.items():
-                path = target.joinpath(*rel.split("/"))
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-        elif not _link_dir(src, target):
-            shutil.copytree(src, target)
-            _rewrite_copy(src, target, plugin_root)
-        marker.write_text(_MARKER_TEXT, encoding="utf-8")
+        _replace_skill_entry(dest_root, target, src, files, plugin_root, adoptable)
         seeded.append(name)
     return seeded
 
@@ -564,16 +701,18 @@ def seed_codex_skills(agents_skills_dir, skills_root) -> list[str]:
 
 def unseed_codex_skills(agents_skills_dir):
     """Remove only marker-carrying skill entries (and their markers); return the names removed."""
-    dest_root = Path(agents_skills_dir)
+    dest_root = Path(agents_skills_dir).resolve()
     if not dest_root.is_dir():
         return []
-    removed = []
-    for marker in sorted(dest_root.glob("*" + MANAGED_SUFFIX)):
-        dest = dest_root / marker.name[: -len(MANAGED_SUFFIX)]
-        _remove_entry(dest)
-        marker.unlink()
-        removed.append(dest.name)
-    return removed
+    with _skill_refresh_lock(dest_root):
+        _recover_skill_refreshes(dest_root)
+        removed = []
+        for marker in sorted(dest_root.glob("*" + MANAGED_SUFFIX)):
+            dest = dest_root / marker.name[: -len(MANAGED_SUFFIX)]
+            _remove_entry(dest)
+            marker.unlink()
+            removed.append(dest.name)
+        return removed
 
 
 if __name__ == "__main__":

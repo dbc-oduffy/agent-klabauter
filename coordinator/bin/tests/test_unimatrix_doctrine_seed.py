@@ -3,6 +3,9 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -264,6 +267,228 @@ def test_codex_skills_copy_when_symlink_refused(tmp_path: Path, skills_root, mon
     assert ds.seed_codex_skills(dest, skills_root) == ["alpha", "beta"]
     assert not (dest / "alpha").is_symlink()
     assert (dest / "alpha" / "SKILL.md").read_text() == "# alpha\n"
+
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("phase", ["copy", "rewrite", "promote", "marker"])
+def test_codex_copy_refresh_rolls_back_and_retries(tmp_path, monkeypatch, existing, phase):
+    source = tmp_path / "plugin" / "skills"
+    (source / "one").mkdir(parents=True)
+    (source / "one" / "SKILL.md").write_bytes(b"old")
+    dest = tmp_path / "skills"
+    target = dest / "one"
+    marker = ds._marker(target)
+    monkeypatch.setattr(ds, "_link_dir", lambda src, target: False)
+    if existing:
+        ds.seed_codex_skills(dest, source)
+        marker.write_bytes(b"previous")
+    (source / "one" / "SKILL.md").write_bytes(b"new")
+
+    replace = os.replace
+
+    def interrupted_copy(src, dest):
+        dest.mkdir()
+        (dest / "partial").write_bytes(b"incomplete")
+        raise OSError("injected copy failure")
+
+    def interrupted_rewrite(*args):
+        raise OSError("injected rewrite failure")
+
+    def interrupted_replace(src, dest):
+        if Path(src).name == ("prepared" if phase == "promote" else "marker"):
+            raise OSError(f"injected {phase} failure")
+        return replace(src, dest)
+
+    with monkeypatch.context() as faults:
+        if phase == "copy":
+            faults.setattr(ds.shutil, "copytree", interrupted_copy)
+        elif phase == "rewrite":
+            faults.setattr(ds, "_rewrite_copy", interrupted_rewrite)
+        else:
+            faults.setattr(os, "replace", interrupted_replace)
+        with pytest.raises(OSError, match=f"injected {phase} failure"):
+            ds.seed_codex_skills(dest, source)
+
+    if existing:
+        assert (target / "SKILL.md").read_bytes() == b"old"
+        assert marker.read_bytes() == b"previous"
+    else:
+        assert not os.path.lexists(target)
+        assert not marker.exists()
+    assert not list(dest.glob(".unimatrix-skill-*"))
+
+    assert ds.seed_codex_skills(dest, source) == ["one"]
+    assert (target / "SKILL.md").read_bytes() == b"new"
+    assert marker.read_text(encoding="utf-8") == ds._MARKER_TEXT
+    assert not list(dest.glob(".unimatrix-skill-*"))
+
+
+_SKILL_REFRESH_CHILD = """
+import importlib.util
+import os
+import sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("test_seed_child", sys.argv[1])
+ds = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ds)
+dest, source, cut = Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+ds._link_dir = lambda *args: False
+replace = os.replace
+
+def interrupt(src, target):
+    replace(src, target)
+    if (Path(target).name == "previous" and cut == "backup"
+            or Path(src).name == "prepared" and cut == "promote"
+            or Path(src).name == "marker" and cut == "commit"):
+        os._exit(79)
+
+def wait_for_parent(src, target):
+    (dest.parent / "copy-started").touch()
+    sys.stdin.readline()
+    return copytree(src, target)
+
+def interrupt_copy(src, target):
+    target.mkdir()
+    (target / "partial").write_text("interrupted copy")
+    os._exit(79)
+
+if cut == "concurrent":
+    copytree = ds.shutil.copytree
+    ds.shutil.copytree = wait_for_parent
+elif cut == "copy":
+    ds.shutil.copytree = interrupt_copy
+else:
+    os.replace = interrupt
+ds.seed_codex_skills(dest, source)
+"""
+
+
+def skill_child(dest, source, cut):
+    return [sys.executable, "-c", _SKILL_REFRESH_CHILD, str(BIN / "unimatrix-doctrine-seed.py"),
+            str(dest), str(source), cut]
+
+
+def skill_replacement(tmp_path, monkeypatch, existing=False):
+    source = tmp_path / "plugin" / "skills"
+    (source / "one").mkdir(parents=True)
+    skill = source / "one" / "SKILL.md"
+    dest = tmp_path / "dest"
+    monkeypatch.setattr(ds, "_link_dir", lambda *args: False)
+    if existing:
+        skill.write_text("old", encoding="utf-8")
+        ds.seed_codex_skills(dest, source)
+    skill.write_text("new", encoding="utf-8")
+    return dest, source
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("existing,cut", [(False, "copy"), (False, "promote"), (False, "commit"),
+                                         (True, "copy"), (True, "backup"), (True, "promote"), (True, "commit")])
+def test_codex_copy_refresh_recovers_after_process_death(tmp_path, monkeypatch, existing, cut):
+    dest, source = skill_replacement(tmp_path, monkeypatch, existing)
+    result = subprocess.run(skill_child(dest, source, cut), capture_output=True, timeout=5)
+    assert result.returncode == 79, result.stderr
+    if cut != "commit":
+        def fail_prepare(*args):
+            raise OSError("retry preparation interrupted")
+
+        with monkeypatch.context() as retry:
+            retry.setattr(ds.shutil, "copytree", fail_prepare)
+            with pytest.raises(OSError, match="retry preparation interrupted"):
+                ds.seed_codex_skills(dest, source)
+        target = dest / "one"
+        if existing:
+            assert (target / "SKILL.md").read_text(encoding="utf-8") == "old"
+            assert ds._marker(target).read_text(encoding="utf-8") == ds._MARKER_TEXT
+        else:
+            assert not target.exists()
+            assert not ds._marker(target).exists()
+
+    assert ds.seed_codex_skills(dest, source) == ["one"]
+    assert (dest / "one" / "SKILL.md").read_text(encoding="utf-8") == "new"
+    assert ds._marker(dest / "one").read_text(encoding="utf-8") == ds._MARKER_TEXT
+    assert not list(dest.glob(".unimatrix-skill-*"))
+
+
+@pytest.mark.spawns_process
+def test_codex_copy_refresh_recovery_leaves_a_foreign_replacement_untouched(tmp_path, monkeypatch):
+    dest, source = skill_replacement(tmp_path, monkeypatch, existing=True)
+    result = subprocess.run(skill_child(dest, source, "backup"), capture_output=True, timeout=5)
+    assert result.returncode == 79, result.stderr
+    target = dest / "one"
+    target.mkdir()
+    (target / "SKILL.md").write_text("foreign", encoding="utf-8")
+
+    with pytest.raises(OSError, match="recovery found different entries"):
+        ds.seed_codex_skills(dest, source)
+    assert (target / "SKILL.md").read_text(encoding="utf-8") == "foreign"
+    backup, = dest.glob(".unimatrix-skill-*/previous/SKILL.md")
+    assert backup.read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.spawns_process
+def test_skill_retry_reaps_owned_stage_and_preserves_a_legacy_stage_without_intent(tmp_path, monkeypatch):
+    dest, source = skill_replacement(tmp_path, monkeypatch, existing=True)
+    legacy = dest / ".unimatrix-skill-legacy"
+    (legacy / "prepared").mkdir(parents=True)
+    unowned = legacy / "prepared" / "SKILL.md"
+    unowned.write_text("unowned", encoding="utf-8")
+
+    result = subprocess.run(skill_child(dest, source, "copy"), capture_output=True, timeout=5)
+    assert result.returncode == 79, result.stderr
+    owned, = dest.glob(".unimatrix-skill-*/intent.json")
+    assert json.loads(owned.read_bytes())["phase"] == "preparing"
+
+    assert ds.seed_codex_skills(dest, source) == ["one"]
+    assert list(dest.glob(".unimatrix-skill-*")) == [legacy]
+    assert unowned.read_text(encoding="utf-8") == "unowned"
+    assert (dest / "one" / "SKILL.md").read_text(encoding="utf-8") == "new"
+
+
+@pytest.mark.spawns_process
+def test_seed_and_unseed_refuse_a_competing_skill_writer(tmp_path, monkeypatch):
+    dest, source = skill_replacement(tmp_path, monkeypatch, existing=True)
+    with subprocess.Popen(skill_child(dest, source, "concurrent"), stdin=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+        try:
+            started = dest.parent / "copy-started"
+            deadline = time.monotonic() + 5
+            while not started.is_file() and worker.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert started.is_file()
+            live_intent, = dest.glob(".unimatrix-skill-*/intent.json")
+            live_witness = live_intent.read_bytes()
+            with pytest.raises(OSError, match="managed skill refresh in progress"):
+                ds.seed_codex_skills(dest, source)
+            with pytest.raises(OSError, match="managed skill refresh in progress"):
+                ds.unseed_codex_skills(dest)
+            assert list(dest.glob(".unimatrix-skill-*/intent.json")) == [live_intent]
+            assert live_intent.read_bytes() == live_witness
+            assert (dest / "one" / "SKILL.md").read_text(encoding="utf-8") == "old"
+            _, error = worker.communicate(input=b"continue\n", timeout=5)
+            assert worker.returncode == 0, error
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+                worker.wait()
+    assert (dest / "one" / "SKILL.md").read_text(encoding="utf-8") == "new"
+    assert ds.seed_codex_skills(dest, source) == ["one"]
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows junctions")
+def test_codex_skill_refresh_promotes_a_native_junction(tmp_path):
+    first, replacement = (tmp_path / name / "skills" for name in ("first", "next"))
+    for root in (first, replacement):
+        (root / "one").mkdir(parents=True)
+        (root / "one" / "SKILL.md").write_text(root.parent.name, encoding="utf-8")
+    dest = tmp_path / "dest"
+    assert ds.seed_codex_skills(dest, first) == ["one"]
+    target = dest / "one"
+    assert os.path.isjunction(target) and target.samefile(first / "one")
+    assert ds.seed_codex_skills(dest, replacement) == ["one"]
+    assert os.path.isjunction(target) and target.samefile(replacement / "one")
+    assert ds._marker(target).read_text(encoding="utf-8") == ds._MARKER_TEXT
+    assert not list(dest.glob(".unimatrix-skill-*"))
 
 
 def test_codex_unseed_removes_only_marker_carrying_entries(tmp_path: Path, skills_root) -> None:
@@ -563,7 +788,7 @@ def test_windows_prefers_a_junction_and_falls_back_to_a_symlink(tmp_path: Path, 
     made = []
 
     def junction(src, dest):
-        made.append(Path(dest).name)
+        made.append(Path(src).name)
         os.symlink(src, dest, target_is_directory=True)
 
     monkeypatch.setattr(ds, "_prefers_junction", lambda: True)
@@ -574,6 +799,7 @@ def test_windows_prefers_a_junction_and_falls_back_to_a_symlink(tmp_path: Path, 
     except OSError:
         pytest.skip("symlink creation unavailable")
     assert made == ["alpha", "beta", "delta"]
+    assert all((dest / name).samefile(plugin / "skills" / name) for name in made)
 
     def refuse(src, dest):
         raise OSError("junction refused")
