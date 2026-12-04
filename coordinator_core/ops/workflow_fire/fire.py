@@ -595,22 +595,23 @@ def _write_record(path: Path, record: dict) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     from coordinator_core.ops.workflow_fire.fire_owner_index import write_record
 
-    def replace() -> bytes:
-        tmp = path.with_suffix(path.suffix + f".tmp{os.getpid()}-{uuid.uuid4().hex}")
-        data = json.dumps(record, indent=2, sort_keys=True).encode("utf-8")
-        tmp.write_bytes(data)
-        try:
-            _replace_receipt(tmp, path)
-        except OSError:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
-        return data
-
-    write_record(path, record, replace)
+    data = json.dumps(record, indent=2, sort_keys=True).encode("utf-8")
+    write_record(path, record, lambda: _publish_receipt_bytes(path, data))
     return record
+
+
+def _publish_receipt_bytes(path: Path, data: bytes) -> bytes:
+    tmp = path.with_suffix(path.suffix + f".tmp{os.getpid()}-{uuid.uuid4().hex}")
+    try:
+        tmp.write_bytes(data)
+        _replace_receipt(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return data
 
 
 def _replace_receipt(source: Path, target: Path) -> None:

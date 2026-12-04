@@ -81,3 +81,46 @@ def test_replace_retries_only_transient_windows_errors(monkeypatch, tmp_path, wi
         with pytest.raises(FileNotFoundError):
             fire._replace_receipt(source, target)
     assert delays == expected_delays
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows error codes")
+@pytest.mark.parametrize("checkpoint", ["headless", "host"])
+def test_terminal_checkpoint_reuses_payload_and_retries_sharing(monkeypatch, tmp_path, checkpoint):
+    from coordinator_core.ops.workflow_fire import fire_owner_index, headless
+
+    path = tmp_path / "fire.json"
+    path.write_bytes(b'{"state":"running"}')
+    record = {"fire_id": "fire", "state": "exited", "exit_code": 1, "executor": "headless",
+              "status_checked_at": 100.0}
+    published, attempts, delays = [], [], []
+    real_replace = os.replace
+
+    def replace(source, target):
+        attempts.append(source)
+        if len(attempts) == 1:
+            raise OSError(None, "fixture sharing violation", None, 32)
+        real_replace(source, target)
+
+    def write_index(target, receipt, publish):
+        assert target == path and receipt["state"] == "exited"
+        published.append(publish())
+
+    def forbid_reread(*_):
+        pytest.fail("receipt writer reopened its temporary file")
+
+    monkeypatch.setattr(fire_owner_index, "write_record", write_index)
+    monkeypatch.setattr(fire.time, "sleep", delays.append)
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(type(path), "read_bytes", forbid_reread)
+    writer = headless._save_record if checkpoint == "headless" else fire._write_record
+    writer(path, record)
+
+    with path.open("rb") as stream:
+        saved = stream.read()
+    assert published == [saved]
+    assert (b"\r\n" in saved) == (checkpoint == "headless")
+    actual = json.loads(saved)
+    assert actual["state"] == "exited" and actual["exit_code"] == 1
+    assert actual["status_checked_at_iso"] == fire._iso(100.0)
+    assert len(attempts) == 2 and attempts[0] == attempts[1] and delays == [0.002]
+    assert list(tmp_path.iterdir()) == [path]

@@ -26,19 +26,22 @@ from coordinator_core.ops.workflow_fire.wait import DEFAULT_TIMEOUT_S
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 
 
-def _save(path: Path, value: dict, *, return_bytes: bool = False) -> bytes | None:
+def _save(path: Path, value: dict) -> None:
     fire._pair_iso_twin(value)
     temporary = path.with_name(f'{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp')
     temporary.write_text(json.dumps(value, indent=2), encoding='utf-8')
-    published = temporary.read_bytes() if return_bytes else None
     os.replace(temporary, path)
-    return published
 
 
 def _save_record(path: Path, record: dict) -> None:
     from coordinator_core.ops.workflow_fire.fire_owner_index import write_record
 
-    write_record(path, record, lambda: _save(path, record, return_bytes=True))
+    def publish() -> bytes:
+        fire._pair_iso_twin(record)
+        text = json.dumps(record, indent=2).replace('\n', os.linesep)
+        return fire._publish_receipt_bytes(path, text.encode('utf-8'))
+
+    write_record(path, record, publish)
 
 
 def _spawn_worker(command: list[str], *, cwd, env, stdout, popen=None, windows: bool | None = None) -> subprocess.Popen:
