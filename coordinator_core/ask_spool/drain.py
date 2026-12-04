@@ -91,6 +91,9 @@ _NO_RUN_DIR = "has no run dir"
 FIRE_RETRY_SUFFIX = ".fireretry"
 FIRE_RETRY_FIRST_S = 30.0
 FIRE_RETRY_MAX_S = 300.0
+PREDECESSOR_HOLD_CAP = 15
+PREDECESSOR_BACKOFF_MAX_S = 3600.0
+PREDECESSOR_NEVER_CLEARED = "predecessor_never_cleared"
 
 Evaluate = Callable[[dict], dict]
 
@@ -683,9 +686,45 @@ def _fail(root: str, sid: str, path: str, header: dict, payload: bytes, why: str
             _notify_gem(root, sid, header, fields)
 
 
-def _backoff(failures: int) -> float:
+def _backoff(failures: int, ceiling: float = FIRE_RETRY_MAX_S) -> float:
     """Seconds before a queued entry's next attempt after `failures` consecutive failures: 30 s doubling to 300 s."""
-    return min(FIRE_RETRY_MAX_S, FIRE_RETRY_FIRST_S * 2 ** max(0, min(failures, 16) - 1))
+    return min(ceiling, FIRE_RETRY_FIRST_S * 2 ** max(0, min(failures, 16) - 1))
+
+
+def _predecessor_terminal(root: Path, predecessor: str, since: float) -> Optional[str]:
+    from coordinator_core.ops.dispatch_emit import halted_run, unlanded_ask
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    stop = unlanded_ask._fresh_stop(root, predecessor, {})
+    if stop is not None:
+        return stop if stop not in ("landed", "complete", "unsafe-run-id") else None
+    marker = record_dir(root, predecessor) / halted_run.HALTED_FILE
+    try:
+        with marker.open("rb") as stream:
+            if not since or os.fstat(stream.fileno()).st_mtime <= since:
+                return None
+            doc = json.load(stream)
+    except (OSError, ValueError):
+        return None
+    return "halted" if isinstance(doc, dict) and (doc.get("halted") or doc.get("status") == "halted") else None
+
+
+def _predecessor_disposition(header: dict, predecessor: str, holds: int) -> dict:
+    return {**header, "disposition": PREDECESSOR_NEVER_CLEARED, "predecessor": predecessor, "holds": holds}
+
+
+def _notify_predecessor_retired(root: str, sid: str, header: dict, payload: bytes, *, minted: bool) -> None:
+    predecessor = header["predecessor"]
+    remedies = [f"workflow.cancel {predecessor} then the recovery gate (owned run)"]
+    if not minted:
+        remedies.insert(0, f"ask_spool.withdraw {sid} (unminted entry)")
+    try:
+        _notify(root, _addressed_to_reader(root, {**header, "spool_id": sid}, payload), {
+            "status": PREDECESSOR_NEVER_CLEARED, "predecessor": predecessor,
+            "holds": header["holds"], "remedies": remedies,
+        })
+    except (OSError, ValueError):
+        pass
 
 
 def _notify_gem(root: str, sid: str, header: dict, fields: dict) -> None:
@@ -738,6 +777,8 @@ def _held_waiting(root: str, sid: str, now: float) -> bool:
     except (OSError, ValueError):
         return False
     if not header.get("queued"):
+        if "recovery_event" in header:
+            return float(header.get("next_attempt_at") or 0.0) > now
         return False
     if "recovery_event" not in header and header.get("session_id") in _LEGACY_RECOVERY_SOURCES:
         if _legacy_payload(header, payload):
@@ -1175,23 +1216,27 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
         run_id = header["run_id"]
         receipt_path = record_dir(root, run_id) / "recovery-launch.jsonl"
         owner = run_id
+        hold_delay = FIRE_RETRY_FIRST_S
         try:
             receipt = _read_json_file(receipt_path)
             handle = receipt if receipt.get("recovery_event") == header["recovery_event"] else None
-            if handle is None and header.get("recovery_launch_claim"):
+            if handle is None and (header.get("recovery_launch_claim") or header.get("fire_indeterminate")):
                 handle = _reconciled_fire(root, header, strict=True, include_failed=True)
                 if handle is None:
                     raise _Ambiguous("workflow launch unconfirmed; awaiting a matching registry receipt")
                 if handle.get("state") == "exited" and handle.get("execution_started") is False:
                     handle = None
-                    del header["recovery_launch_claim"]
+                    header.pop("recovery_launch_claim", None)
+                    header.pop("fire_indeterminate", None)
             script = _minted_script(root, header, run_id)
             if handle is None:
                 parsed = json.loads(payload)
+                predecessor = _recovery_predecessor(parsed)
 
                 def check_gate() -> bool:
-                    nonlocal owner
-                    obstruction = _recovery_gate(root, header, parsed, successor=run_id)
+                    nonlocal owner, hold_delay
+                    predecessor_gate = _recovery_gate(root, header, parsed, successor=run_id)
+                    obstruction = predecessor_gate
                     disposition = notice.run_disposition(repo, run_id, sid)
                     if disposition in _RECOVERY_TERMINAL:
                         obstruction = ("terminal", disposition)
@@ -1207,9 +1252,33 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                             obstruction = ("terminal", refusal)
                     elif disposition not in (None, "minted") and not obstruction:
                         obstruction = (f"launch state: {disposition}", run_id)
+                    protected = header.get("fire_indeterminate") or receipt_path.exists()
+                    if isinstance(predecessor, str) and not protected:
+                        since = float(header.get("minted_at") or header.get("spooled_at") or 0)
+                        # invariant: same-handle halts use the sealed halt check above.
+                        stop = _predecessor_terminal(root, predecessor, since) if predecessor != run_id else None
+                        prior_holds = max(int(header.get("held_count") or 0), int(header.get("fire_attempts") or 0))
+                        holds = prior_holds + (prior_holds < PREDECESSOR_HOLD_CAP)
+                        terminal = obstruction and obstruction[0] == "terminal"
+                        blocked = predecessor_gate and predecessor_gate[0] != "terminal" and not terminal
+                        if stop or (blocked and holds >= PREDECESSOR_HOLD_CAP):
+                            for field in ("recovery_launch_claim", "recovery_wait", "next_attempt_at"):
+                                header.pop(field, None)
+                            retired = _predecessor_disposition(header, predecessor, holds)
+                            reason = obstruction[1] if terminal else f"predecessor never cleared: {predecessor}"
+                            _rewrite(path, {**retired, "recovery_retired": reason}, payload)
+                            _clear_owed_fire(repo, sid)
+                            _notify_predecessor_retired(repo, sid, retired, payload, minted=True)
+                            return False
+                        if blocked:
+                            header["held_count"] = holds
+                            ceiling = FIRE_RETRY_MAX_S if obstruction[0] == "owner" else PREDECESSOR_BACKOFF_MAX_S
+                            hold_delay = _backoff(holds, ceiling)
                     if not obstruction:
                         return True
                     if obstruction[0] == "terminal":
+                        if protected:
+                            raise _Ambiguous(f"existing launch evidence; {obstruction[1]}")
                         header.pop("recovery_launch_claim", None)
                         header.pop("recovery_wait", None)
                         header.pop("next_attempt_at", None)
@@ -1282,7 +1351,7 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
             if type(exc).__name__ == "SpawnIndeterminate":
                 header["fire_indeterminate"] = True
             header["recovery_wait"] = {"owner": owner, "cause": str(exc)[:200]}
-            header["next_attempt_at"] = now + FIRE_RETRY_FIRST_S
+            header["next_attempt_at"] = now + hold_delay
             _rewrite(path, header, payload)
             _owe_fire(repo, sid, header["next_attempt_at"])
 
@@ -2025,9 +2094,32 @@ def run(
             if "recovery_event" in header:
                 recovered, _ = _find_run(root, header, parsed.get("tool_use_id"), taken)
                 obstruction = _recovery_gate(root, header, parsed, successor=recovered)
-                if obstruction and obstruction[0] != "terminal":
+                predecessor = _recovery_predecessor(parsed)
+                from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+                protected = header.get("fire_indeterminate") or (
+                    recovered and (record_dir(root, recovered) / "recovery-launch.jsonl").exists()
+                )
+                if isinstance(predecessor, str) and predecessor != recovered and not protected:
+                    stop = _predecessor_terminal(root, predecessor, float(header.get("spooled_at") or 0))
+                    prior_holds = int(header.get("held_count") or 0)
+                    holds = prior_holds + (prior_holds < PREDECESSOR_HOLD_CAP)
+                    if stop or (obstruction and obstruction[0] != "terminal" and holds >= PREDECESSOR_HOLD_CAP):
+                        retired = _predecessor_disposition(header, predecessor, holds)
+                        _rewrite(path, retired, payload)
+                        if not record.withdraw(
+                            repo_root, sid, f"predecessor never cleared: {predecessor}", by="drain"
+                        )["withdrawn"]:
+                            raise RuntimeError("the never-clearing entry could not be withdrawn")
+                        _clear_owed_fire(repo_root, sid)
+                        _notify_predecessor_retired(repo_root, sid, retired, payload, minted=False)
+                        counts["withdrawn"] += 1
+                        continue
+                if obstruction and (obstruction[0] != "terminal" or protected):
+                    holds = min(int(header.get("held_count") or 0) + 1, PREDECESSOR_HOLD_CAP)
+                    ceiling = FIRE_RETRY_MAX_S if obstruction[0] == "owner" else PREDECESSOR_BACKOFF_MAX_S
                     _rewrite(path, {
-                        **header, "next_attempt_at": clock + FIRE_RETRY_FIRST_S,
+                        **header, "held_count": holds, "next_attempt_at": clock + _backoff(holds, ceiling),
                         "recovery_wait": {"owner": obstruction[1], "cause": obstruction[0]},
                     }, payload)
                     record.release(repo_root, sid)
