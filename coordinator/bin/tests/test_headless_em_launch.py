@@ -975,7 +975,8 @@ def test_resume_mint_uses_existing_authority_and_exact_fire(case, tmp_path, monk
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="darwin-only endpoint")
-def test_issued_submit_uses_separate_native_generation(home, tmp_path, monkeypatch):
+@pytest.mark.parametrize("sidecar_state", ["ready", "missing", "non_executable", "symlink", "writable"])
+def test_issued_submit_uses_separate_native_generation(home, tmp_path, monkeypatch, capsys, sidecar_state):
     root = home / "native-host-submit-v1"
     generation = root / "build-fixture"
     root.mkdir(mode=0o700)
@@ -984,6 +985,12 @@ def test_issued_submit_uses_separate_native_generation(home, tmp_path, monkeypat
     (generation / "socket-directory").write_text(str(home / "sockets"))
     for name in ("codex", "coordinator-invoke"):
         (generation / name).touch(mode=0o700)
+    sidecar = generation / "codex-code-mode-host"
+    if sidecar_state == "symlink":
+        sidecar.symlink_to(generation / "codex")
+    elif sidecar_state != "missing":
+        sidecar.touch()
+        sidecar.chmod({"ready": 0o700, "non_executable": 0o600, "writable": 0o722}[sidecar_state])
     issue = tmp_path / "issued"
     issue.mkdir(mode=0o700)
     params = issue / "params.json"
@@ -995,8 +1002,14 @@ def test_issued_submit_uses_separate_native_generation(home, tmp_path, monkeypat
         calls.append((argv, allocation.workspace))
         return 0
     monkeypatch.setattr(hel, "_spawn_codex_events", capture)
-    assert hel.launch("codex", ["exec", "--json"], cwd=str(workspace), issued_submit=params,
-                      open_runs=lambda *_: []) == 0
+    code = hel.launch("codex", ["exec", "--json", "--enable", "code_mode", "--enable", "code_mode_host"],
+                      cwd=str(workspace), issued_submit=params, open_runs=lambda *_: [])
+    if sidecar_state != "ready":
+        assert code == hel.REFUSED
+        assert not calls
+        assert "codex-code-mode-host" in capsys.readouterr().err
+        return
+    assert code == 0
     argv, selected_workspace = calls[0]
     assert selected_workspace == workspace.resolve()
     assert argv[0] == str(generation / "codex")

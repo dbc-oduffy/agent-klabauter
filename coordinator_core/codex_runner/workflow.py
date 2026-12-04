@@ -79,6 +79,12 @@ class StructuredReplyInvalid(AgentFailed):
     cause = "structured_reply_invalid"
 
 
+class StructuredReplyAmbiguous(StructuredReplyInvalid):
+    """A reply holds a complete JSON object and a second one in its trailing text; neither is chosen."""
+
+    cause = "structured_reply_ambiguous"
+
+
 class StageStalled(AgentFailed):
     """A Codex child's stdout and stderr stayed silent past the stall window."""
 
@@ -1256,6 +1262,38 @@ def _trailing_json(text: str):
         raise whole_error
 
 
+def _codex_reply_value(text: str) -> tuple[object, str]:
+    """Parse a codex structured reply as (value, trailing_text).
+
+    The first complete JSON value wins; text after it is returned for a warning. Trailing text that
+    itself holds a complete JSON object makes the choice ambiguous and raises
+    StructuredReplyAmbiguous naming both. Any other parse failure raises JSONDecodeError unchanged.
+    """
+    try:
+        return json.loads(text, strict=False), ""
+    except json.JSONDecodeError as exc:
+        if exc.msg != "Extra data":
+            return _first_json_value(text, strict=False, trailing_prose_only=True), ""
+        decoder = json.JSONDecoder(strict=False)
+        lead = len(text) - len(text.lstrip())
+        value, end = decoder.raw_decode(text, lead)
+        trailing = text[end:]
+        start = trailing.find("{")
+        while start != -1:
+            try:
+                second, _end = decoder.raw_decode(trailing, start)
+            except ValueError:
+                second = None
+            if isinstance(second, dict):
+                raise StructuredReplyAmbiguous(
+                    f"{StructuredReplyAmbiguous.cause}: reply holds two JSON objects; "
+                    f"first={json.dumps(value, ensure_ascii=False)[:200]} "
+                    f"second={json.dumps(second, ensure_ascii=False)[:200]}"
+                ) from exc
+            start = trailing.find("{", start + 1)
+        return value, trailing.strip()
+
+
 _OP_RELAY_AGENT_TYPE = "coordinator:op-relay"
 _SIZING_SCOUT_AGENT_TYPE = "coordinator:sizing-scout"
 _COMMIT_AGENT_TYPE = "coordinator:git-commit-agent"
@@ -2206,7 +2244,18 @@ def run_agent(
                 value = _trailing_json(text)
         else:
             text = last.read_text(encoding="utf-8")
-            value = _first_json_value(text, strict=False, trailing_prose_only=True) if schema is not None else text
+            if schema is not None and not codex_gate:
+                value, trailing = _codex_reply_value(text)
+                warning_path = artifact_dir / "reply-warnings.json"
+                if trailing:
+                    warning_path.write_text(json.dumps({
+                        "warning": "trailing_text_after_json", "trailing": trailing[:400],
+                        "trailing_chars": len(trailing),
+                    }, ensure_ascii=False), encoding="utf-8")
+                else:
+                    warning_path.unlink(missing_ok=True)
+            else:
+                value = _first_json_value(text, strict=False, trailing_prose_only=True) if schema is not None else text
             if codex_gate:
                 value = _bind_gate_manifest_digest(
                     _gate_envelope_result(value), repo_root, options.get("gateManifestRunId"),

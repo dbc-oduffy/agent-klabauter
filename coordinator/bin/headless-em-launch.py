@@ -389,6 +389,11 @@ def _diagnostic_install(environ, *, host_submit=False):
         client = (generation / "coordinator-invoke").lstat()
         if client.st_uid != os.getuid() or client.st_mode & 0o022 or not stat.S_ISREG(client.st_mode):
             raise PermissionError("unsafe installed submit client")
+        host = generation / "codex-code-mode-host"
+        info = host.lstat()
+        if (info.st_uid != os.getuid() or info.st_mode & 0o022
+                or not stat.S_ISREG(info.st_mode) or not os.access(host, os.X_OK)):
+            raise PermissionError(f"unsafe or non-executable Code Mode host: {host}")
     directory = Path((generation / "socket-directory").read_text())
     if not directory.is_absolute():
         raise ValueError("diagnostic socket directory must be absolute")
@@ -585,7 +590,12 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
                 or not cwd or extra[:1] != ["exec"] or "--json" not in extra):
             print("issued submit requires supervised Darwin codex exec --json and --cwd", file=sys.stderr)
             return REFUSED
-        install = _diagnostic_install(environ, host_submit=True)
+        try:
+            install = _diagnostic_install(environ, host_submit=True)
+        except (OSError, ValueError) as exc:
+            print(f"headless-em-launch: invalid issued-submit generation: {exc}; "
+                  "rebuild it with build_darwin_diagnostic_codex.py --host-submit", file=sys.stderr)
+            return REFUSED
         if not install:
             print("native-host-submit-v1 is not installed", file=sys.stderr)
             return REFUSED

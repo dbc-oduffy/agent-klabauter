@@ -829,9 +829,88 @@ def test_codex_gate_closes_only_missing_outer_brace(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
+_TRAILING_SCHEMA = {
+    "type": "object", "required": ["exit_code", "reply"],
+    "properties": {"exit_code": {"type": "integer"}, "reply": {"type": "string"}},
+}
+
+
+def _run_structured(tmp_path, monkeypatch, responses, schema=_TRAILING_SCHEMA):
+    calls = _stub_codex(monkeypatch, tmp_path, responses=responses)
+    monkeypatch.setattr(workflow, "preflight_auth", lambda **kw: None)
+    monkeypatch.setattr(workflow, "resolve_codex", lambda **kw: ["/bin/codex-x"])
+    run = lambda: workflow.run_agent(  # noqa: E731
+        "Run operation once", {"label": "research-close", "phase": "Coverage", "schema": schema},
+        repo_root=tmp_path, artifact_dir=tmp_path / "art", parent_session_id="sid",
+    )
+    return calls, run
+
+
+def test_codex_structured_reply_takes_first_object_and_warns_on_trailing_text(tmp_path, monkeypatch):
+    inner = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"exit_code": 1, "committed": True}}, indent=2)
+    stdout = inner + "\n[invoke] research.close FAILED in-band: result exit_code=1\n"
+    reply = json.dumps({"exit_code": 0, "reply": stdout}) + '"}'
+    calls, run = _run_structured(tmp_path, monkeypatch, [reply])
+    assert run() == {"exit_code": 0, "reply": stdout}
+    assert len(calls) == 1
+    warning = json.loads((tmp_path / "art" / "reply-warnings.json").read_text(encoding="utf-8"))
+    assert warning["warning"] == "trailing_text_after_json"
+    assert warning["trailing"] == '"}'
+
+
+def test_codex_structured_reply_trailing_prose_is_a_warning(tmp_path, monkeypatch):
+    reply = '{"exit_code": 0, "reply": "ok"}\n\nDone. Let me know {if} you need more.'
+    calls, run = _run_structured(tmp_path, monkeypatch, [reply])
+    assert run() == {"exit_code": 0, "reply": "ok"}
+    assert len(calls) == 1
+    warning = json.loads((tmp_path / "art" / "reply-warnings.json").read_text(encoding="utf-8"))
+    assert warning["trailing"].startswith("Done.")
+
+
+def test_codex_structured_reply_clean_reply_records_no_warning(tmp_path, monkeypatch):
+    calls, run = _run_structured(tmp_path, monkeypatch, ['{"exit_code": 0, "reply": "ok"}\n'])
+    assert run() == {"exit_code": 0, "reply": "ok"}
+    assert not (tmp_path / "art" / "reply-warnings.json").exists()
+
+
+def test_codex_structured_reply_clean_reply_removes_stale_warning(tmp_path, monkeypatch):
+    stale = tmp_path / "art" / "reply-warnings.json"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text("{}", encoding="utf-8")
+    calls, run = _run_structured(tmp_path, monkeypatch, ['{"exit_code": 0, "reply": "ok"}\n'])
+    assert run() == {"exit_code": 0, "reply": "ok"}
+    assert not stale.exists()
+
+
+def test_codex_structured_reply_second_object_is_refused_naming_both(tmp_path, monkeypatch):
+    reply = '{"exit_code": 0, "reply": "first"} then {"exit_code": 2, "reply": "second"}'
+    calls, run = _run_structured(tmp_path, monkeypatch, [reply, reply])
+    with pytest.raises(workflow.StructuredReplyAmbiguous) as info:
+        run()
+    assert isinstance(info.value, workflow.StructuredReplyInvalid)
+    assert '"first"' in str(info.value) and '"second"' in str(info.value)
+    assert len(calls) == 1
+
+
+def test_codex_structured_reply_schema_still_validates_first_value(tmp_path, monkeypatch):
+    reply = '{"exit_code": "zero", "reply": "ok"} trailing'
+    _calls, run = _run_structured(tmp_path, monkeypatch, [reply] * 3)
+    with pytest.raises(workflow.StructuredReplyInvalid) as info:
+        run()
+    assert "exit_code" in str(info.value)
+
+
+def test_codex_structured_reply_trailing_non_object_is_a_warning_not_ambiguity(tmp_path, monkeypatch):
+    reply = '{"exit_code": 0, "reply": "ok"} [1, 2] 7'
+    calls, run = _run_structured(tmp_path, monkeypatch, [reply])
+    assert run() == {"exit_code": 0, "reply": "ok"}
+    assert len(calls) == 1
+    warning = json.loads((tmp_path / "art" / "reply-warnings.json").read_text(encoding="utf-8"))
+    assert warning["trailing"] == "[1, 2] 7"
+
+
 @pytest.mark.parametrize(("label", "phase", "broken", "diagnostic"), [
     ("halt-commit", "commit", lambda reply: reply[:-1], "Expecting ',' delimiter"),
-    ("plan-prep-gate", "plan", lambda reply: reply + "}", "Extra data"),
 ])
 def test_codex_structured_stage_repairs_reply_without_repeating_operation(
     tmp_path, monkeypatch, label, phase, broken, diagnostic,
