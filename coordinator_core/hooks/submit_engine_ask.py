@@ -1446,7 +1446,17 @@ def _minted_start_envelope(
     ), tail)
 
 
-def _runner_less_run(root: Path, sizing_rel: str, live: Optional[str]) -> Optional[str]:
+def _sizing_cause(rel: str, by_run_id: Optional[str]) -> dict:
+    """The `retired_cause` of a supersede matched on the exact normalized `sizing_rel`."""
+    cause = {"matching_key": f"sizing_rel:{rel}"}
+    if by_run_id:
+        cause["by_run_id"] = by_run_id
+    return cause
+
+
+def _runner_less_run(
+    root: Path, sizing_rel: str, live: Optional[str], by_run_id: Optional[str] = None
+) -> Optional[str]:
     """The run for `sizing_rel` that was minted, joined no launch past `warp_live.MINTED_RUNNER_GRACE_SECONDS`
     and so has no runner: `live` itself when it proves none, else a token-held run of that sizing. Resumable
     through `_MINTED_OP`, never "already working". A token of the sizing whose run dir is absent (a dead
@@ -1470,7 +1480,7 @@ def _runner_less_run(root: Path, sizing_rel: str, live: Optional[str]) -> Option
             if not os.path.isdir(os.path.join(root, RECORD_DIR_ROOT, run_id)):
                 minted_at = record.get("minted_at")
                 if isinstance(minted_at, (int, float)) and time.time() - minted_at > warp_live.MINTED_RUNNER_GRACE_SECONDS:
-                    run_token.consume(root, run_id)
+                    run_token.consume(root, run_id, retired_cause=_sizing_cause(rel, by_run_id))
                 continue
             if warp_live.runner_unproven(root, run_id):
                 return run_id
@@ -1488,7 +1498,9 @@ def _minted_halt_sizing_changed(root: Path, rd: Path, run_id: str, sizing_rel: s
         return False
 
 
-def _retire_changed_sizing_run(root: Path, sizing_rel: str, run_id: str) -> str:
+def _retire_changed_sizing_run(
+    root: Path, sizing_rel: str, run_id: str, by_run_id: Optional[str] = None
+) -> str:
     """The advisory naming `run_id` when its sizing's register no longer carries the rows the run was built
     from, after releasing its token so the emit mints a run from the current sizing; "" when unchanged or
     unreadable. Only a run still at stage minted is asked: a halted or executing run is never retired here."""
@@ -1500,7 +1512,8 @@ def _retire_changed_sizing_run(root: Path, sizing_rel: str, run_id: str) -> str:
             return ""
         drift = rl.register_drift(root, run_id, sizing_rel)
         if drift:
-            run_token.consume(root, run_id)
+            rel = run_token.normalize_sizing_rel(root, sizing_rel) or sizing_rel
+            run_token.consume(root, run_id, retired_cause=_sizing_cause(rel, by_run_id))
     except (OSError, ValueError, rl.LedgerRefused):
         return ""
     if not drift:
@@ -4848,16 +4861,22 @@ def _evaluate(
         if sizing_rel:
             from coordinator_core.ops.dispatch_emit import run_token
 
+            sizing_cause = _sizing_cause(
+                run_token.normalize_sizing_rel(root, sizing_rel) or sizing_rel, reserved_run_id
+            )
             stale = warp_live.unlaunched_run_for_sizing(root, sizing_rel, session_id)
             if stale:
-                _write_or_detach("run_token.consume", lambda: run_token.consume(root, stale))
+                _write_or_detach("run_token.consume", lambda: run_token.consume(root, stale, retired_cause=sizing_cause))
             for continued in _continued_roots(root, sizing_rel, session_id):
-                _write_or_detach("run_token.consume", lambda rid=continued: run_token.consume(root, rid))
+                _write_or_detach(
+                    "run_token.consume",
+                    lambda rid=continued: run_token.consume(root, rid, retired_cause=sizing_cause),
+                )
             live = warp_live.live_run_for_sizing(
                 root, sizing_rel, session_id=session_id, transcript_path=transcript
             )
             stranded = _bounded_call(
-                ("runner_less", str(root), sizing_rel), lambda: _runner_less_run(root, sizing_rel, live)
+                ("runner_less", str(root), sizing_rel), lambda: _runner_less_run(root, sizing_rel, live, reserved_run_id)
             )
             if not isinstance(stranded, str):
                 stranded = None
@@ -4868,12 +4887,12 @@ def _evaluate(
                         root, sizing_rel, session_id=session_id, transcript_path=transcript
                     )
                     stranded = _bounded_call(
-                        ("runner_less", str(root), sizing_rel), lambda: _runner_less_run(root, sizing_rel, live)
+                        ("runner_less", str(root), sizing_rel), lambda: _runner_less_run(root, sizing_rel, live, reserved_run_id)
                     )
                     if not isinstance(stranded, str):
                         stranded = None
             if stranded and not _fresh_flag(payload["tool_input"]):
-                changed = _retire_changed_sizing_run(root, sizing_rel, stranded)
+                changed = _retire_changed_sizing_run(root, sizing_rel, stranded, reserved_run_id)
                 if changed:
                     memo_advisory += changed
                     live = None if live == stranded else live

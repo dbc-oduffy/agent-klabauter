@@ -219,6 +219,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.dispatch_emit.plan_checkpoints_close", 'registers "dispatch.close_plan_checkpoints"'),
     ("coordinator_core.ops.dispatch_emit.combined_landing", 'registers "dispatch.land_combined_index"'),
     ("coordinator_core.ops.dispatch_emit.release_run_token", 'registers "dispatch.release_run_token"'),
+    ("coordinator_core.ops.dispatch_emit.restore_retired_mint", 'registers "dispatch.restore_retired_mint"'),
     ("coordinator_core.ops.dispatch_emit.release_halted_path", 'registers "dispatch.release_halted_path"'),
     ("coordinator_core.ops.dispatch_emit.checkpoint_reds", 'registers "dispatch.checkpoint_reds"'),
     ("coordinator_core.ops.dispatch_emit.requirements_ledger", 'registers "workflow.revise"'),

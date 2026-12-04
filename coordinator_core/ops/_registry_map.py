@@ -496,6 +496,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "dispatch.close_plan_checkpoints":         "coordinator_core.ops.dispatch_emit.plan_checkpoints_close",
     "dispatch.land_combined_index":            "coordinator_core.ops.dispatch_emit.combined_landing",
     "dispatch.release_run_token":              "coordinator_core.ops.dispatch_emit.release_run_token",
+    "dispatch.restore_retired_mint":              "coordinator_core.ops.dispatch_emit.restore_retired_mint",
     "dispatch.release_halted_path":            "coordinator_core.ops.dispatch_emit.release_halted_path",
     "dispatch.checkpoint_reds":                "coordinator_core.ops.dispatch_emit.checkpoint_reds",
     "dispatch.live_measure":               "coordinator_core.ops.dispatch_emit.live_measure_stage",

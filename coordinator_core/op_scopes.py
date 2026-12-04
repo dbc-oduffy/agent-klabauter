@@ -963,6 +963,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.close_plan_checkpoints":          "common_dir",
     "dispatch.land_combined_index":             "common_dir",
     "dispatch.release_run_token":               "common_dir",
+    "dispatch.restore_retired_mint":               "common_dir",
     "dispatch.release_halted_path":             "common_dir",
     # dispatch.checkpoint_reds — MUTATING: writes state/bug-backlog rows under the caller's own worktree.
     "dispatch.checkpoint_reds":                 "common_dir",

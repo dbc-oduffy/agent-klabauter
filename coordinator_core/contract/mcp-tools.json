@@ -1960,6 +1960,13 @@
       "name": "dispatch__restore_evicted"
     },
     {
+      "description": "Restore the exact token record of a retired deferred mint with no start evidence.\n\nPass {\"run_id\": \"<original run ID>\"}. Returns the original token digest and\nrestored keys, or a refusal explaining which evidence prevents restore.",
+      "inputSchema": {
+        "type": "object"
+      },
+      "name": "dispatch__restore_retired_mint"
+    },
+    {
       "description": "JSON-RPC \"dispatch.resume_paused\" handler: `resume_paused` over the repo root; composes, never launches.\n\ncoordinator_core.ops.dispatch_emit.halt_pauses -- the unresolved halted runs, listed and resumable by run id.\n\n`open_pauses(root)` lists every run whose `halted.json` status is `halted`; `render_pauses` is the block the\nSessionStart and Stop legs print; `resume_command_for` is the one command that resumes a run. Ops:\n`dispatch.paused_runs` (read) and `dispatch.resume_paused {run_id}`, which composes the run's resume script\nand returns its path for the EM to launch.\n\nNegative-spec:\n  - `dispatch.resume_paused` never launches a workflow and never rewrites the marker's status.\n  - A run whose marker is unreadable is listed (kind `unreadable-halt-record`), never dropped: a corrupt\n    marker must keep surfacing.\n  - Not `coordinator_core.warm.paused_runs`, the publish-swap paused-workflow store.",
       "inputSchema": {
         "type": "object"

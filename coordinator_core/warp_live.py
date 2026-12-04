@@ -970,6 +970,8 @@ def run_ended_on_evidence(
     `record` is a token record (`run_id`, `minted_at`, `script_path`, `session_id`). Spends the
     token on an evidence end, as `_record_live` does."""
     dirs = snapshot.dirs if snapshot is not None else _launch_dirs(tmpdir)
+    if _unfired(Path(repo_root), record, dirs):
+        return False
     return _record_live(
         Path(repo_root), record, None, None, dirs, ended_on_evidence=True, snapshot=snapshot
     )

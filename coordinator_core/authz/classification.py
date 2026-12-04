@@ -2788,6 +2788,20 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      The record's absence.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.release_run_token": OpClass.MUTATING,
+    # dispatch.restore_retired_mint — MUTATING: writes one warp run's live token record back from its
+    # retired receipt (ops/dispatch_emit/restore_retired_mint.py).
+    # DR-208 five-question affirmation (citing dispatch.restore_retired_mint handler):
+    #   1. Writes, deletes, or reorders any state file, queue, or git object?  YES.
+    #      Creates one token record under the settings-home token dir.
+    #   2. Writes into rag's relational store?                                 No.
+    #   3. Opens any file for write (including sentinel creation)?             YES.
+    #      The live record, opened O_CREAT | O_EXCL.
+    #   4. Mutates shared mutable state outside its own module?                YES.
+    #      The shared token dir and live-run index every liveness reader consults.
+    #   5. Persistent state changes observable across process boundaries?     YES.
+    #      The record's presence.
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.restore_retired_mint": OpClass.MUTATING,
     # dispatch.release_halted_path — MUTATING: moves one path of a halted run's marker from
     # run_artifacts.withheld into released_paths (ops/dispatch_emit/release_halted_path.py).
     # DR-208 five-question affirmation (citing dispatch.release_halted_path handler):
