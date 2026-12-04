@@ -26,11 +26,19 @@ from coordinator_core.ops.workflow_fire.wait import DEFAULT_TIMEOUT_S
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 
 
-def _save(path: Path, value: dict) -> None:
+def _save(path: Path, value: dict, *, return_bytes: bool = False) -> bytes | None:
     fire._pair_iso_twin(value)
     temporary = path.with_name(f'{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp')
     temporary.write_text(json.dumps(value, indent=2), encoding='utf-8')
+    published = temporary.read_bytes() if return_bytes else None
     os.replace(temporary, path)
+    return published
+
+
+def _save_record(path: Path, record: dict) -> None:
+    from coordinator_core.ops.workflow_fire.fire_owner_index import write_record
+
+    write_record(path, record, lambda: _save(path, record, return_bytes=True))
 
 
 def _spawn_worker(command: list[str], *, cwd, env, stdout, popen=None, windows: bool | None = None) -> subprocess.Popen:
@@ -1338,7 +1346,7 @@ def _preflight_failed(record_path: Path, record: dict, exc: Exception) -> dict:
                   status_checked_at=time.time(), _annotation_version=fire._ANNOTATION_VERSION,
                   outcome_basis='headless preflight failed before execution')
     record['notify_owner_released'] = True
-    _save(record_path, record)
+    _save_record(record_path, record)
     _refresh_owner_workflow(record)
     if record.get('notify_to'):
         try:
@@ -1415,7 +1423,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
             time.sleep(.05)
         record = json.loads(record_path.read_text(encoding='utf-8'))
         record['execution_started'] = True
-        _save(record_path, record)
+        _save_record(record_path, record)
     except Exception as exc:
         return _preflight_failed(record_path, record, exc)
     journal_lock, input_lock = threading.Lock(), threading.Lock()
@@ -1450,12 +1458,12 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                               door_provenance=spec['door_provenance'])
             private.roster['terminal_contract'] = contract
             record['private_engine_resources'] = private.resource_plan()
-            _save(record_path, record)
+            _save_record(record_path, record)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError('workflow deadline expired before private engine startup')
             record['private_engine_ready'] = private.start(timeout_s=min(10, remaining))
-            _save(record_path, record)
+            _save_record(record_path, record)
             journal({'type': 'private-engine-ready', 'binding': record['private_engine_ready']})
         kwargs = {'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0)} if os.name == 'nt' else {}
         args_path = artifacts / 'args.json'
@@ -1512,7 +1520,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                             _emitted_host_root({'path': str(path), 'run_id': emitted_root['run_id'],
                                                 'sha256': emitted_root['script_sha256']}, record)
                             record['emitted_root'] = emitted_root
-                            _save(record_path, record)
+                            _save_record(record_path, record)
                             publish_host_fire(Path(record['repo_root']), emitted_root, record['fire_id'])
                             reply['result'] = {**emitted_root, 'source': source.decode('utf-8'),
                                                'args': {'repoRoot': record['repo_root']}}
@@ -1733,7 +1741,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                                 previous = (record.get('quota_limit'), record.get('quota_clear'))
                                 fire._observe_quota_log(record, str(agent_dir / 'stdout.jsonl'), record['backend'])
                                 if previous != (record.get('quota_limit'), record.get('quota_clear')):
-                                    _save(record_path, record)
+                                    _save_record(record_path, record)
                             if print_tailer is not None:
                                 print_tailer.stop()
                             if reply_stream is not None:
@@ -1752,7 +1760,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                         if not halt_outcome['committed']:
                             halt_outcome.setdefault('refused', 'halt-worker-refused')
                         record['halt_commit_outcome'] = halt_outcome
-                        _save(record_path, record)
+                        _save_record(record_path, record)
                     if process.poll() is None:
                         if product_request:
                             refused_product = product_refusal if 'error' not in reply else None
@@ -1876,7 +1884,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
     record.update(state='exited', ended_at=time.time(), status_checked_at=time.time(),
                   _annotation_version=fire._ANNOTATION_VERSION)
     record['notify_owner_released'] = True
-    _save(record_path, record)
+    _save_record(record_path, record)
     journal({'type': 'completed', 'exit_code': record['exit_code']})
     _refresh_owner_workflow(record)
     if record.get('outcome') == 'failed' and record.get('run_id'):

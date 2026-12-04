@@ -176,8 +176,14 @@ def scoped_session_run_status(
             stage = read_run_stage(repo_root, remembered_run) or {}
             return _project_fire(registry, record, stage)
 
+    from coordinator_core.ops.workflow_fire import fire_owner_index
+
+    ids = fire_owner_index.list_owner_fires(registry, session_id, generation) if fire_owner_index.ready_for_read(registry) else None
+    candidates = (
+        registry.glob("*.json") if ids is None else (fire._record_path(registry, fire_id) for fire_id in ids)
+    )
     latest: dict[str, tuple[tuple[float, str], dict, dict]] = {}
-    for path in registry.glob("*.json"):
+    for path in candidates:
         try:
             record = fire._read_record(path)
         except UnicodeError:

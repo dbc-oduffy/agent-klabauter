@@ -425,3 +425,45 @@ def test_session_run_status_reads_exact_owner_and_keeps_terminals(tmp_path, monk
     assert session_run_status(tmp_path, "replacement-driver", "run-a") is None
     assert session_run_status(tmp_path, SESSION, "missing") is None
     assert session_run_status(tmp_path, "", "run-a") is None
+
+
+def test_unreliable_directory_stamp_reads_replaced_receipt_without_the_index(tmp_path, registry, monkeypatch):
+    import os
+
+    from coordinator_core.ops.workflow_fire import fire_owner_index as idx
+    from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
+
+    scope = {"executor": "headless", "registration_generation": "current"}
+    stamp = [1, 2, 3, 4]
+    monkeypatch.setattr(idx, "_registry_stamp", lambda _registry: stamp)
+    with monkeypatch.context() as preparing:
+        preparing.setattr(idx, "supports_coverage", lambda: True)
+        put(registry, "f1", **scope, run_id="run-new", caller_session_id=None)
+        assert idx.ensure_bootstrapped(registry)
+        path = registry / "f1.json"
+        staged = registry / "f1.tmp"
+        staged.write_text(json.dumps({**json.loads(path.read_bytes()), "caller_session_id": SESSION}), encoding="utf-8")
+        os.replace(staged, path)
+        assert idx.is_complete(registry)
+        assert idx.list_owner_fires(registry, SESSION, "current") == []
+
+    if os.name == "nt":
+        assert not idx.supports_coverage()
+    else:
+        monkeypatch.setattr(idx, "supports_coverage", lambda: False)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("status attempted to use coverage without a reliable stamp")
+
+    monkeypatch.setattr(idx, "_read_coverage_marker", unexpected)
+    monkeypatch.setattr(idx, "record_owner_entry", unexpected)
+    assert not idx.ensure_bootstrapped(registry)
+    assert not idx.is_complete(registry)
+    assert scoped_session_run_status(tmp_path, SESSION, "current", None).fire_id == "f1"
+    assert scoped_session_run_status(
+        tmp_path, SESSION, "current", None, bound_run_id="run-new", bound_fire_id="f1",
+    ).fire_id == "f1"
+    updated = fire._write_record(registry / "f1.json", {
+        **scope, "fire_id": "f1", "run_id": "run-new", "state": "exited", "caller_session_id": SESSION,
+    })
+    assert fire._read_record(registry / "f1.json") == updated

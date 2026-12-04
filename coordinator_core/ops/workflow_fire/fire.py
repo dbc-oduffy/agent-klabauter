@@ -593,9 +593,16 @@ def _write_record(path: Path, record: dict) -> dict:
     the file holds (Review: coordinator:code-reviewer, double-annotate)."""
     record = _annotate_record(record)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f".tmp{os.getpid()}-{uuid.uuid4().hex}")
-    tmp.write_text(json.dumps(record, indent=2, sort_keys=True), encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    from coordinator_core.ops.workflow_fire.fire_owner_index import write_record
+
+    def replace() -> bytes:
+        tmp = path.with_suffix(path.suffix + f".tmp{os.getpid()}-{uuid.uuid4().hex}")
+        data = json.dumps(record, indent=2, sort_keys=True).encode("utf-8")
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+        return data
+
+    write_record(path, record, replace)
     return record
 
 

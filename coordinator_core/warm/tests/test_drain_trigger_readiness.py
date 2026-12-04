@@ -247,3 +247,24 @@ def test_the_continuation_arm_is_a_request_start_arm_not_a_completion_arm(tmp_pa
     clock.now += server.CONTINUATION_SWEEP_INTERVAL_S + 1
     trigger.maybe_drain(tmp_path, spooled_after_last_drain=True)
     assert len(held) == 1
+
+
+def test_watchdog_owner_index_maintenance_retries_without_an_ask_spool_drain(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    queued = []
+    prepared = []
+    trigger = server._DrainTrigger()
+
+    def queue(fn, *args):
+        queued.append((fn, args))
+
+    monkeypatch.setattr(server, "_spawn_background", queue)
+    monkeypatch.setattr(server, "_prepare_fire_owners", prepared.append)
+    trigger.maintain_fire_owners([repo])
+    trigger.maintain_fire_owners([repo])
+    assert len(queued) == 1
+    fn, args = queued.pop()
+    fn(*args)
+    assert prepared == [repo]
+    trigger.maintain_fire_owners([repo])
+    assert len(queued) == 1

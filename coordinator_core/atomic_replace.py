@@ -209,7 +209,7 @@ def _sweep_dead_temps(out_dir: Path) -> None:
 
 
 def atomic_write_bytes(
-    target: Union[str, Path], data: bytes, *, preserve_mode: bool = True
+    target: Union[str, Path], data: bytes, *, preserve_mode: bool = True, sweep: bool = True
 ) -> None:
     """Byte-level atomic-write primitive — a doctrine PORT of
     :func:`coordinator_core.install.gen_settings_hooks._atomic_write_json`'s
@@ -245,7 +245,8 @@ def atomic_write_bytes(
         else:
             if stat.S_ISREG(st.st_mode):
                 prior_mode = st.st_mode
-    _sweep_dead_temps(out_dir)
+    if sweep:
+        _sweep_dead_temps(out_dir)
     prefix = f"{_TEMP_PREFIX}{target.name}.{os.getpid()}."
     try:
         fd, tmp_name = tempfile.mkstemp(prefix=prefix, dir=str(out_dir))

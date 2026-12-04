@@ -5914,6 +5914,16 @@ def _run_ask_spool_drain(repo_root: Any) -> None:
         drain.run(str(repo_root))
     except Exception as exc:  # noqa: BLE001 -- a drain failure leaves entries pending for the next boot
         print("ask_spool drain failed: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+    _prepare_fire_owners(repo_root)
+
+
+def _prepare_fire_owners(repo_root: Any) -> None:
+    try:
+        from coordinator_core.ops.workflow_fire import fire, fire_owner_index
+
+        fire_owner_index.ensure_bootstrapped(fire._registry_dir(str(repo_root)))
+    except (OSError, RuntimeError):
+        pass
 
 
 # A replacement drain must start after the hung one's claims go stale, or it finds them claimed and mints nothing.
@@ -5934,6 +5944,7 @@ class _DrainTrigger:
         self._last_end: "dict[str, float]" = {}
         self._last_continuation_check: "dict[str, float]" = {}
         self._running: "set[str]" = set()
+        self._owner_maintenance_running = False
 
     @staticmethod
     def _newest_pending(repo_root: Any) -> float:
@@ -5983,6 +5994,24 @@ class _DrainTrigger:
             self._last_start[key] = now
             self._last_continuation_check[key] = now
         _spawn_background(self._drain, key, repo_root, now)
+
+    def maintain_fire_owners(self, repo_roots: Any) -> None:
+        with self._lock:
+            if self._owner_maintenance_running:
+                return
+            ready = [repo for repo in repo_roots if str(repo) not in self._running]
+            if not ready:
+                return
+            self._owner_maintenance_running = True
+        _spawn_background(self._maintain_fire_owners, ready)
+
+    def _maintain_fire_owners(self, repo_roots: Any) -> None:
+        try:
+            for repo in repo_roots:
+                _prepare_fire_owners(repo)
+        finally:
+            with self._lock:
+                self._owner_maintenance_running = False
 
     def _continuation_due(self, key: str, repo_root: Any, now: float) -> bool:
         """True when a bug-blitz continuation record awaits its fire. Reads the clock before the disk: one scandir at
@@ -7490,6 +7519,7 @@ class _ServerContext:
 
         push_cadence = _push_cadence()
         with external_registry.tick_scope():
+            self._drain_trigger.maintain_fire_owners(self.served_repos())
             if completion.on_idle_tick(push_cadence.registry_sweep_repos(self.served_repos())):
                 # Completion delivery is engine work, even when no caller invokes an op.
                 # Supersession and vanished-ladder retirement remain independent arms.
