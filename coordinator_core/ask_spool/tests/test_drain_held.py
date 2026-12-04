@@ -882,3 +882,148 @@ def test_recovery_refuses_changed_launcher_before_recording_a_claim(tmp_path, mo
     assert script.name in header["fire_failed"]
     assert header["recovery_retired"] == header["fire_failed"]
     assert not os.path.exists(drain._retry_path(str(tmp_path), sid))
+
+
+@pytest.mark.parametrize("run_id, suffix", [
+    ("ask-20261024T005053-977f90", "ba9a95"),
+    ("ask-20261023T031315-eb8ea0", "2644c3"),
+    ("ask-20261023T064251-0b04de", "c15cd8"),
+])
+def test_same_handle_recovery_can_launch_the_exact_halt_at_its_mint_head(tmp_path, monkeypatch, run_id, suffix):
+    import subprocess
+
+    sid, path, marker, script = _same_halt_recovery_fixture(tmp_path, monkeypatch, run_id, suffix)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "--", marker.relative_to(tmp_path).as_posix()], cwd=tmp_path, check=True)
+    subprocess.run(["git", "-c", "user.name=Recovery fixture", "-c", "user.email=recovery@example.invalid",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "Record the historical halt"], cwd=tmp_path, check=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    _stamp_fixture_submission(tmp_path, sid, run_id, script, head)
+    launched = []
+
+    def fire(root, firing_run):
+        launched.append((root, firing_run))
+        return {"fire_id": "resumed-fire", "state": "running"}
+
+    drain._fire_minted(str(tmp_path), fire, 20.0)
+    drain._fire_minted(str(tmp_path), fire, 50.0)
+    assert launched == [(tmp_path, run_id)]
+    assert record.read_entry(path)[0]["fired"] == "resumed-fire"
+    assert not os.path.exists(drain._retry_path(str(tmp_path), sid))
+
+
+def _same_halt_recovery_fixture(root, monkeypatch, run_id=_RUN, suffix="ba9a95"):
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    script = root / RUN_DIR_ROOT / f"resume-{run_id}-{suffix}.launcher.workflow.mjs"
+    script.parent.mkdir(parents=True)
+    script.write_bytes(b"// recovery launcher")
+    with monkeypatch.context() as setup:
+        sid, path = _minted_recovery_fixture(
+            root, setup, run_id=run_id, script_path=str(script), sha256=hashlib.sha256(script.read_bytes()).hexdigest(),
+        )
+    h, raw = record.read_entry(path)
+    parsed = json.loads(raw)
+    parsed["tool_input"]["args"]["resume_run_id"] = run_id
+    drain._rewrite(path, {**h, "minted_at": 10.0}, json.dumps(parsed).encode())
+    marker = record_dir(root, run_id) / "halted.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text('{"status":"halted","halted":"ledger-check"}', encoding="utf-8")
+    os.utime(marker, (5.0, 5.0))
+    monkeypatch.setattr(drain, "_recovery_gate", lambda *args, **kwargs: None)
+    return sid, path, marker, script
+
+
+def _stamp_fixture_submission(root, sid, rid, script, head):
+    stamp = root / RUN_DIR_ROOT / rid / "submission.json"
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(json.dumps({
+        "run_id": rid, "spool_id": sid, "tool_use_id": "tu-refire", "script_path": str(script),
+        "run_base_sha": head, "submitted_at": 9.0,
+    }), encoding="utf-8")
+
+
+@pytest.mark.parametrize(("change", "refusal"), [
+    ("newer", "recovery_halt_newer_than_mint"),
+    ("changed", "recovery_halt_changed"),
+    ("abandoned", "abandoned"),
+    ("superseded", "superseded"),
+    ("landed", "landed"),
+])
+def test_same_handle_recovery_retires_an_invalidated_debt(tmp_path, monkeypatch, change, refusal):
+    sid, path, marker, _ = _same_halt_recovery_fixture(tmp_path, monkeypatch)
+    _edit(tmp_path, sid, record.MINTED_SUFFIX, lambda h: {
+        **h, "recovery_halt_sha256": hashlib.sha256(marker.read_bytes()).hexdigest(),
+    })
+    if change in ("abandoned", "superseded", "landed"):
+        status = "halted" if change == "abandoned" else change
+        marker.write_text(json.dumps({"status": status, "halted": change}), encoding="utf-8")
+        os.utime(marker, (5.0, 5.0))
+    elif change == "changed":
+        marker.write_text('{"status":"halted","halted":"different-halt"}', encoding="utf-8")
+        os.utime(marker, (5.0, 5.0))
+    else:
+        os.utime(marker, (12.0, 12.0))
+
+    def unexpected_fire(*args):
+        pytest.fail("an invalidated same-handle recovery must not fire")
+
+    drain._fire_minted(str(tmp_path), unexpected_fire, 20.0)
+    h, _ = record.read_entry(path)
+    assert h["recovery_retired"] == refusal
+    assert "recovery_launch_claim" not in h and not os.path.exists(drain._retry_path(str(tmp_path), sid))
+
+
+def test_same_handle_recovery_rechecks_the_halt_after_persisting_its_claim(tmp_path, monkeypatch):
+    sid, path, marker, _ = _same_halt_recovery_fixture(tmp_path, monkeypatch)
+    _edit(tmp_path, sid, record.MINTED_SUFFIX, lambda h: {
+        **h, "recovery_halt_sha256": hashlib.sha256(marker.read_bytes()).hexdigest(),
+    })
+    rewrite = drain._rewrite
+
+    def replace_halt_after_claim(entry, header, payload):
+        rewrite(entry, header, payload)
+        if header.get("recovery_launch_claim"):
+            os.utime(marker, (12.0, 12.0))
+
+    def unexpected_fire(*args):
+        pytest.fail("a new halt appeared before dispatch")
+
+    monkeypatch.setattr(drain, "_rewrite", replace_halt_after_claim)
+    drain._fire_minted(str(tmp_path), unexpected_fire, 20.0)
+    header, _ = record.read_entry(path)
+    assert header["recovery_retired"] == "recovery_halt_newer_than_mint"
+    assert "recovery_launch_claim" not in header
+    assert not os.path.exists(drain._retry_path(str(tmp_path), sid))
+
+
+def test_mint_captures_the_halt_before_asking_for_a_resume_launcher(tmp_path, monkeypatch):
+    sid, path, marker, script = _same_halt_recovery_fixture(tmp_path, monkeypatch)
+    header, payload = record.read_entry(path)
+    original_digest = hashlib.sha256(marker.read_bytes()).hexdigest()
+    reply = {}
+
+    def evaluate(_payload):
+        marker.write_text('{"status":"halted","halted":"new-during-mint"}', encoding="utf-8")
+        return {"hookSpecificOutput": {
+            "permissionDecision": "allow",
+            "permissionDecisionReason": f"Minted {_RUN}",
+            "updatedInput": {"scriptPath": str(script)},
+        }}
+
+    assert drain._mint(tmp_path, header, json.loads(payload), evaluate, set(), reply) == _RUN
+    assert reply["recovery_halt_sha256"] == original_digest
+    assert reply["recovery_halt_sha256"] != hashlib.sha256(marker.read_bytes()).hexdigest()
+
+
+def test_same_handle_recovery_with_no_mint_witness_keeps_debt_without_dispatch(tmp_path, monkeypatch):
+    sid, path, _, _ = _same_halt_recovery_fixture(tmp_path, monkeypatch)
+
+    def unexpected_fire(*args):
+        pytest.fail("an unverifiable historical halt must not dispatch")
+
+    drain._fire_minted(str(tmp_path), unexpected_fire, 20.0)
+    header, _ = record.read_entry(path)
+    assert header["recovery_wait"]["cause"].startswith("recovery_halt_unverified:")
+    assert "recovery_retired" not in header and "recovery_launch_claim" not in header
+    assert os.path.exists(drain._retry_path(str(tmp_path), sid))

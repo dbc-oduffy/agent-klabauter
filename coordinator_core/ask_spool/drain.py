@@ -28,6 +28,7 @@ Traps:
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import os
@@ -42,6 +43,7 @@ from coordinator_core.ask_spool import notice, record
 STALE_CLAIM_S = 300.0
 NOTICES_DIR = notice.NOTICES_DIRNAME
 _SUBMISSION = "submission.json"
+_RECOVERY_TERMINAL = frozenset({"abandoned", "cancelled", "closed", "complete", "landed", "retracted", "superseded", "withdrawn"})
 _LOOKBACK_S = 120.0
 _LOOKAHEAD_S = 600.0
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -486,6 +488,8 @@ def _mint(
         from coordinator_core.hooks.submit_engine_ask import evaluate as evaluate_fn
     else:
         evaluate_fn = evaluate
+    prior_run = _recovery_predecessor(payload) if "recovery_event" in header and reply_out is not None else None
+    prior_halt = _recovery_halt_digest(root, prior_run) if isinstance(prior_run, str) else None
     envelope = evaluate_fn(_naming_submitting_repo(payload))
     hso = envelope.get("hookSpecificOutput") if isinstance(envelope, dict) else None
     hso = hso if isinstance(hso, dict) else {}
@@ -501,6 +505,8 @@ def _mint(
 
         reply = _reply_of(envelope)
         reply_out.update({k: reply[k] for k in ("script_path", "sha256", "fire_args") if reply.get(k)})
+        if prior_halt and prior_run == run_id:
+            reply_out["recovery_halt_sha256"] = prior_halt
     return run_id
 
 
@@ -1055,10 +1061,105 @@ def _fire_minted(repo_root: str, fire: Optional[Callable[[Path, str], dict]], no
             continue
 
 
+def _recovery_predecessor(payload: dict) -> Any:
+    from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG
+
+    try:
+        return payload["tool_input"]["args"][RESUME_RUN_ID_ARG]
+    except (KeyError, TypeError):
+        return None
+
+
+def _recovery_halt_digest(root: Path, run_id: str) -> Optional[str]:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE
+
+    try:
+        return hashlib.sha256((record_dir(root, run_id) / HALTED_FILE).read_bytes()).hexdigest()
+    except (OSError, ValueError):
+        return None
+
+
+def _same_handle_recovery_script(root: Path, run_id: str, script: Path, parsed: dict) -> bool:
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    return (
+        _recovery_predecessor(parsed) == run_id
+        and script.parent == root / RUN_DIR_ROOT
+        and re.fullmatch(rf"resume-{re.escape(run_id)}-[0-9a-f]{{6}}\.launcher\.workflow\.mjs", script.name) is not None
+    )
+
+
+def _halt_blob_at_submission(
+    root: Path, header: dict, parsed: dict, script: Path, marker: Path, mint_time: float,
+) -> Optional[bytes]:
+    """Find the halt at the stamped submission HEAD for a legacy recovery mint."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.git.rollback_check import _blob_at_commit
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    run_id = header["run_id"]
+    stamp = _read_json_file(root / RUN_DIR_ROOT / run_id / _SUBMISSION)
+    if not all((
+        stamp.get("run_id") == run_id,
+        stamp.get("spool_id") == header["spool_id"],
+        stamp.get("tool_use_id") == parsed.get("tool_use_id") and isinstance(parsed.get("tool_use_id"), str),
+        stamp.get("script_path") == str(script),
+    )):
+        return None
+    submitted_at = stamp.get("submitted_at")
+    head = stamp.get("run_base_sha")
+    if not isinstance(submitted_at, (int, float)) or not 0 < submitted_at <= mint_time:
+        return None
+    if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
+        return None
+    common = resolve_git_common_dir(root)
+    blob = _blob_at_commit(common, head, marker.relative_to(root).as_posix())
+    found = read_object(common, blob) if isinstance(blob, str) else None
+    return found[1] if found and found[0] == "blob" else None
+
+
+def _same_handle_halt_refusal(root: Path, header: dict, parsed: dict, script: Path) -> Optional[str]:
+    """Verify the same-run launcher belongs to the current halt, or return why it cannot fire."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE
+
+    marker = record_dir(root, header["run_id"]) / HALTED_FILE
+    try:
+        with marker.open("rb") as marker_file:
+            current = marker_file.read()
+            marked_at = os.fstat(marker_file.fileno()).st_mtime
+        doc = json.loads(current)
+        if not isinstance(doc, dict):
+            return "recovery_halt_unverified"
+        if doc.get("retracted_at"):
+            return "retracted"
+        for disposition in (doc.get("status"), doc.get("halted")):
+            if isinstance(disposition, str) and disposition in _RECOVERY_TERMINAL:
+                return disposition
+        mint_time = header.get("minted_at")
+        if doc.get("status") != "halted" or not isinstance(mint_time, (int, float)) or not mint_time > 0:
+            return "recovery_halt_unverified"
+        if marked_at > mint_time:
+            return "recovery_halt_newer_than_mint"
+        digest = hashlib.sha256(current).hexdigest()
+        captured = header.get("recovery_halt_sha256")
+        if captured is not None:
+            return None if captured == digest else "recovery_halt_changed"
+        prior = _halt_blob_at_submission(root, header, parsed, script, marker, mint_time)
+        if prior is None:
+            return "recovery_halt_unverified"
+        if json.loads(prior) != doc:
+            return "recovery_halt_changed"
+        header["recovery_halt_sha256"] = digest
+        return None
+    except (OSError, ValueError):
+        return "recovery_halt_unverified"
+
+
 def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str], dict], now: float) -> None:
     """Resolve one held recovery launch, including an interrupted acknowledgement."""
-    import hashlib
-
     from coordinator_core.locked_write import held_lock
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.op import FiredDriftError
@@ -1092,8 +1193,18 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                     nonlocal owner
                     obstruction = _recovery_gate(root, header, parsed, successor=run_id)
                     disposition = notice.run_disposition(repo, run_id, sid)
-                    if disposition in ("complete", "landed"):
+                    if disposition in _RECOVERY_TERMINAL:
                         obstruction = ("terminal", disposition)
+                    elif (
+                        disposition == "halted"
+                        and (not obstruction or obstruction[0] != "terminal")
+                        and _same_handle_recovery_script(root, run_id, script, parsed)
+                    ):
+                        refusal = _same_handle_halt_refusal(root, header, parsed, script)
+                        if refusal == "recovery_halt_unverified":
+                            obstruction = (refusal, run_id)
+                        elif refusal:
+                            obstruction = ("terminal", refusal)
                     elif disposition not in (None, "minted") and not obstruction:
                         obstruction = (f"launch state: {disposition}", run_id)
                     if not obstruction:

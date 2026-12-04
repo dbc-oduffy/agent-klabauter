@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 
 import pytest
@@ -276,7 +277,7 @@ def test_native_prior_fire_requires_the_same_caller_and_repo(
         "  writes:\n    - docs/verdict.md\n```\n", encoding="utf-8",
     )
     assert _em_post_fire._is_em_row_surface(
-        str(tmp_path / "docs" / "verdict.md"), str(tmp_path), "requesting-codex",
+        os.path.normcase(str(tmp_path / "docs" / "verdict.md")), str(tmp_path), "requesting-codex",
     ) == (expected == "in_flight")
 
     assert reads == [registry / "native-fire.json"] * 3
