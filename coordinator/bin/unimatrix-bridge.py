@@ -306,7 +306,7 @@ def notify_sender(line, target, error) -> None:
     """
     reason = reason_of(error)
     tag = f" [reason: {reason}]" if reason else ""
-    if "unconfirmed" in error:
+    if _delivery_reason().delivery_unconfirmed(error, legacy_relay=True):
         _tell_sender(line, f"Delivery unconfirmed: your message to {target} may have reached the far box ({error}). Do not resend blindly.{tag}")
         return
     _tell_sender(line, f"Delivery failed: your message to {target} did not reach the far box ({error}). It was not delivered.{tag}")
@@ -791,7 +791,7 @@ def _record_outcome(line, target, ts, ms, error, box="unknown", transport="none"
         row["injected"], row["reached_session"] = True, reached_session
     if error:
         row["error"] = error
-        if "unconfirmed" in error:
+        if _delivery_reason().delivery_unconfirmed(error, legacy_relay=True):
             row["unconfirmed"] = True
     record_delivery(row)
     shown = f"{ref} ({target})" if ref else target

@@ -32,6 +32,14 @@ def test_ask_script_ceiling_is_ninety_percent_and_below_the_runner_cap() -> None
     assert ASK_SCRIPT_CEILING_BYTES < emit._WORKFLOW_SCRIPT_BYTE_CAP
 
 
+def test_probe_counts_successful_compose_in_utf8_bytes() -> None:
+    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
+    from coordinator_core.ops.dispatch_emit.compose_size_probe import compose_bytes
+
+    script = "const data = 'é';"
+    delivered_bytes = len(deliver_script(script).encode("utf-8"))
+    assert compose_bytes(lambda: script) == {"total": delivered_bytes, "refused": False}
+
 def test_probe_prints_json_and_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
     import pytest
 

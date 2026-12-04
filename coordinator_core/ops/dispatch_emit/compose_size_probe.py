@@ -9,7 +9,7 @@ import sys
 from typing import Any
 from unittest import mock
 
-from coordinator_core.ops.dispatch_emit import ask_compose, ask_plan_blitz, ask_roadmap, emit, prompt_fragments
+from coordinator_core.ops.dispatch_emit import ask_compose, ask_plan_blitz, ask_roadmap, ask_staged_prompts, emit, prompt_fragments
 from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES, component_sizes
 from coordinator_core.session import record_homes
 from coordinator_core.warm.caller_context import resolve_caller_context
@@ -333,7 +333,6 @@ def measure_sizing_refire(repo_root: str, sizing_rel: str, resumed_from: str | N
     import time
     from pathlib import Path
 
-    from coordinator_core.ops.dispatch_emit import ask_staged_prompts
     from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
     from coordinator_core.ops.dispatch_emit.op import _live_carried_notes
 

@@ -11,6 +11,10 @@ REASONS = frozenset({
 })
 
 
+def delivery_unconfirmed(error: str, *, marked: bool = False, legacy_relay: bool = False) -> bool:
+    return marked or error.endswith("; delivery is uncertain") or (legacy_relay and "unconfirmed" in error)
+
+
 def refuse(reason: str, error: str) -> dict:
     """The refusal answer `{"ok": False, "reason", "error"}`; an unnamed reason is a caller bug."""
     if reason not in REASONS:

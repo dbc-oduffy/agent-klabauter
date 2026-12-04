@@ -198,7 +198,9 @@ def enqueue_state(outcome) -> str:
     if outcome.get("ok"):
         return "enqueued"
     error = str(outcome.get("error", ""))
-    if outcome.get("unconfirmed") or "unconfirmed" in error or NO_NATIVE_RECEIPT in error:
+    if NO_NATIVE_RECEIPT in error or _core_module("delivery_reason").delivery_unconfirmed(
+        error, marked=bool(outcome.get("unconfirmed")), legacy_relay=True,
+    ):
         return "unknown"
     return "not enqueued"
 
@@ -758,7 +760,9 @@ def main(argv=None) -> int:
         return 1
     if not resp.get("ok"):
         error = str(resp.get("error", "failed"))
-        if not a.list and (resp.get("unconfirmed") is True or error.endswith("; delivery is uncertain")):
+        if not a.list and _core_module("delivery_reason").delivery_unconfirmed(
+            error, marked=resp.get("unconfirmed") is True,
+        ):
             detail = error.removeprefix("delivery failed: ")
             print(f"delivery unconfirmed: {a.to}: {detail}; check before resending", file=sys.stderr)
             return 0
