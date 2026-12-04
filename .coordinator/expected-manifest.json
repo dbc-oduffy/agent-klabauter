@@ -2994,9 +2994,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "8400f242292c535a16d228144a2b5e974a154cdb",
-    "coordinator_core/_engine_source_head": "5644455f98433327e6c84e2dff2c5a7100945df2",
-    "coordinator_core/_engine_stamp": "5644455f98433327e6c84e2dff2c5a7100945df2",
+    "coordinator_core/_engine_published_at": "c4a2c6a556373e55efb9539a6477ec59e7f8f154",
+    "coordinator_core/_engine_source_head": "bcaf5f234b68818f1818f8c2823b404c2c889ebd",
+    "coordinator_core/_engine_stamp": "bcaf5f234b68818f1818f8c2823b404c2c889ebd",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -4553,6 +4553,7 @@
     "coordinator_core/codex_runner/tests/test_sandbox_scratch.py": "f961d8a6aba28c806428438ebbcd595fb99105b0",
     "coordinator_core/codex_runner/tests/test_spawn_env_resolves_machine_local.py": "fce65607e3ff98cedff628dc26d7ad84a36d62d0",
     "coordinator_core/codex_runner/tests/test_spawn_env_resolves_machine_local_spawns.py": "5e4c34fe924ed4c11df7a070f0a9f59eac87c1c5",
+    "coordinator_core/codex_runner/tests/test_usage_index.py": "63e2005c55520b4e596fe03bbf6a8c1f251c1eec",
     "coordinator_core/codex_runner/tests/test_worker_budget_gateway.py": "6aa91ae66f7b293d7cbbcee751b6f826d96758d9",
     "coordinator_core/codex_runner/tests/test_worker_main.py": "4089543e87c046caf885d35f9cc7b344fa2523a6",
     "coordinator_core/codex_runner/tests/test_workflow_admission_fails_open.py": "d7e7cf6168e1e3fbe9ff81d2390e09394b27a111",
@@ -4564,8 +4565,9 @@
     "coordinator_core/codex_runner/tests/test_workflow_provenance_spawns.py": "f849c58e96da83aa4c047074116c41903ae225a6",
     "coordinator_core/codex_runner/tests/test_workflow_stage_idle_timeout.py": "60f5b16f16302df183278012ca9cc44222ba63d7",
     "coordinator_core/codex_runner/tests/test_workflow_stage_stall_watchdog.py": "76edc748b2efd6baa08797ab5a17b42b6cf555f7",
+    "coordinator_core/codex_runner/usage_index.py": "e6747f3e9b17e011fe4aacc2cccbdc8c4ed9a95c",
     "coordinator_core/codex_runner/worker.py": "ee4f32c327095313ee05701872e4cd2c126cc2cf",
-    "coordinator_core/codex_runner/workflow.py": "3ac760faef67f48570952293011ad94fc60a92eb",
+    "coordinator_core/codex_runner/workflow.py": "3c42afec4aa0c8ca9fed135dacfc7602f77ccb8c",
     "coordinator_core/codex_status/__init__.py": "2e7e813c98057af4cf2b4d7cf10aed9b5c56a469",
     "coordinator_core/codex_status/__main__.py": "fd2b5abf932f9eb052825363c3674039b23f8ac2",
     "coordinator_core/codex_status/collect.py": "8bfca8b125e3ac8a2cd2ba83d6ec9641e278f44a",
@@ -13632,7 +13634,7 @@
     "coordinator_core/tests/test_pytest_children_are_windowless.py": "7e9844d5e7e96d23d8604505cd4338dd046066ff",
     "coordinator_core/tests/test_pytest_spawn_sites_route_through_spawn_depth.py": "106d3979bce98d24ae6adaab4a04422b06ab4929",
     "coordinator_core/tests/test_pytest_timeout_terminates.py": "34ae3fa60641422f158d63df86b99212961f59c0",
-    "coordinator_core/tests/test_raw_writes_have_a_disposition.py": "8c17b0b59203a8a331269e0600916e4e2c61655c",
+    "coordinator_core/tests/test_raw_writes_have_a_disposition.py": "ac608b8df53df1dc08b79662dfd0fc10c39c94c5",
     "coordinator_core/tests/test_re_sub_replacement_template_is_literal_or_callable.py": "c776716198ac576ac6d81a6cd6130d19ca2e3853",
     "coordinator_core/tests/test_rea_ledger_sole_writer.py": "91651eff0a9fe0790e3a950096a2ff981d0b33ae",
     "coordinator_core/tests/test_read_frontmatter_field.py": "13436f82df4a84726d76bf2dec251b3d09a3edec",
@@ -14923,5 +14925,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "a34422ac7e0646064cfbb83d7a6940e8dadf9110"
+  "source_head": "26b04494b9aa82d0a093f6345a8590392ec0b268"
 }

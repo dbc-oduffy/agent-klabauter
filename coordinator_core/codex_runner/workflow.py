@@ -13,6 +13,7 @@ import hashlib
 import stat
 import math
 import os
+import sqlite3
 import re
 import shutil
 import subprocess
@@ -33,6 +34,7 @@ from coordinator_core.agent_pipe.start_context import (depth_reduction, depth_re
 from coordinator_core.codex_runner.agy import AgyUnavailable, resolve_agy
 from coordinator_core.codex_runner.grok import GrokUnavailable, resolve_grok
 from coordinator_core.codex_runner.capture_provider import captured_usage, spawn_collector
+from coordinator_core.codex_runner.usage_index import IndexNeedsPreparation, open_usage_index
 from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child, writeback_codex_auth
 from coordinator_core.codex_runner.resolve import (
     codex_family_stage_argv, darwin_observed_exec, preflight_auth, resolve_codex, resolve_native_cli,
@@ -1022,7 +1024,7 @@ def _join_startup_model(receipt: dict) -> None:
         return
 
 
-def _append_canonical_usage(receipt: dict) -> dict:
+def _append_canonical_usage(receipt: dict, *, prepare=False) -> dict:
     """Publish complete observed counters once per broker request under a kernel lock.
 
     This telemetry cannot change the worker's result. Missing native counters
@@ -1086,25 +1088,16 @@ def _append_canonical_usage(receipt: dict) -> dict:
     try:
         path = (settings_home() / 'state' / 'codex-usage' / f'{parent}.jsonl').resolve()
         path.parent.mkdir(parents=True, exist_ok=True)
+        if prepare:
+            with held_lock(path, timeout=0.05), open_usage_index(path, rebuild=True):
+                pass
         with held_lock(path, timeout=0.05):
-            with path.open('a+', encoding='utf-8', newline='\n') as stream:
-                stream.seek(0)
-                prior = stream.read(4 * 1024 * 1024 + 1)
-                if len(prior) > 4 * 1024 * 1024:
-                    raise ValueError('usage ledger exceeds bounded duplicate-check budget')
-                seen = {}
-                for line in prior.splitlines(keepends=True):
-                    if not line.endswith('\n'):
-                        raise ValueError('usage ledger has an incomplete final line')
-                    previous = json.loads(line)
-                    previous_payload = previous.get('payload', {}) if isinstance(previous, dict) else {}
-                    if (isinstance(previous, dict) and previous.get('type') == 'coordinator_usage'
-                            and previous_payload.get('session_id') == child):
-                        seen[previous_payload.get('request_id')] = previous_payload
-                latest_child = next(reversed(seen.values()), None)
+            with open_usage_index(path) as index:
+                latest_child = index.latest(child)
+                missing = []
                 for event in records:
                     payload = event['payload']
-                    prior_payload = seen.get(payload['request_id'])
+                    prior_payload = index.request(child, payload['request_id'])
                     if prior_payload and payload.get('model_evidence', {}).get('source') == 'provider_terminal_response':
                         if prior_payload.get('model') != payload['model']:
                             raise ValueError('existing provider response has a different served model')
@@ -1119,15 +1112,22 @@ def _append_canonical_usage(receipt: dict) -> dict:
                         if delta.get('ttl_12h_tokens', 0) > delta['cache_creation_input_tokens']:
                             return {'status': 'incomplete', 'reason': '12h writes exceed incremental writes'}
                         payload['usage'] = delta
-                missing = [event for event in records if event['payload']['request_id'] not in seen]
-                for event in missing:
-                    stream.write(json.dumps(event, ensure_ascii=False) + '\n')
-                stream.flush()
-                os.fsync(stream.fileno())
+                    if prior_payload is None:
+                        missing.append(event)
+                index.append(missing)
         return {'status': 'appended' if missing else 'duplicate', 'path': str(path), 'request_id': stable_request,
                 'request_ids': [event['payload']['request_id'] for event in records]}
+    except IndexNeedsPreparation as exc:
+        return {'status': 'failed', 'reason': str(exc), 'needs_index_preparation': True}
     except Exception as exc:
         return {'status': 'failed', 'reason': f'{type(exc).__name__}: {exc}'}
+
+
+def _publish_canonical_usage(receipt):
+    result = _append_canonical_usage(receipt)
+    if result.get('needs_index_preparation'):
+        return _append_canonical_usage(receipt, prepare=True)
+    return result
 
 
 def _journal_captured_usage(path, receipt, artifact_dir):
@@ -1147,7 +1147,7 @@ def _journal_captured_usage(path, receipt, artifact_dir):
             continue
         observations.append({"provider_response_id": uid, "model": response.get("model")})
         events.append(counters)
-    result = _append_canonical_usage(dict(receipt, usage_events=events, usage_observations=observations,
+    result = _publish_canonical_usage(dict(receipt, usage_events=events, usage_observations=observations,
                                          model_evidence={"source": "provider_terminal_response"}))
     if missing:
         result.update(status="incomplete", missing_response_ids=missing)
@@ -1165,13 +1165,24 @@ def _record_execution(parent, fire, request, phase, *, receipt=None) -> None:
             usage = receipt.get('canonical_usage', {})
             payload.update(session_id=receipt.get('native_thread_id'), usage_status=usage.get('status'),
                            usage_request_ids=usage.get('request_ids', []))
-        path = settings_home() / 'state' / 'codex-usage' / f'{parent}.jsonl'
+        path = (settings_home() / 'state' / 'codex-usage' / f'{parent}.jsonl').resolve()
         path.parent.mkdir(parents=True, exist_ok=True)
         with held_lock(path, timeout=0.05):
-            with path.open('a', encoding='utf-8', newline='\n') as stream:
-                stream.write(json.dumps({'type': 'coordinator_execution', 'payload': payload}) + '\n')
-                stream.flush()
-                os.fsync(stream.fileno())
+            event = {'type': 'coordinator_execution', 'payload': payload}
+            with ExitStack() as stack:
+                try:
+                    index = stack.enter_context(open_usage_index(path, rebuild=phase == 'started'))
+                except (OSError, ValueError, sqlite3.Error):
+                    with path.open('a+b') as stream:
+                        if stream.tell():
+                            stream.seek(-1, os.SEEK_END)
+                            if stream.read(1) != b'\n':
+                                return
+                        stream.write((json.dumps(event) + '\n').encode('utf-8'))
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                else:
+                    index.append([event])
     except Exception:
         return
 
@@ -1729,7 +1740,7 @@ def _save_process(artifact_dir: Path, proc, backend: str, options: dict, request
     elif provider_trace is not None:
         receipt['canonical_usage'] = _journal_captured_usage(provider_trace, receipt, artifact_dir)
     else:
-        receipt['canonical_usage'] = _append_canonical_usage(receipt)
+        receipt['canonical_usage'] = _publish_canonical_usage(receipt)
     private_audit = artifact_dir / 'private-cli.json'
     if private_audit.exists():
         receipt['private_cli'] = _private_json(private_audit, 1024*1024)
