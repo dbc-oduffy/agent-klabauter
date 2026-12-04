@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,10 +22,10 @@ from coordinator_core.testing.tmp_git_repo import init_tmp_git_repo
 THREAD_ID = "01a223e7-4e18-7972-9314-d23bcbc2244b"
 RUN_ID = "run-abc123"
 _IDENTITY_VARS = (
-    "COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
+    "COORDINATOR_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
     "GROK_SESSION_ID", "COORDINATOR_AGENT_SESSION", "COORDINATOR_PARENT_SESSION_ID", "COORDINATOR_AGENT_ROLE",
     "COORDINATOR_AGENT_WORKER", "COORDINATOR_AGENT_VENDOR", "COORDINATOR_AGENT_PROVIDER",
-    "COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "CODEX_SESSION_ID",
+    "COORDINATOR_ALLOW_HEADLESS_EM_TOKEN",
 )
 _ASK = {"ask": "build the thing", "ask_source": "pm"}
 
@@ -34,7 +35,8 @@ def codex_em(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace
     """A top-level Codex host with its own live SessionStart registration."""
     import psutil
 
-    for var in _IDENTITY_VARS:
+    host_markers = tuple(var for var in os.environ if var.startswith(("CLAUDE", "CODEX")))
+    for var in (*_IDENTITY_VARS, *host_markers):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.setenv("CODEX_THREAD_ID", THREAD_ID)
@@ -148,3 +150,69 @@ def test_a_refused_launch_returns_mint_receipt_without_a_fire_id(codex_em) -> No
     assert "fire" not in result
     with pytest.raises(ValueError, match="requires param: fire_id"):
         _workflow_fire_status({"run_id": result["run_id"]}, codex_em.root)
+
+
+@pytest.mark.parametrize("explicit_session", [False, True])
+def test_verified_codex_keeps_backend_with_inherited_claude_marker(codex_em, explicit_session):
+    codex_em.monkeypatch.setenv("CLAUDECODE", "1")
+    params = {**_ASK, "session_id": THREAD_ID}
+    result = op._engine_ask_submit(params, codex_em.root) if explicit_session else _submit_default(codex_em)
+    assert "refused" not in result, result
+    assert result["fire_params"]["backend"] == "codex", result
+    assert codex_em.started[0]["backend"] == "codex"
+
+
+def test_unregistered_mixed_caller_cannot_acquire_em_authority(codex_em):
+    codex_em.monkeypatch.setenv("CLAUDECODE", "1")
+    codex_em.monkeypatch.setattr(external_registry, "lookup", lambda sid: None)
+    result = _submit_default(codex_em)
+    assert result["refused"] == "bad-request", result
+    assert codex_em.payloads == []
+    assert codex_em.started == []
+
+
+@pytest.mark.parametrize(
+    "generic, extra_env, accepted",
+    [
+        (None, {}, True),
+        (THREAD_ID, {}, True),
+        (THREAD_ID, {"CLAUDECODE": "1"}, True),
+        ("a9fb7e67-b0d0-4edf-a990-ce0ebd80b3fd", {}, False),
+        (THREAD_ID, {"COORDINATOR_ALLOW_HEADLESS_EM_TOKEN": "invalid"}, False),
+        (THREAD_ID, {"COORDINATOR_AGENT_ROLE": "worker"}, False),
+    ],
+)
+def test_native_codex_submit_defaults_under_warm_caller_projection(codex_em, generic, extra_env, accepted):
+    from coordinator_core.warm.caller_context import merge_env_axis, resolve_caller_context
+    from coordinator_core.warm.entry_seam import per_request_state
+
+    env = {"CODEX_THREAD_ID": THREAD_ID, **extra_env}
+    if generic:
+        env["COORDINATOR_SESSION_ID"] = generic
+    caller = merge_env_axis(resolve_caller_context(), env)
+    assert caller.env["COORDINATOR_SESSION_ID"] == (generic or THREAD_ID)
+    with per_request_state(env=caller.env, session_id=caller.session_id, warm_served=True, isolated=True):
+        result = _submit_default(codex_em)
+    if accepted:
+        assert "refused" not in result, result
+        assert result["fire_params"]["backend"] == "codex"
+        assert codex_em.started[0]["caller_session_id"] == THREAD_ID
+    else:
+        assert result["refused"] == "bad-request", result
+        assert codex_em.payloads == [] and codex_em.started == []
+
+
+@pytest.mark.parametrize("row", [
+    None,
+    {"session_id": THREAD_ID, "provider": "claude", "role": "em"},
+])
+def test_warm_native_alias_requires_a_codex_registration(codex_em, row):
+    from coordinator_core.warm.entry_seam import per_request_state
+
+    codex_em.monkeypatch.setattr(external_registry, "lookup", lambda sid: row if sid == THREAD_ID else None)
+    env = {"CODEX_THREAD_ID": THREAD_ID, "COORDINATOR_SESSION_ID": THREAD_ID}
+    with per_request_state(env=env, session_id=THREAD_ID, warm_served=True, isolated=True):
+        result = _submit_default(codex_em)
+
+    assert result["refused"] == "bad-request", result
+    assert codex_em.payloads == [] and codex_em.started == []

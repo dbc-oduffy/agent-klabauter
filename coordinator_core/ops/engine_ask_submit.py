@@ -143,21 +143,33 @@ def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
             root = Path(repo_root)
             return dict(params, cwd=str(root.parent if root.name == ".git" else root))
         return params
-    from coordinator_core.ops.workflow_fire.headless_em_grant import HEADLESS_EM_FAMILIES, headless_em_grant_matches
+    from coordinator_core.ops.workflow_fire.headless_em_grant import (
+        HEADLESS_EM_FAMILIES, HEADLESS_EM_TOKEN_ENV, headless_em_grant_matches,
+    )
+    from coordinator_core.session.core import in_warm_served_request
 
     env = effective_caller_env()
     env_sid = env.get("COORDINATOR_SESSION_ID")
-    if isinstance(env_sid, str) and env_sid.strip():
+    native_sid = env.get("CODEX_THREAD_ID")
+    warm_native_alias = (in_warm_served_request() and native_sid == env_sid
+                         and HEADLESS_EM_TOKEN_ENV not in env)
+    if isinstance(env_sid, str) and env_sid.strip() and not warm_native_alias:
         family = next((f for f in HEADLESS_EM_FAMILIES if headless_em_grant_matches(env, env_sid, f)), None)
         if family is None:
             return params
-    elif env.get("CODEX_THREAD_ID"):
-        env_sid = env["CODEX_THREAD_ID"]
+    elif native_sid:
+        env_sid = native_sid
         from coordinator_core.ops.workflow_fire.authority import caller_principal
 
         principal = caller_principal(str(repo_root) if repo_root else None)
         if principal.session_id != env_sid or principal.role != "em":
             return params
+        if warm_native_alias:
+            from coordinator_core.session import external_registry
+
+            registration = external_registry.lookup(env_sid)
+            if not registration or registration.get("provider") != "codex" or registration.get("role") != "em":
+                return params
         family = "codex"
     else:
         interactive = _interactive_em_family(repo_root) or _vendor_em_family(repo_root)

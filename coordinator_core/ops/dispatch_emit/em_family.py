@@ -57,6 +57,12 @@ def interactive_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] 
         if (principal.role == "em" and principal.session_id and env.get("CLAUDECODE")
                 and not env.get("COORDINATOR_PARENT_SESSION_ID") and not authority._explicit_worker_marker(env)
                 and (claimed_sid is None or claimed_sid == principal.session_id)):
+            if env.get("CODEX_THREAD_ID") == principal.session_id:
+                from coordinator_core.session import external_registry
+
+                row = external_registry.lookup(principal.session_id)
+                if row and row.get("provider") == "codex" and row.get("role") == "em":
+                    return None
             return principal.session_id, "claude"
     return None
 

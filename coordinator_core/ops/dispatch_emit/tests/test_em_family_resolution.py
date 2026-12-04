@@ -98,6 +98,23 @@ def test_warm_native_codex_family_with_carried_identity(tmp_path, monkeypatch, e
         assert ef.em_family(tmp_path) == family
 
 
+@pytest.mark.parametrize(("provider", "role", "family"), [
+    ("codex", "em", "codex"),
+    ("claude", "em", "claude"),
+    ("codex", "worker", None),
+])
+def test_warm_mixed_host_markers_keep_the_registered_family(tmp_path, monkeypatch, provider, role, family):
+    from coordinator_core.session import external_registry
+    from coordinator_core.warm.entry_seam import per_request_state
+
+    thread = "00000000-0000-4000-8000-000000000001"
+    row = {"session_id": thread, "provider": provider, "role": role}
+    monkeypatch.setattr(external_registry, "lookup", lambda sid: row if sid == thread else None)
+    with per_request_state(env={"CODEX_THREAD_ID": thread, "CLAUDECODE": "1"}, session_id=thread,
+                           warm_served=True, isolated=False):
+        assert ef.em_family(tmp_path) == family
+
+
 def test_em_family_without_codex_vars_never_asks_caller_principal(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from coordinator_core.ops.workflow_fire.authority import Principal
     calls: list = []
