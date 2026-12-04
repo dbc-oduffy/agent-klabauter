@@ -224,6 +224,19 @@ def test_unknown_fire_returns_at_once_with_exit_one(monkeypatch):
     assert json.loads(stdout) == _reply(None, found=False)
 
 
+def test_wait_rpc_error_prints_one_final_json_line(monkeypatch):
+    error = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "invalid params"}}
+
+    async def invalid_wait(_msg, caller=None):
+        return error
+
+    monkeypatch.setattr(invoke_dispatch, "dispatch_message", invalid_wait)
+    stdout, _stderr, code = _run({})
+    assert code == 1
+    assert len(stdout.splitlines()) == 1
+    assert json.loads(stdout) == error
+
+
 def test_warm_server_leg_refuses_so_the_door_runs_it_cold(monkeypatch):
     calls, sleeps = _install_fake_engine(monkeypatch, [_reply("exited")])
 

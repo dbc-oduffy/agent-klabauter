@@ -1850,17 +1850,14 @@ def _dispatch_argv_body(
     #    partial-output corruption.
     # --bare (success path only): print just response["result"] with no
     # jsonrpc/id envelope and no indentation — the single-spawn transport
-    # contract for callers like cc_invoke. The error path is intentionally
-    # untouched below: it still prints the full envelope, because callers
-    # distinguish success/error via exit code (and stderr), never by
-    # inspecting stdout shape after a nonzero exit — so bare-vs-full only
-    # needs to differ where the caller actually reads stdout.
+    # contract for callers like cc_invoke. Errors keep the full envelope.
+    # fire_wait keeps its final JSON on one line in either case.
     is_bare_success = (args.bare or args.op == _FIRE_WAIT_OP) and "error" not in response
     try:
         if is_bare_success:
             output = json.dumps(response["result"], ensure_ascii=False)
         else:
-            output = json.dumps(response, indent=2, ensure_ascii=False)
+            output = json.dumps(response, indent=None if args.op == _FIRE_WAIT_OP else 2, ensure_ascii=False)
     except (TypeError, ValueError) as exc:
         _fatal_stderr(f"Handler returned non-serializable result: {exc}")
     print(output)

@@ -2994,9 +2994,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "56b8b7bf97c68831951573ed932ae2fa6ed8be60",
-    "coordinator_core/_engine_source_head": "4e2f2e67572f2557a6bbc6ede339e7c4be16d0ed",
-    "coordinator_core/_engine_stamp": "4e2f2e67572f2557a6bbc6ede339e7c4be16d0ed",
+    "coordinator_core/_engine_published_at": "58c772066504db85818f060d019a8a0906e66dad",
+    "coordinator_core/_engine_source_head": "48a2284bb705ffb280d9fd585b2c23c1fce6a31b",
+    "coordinator_core/_engine_stamp": "48a2284bb705ffb280d9fd585b2c23c1fce6a31b",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -6446,12 +6446,12 @@
     "coordinator_core/install/write_surface.py": "13abcd7f52c33d3e5326798e3b96ada896d9ca3c",
     "coordinator_core/install/write_surface_discovery.py": "7b7b37574749bb351ed4790ba263de0aff11ae45",
     "coordinator_core/invoke/__init__.py": "1c3f839a2808fb3af09c32516738b26c73089f1e",
-    "coordinator_core/invoke/__main__.py": "89e48ef7d2b3f475549f98f5fa0815477afc457c",
+    "coordinator_core/invoke/__main__.py": "b3b4be1952b5927e503b09d68e7dd6adc76cc687",
     "coordinator_core/invoke/dispatch.py": "c3da8652ea3c29ac2c20280d526938d6d53e15e7",
     "coordinator_core/invoke/tests/__init__.py": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
     "coordinator_core/invoke/tests/test_describe_flag.py": "d468d7ac379692c65c4f50fa5c6f0c37e3866132",
     "coordinator_core/invoke/tests/test_engine_submit_workspace.py": "ad33381228d23967bd58b6c444520cf4c3ec6f33",
-    "coordinator_core/invoke/tests/test_fire_wait_client.py": "7714646fb313c7df7af795cea2e1ca655dd13099",
+    "coordinator_core/invoke/tests/test_fire_wait_client.py": "c33d1bf61cac2da7cc31753e2e4703f06559b7c1",
     "coordinator_core/invoke/tests/test_from_task_output_flag.py": "6e2af08fb08d2ef6e653b97fdfd95c5b8ee356d7",
     "coordinator_core/invoke/tests/test_help_names_workflow_revise.py": "342e55fe9c9ba7aa2f1ba9373fa26649fe18dd02",
     "coordinator_core/invoke/tests/test_hook_entry_boot_wait_zero.py": "1afa434e4c8591f1e594799be222ea94c1aafafd",
@@ -14919,5 +14919,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "a1901c21bab34b80bf89142ee84fa6d594736b9d"
+  "source_head": "bb059657d22b4ddf75a4946578a1abbc36e2c93a"
 }
