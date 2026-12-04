@@ -1771,7 +1771,8 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
             def pump() -> None:
                 nonlocal result, terminal, error
                 journal({'type': 'started', 'pid': process.pid, 'script_path': str(script)})
-                with ThreadPoolExecutor(max_workers=8) as workers:
+                # invariant: a full agent fanout cannot queue the owner's progress behind its own work.
+                with ThreadPoolExecutor(max_workers=1) as status, ThreadPoolExecutor(max_workers=8) as workers:
                     pending_agents = []
                     last_phase, refreshing = None, False
                     phase_lock = threading.Lock()
@@ -1797,7 +1798,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                                     last_phase = phase
                                     if not refreshing:
                                         refreshing = True
-                                        workers.submit(refresh_phases)
+                                        status.submit(refresh_phases)
                             if event.get('event') == 'workflow-start':
                                 child_path = event.get('script_path')
                                 if isinstance(child_path, str) and child_path not in child_workflows:

@@ -768,3 +768,43 @@ def test_workflow_phase_and_terminal_wake_the_bound_codex_owner_without_a_proxy(
     store.bind_run(owner, tmp_path, "run-a", fire_id="another-fire")
     headless._refresh_owner_workflow(data)
     assert len(seen) == 3
+
+
+def test_workflow_phase_refreshes_while_every_agent_slot_is_busy(tmp_path, monkeypatch):
+    from io import StringIO
+    from threading import Barrier, Event
+    from types import SimpleNamespace
+
+    path = record(tmp_path, "return {};")
+    entered, release, refreshed = Barrier(9), Event(), Event()
+    seen = []
+
+    def worker(*args, **kwargs):
+        entered.wait(timeout=3)
+        assert release.wait(3)
+        return {}
+
+    def refresh(current):
+        if current.get("state") != "exited":
+            seen.append(not release.is_set())
+            refreshed.set()
+
+    def stdout():
+        for i in range(8):
+            yield json.dumps({"type": "agent", "id": i, "prompt": "fixture", "options": {}})
+        entered.wait(timeout=3)
+        try:
+            yield json.dumps({"type": "event", "event": "phase", "phase": "Review"})
+            assert refreshed.wait(1), "title refresh waited for an agent slot"
+        finally:
+            release.set()
+        yield json.dumps({"type": "result", "result": {}})
+
+    monkeypatch.setattr(headless, "_refresh_owner_workflow", refresh)
+    monkeypatch.setattr(headless.subprocess, "Popen", lambda *a, **k: SimpleNamespace(
+        pid=10, stdin=StringIO(), stdout=stdout(), wait=lambda: 0,
+        poll=lambda: 0 if release.is_set() else None, kill=release.set,
+    ))
+    outcome = headless.execute(path, agent_runner=worker, terminal_runner=lambda *args: None)
+    assert outcome["outcome"] == "clean", outcome.get("error")
+    assert seen == [True]
