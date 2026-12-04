@@ -152,9 +152,11 @@ def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
     env = effective_caller_env()
     env_sid = env.get("COORDINATOR_SESSION_ID")
     native_sid = env.get("CODEX_THREAD_ID")
+    warm_agy_alias = (in_warm_served_request() and env.get("ANTIGRAVITY_CONVERSATION_ID") == env_sid
+                      and HEADLESS_EM_TOKEN_ENV not in env)
     warm_native_alias = (in_warm_served_request() and native_sid == env_sid
                          and HEADLESS_EM_TOKEN_ENV not in env)
-    if isinstance(env_sid, str) and env_sid.strip() and not warm_native_alias:
+    if isinstance(env_sid, str) and env_sid.strip() and not (warm_native_alias or warm_agy_alias):
         family = next((f for f in HEADLESS_EM_FAMILIES if headless_em_grant_matches(env, env_sid, f)), None)
         if family is None:
             return params
@@ -209,7 +211,9 @@ def _prepared_scaffold(worktree: Path) -> dict:
     if not principal.session_id:
         return dict(_SCAFFOLD)
     env = principal.env
-    family = env.get("COORDINATOR_AGENT_PROVIDER") or ("codex" if env.get("CODEX_THREAD_ID") else "")
+    family = env.get("COORDINATOR_AGENT_PROVIDER") or (
+        "codex" if env.get("CODEX_THREAD_ID") else "agy" if env.get("ANTIGRAVITY_CONVERSATION_ID") else ""
+    )
     prepared = {**_SCAFFOLD, "session_id": principal.session_id}
     if family:
         prepared["caller"] = f"{family}-em"

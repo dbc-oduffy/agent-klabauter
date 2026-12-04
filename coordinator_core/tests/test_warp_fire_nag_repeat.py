@@ -1,5 +1,13 @@
 """nag_text: full fire_step on a session's first nag, then nothing unless the caller opts into the terse repeat."""
 
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+import pytest
+
 from coordinator_core import warp_fire
 
 
@@ -41,6 +49,66 @@ def test_non_claude_hosts_get_the_invoke_route_in_every_nag_form(tmp_path):
         assert "Reconcile any prior mint or fire receipt first" in second
         assert "For new work after admission" in second
         assert "Workflow" not in first and "Workflow" not in second
+
+
+def test_fresh_codex_nags_use_positional_json_and_keep_continuations(tmp_path):
+    codex = {"host": "codex", "codex_env": {}}
+    command = warp_fire.fire_command(**codex)
+    assert command == INVOKE + """ '{"ask":"<verbatim PM ask>","ask_source":"pm","session_id":"<CODEX_SESSION_ID>"}'"""
+    first = warp_fire.nag_text("codex", state_dir=tmp_path, repeat=True, **codex)
+    again = warp_fire.nag_text("codex", state_dir=tmp_path, repeat=True, **codex)
+    assert command in first and command in again
+    assert "em-submit.json" not in first and "--params-file" not in first
+    assert warp_fire.fire_command("state/sizings/routed.yaml", **codex) == INVOKE
+    assert "em-submit.json" in warp_fire.fire_step("state/sizings/routed.yaml", **codex)
+
+    script = "state/warp/run/deferred.json"
+    warp_fire.note_minted("codex", script, state_dir=tmp_path)
+    assert warp_fire.nag_text("codex", state_dir=tmp_path, **codex) == warp_fire.minted_step(script)
+
+
+def test_generic_codex_guidance_keeps_staged_submit(tmp_path):
+    assert warp_fire.fire_command(host="codex") == INVOKE
+    first = warp_fire.nag_text("codex", state_dir=tmp_path, host="codex", repeat=True)
+    again = warp_fire.nag_text("codex", state_dir=tmp_path, host="codex", repeat=True)
+    assert "em-submit.json" in first and '"ask_source":"pm"' not in first + again
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+@pytest.mark.parametrize("shell", ["sh", "pwsh"])
+@pytest.mark.parametrize("ask", ["Check the approved marker.", "O'Brien’s marker\nCheck \"café\" and 東京\\notes."])
+def test_codex_submit_command_roundtrips_as_one_native_operand(tmp_path, shell, ask):
+    from coordinator_core.invoke.__main__ import _build_arg_parser, _loads_params
+
+    executable = shutil.which(shell)
+    if executable is None:
+        pytest.skip(f"{shell} is unavailable")
+    session_id = "00000000-0000-4000-8000-000000000002"
+    command = warp_fire.codex_ask_command(ask, session_id, powershell=shell == "pwsh")
+    assert command.startswith("coordinator-invoke ")
+    env = {
+        **os.environ,
+        "REPLAY_PYTHON": sys.executable,
+        "REPLAY_RECORD": "import json, sys; print(json.dumps(sys.argv[1:]))",
+    }
+    # Swap only the executable for the native argv recorder.
+    if shell == "pwsh":
+        prefix = "& $env:REPLAY_PYTHON -c $env:REPLAY_RECORD"
+        shell_args = ["-NoProfile", "-NonInteractive", "-Command"]
+    else:
+        prefix = '"$REPLAY_PYTHON" -c "$REPLAY_RECORD"'
+        shell_args = ["-c"]
+    replay = command.replace("coordinator-invoke", prefix, 1)
+    result = subprocess.run(
+        [executable, *shell_args, replay], cwd=tmp_path, env=env, check=True,
+        capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    argv = json.loads(result.stdout)
+    assert len(argv) == 2 and argv[0] == "engine_ask.submit"
+    parsed = _build_arg_parser().parse_intermixed_args(argv)
+    assert parsed.op == "engine_ask.submit" and parsed.params_file is None
+    assert _loads_params(parsed.params_json) == {"ask": ask, "ask_source": "pm", "session_id": session_id}
 
 
 def test_claude_and_unknown_hosts_keep_workflow(tmp_path):

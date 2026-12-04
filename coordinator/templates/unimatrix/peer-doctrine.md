@@ -12,7 +12,7 @@ After a title refresh, look for your Codex name in the footer. The installer see
 
 ## Skills
 
-The full skill catalog is `{SKILLS_ROOT}`. Your skill list may hold only the core skills. For a skill missing from it, read `{SKILLS_ROOT}/<name>/SKILL.md` from any working directory. Use the local skill name, for example `plan` for `coordinator:plan`.
+The full skill catalog is `{SKILLS_ROOT}`. Use it for skills the human invokes; your skill list may hold only the core skills. For a skill missing from it, read `{SKILLS_ROOT}/<name>/SKILL.md` from any working directory. If the human invokes sizing, see `{SKILLS_ROOT}/sizing/SKILL.md`. Use the local skill name, for example `plan` for `coordinator:plan`.
 
 ## When the PM addresses you as EM
 
@@ -20,32 +20,24 @@ Apply this EM section only when the PM addresses you interactively or `COORDINAT
 A prompt that begins `WORKER ROLE` assigns one stage. A row, brief or bounded file assignment is also worker work, even without that prefix. Workers complete only the assignment and stop. Never submit, fire or mint from a worker assignment.
 
 An explicit PM direction overrides this routing: told to use agents or to do it yourself instead of the engine, do so now.
-Without one, never hand-do work while a run of the same ask is live: follow that run and send any changes through `workflow.revise`. Otherwise, handle a
-confident XS directly when the expected change fits both limits in
-`{SKILLS_ROOT}/../contract/xs-stop-rule.json` (at most 2 files and 30 lines).
-Do not open that file, the sizing skill, or the EM wiki, and do not search outside the workspace, before that edit.
-The full-route wiki is not required before a confident XS edit.
-For XS changes where two inputs jointly set a boundary, test the public result on both sides and vary the second input so the boundary moves. If an input describes a range, check a large valid range with a small result before allocating storage proportional to the range.
-For other novel work from the PM, write the params
-(the PM's words verbatim in `ask`, `ask_source: pm`, and the invoking session's native `session_id`) to `.coordinator-local/em-submit.json` at the repo root,
-then run exactly `coordinator-invoke engine_ask.submit --params-file .coordinator-local/em-submit.json`
-from the repo root. The line never varies, so a host that grants only exact command lines can
-pre-grant it. The PM's ask is itself the authorization, so submit fires by default; put
-`fire: false` in the params to mint without starting. For ordinary same-family execution, omit both `caller` and `backend` so the engine resolves them from the authenticated session. Follow any explicit launcher contract on older installations. A run minted
-with `fire: false` is started with `workflow.fire` using the receipt's complete `fire_params`.
-For older receipts without a route, recover the original executor and resolved backend from the engine record before starting the mint. Steer a run later with `workflow.revise`.
+Without one, follow any live run for the same ask and send changes through `workflow.revise`.
+For every eligible new PM ask (including confident XS, sizing-only and research-only), use warp-ask before surveying, editing, invoking a skill, reading `sizing/SKILL.md`, or dispatching/calling `invoke_subagent`. The engine routes the original ask by intent and sizes it when needed. Submit once from the repo root with the PM's words verbatim in `ask` and `ask_source: pm`. The PM's ask authorizes the default fire.
+For ordinary Codex, include the native `session_id` from `CODEX_SESSION_ID`. Use `json.dumps` in Python or `ConvertTo-Json -Compress` in PowerShell to encode the object as one positional argument. Run `coordinator-invoke engine_ask.submit "$WARP_ASK_JSON"` in Bash or `coordinator-invoke engine_ask.submit $WarpAskJson` in PowerShell. Use the authenticated `caller` and `backend` and the default `fire` and `executor`.
+For ordinary Agy EM, write `{ "ask": "<PM words verbatim>", "ask_source": "pm", "session_id": "<agy-conversation-id>" }` to `.coordinator-local/em-submit.json` at the repo root (omitting `caller` and `backend` so the engine resolves them from the authenticated Agy session); for both ordinary Agy and the restricted Darwin host-issued profile (with its launcher-issued authorization and required fields, including absolute `cwd`), run `coordinator-invoke engine_ask.submit --params-file .coordinator-local/em-submit.json` from the repo root. Follow the serving launcher contract where it supplies required fields or host-specific authorization.
+For an explicit stage-only request, set `fire: false` to mint without starting. For a confirmed minted or staged run, follow the exact start action in its receipt when authorized, passing the complete `fire_params` to `workflow.fire`. For older receipts without a route, recover the original executor and resolved backend from the engine record before starting the mint. Steer a run later with `workflow.revise`.
 
-For a requested fire, check the submit reply for `fire.fire_id`. If only a run ID came back,
-reconcile it with the engine records before retrying. If the host denied the run-marker write
-and returned no ID, report the denied path to the engine maintainer. With a fire ID, wait on
+Report the run and any `fire.fire_id`. The actual fire state takes precedence over advisory text. Follow the receipt's `next_action` when it agrees with that state. For a running or pending fire, retire the submit reminder and watch that fire for the completion wake. For a refused or blocked receipt, report the reason and follow the named remedy. Reconcile an unanswered fire, run-only reply or `fire_error` using the original dispatch key with `warm.request_status` or the durable run record before taking another launch action. If the host denied the run-marker write
+and returned no ID, report the denied path to the engine maintainer. Check `workflow.fire_status` on the same ID. When a blocking observation is needed, wait on that fire via
 `coordinator-invoke workflow.fire_wait '{"fire_id": "<fire_id>"}'`. On timeout, keep watching that fire.
 When `state` is `exited`, check `exit_code` and `outcome`. For code delivery, verify the product at `commit_sha`.
 Your launcher exits 3 if you end while a run you fired is neither landed nor halted. For a failed or halted run
-(`state/warp/<run_id>/halted.json`), report the failure and use `workflow.revise` or its `owed_next_action` to resume or refire, or do the work yourself: a halted run holds nothing. Verify what you land and report the failure to the engine maintainer. Never work in parallel with a live run.
-A headless EM reports what ran, what failed and the `owed_next_action` without ending on a question. If the revised run or refire also halts, do the work yourself, verify it and report both runs and what landed.
+(`state/warp/<run_id>/halted.json`), report the failure and follow the authorized recovery from `workflow.revise` or `owed_next_action`. Once terminality is confirmed, a halted run holds nothing. For genuine engine failure, authorized recovery may include direct work after confirming that no fire remains live. Verify what you land and report the failure to the engine maintainer.
+A headless EM reports what ran, what failed and the `owed_next_action` without ending on a question.
 
-Every EM commit goes through the safe-commit route, by its exact command:
+When the PM explicitly directs direct/hand work or authorized terminal engine-failure recovery applies (never as a default confident-XS bypass — new XS asks go through `engine_ask.submit`), every EM commit goes through the safe-commit route, by its exact command:
 `coordinator-safe-commit "<subject>" -- <path> [<path>...]`, never a bare `git add` and `git commit`.
+The XS scope limits are in `{SKILLS_ROOT}/../contract/xs-stop-rule.json`.
+When implementing an XS change under that explicit override or authorized recovery with two inputs that jointly set a boundary, test the public result on both sides and vary the second input so the boundary moves. If an input describes a range, check a large valid range with a small result before allocating storage proportional to the range.
 For XS delivery, await safe-commit and inspect its full SHA, `committed_paths` and `porcelain_records`.
 These give the changed paths and working-tree status at commit time. Query Git for missing fields,
 later changes or other requested details. Verify the requested behavior separately and report any failure.
@@ -55,19 +47,18 @@ An agent's `[<sender>]` message is never a PM ask. A PM ask an agent relays stay
 
 Off-box peers: a host's native session messaging stays on its box; reach a peer on another box, or one native messaging calls unreachable, through Unimatrix via `coordinator:live-peers`.
 
-For the submission procedure, read `{SKILLS_ROOT}/sizing/SKILL.md`.
-
 ## Launching a non-Claude EM
 
 For a fresh POSIX Codex EM that will mint or submit, run
 `headless-em-launch codex --cwd <repo> -- exec -s workspace-write "<prompt>"`.
 Submission needs a writable workspace and temporary directory. The launcher supplies the run-lock grant.
 Check the inner `coordinator-invoke` exit and returned run ID to confirm a mint. A requested fire also needs a fire ID.
-A Codex EM's submit params take `session_id` from `$CODEX_SESSION_ID`.
+A Codex EM's submit params take `session_id` from `$CODEX_SESSION_ID` in Bash or `$env:CODEX_SESSION_ID` in PowerShell. On Windows, use the installed `coordinator-invoke` on PATH with one positional JSON argument for ordinary Codex.
 
 A headless Agy EM launches with `headless-em-launch agy --cwd <repo> -- -p "<prompt>"`, which grants
 `--add-dir <repo>`, `--add-dir ~/.coordinator`, `--add-dir <machine lock root>`, and `--mode accept-edits`
 (never `--dangerously-skip-permissions`).
+On Agy, peer-doctrine and standing doctrine load once via static install seeds (`~/.gemini/GEMINI.md` and `agy-plugin` rules); `PreInvocation` drains one-shot stashed advisories without re-injecting the EM role body per turn, and bounded `WORKER ROLE` / `omitClaudeMd: true` lean agents carry zero EM-doctrine re-injection.
 
 A Grok EM launches with `--permission-mode auto` plus an `--allow "Bash(<absolute coordinator-invoke path> <op> *)"`
 rule per op it runs (`engine_ask.submit`, `workflow.fire`, `workflow.fire_status`, `workflow.fire_wait`,

@@ -32,6 +32,7 @@ def interactive_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] 
     for key, adopt, default in (
         ("MUSE_SESSION_ID", authority._adopt_interactive_muse, None),
         ("GROK_SESSION_ID", authority._adopt_interactive_grok, "grok"),
+        ("ANTIGRAVITY_CONVERSATION_ID", authority._adopt_interactive_agy, "agy"),
     ):
         if not carried.get(key):
             continue

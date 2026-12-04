@@ -17,6 +17,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 NAG = "NAG-TEXT"
+REAL_NAG_TEXT = warp_fire.nag_text
 
 
 def _git(root, *args):
@@ -43,7 +44,7 @@ def repo(tmp_path, monkeypatch):
         nag.xs_lane_budget, "read_lane",
         lambda r, sid: {"kind": "xs", "state": "open", "base_sha": base, "paths": ["f0.txt", "f1.txt", "f2.txt"]},
     )
-    monkeypatch.setattr(warp_fire, "nag_text", lambda sid, sizing_rel=None, state_dir=None, host=None, edit_size=None, edit_size_truncated=False: NAG)
+    monkeypatch.setattr(warp_fire, "nag_text", lambda *args, **kwargs: NAG)
     for key in ("COORDINATOR_AGENT_PROVIDER", "COORDINATOR_AGENT_VENDOR", "COORDINATOR_AGENT_ROLE",
                 "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "AGY_SESSION_ID", "COORDINATOR_SESSION_ID"):
         monkeypatch.delenv(key, raising=False)
@@ -78,6 +79,37 @@ def test_zero_op_session_gets_advisory_then_throttled(monkeypatch, repo, host, e
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: spawns.append(a) or real(*a, **k))
     second = shim.run(host, json.dumps(_payload(host, repo, "zero-op")))
     assert not _shows_nag(host, second), second
+    assert spawns == []
+
+
+@pytest.mark.parametrize("issued", [False, True])
+def test_codex_zero_op_delivers_the_shared_submit_command(monkeypatch, tmp_path, repo, issued):
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    monkeypatch.chdir(foreign)
+    monkeypatch.setattr(warp_fire, "_platform", "darwin")
+    monkeypatch.delenv("COORDINATOR_HOST_SUBMIT_SOCKET", raising=False)
+    if issued:
+        monkeypatch.setenv("COORDINATOR_HOST_SUBMIT_SOCKET", str(tmp_path / "submit.sock"))
+    monkeypatch.setattr(warp_fire, "nag_text", REAL_NAG_TEXT)
+    monkeypatch.setattr(warp_fire, "_counter_dir", lambda: tmp_path / "counters")
+    monkeypatch.setattr(shim, "_dial", lambda request: {"result": {}})
+    spawns = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: spawns.append(args))
+    payload = json.dumps(_payload("codex", repo, "ordinary-em"))
+    first = shim.run("codex", payload)
+    output = first["hookSpecificOutput"]
+    assert output.get("permissionDecision", "allow") == "allow"
+    assert spawns == []
+    text = output["additionalContext"]
+    if issued:
+        assert "`coordinator-invoke engine_ask.submit --params-file .coordinator-local/em-submit.json`" in text
+        assert '"ask_source":"pm"' not in text
+    else:
+        assert warp_fire.codex_ask_command("<verbatim PM ask>", "<CODEX_SESSION_ID>") in text
+        assert '"ask_source":"pm"' in text
+    shim.mark_if_delivered(shim.take_pending_nag(), first)
+    assert "engine_ask.submit" not in str(shim.run("codex", payload))
     assert spawns == []
 
 

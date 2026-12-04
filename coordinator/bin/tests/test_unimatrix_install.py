@@ -1011,10 +1011,17 @@ def test_strict_runtime_renders_packaged_peer_template(runtime_box, monkeypatch)
     rules.write_text("Operator paragraph.\n")
     assert ui.enroll_codex_runtime(root, consent=True) == 0
     expected = _REAL_RENDER_PEER(ui.settings_home() / "unimatrix")
-    assert expected.index("at most 2 files and 30 lines") < expected.index("coordinator-invoke engine_ask.submit")
+    assert (
+        expected.index("including confident XS, sizing-only and research-only")
+        < expected.index("coordinator-invoke engine_ask.submit")
+        < expected.index("contract/xs-stop-rule.json")
+    )
     assert "check a large valid range with a small result" in expected
     assert "headless-em-launch codex --cwd <repo> -- exec -s workspace-write" in expected
-    assert "reconcile it with the engine records" in expected
+    assert (
+        "Reconcile an unanswered fire, run-only reply or `fire_error` using the original dispatch key"
+        in expected
+    )
     assert "returned no ID, report the denied path" in expected
     assert "On timeout, keep watching that fire" in expected
     assert "verify the product at `commit_sha`" in expected

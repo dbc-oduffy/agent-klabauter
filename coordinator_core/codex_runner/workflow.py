@@ -772,6 +772,28 @@ def _resolved_stamp(backend: str, options: dict) -> tuple[int | None, str | None
         return None, None
 
 
+_AGY_EFFORT_LEVELS = frozenset({"minimal", "low", "medium", "high", "xhigh", "max"})
+_AGY_EFFORT_SUFFIX = re.compile(r"-(" + "|".join(sorted(_AGY_EFFORT_LEVELS)) + r")$")
+_AGY_PAREN_EFFORT = re.compile(r"\(([^)]+)\)\s*$")
+
+
+def _normalize_agy_model(model: str) -> str:
+    base = re.sub(r"\s*\([^)]*\)\s*$", "", model).strip().lower().replace(" ", "-")
+    return _AGY_EFFORT_SUFFIX.sub("", base)
+
+
+def _agy_model_effort(model: str | None) -> str | None:
+    if not isinstance(model, str) or not model.strip():
+        return None
+    paren = _AGY_PAREN_EFFORT.search(model)
+    if paren:
+        cand = paren.group(1).strip().lower()
+        if cand in _AGY_EFFORT_LEVELS:
+            return cand
+    suffix = _AGY_EFFORT_SUFFIX.search(model.strip().lower())
+    return suffix.group(1) if suffix else None
+
+
 def _model_matches(backend: str, resolved: str, observed: str) -> bool:
     """Observed model equals the resolved id; a claude alias also matches the full id that contains it."""
     if observed == resolved:
@@ -779,6 +801,9 @@ def _model_matches(backend: str, resolved: str, observed: str) -> bool:
     if backend == "grok":
         # external-constraint: the grok CLI reports the build variant it serves (grok-4.5 -> grok-4.5-build).
         return observed.lower().replace("-build", "", 1) == resolved.lower().replace("-build", "", 1)
+    if backend == "agy":
+        # external-constraint: agy's --log-file and transcript report display/effort forms ('Gemini 4 Neon (Medium)', 'gemini-4-neon-medium').
+        return _normalize_agy_model(observed) == _normalize_agy_model(resolved)
     return backend == "claude" and resolved.lower() in observed.lower()
 
 
@@ -906,6 +931,63 @@ def _agy_log_model(log: Path) -> str | None:
     return found[-1].strip() or None if found else None
 
 
+def _agy_transcript_path(conv_id: str) -> Path:
+    app_data = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+    base = (Path(app_data) if app_data
+            else Path(os.environ.get("HOME") or os.environ.get("USERPROFILE") or Path.home()) / ".gemini" / "antigravity-cli")
+    return base / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+
+
+def _agy_transcript_usage(
+    conv_id: str, fallback_model: str, fallback_effort: str, service_tier: str | None,
+) -> tuple[list[dict], list[dict], str | None, str | None]:
+    usages: list[dict] = []
+    observations: list[dict] = []
+    last_model: str | None = None
+    last_effort: str | None = None
+    try:
+        raw = _agy_transcript_path(conv_id).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return usages, observations, None, None
+    for line in raw.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("type") != "PLANNER_RESPONSE":
+            continue
+        inp = row.get("input_tokens")
+        out = row.get("output_tokens")
+        cache_read = row.get("cache_read_tokens", 0)
+        cache_write = row.get("cache_creation_tokens", 0)
+        if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in (inp, out, cache_read, cache_write)):
+            continue
+        u = {
+            "input_tokens": inp,
+            "output_tokens": out,
+            "cache_read_input_tokens": cache_read,
+            "cache_creation_input_tokens": cache_write,
+        }
+        raw_model = row.get("model")
+        row_model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else None
+        row_effort = _agy_model_effort(row_model) or (None if fallback_effort == "unknown" else fallback_effort)
+        if row_model:
+            last_model = row_model
+        if row_effort:
+            last_effort = row_effort
+        step_idx = row.get("step_index")
+        usages.append(u)
+        observations.append({
+            "usage": u,
+            "model": row_model or fallback_model,
+            "effort": row_effort or fallback_effort,
+            "service_tier": service_tier,
+            "native_turn_id": f"step:{step_idx}" if isinstance(step_idx, int) and not isinstance(step_idx, bool) else None,
+            "native_total_usage": None,
+        })
+    return usages, observations, last_model, last_effort
+
+
 def _event_provenance(path: Path, backend: str) -> dict:
     """Observe actual CLI output only; requested models and parent IDs are not evidence."""
     result: dict = {
@@ -926,6 +1008,8 @@ def _event_provenance(path: Path, backend: str) -> dict:
         result["model"] = _grok_envelope_model(raw) or "unknown"
     elif backend == "agy":
         result["model"] = _agy_log_model(path.with_name(_AGY_LOG_NAME)) or "unknown"
+        if result["model"] != "unknown":
+            result["effort"] = _agy_model_effort(result["model"]) or "unknown"
     elif backend == "muse":
         result["model"] = _muse_event_model(lines) or "unknown"
     return _observe_provenance(lines, backend, result)
@@ -942,6 +1026,8 @@ def _observe_provenance(lines: Iterable[str], backend: str, result: dict) -> dic
             continue
         if backend in _FAMILY_BACKENDS and result["model"] == "unknown":
             result["model"] = _family_event_model(event) or "unknown"
+            if backend == "agy" and result["model"] != "unknown" and result["effort"] == "unknown":
+                result["effort"] = _agy_model_effort(result["model"]) or "unknown"
         kind = event.get("type")
         if kind == "thread.started":
             identity = event.get("thread_id")
@@ -949,6 +1035,14 @@ def _observe_provenance(lines: Iterable[str], backend: str, result: dict) -> dic
             identity = event.get("session_id")
         elif backend == "grok":
             identity = event.get("sessionId") or event.get("session_id")
+        elif backend == "agy":
+            identity = event.get("conversation_id")
+            if not isinstance(identity, str):
+                for sub in ("result", "init", "session", "step_update"):
+                    holder = event.get(sub)
+                    if isinstance(holder, dict) and isinstance(holder.get("conversation_id"), str):
+                        identity = holder["conversation_id"]
+                        break
         else:
             identity = None
         if isinstance(identity, str):
@@ -971,6 +1065,17 @@ def _observe_provenance(lines: Iterable[str], backend: str, result: dict) -> dic
                 "usage": event["usage"], "model": event.get("model", result["model"]),
                 "effort": result["effort"], "service_tier": event.get("service_tier", result["service_tier"]),
                 "native_turn_id": event.get("turn_id"), "native_total_usage": event.get("total_token_usage")})
+    if backend == "agy" and result["native_thread_id"] != "unknown" and not usages:
+        t_usages, t_obs, t_model, t_effort = _agy_transcript_usage(
+            result["native_thread_id"], result["model"], result["effort"], result["service_tier"],
+        )
+        if t_usages:
+            usages.extend(t_usages)
+            result.setdefault("usage_observations", []).extend(t_obs)
+        if result["model"] == "unknown" and t_model:
+            result["model"] = t_model
+        if result["effort"] == "unknown" and t_effort:
+            result["effort"] = t_effort
     if usages:
         # Preserve the event shapes (including cache counters) and sum numeric
         # token counters across completed turns without inventing missing fields.
@@ -1040,7 +1145,7 @@ def _append_canonical_usage(receipt: dict, *, prepare=False) -> dict:
         return {'status': 'incomplete', 'reason': 'stable broker fire/request identity unavailable'}
     backend = receipt.get('backend')
     events = receipt.get('usage_events')
-    if backend not in ('codex', 'claude', 'grok') or not isinstance(events, list) or not events:
+    if backend not in ('codex', 'claude', 'grok', 'agy') or not isinstance(events, list) or not events:
         return {'status': 'incomplete', 'reason': 'native usage events unavailable'}
     cached_key, written_key = ('cached_input_tokens', 'cache_write_input_tokens') if backend == 'codex' else (
         'cache_read_input_tokens', 'cache_creation_input_tokens')

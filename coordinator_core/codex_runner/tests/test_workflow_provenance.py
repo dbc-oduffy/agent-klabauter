@@ -1278,3 +1278,73 @@ def test_worker_inherits_verifier_priority(monkeypatch, backend, role, restricte
     argv = [workflow.sys.executable, "-c", "import os; print(os.getpriority(os.PRIO_PROCESS, 0))"]
     result = subprocess.check_output(argv, **workflow._worker_priority(argv, backend, "coordinator:" + role))
     assert int(result) == expected
+
+
+@pytest.mark.parametrize(("resolved", "observed", "expected"), [
+    ("gemini-4-neon", "Gemini 4 Neon (Medium)", True),
+    ("gemini-4-carbon", "Gemini 4 Carbon (High)", True),
+    ("gemini-4-hydrogen", "gemini-4-hydrogen-low", True),
+    ("gemini-3.8-flash", "Gemini 3.8 Flash (Medium)", True),
+    ("gemini-4-neon", "Gemini 4 Carbon (High)", False),
+    ("gemini-3.8-flash", "gemini-3.8-flash-lite", False),
+])
+def test_agy_model_matches_display_and_effort_forms(resolved: str, observed: str, expected: bool) -> None:
+    assert workflow._model_matches("agy", resolved, observed) is expected
+
+
+def test_agy_worker_records_uuid_effort_and_transcript_canonical_usage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.usage import price_table
+
+    conv_id = "6b9f7bc4-2fe3-40e9-aad6-1d458084e0d0"
+    parent_id = "ed33c71c-1316-4399-adaa-ac5fbfafc038"
+    settings = tmp_path / "settings-home"
+    app_data = tmp_path / "agy-app-data"
+    transcript = app_data / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    transcript.write_text(
+        "\n".join([
+            json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "hi"}),
+            json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-medium",
+                        "input_tokens": 26468, "cache_read_tokens": 0, "output_tokens": 402}),
+            json.dumps({"step_index": 5, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-medium",
+                        "input_tokens": 2620, "cache_read_tokens": 26469, "output_tokens": 547}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(app_data))
+    events = [
+        {"event": "init", "conversation_id": conv_id, "init": {"cwd": "/x"}},
+        {"event": "result", "conversation_id": conv_id, "result": {"status": "SUCCESS", "conversation_id": conv_id, "response": '{"a": 2}'}},
+    ]
+    log_text = 'I1204 16:40:40.000000 1 model_config_manager.go:375] Propagating selected model override to backend: label="Gemini 4 Neon (Medium)"\n'
+    _stub_family(monkeypatch, tmp_path, stdout_text="\n".join(json.dumps(e) for e in events))
+    inner = workflow._run_admitted
+
+    def with_log(argv, prompt, **kw):
+        Path(argv[argv.index("--log-file") + 1]).write_text(log_text, encoding="utf-8")
+        return inner(argv, prompt, **kw)
+
+    monkeypatch.setattr(workflow, "_run_admitted", with_log)
+    monkeypatch.setattr(workflow, "_resolved_stamp", lambda backend, options: (2, "gemini-4-neon"))
+    out = workflow.run_agent(
+        "do it", {"schema": _SCHEMA, "label": "scout"},
+        repo_root=tmp_path, artifact_dir=tmp_path / "art", backend="agy",
+        parent_session_id=parent_id, fire_id="95fc7dfb0ee14861a82d83906353fc6d", request_id="3",
+    )
+    assert out == {"a": 2}
+    proc_json = json.loads((tmp_path / "art" / "process.json").read_text(encoding="utf-8"))
+    assert proc_json["native_thread_id"] == conv_id
+    assert proc_json["effort"] == "medium"
+    assert proc_json["observed_model"] == "Gemini 4 Neon (Medium)"
+    assert proc_json["usage"] == {
+        "input_tokens": 29088, "output_tokens": 949,
+        "cache_read_input_tokens": 26469, "cache_creation_input_tokens": 0,
+    }
+    assert proc_json["canonical_usage"]["status"] == "appended"
+    ledger = (settings / "state" / "codex-usage" / f"{parent_id}.jsonl").read_text(encoding="utf-8").splitlines()
+    usage_rows = [json.loads(ln)["payload"] for ln in ledger if json.loads(ln).get("type") == "coordinator_usage"]
+    assert len(usage_rows) == 2
+    assert all(r["provider"] == "agy" and r["effort"] == "medium" for r in usage_rows)
+    costs = [price_table.estimate_usd(r["model"], r["usage"]) for r in usage_rows]
+    assert all(c is not None and c > 0 for c in costs)

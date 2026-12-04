@@ -479,10 +479,13 @@ def _post_fire_deny(session_id: str, paths: tuple[str, ...] = (), root: str | No
 def _edit_paths(tool_input: dict, cwd: object) -> tuple[str, ...]:
     """Every path the call writes: file_path, a NotebookEdit's notebook_path and each edits[]
     path, made absolute against `cwd`."""
-    raw = [tool_input.get("file_path"), tool_input.get("notebook_path")]
+    raw = [
+        tool_input.get("file_path") or tool_input.get("Path") or tool_input.get("TargetFile"),
+        tool_input.get("notebook_path"),
+    ]
     edits = tool_input.get("edits")
     if isinstance(edits, list):
-        raw.extend(e.get("file_path") for e in edits if isinstance(e, dict))
+        raw.extend((e.get("file_path") or e.get("Path")) for e in edits if isinstance(e, dict))
     base = cwd if isinstance(cwd, str) and cwd else os.getcwd()
     return tuple(
         p if os.path.isabs(p) else os.path.join(base, p)
@@ -537,7 +540,7 @@ def op(payload: dict) -> dict | None:
     tool_input = payload.get("tool_input") or {}
     if not isinstance(tool_input, dict):
         tool_input = {}
-    file_path = tool_input.get("file_path")
+    file_path = tool_input.get("file_path") or tool_input.get("Path") or tool_input.get("TargetFile")
 
     edits = tool_input.get("edits")
     if not file_path and isinstance(edits, list):

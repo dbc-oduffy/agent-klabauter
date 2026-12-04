@@ -267,6 +267,8 @@ def project(file_path: str, tool_input: dict) -> Optional[str]:
         return None
     if isinstance(tool_input.get("content"), str) and "old_string" not in tool_input:
         return tool_input["content"]
+    if isinstance(tool_input.get("Content"), str) and "Target" not in tool_input:
+        return project_shell_write(file_path, tool_input["Content"], bool(tool_input.get("Append")))
     try:
         text = _read_text(file_path)
     except OSError:
@@ -278,6 +280,18 @@ def project(file_path: str, tool_input: dict) -> Optional[str]:
     edits = tool_input.get("edits")
     if "old_string" in tool_input:
         edits = [tool_input]
+    elif "Target" in tool_input and "Replacement" in tool_input:
+        edits = [{"old_string": tool_input.get("Target"), "new_string": tool_input.get("Replacement"), "replace_all": True}]
+    elif isinstance(tool_input.get("ReplacementChunks"), list):
+        edits = [
+            {
+                "old_string": chunk.get("TargetContent"),
+                "new_string": chunk.get("ReplacementContent"),
+                "replace_all": bool(chunk.get("AllowMultiple")),
+            }
+            for chunk in tool_input["ReplacementChunks"]
+            if isinstance(chunk, dict)
+        ]
     if not isinstance(edits, list) or not edits:
         return None
     for ed in edits:

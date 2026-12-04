@@ -388,3 +388,21 @@ def test_latch_advised_absent_and_corrupt_write_nothing(repo):
     xb.latch_advised(root, "bad", "x.py")
     assert path.read_text() == "{not json"
     assert xb.read_lane(root, "bad")["corrupt"]
+
+
+def test_project_supports_agy_edit_write_and_multi_replace_inputs(tmp_path):
+    target = tmp_path / "mod.py"
+    target.write_text("x = 1\ny = 1\n", encoding="utf-8")
+    assert xb.project(str(target), {"Path": str(target), "Target": "1", "Replacement": "2"}) == "x = 2\ny = 2\n"
+    assert xb.project(
+        str(target),
+        {
+            "TargetFile": str(target),
+            "ReplacementChunks": [
+                {"TargetContent": "x = 1", "ReplacementContent": "x = 10", "AllowMultiple": False},
+                {"TargetContent": "y = 1", "ReplacementContent": "y = 20", "AllowMultiple": True},
+            ],
+        },
+    ) == "x = 10\ny = 20\n"
+    assert xb.project(str(target), {"Path": str(target), "Content": "fresh\n", "Overwrite": True}) == "fresh\n"
+    assert xb.project(str(target), {"Path": str(target), "Content": "z = 3\n", "Append": True}) == "x = 1\ny = 1\nz = 3\n"

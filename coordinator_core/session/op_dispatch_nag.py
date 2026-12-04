@@ -164,6 +164,8 @@ def advisory_for_dispatch(repo_root, session_id: Optional[str], env: Mapping[str
             return None
         from coordinator_core import warp_fire
 
+        if family == "codex":
+            return warp_fire.nag_text(session_id, host=family, edit_size=(files, lines), codex_env=env) or None
         return warp_fire.nag_text(session_id, host=family, edit_size=(files, lines)) or None
     except Exception:
         return None

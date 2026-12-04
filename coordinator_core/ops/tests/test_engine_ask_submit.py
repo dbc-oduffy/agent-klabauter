@@ -1102,3 +1102,33 @@ def test_claude_em_naming_another_session_or_not_an_em_stays_unresolved(tmp_path
     child = op._engine_ask_submit({**_no_args(tmp_path), "session_id": CLAUDE_SID, "fire": False}, tmp_path)
     assert child["refused"] == "bad-request" and "caller" in child["reason"]
     assert seen == []
+
+
+AGY_SID = "bbbbbbbb-1111-2222-3333-444444444444"
+
+
+def test_agy_em_resolves_caller_and_backend_from_authenticated_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen, session_family
+) -> None:
+    from coordinator_core.ops.dispatch_emit.em_family import em_family
+    from coordinator_core.session import core
+
+    env = {"ANTIGRAVITY_CONVERSATION_ID": AGY_SID, "COORDINATOR_SESSION_ID": AGY_SID}
+    monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: env)
+    monkeypatch.setattr(
+        "coordinator_core.ops.workflow_fire.authority.caller_principal",
+        lambda *a, **kw: authority.Principal(AGY_SID, "em", env),
+    )
+    assert em_family(tmp_path) == "agy"
+    session_family["family"] = "agy"
+    calls = []
+    monkeypatch.setattr(
+        "coordinator_core.ops.workflow_fire.op._workflow_fire",
+        lambda p, repo_root=None: calls.append(p) or {"fire_id": "f-agy"},
+    )
+    with core.warm_served_request():
+        result = op._engine_ask_submit({"ask": "ship agy parity", "ask_source": "pm"}, repo_root=tmp_path)
+    assert result["run_id"] == "run-abc123"
+    assert calls and calls[0]["backend"] == "agy"
+    scaffold = op._prepared_scaffold(tmp_path)
+    assert scaffold["session_id"] == AGY_SID and scaffold["caller"] == "agy-em"
