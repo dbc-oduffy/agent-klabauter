@@ -85,16 +85,17 @@ def journal_phase_event(event: dict) -> str | None:
 
 def _journal_phase(registry: Path, fire_id: str) -> str | None:
     path = registry / "headless" / fire_id / "journal.jsonl"
+    tail_limit = 128 * 1024
     try:
         with path.open("rb") as journal:
             end = journal.seek(0, 2)
-            offset = max(0, end - 128 * 1024)
+            offset = max(0, end - tail_limit - 1)
             journal.seek(offset)
-            if offset:
-                journal.readline(128 * 1024)
-            tail = journal.read(128 * 1024)
+            tail = journal.read(min(end, tail_limit + 1))
     except OSError:
         return None
+    if end > tail_limit:
+        tail = tail.partition(b"\n")[2]
     for line in reversed(tail.splitlines()):
         if b'"phase"' not in line and b'"agent"' not in line:
             continue

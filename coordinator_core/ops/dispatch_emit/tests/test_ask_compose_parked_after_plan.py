@@ -199,7 +199,7 @@ def _emit_time_script(*, in_run_commit: bool = False, sizing_rel: str | None = N
     )
 
 
-def test_an_emit_time_stop_after_ends_as_the_same_parked_halt_naming_mise_prep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], m_plus_known_arm) -> None:
+def test_an_emit_time_stop_after_parks_with_a_sizing_continuation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], m_plus_known_arm) -> None:
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "test-parked-after-plan")
     scout, decision, verdict, rel = e2e._fixture(tmp_path, monkeypatch, capsys, "M", "ceo", [])
     stub = {**e2e._stub(scout, decision, verdict), "gate": verdict}
@@ -209,7 +209,9 @@ def test_an_emit_time_stop_after_ends_as_the_same_parked_halt_naming_mise_prep(t
     assert halt["plan"] == e2e.PLAN_PATH and halt["run_id"] == "run-1"
     # The emitted JS appends " Call <refire Workflow(...)>" after the shared parked text, so the pin is a prefix.
     assert halt["next_action"].startswith(parked_next_action(e2e.PLAN_PATH))
-    assert "mise-prep" not in halt["next_action"] and "re-fire the sizing" in halt["next_action"]
+    assert "mise-prep" not in halt["next_action"]
+    assert 'Call Workflow({name: "coordinator:engine-ask"' in halt["next_action"]
+    assert f'"sizing": "{rel}"' in halt["next_action"]
 
 
 def test_an_emit_time_stop_after_with_no_landed_plan_on_a_non_xs_arm_is_a_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

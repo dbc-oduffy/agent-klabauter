@@ -176,21 +176,25 @@ def _escape_terminators(content: str) -> str:
     return _LINE_TERMINATOR.sub(lambda m: _TERMINATOR_ESCAPE[m.group()], content)
 
 
-def _escape_literal_terminators(script: str) -> str:
-    """``script`` with every raw line terminator inside a quoted literal spelled as its escape (the value is unchanged)."""
+def _escape_and_scan_literals(script: str) -> tuple[str, list[tuple[int, int]]]:
+    """Escape raw line terminators and return the quoted-literal spans of the result."""
+    spans = _scan_literals(script)
     if not _LINE_TERMINATOR.search(script):
-        return script
+        return script, spans
     out: list[str] = []
     last = 0
-    for s, e in _scan_literals(script):
+    for s, e in spans:
         body = script[s:e]
         fixed = _escape_terminators(body)
         if fixed != body:
             out.append(script[last:s])
             out.append(fixed)
             last = e
+    if not out:
+        return script, spans
     out.append(script[last:])
-    return "".join(out)
+    escaped = "".join(out)
+    return escaped, _scan_literals(escaped)
 
 
 _DOUBLE_QUOTED_REWRITE = re.compile(r"""\\.|'|\\\Z""", re.S)
@@ -377,8 +381,7 @@ def hoist_repeated_fragments(script: str, *, anchor: str) -> str:
 
 
 def _hoist_repeated_fragments(script: str, *, anchor: str) -> str:
-    script = _escape_literal_terminators(script)
-    spans = _scan_literals(script)
+    script, spans = _escape_and_scan_literals(script)
     per_literal = [_chunks(_single_quoted_content(script, s, e)) for s, e in spans]
     counts = Counter(c for chunks in per_literal for c in chunks if len(c) >= MIN_CHUNK)
     names: dict[str, str] = {}

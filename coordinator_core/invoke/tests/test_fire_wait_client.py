@@ -83,6 +83,26 @@ def test_failed_fire_returns_nonzero_with_terminal_receipt(monkeypatch):
     assert len(calls) == 2 and len(sleeps) == 1
 
 
+def test_headless_views_stream_stage_lines_before_the_final_receipt(monkeypatch):
+    identity = {"fire_id": FIRE_ID, "run_id": "run-1"}
+    working = dict(_reply("running"), run_view={**identity, "stage": "staged", "phase": "review"})
+    failed = dict(
+        _reply("exited"), outcome="failed", exit_code=1, commit_sha=None,
+        run_view={**identity, "stage": "exited", "terminal_outcome": "failed"},
+    )
+    calls, sleeps = _install_fake_engine(monkeypatch, [working, working, failed])
+
+    stdout, _stderr, code = _run({"fire_id": FIRE_ID})
+
+    assert code == 1
+    assert len(calls) == 3 and sleeps == [5.0, 5.0]
+    started, terminal, receipt = map(json.loads, stdout.splitlines())
+    assert (started["event"], started["lookup"], started["phase"]) == ("stage", "ok", "review")
+    assert (terminal["event"], terminal["stage"], terminal["terminal_outcome"]) == ("stage", "exited", "failed")
+    assert all(event["fire_id"] == FIRE_ID and event["run_id"] == "run-1" for event in (started, terminal))
+    assert receipt == failed
+
+
 @pytest.mark.parametrize(("outcome", "reason", "expected"), [
     ("not_landed", "run stopped at staged", 1),
     ("denied", "driver refused", 1),
@@ -168,7 +188,11 @@ def test_unknown_fire_returns_at_once_with_exit_one(monkeypatch):
     assert code == 1
     assert len(calls) == 1
     assert sleeps == []
-    assert json.loads(stdout)["found"] is False
+    lookup, receipt = map(json.loads, stdout.splitlines())
+    assert (lookup["event"], lookup["lookup"], lookup["fire_id"]) == (
+        "stage", "error: fire not found", FIRE_ID,
+    )
+    assert receipt == _reply(None, found=False)
 
 
 def test_warm_server_leg_refuses_so_the_door_runs_it_cold(monkeypatch):

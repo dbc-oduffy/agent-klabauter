@@ -58,16 +58,19 @@ def _parked(root: Path) -> dict:
     )
 
 
-def test_parked_halt_lands_record_dir_plan_and_sizing(repo):
+def test_parked_halt_lands_cross_box_record_plan_and_sizing(repo):
     out = _parked(repo)
 
     assert out["committed"] is True, out
     names = set(_git(["show", "--name-only", "--format=", out["sha"]], repo).split())
-    assert {f"{RECORD_DIR_ROOT}/{RUN}/{n}" for n in ("ask.md", "pm-intent.md", "run.json", "halted.json")} <= names
+    assert f"{RECORD_DIR_ROOT}/{RUN}/halted.json" in names
+    local_only = {f"{RECORD_DIR_ROOT}/{RUN}/{name}" for name in ("ask.md", "pm-intent.md", "run.json", "run-stage.json")}
+    assert names.isdisjoint(local_only)
+    assert all((repo / path).is_file() for path in local_only)
     assert {PLAN, SIZING} <= names
     assert "Halted-By: parked" in _git(["log", "-1", "--format=%B"], repo)
     left = [ln for ln in _git(["status", "--porcelain", "-uall"], repo).splitlines() if ".coordinator-local/" not in ln]
-    assert left == ["?? run.mjs"]
+    assert left == sorted(["?? run.mjs", *(f"?? {path}" for path in local_only)])
 
 
 def test_parked_halt_at_default_args_lands_reason_next_action_and_waits_on(repo):

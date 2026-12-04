@@ -192,6 +192,19 @@ def test_generic_run_stage_shows_latest_workflow_phase(tmp_path, registry, stamp
     assert observed(phase) == "wf run-a failed exit 1"
 
 
+@pytest.mark.parametrize(('cut', 'expected'), [(-1, 'Verify'), (0, 'Verify'), (1, None)])
+def test_journal_phase_at_tail_boundary(registry, cut, expected):
+    from coordinator_core.ops.workflow_fire.session_runs import _journal_phase
+
+    journal = registry / 'headless' / 'current' / 'journal.jsonl'
+    journal.parent.mkdir(parents=True)
+    phase = b'{"type":"event","event":"phase","phase":"Verify"}\n'
+    payload_size = 128 * 1024 + cut - len(phase) - len(b'{"payload":""}\n')
+    journal.write_bytes(b'{}\n' + phase + b'{"payload":"' + b'x' * payload_size + b'"}\n')
+
+    assert _journal_phase(registry, 'current') == expected
+
+
 def test_stale_running_receipt_yields_live_survivor_then_unknown_without_writes(tmp_path, registry, monkeypatch):
     from coordinator_core.ops.workflow_fire import notify
     from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
