@@ -262,7 +262,7 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True, observe_liv
         if value.get("executor") == "headless":
             # Preserve engine-authored run/landing truth instead of parsing a Claude log.
             from coordinator_core.ops.workflow_fire import headless
-            headless._save(path, value)
+            headless._save_record(path, value)
             return value
         return fire._write_record(path, value)
 

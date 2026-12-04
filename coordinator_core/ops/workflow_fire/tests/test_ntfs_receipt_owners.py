@@ -124,3 +124,48 @@ def test_terminal_checkpoint_reuses_payload_and_retries_sharing(monkeypatch, tmp
     assert actual["status_checked_at_iso"] == fire._iso(100.0)
     assert len(attempts) == 2 and attempts[0] == attempts[1] and delays == [0.002]
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows error codes")
+def test_completion_watchdog_retries_headless_state_and_delivery_checkpoints(monkeypatch, tmp_path):
+    from coordinator_core.ops.workflow_fire import completion, fire_owner_index, notify
+
+    path = tmp_path / "fire.json"
+    record = {"fire_id": "fire", "executor": "headless", "state": "running", "pid": 12345,
+              "notify_to": "owner", "result": {"existing": "evidence"}}
+    path.write_text(json.dumps(record), encoding="utf-8")
+    delays, attempts, stored, delivered = [], [], [], []
+    real_replace = os.replace
+
+    def replace(source, target):
+        if target == path:
+            attempts.append(source)
+            if len(attempts) % 2:
+                raise OSError(None, "fixture sharing violation", None, 32)
+        real_replace(source, target)
+
+    def write_index(target, checkpoint, publish):
+        assert target == path
+        stored.append((checkpoint["state"], json.loads(publish())))
+
+    def send_exited(checkpoint):
+        delivered.append(checkpoint)
+        assert json.loads(path.read_bytes())["state"] == "exited"
+        return {**checkpoint, "notified_at": "fixture-complete"}
+
+    monkeypatch.setattr(notify, "_headless_owner_live", lambda _: False)
+    monkeypatch.setattr(notify, "notify_terminal", send_exited)
+    monkeypatch.setattr(completion, "recipient_ended", lambda _: False)
+    monkeypatch.setattr(fire_owner_index, "write_record", write_index)
+    monkeypatch.setattr(fire.time, "sleep", delays.append)
+    monkeypatch.setattr(os, "replace", replace)
+
+    updated = completion.refresh_and_notify(path)
+
+    assert updated == json.loads(path.read_bytes())
+    assert updated["outcome"] == "unknown" and updated["exit_code"] is None
+    assert updated["result"] == record["result"] and updated["notified_at"] == "fixture-complete"
+    assert len(delivered) == 1
+    assert stored == [("exited", delivered[0]), ("exited", updated)]
+    assert len(attempts) == 4 and attempts[0] == attempts[1] and attempts[2] == attempts[3]
+    assert delays == [0.002, 0.002]
