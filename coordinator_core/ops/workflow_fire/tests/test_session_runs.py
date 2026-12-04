@@ -427,6 +427,36 @@ def test_session_run_status_reads_exact_owner_and_keeps_terminals(tmp_path, monk
     assert session_run_status(tmp_path, "", "run-a") is None
 
 
+def test_scoped_retry_history_reads_each_run_stage_once(tmp_path, registry, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import ask_contract
+    from coordinator_core.ops.workflow_fire import fire_owner_index, ntfs_receipt_owners
+    from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
+
+    receipts = {}
+    for attempt in range(32):
+        name = f"retry-{attempt:02}"
+        receipts[registry / f"{name}.json"] = {
+            "executor": "headless", "fire_id": name, "run_id": "run-a", "started_at": attempt,
+            "state": "running", "caller_session_id": SESSION,
+            "registration_generation": "retired" if attempt == 31 else "current",
+        }
+    monkeypatch.setattr(fire_owner_index, "ready_for_read", lambda _: False)
+    monkeypatch.setattr(ntfs_receipt_owners, "candidates", lambda *_: None)
+    monkeypatch.setattr(type(registry), "glob", lambda *_: iter(receipts))
+    monkeypatch.setattr(fire, "_read_record", receipts.get)
+    reads = []
+
+    def stage(root, run_id):
+        reads.append((root, run_id))
+        return None
+
+    monkeypatch.setattr(ask_contract, "read_run_stage", stage)
+    assert scoped_session_run_status(tmp_path, SESSION, "current", None) == SessionRun(
+        "run-a", "running", fire_id="retry-30",
+    )
+    assert reads == [(tmp_path, "run-a")]
+
+
 def test_unreliable_directory_stamp_reads_replaced_receipt_without_the_index(tmp_path, registry, monkeypatch):
     import os
 

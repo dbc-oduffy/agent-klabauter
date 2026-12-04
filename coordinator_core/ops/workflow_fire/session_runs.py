@@ -191,6 +191,7 @@ def scoped_session_run_status(
     if candidates is None:
         candidates = registry.glob("*.json")
     latest: dict[str, tuple[tuple[float, str], dict, dict]] = {}
+    stages: dict[tuple[Path, str], dict] = {}
     for path in candidates:
         try:
             record = fire._read_record(path)
@@ -211,7 +212,10 @@ def scoped_session_run_status(
         root = Path(fire_root) if isinstance(fire_root, str) and Path(fire_root).is_absolute() else repo_root
         if root != repo_root and root.resolve() != repo_root.resolve():
             continue
-        stage = read_run_stage(root, run_id) or {}
+        stage_key = (root, run_id)
+        if stage_key not in stages:
+            stages[stage_key] = read_run_stage(root, run_id) or {}
+        stage = stages[stage_key]
         submitter = stage.get(SUBMITTER_FIELD, stage.get("session_id"))
         if submitter and submitter != session_id:
             continue

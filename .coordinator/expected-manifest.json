@@ -2996,9 +2996,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "851c8f57f847df72c6e3d2100f2ca6337cef47a3",
-    "coordinator_core/_engine_source_head": "42f072a693dbef98ac65a1a6b66b2adf1b7c40cd",
-    "coordinator_core/_engine_stamp": "42f072a693dbef98ac65a1a6b66b2adf1b7c40cd",
+    "coordinator_core/_engine_published_at": "1bf6feb8ec7073fd4ea278a307c6895fdb4a0bd2",
+    "coordinator_core/_engine_source_head": "f83f794b087049ca99e92cb7c18bc67982f40b98",
+    "coordinator_core/_engine_stamp": "f83f794b087049ca99e92cb7c18bc67982f40b98",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -12156,7 +12156,7 @@
     "coordinator_core/ops/workflow_fire/queue_grant.py": "e567b464a21552357e4b71915e785b9ce4435825",
     "coordinator_core/ops/workflow_fire/receipt.py": "c79f0147cbd1a2c016a76aeea7ec199ac8c438cb",
     "coordinator_core/ops/workflow_fire/runtime.mjs": "c47e70a97d30a196210841120d8ea549d5a26891",
-    "coordinator_core/ops/workflow_fire/session_runs.py": "e38b58863accde84e71637b6b2c331d3037f4e0d",
+    "coordinator_core/ops/workflow_fire/session_runs.py": "3312bffbd834fe7b3444801196cc4cad1f0c56d2",
     "coordinator_core/ops/workflow_fire/stage_revision.py": "15b4b5130ec2f8a31f4ab752894986eaf69f2098",
     "coordinator_core/ops/workflow_fire/tests/conftest.py": "a23b42767983c4e1de6cab9e33840855e85d8d2a",
     "coordinator_core/ops/workflow_fire/tests/fixtures/codex_arm_omitted/53662a32-last.json": "e676f7b6ed1d3d659f022cb39d40b6842a0d3429",
@@ -12211,7 +12211,7 @@
     "coordinator_core/ops/workflow_fire/tests/test_private_engine.py": "b8907485b8d75ad4ced3e828a9d46f8a60fe9669",
     "coordinator_core/ops/workflow_fire/tests/test_private_plumbing.py": "c0d941ef3c088585f27f1511e0c5ad236f05cde0",
     "coordinator_core/ops/workflow_fire/tests/test_queue_grant.py": "8c1a436e3bd524c8da661c6a91bf717eb9c2ea19",
-    "coordinator_core/ops/workflow_fire/tests/test_session_runs.py": "9fe07449c0b3a3c5a59c49c0bc5b80b350e89ee7",
+    "coordinator_core/ops/workflow_fire/tests/test_session_runs.py": "3d55a08c43f3d5fa7b4d5c26d178e76815ff9319",
     "coordinator_core/ops/workflow_fire/tests/test_unlanded_fire_halts.py": "af81bb1f10f2449e825fa5c6fc11bbb04d427f99",
     "coordinator_core/ops/workflow_fire/tests/test_verify_test_leg_record.py": "aa1572b1e0154a276ac9157a710269c4d086210e",
     "coordinator_core/ops/workflow_fire/tests/test_worker_preamble.py": "fcb5dacbc85aa7da3b60d6fc83ef1957857b3d32",
@@ -14942,5 +14942,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "f199c3146bf7c26498fe0126a2e84c39d5f8ce1d"
+  "source_head": "15346bb9e3354d159ced8345928e4ac949d101ce"
 }
