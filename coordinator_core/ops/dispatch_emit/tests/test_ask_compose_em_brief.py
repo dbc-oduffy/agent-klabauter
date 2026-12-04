@@ -209,5 +209,25 @@ def test_a_matching_digest_proceeds_inline_or_from_a_spilled_file(raw_ask_repo, 
     assert "path" in result, result
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_spilled_em_context_digest_preserves_original_line_endings(tmp_path, newline):
+    from coordinator_core.ops.dispatch_emit import ask_brief
+    from coordinator_core.ops.dispatch_emit.op import _require_em_context_arrival
+    from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused
+    from coordinator_core.ops.sizing_intake_contract import em_context_digest, with_em_context
+
+    context = newline.join(("first line", "x" * ask_brief.EM_BRIEF_BYTE_CAP, "last line"))
+    brief = with_em_context(None, context)
+    path = tmp_path / "brief.md"
+    path.write_bytes(brief.encode("utf-8"))
+    params = {"ask_brief_file": path.name, "em_context_digest": em_context_digest(context)}
+    loaded = ask_brief.load_em_brief(tmp_path, brief=None, brief_file=path.name)
+    assert loaded.context == (path.name,)
+    _require_em_context_arrival(params, loaded, tmp_path)
+    path.write_bytes(brief.replace("last line", "changed line").encode("utf-8"))
+    with pytest.raises(SizingFireRefused, match="did not arrive"):
+        _require_em_context_arrival(params, loaded, tmp_path)
+
+
 def test_a_run_with_no_digest_is_unchecked(raw_ask_repo) -> None:
     assert "path" in _emit(raw_ask_repo)

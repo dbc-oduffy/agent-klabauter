@@ -359,7 +359,7 @@ def _require_em_context_arrival(params: dict, em_brief: Any, root: Path) -> None
     text = params.get("ask_brief")
     if not text and params.get("ask_brief_file"):
         try:
-            text = (Path(root) / str(params["ask_brief_file"])).read_text(encoding="utf-8")
+            text = (Path(root) / str(params["ask_brief_file"])).read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError):
             text = None
     if not text and em_brief is not None:

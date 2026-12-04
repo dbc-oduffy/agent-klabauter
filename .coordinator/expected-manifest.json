@@ -2994,9 +2994,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "e1a6fa2789a267c96531f74bae2f44927c71fbd3",
-    "coordinator_core/_engine_source_head": "e034a88a94e7657beecb168d71e302e7f8522726",
-    "coordinator_core/_engine_stamp": "e034a88a94e7657beecb168d71e302e7f8522726",
+    "coordinator_core/_engine_published_at": "1711754008cd05d03dedcae722da578c2b8041b7",
+    "coordinator_core/_engine_source_head": "218fffcceeabeec5b2ca0322e2ecd121eba4e2e1",
+    "coordinator_core/_engine_stamp": "218fffcceeabeec5b2ca0322e2ecd121eba4e2e1",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -7203,7 +7203,7 @@
     "coordinator_core/ops/dispatch_emit/objective_check.py": "8f86aadd98c010f2c8d1a659c9786d03a996db9f",
     "coordinator_core/ops/dispatch_emit/objective_contract.py": "75d9782ba521c9059d5967ab07ee32c0513ce0e7",
     "coordinator_core/ops/dispatch_emit/objective_write.py": "b4ed1d0599f5dfda3ae5cbbb8254b66d38c53e3f",
-    "coordinator_core/ops/dispatch_emit/op.py": "e3d0c7d421c2a32a19db5c5e973967dbee0311b7",
+    "coordinator_core/ops/dispatch_emit/op.py": "925af268716b2b76b29036f09e7ff7f81533eba0",
     "coordinator_core/ops/dispatch_emit/orphan_adopt.py": "417621fa935dcd14cdb1e58f922ea8adafac9051",
     "coordinator_core/ops/dispatch_emit/overlay_verify_measure.py": "57b2275910d28d1bc6e159122949a3c7e2ac1094",
     "coordinator_core/ops/dispatch_emit/owed_leg_queue.py": "715163ef2084b0092f289116fc90fc445b223b45",
@@ -7531,7 +7531,7 @@
     "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_docs_check_rag_halt.py": "03f86e431f18fe514673438037b5feb7e2163a6b",
     "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_docs_check_rag_halt_spawns.py": "9b4259a1c67aef6c4417a03d1b59406627a1ba56",
     "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_eager_const_order.py": "e3952db6f7529c08eb49c4360c1855618b047f2e",
-    "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_em_brief.py": "438eeed577b8e50c1b8376adc4126c9648df602d",
+    "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_em_brief.py": "b3265f376f6df83298fe2dd507ee1aa8dbb4c129",
     "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_em_owed_test_criterion.py": "9080be712a49b22fe34134cdb9db9de5e74b1eaa",
     "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_empty_prep_all_discharged_closes.py": "23a81e8580dee4e7edad7e68e7e0728c4c32642a",
     "coordinator_core/ops/dispatch_emit/tests/test_ask_compose_empty_prep_all_discharged_closes_spawns.py": "5e411b0abf3f5d830acf5dd6ffd8931f1a7acf20",
@@ -14918,5 +14918,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "b90f65965c3bef6241c03db2a074440ccb55ae71"
+  "source_head": "e486d3bf5a95010eb203c7de5150937a728fa385"
 }
