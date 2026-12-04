@@ -763,6 +763,67 @@ class TestDiscoveryFaceRows:
         assert _discover(monkeypatch, snap, repo_root="/repo/a") == {}
 
 
+class TestJoinedDiscoveryFields:
+    def test_local_row_box_is_the_unimatrix_local_box(self, monkeypatch, home) -> None:
+        paths = peer_roster._unimatrix_module("paths")
+        row = _discover(monkeypatch, {"sid-a": _record("agent-klabauter-57", "/sock/a.sock")})["sid-a"]
+        assert row.box == paths.local_box() and row.provider == "claude"
+
+    def test_same_name_claude_pair_is_never_conflated(self, monkeypatch, home) -> None:
+        snap = {"sid-a": _record("dup-1", "/sock/a.sock"), "sid-b": _record("dup-1", "/sock/b.sock")}
+        rows = _discover(monkeypatch, snap)
+        assert set(rows) == {"sid-a", "sid-b"}
+        assert (rows["sid-a"].unimatrix_address, rows["sid-b"].unimatrix_address) == (None, None)
+        assert (rows["sid-a"].ready, rows["sid-b"].ready) == (False, False)
+
+    def test_same_name_bindings_join_distinct_faces_by_session_id(self, monkeypatch, home) -> None:
+        other = "01b00000-0000-7000-8000-000000000002"
+        snap = {
+            MUSE_SID: _binding("muse", "twin"),
+            other: _binding("muse", "twin"),
+            "f1": _face("twin-one", "muse", target=MUSE_SID, socket="/s/1"),
+            "f2": _face("twin-two", "muse", target=other, socket="/s/2"),
+        }
+        rows = _discover(monkeypatch, snap)
+        assert rows[MUSE_SID].unimatrix_address == "twin-one"
+        assert rows[other].unimatrix_address == "twin-two"
+        assert rows[MUSE_SID].provider == "muse"
+
+    def test_foreign_box_twin_keeps_its_box_and_never_takes_the_local_address(self, monkeypatch, home) -> None:
+        local = peer_roster._local_box()
+        snap = {
+            "sid-a": _record("shared-1", "/sock/a.sock"),
+            "peer-far": _face("shared-1", "claude", box="Machine-a.local", far=True, cwd="/repo"),
+        }
+        monkeypatch.setattr(hr, "snapshot", lambda: snap)
+        rows = {r.session_id: r for r in peer_roster.build_roster("/repo")}
+        assert rows["sid-a"].box == local and rows["sid-a"].unimatrix_address == "shared-1"
+        assert rows["peer-far"].box == "machine-a"
+        assert rows["peer-far"].unimatrix_address == "shared-1.machine-a"
+
+    def test_ready_follows_endpoint_existence(self, monkeypatch, home, tmp_path) -> None:
+        live = tmp_path / "live.sock"
+        live.write_text("")
+        snap = {"sid-a": _record("up-1", str(live)), "sid-b": _record("down-1", str(tmp_path / "gone.sock"))}
+        rows = _discover(monkeypatch, snap)
+        assert (rows["sid-a"].ready, rows["sid-b"].ready) == (True, False)
+
+    def test_repo_is_the_git_root_of_the_registry_cwd_only(self, monkeypatch, home, tmp_path) -> None:
+        (tmp_path / "proj" / ".git").mkdir(parents=True)
+        (tmp_path / "proj" / "sub" / "deep").mkdir(parents=True)
+        snap = {"sid-a": _record("r-1", "/sock/a.sock", cwd=str(tmp_path / "proj" / "sub" / "deep")),
+                "f": _face("lone", "agy", cwd=str(tmp_path / "proj"))}
+        rows = _discover(monkeypatch, snap)
+        assert rows["sid-a"].repo == str(tmp_path / "proj")
+        assert rows["f"].repo is None
+
+    def test_codex_binding_carries_its_projected_address_and_readiness(self, monkeypatch, home) -> None:
+        binding = hr.ExternalRegistryRecord(pid=11, start_epoch=1000.0, cwd="/repo/c", name="codex-n",
+                                            provider="codex", unimatrix_address="codex-n", unimatrix_ready=True)
+        row = _discover(monkeypatch, {CODEX_SID: binding})[CODEX_SID]
+        assert (row.provider, row.unimatrix_address, row.ready) == ("codex", "codex-n", True)
+
+
 class TestDiscoveryRowFields:
     def test_claude_row_sends_via_sendmessage_and_lists_other_repos(self, monkeypatch, home) -> None:
         snap = {

@@ -375,7 +375,8 @@ def _native_child_facts(proc, repo_root, parent_session_id, fire_id, request_id,
     expected = Path(expected_argv[0]).resolve(strict=True)
     if not executable.samefile(expected):
         raise AgentFailed('native identity executable differs from trusted launcher executable')
-    executable_sha256 = hashlib.sha256(executable.read_bytes()).hexdigest()
+    with executable.open("rb") as image:
+        executable_sha256 = hashlib.file_digest(image, "sha256").hexdigest()
     if (child.name().lower().removesuffix('.exe') != 'codex'
             or not observed_cli_launch(argv).get('exec_worker')
             or child.ppid() != os.getpid() or proc.poll() is not None

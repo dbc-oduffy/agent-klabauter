@@ -199,6 +199,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.nudge_unauthorized_handoff": OpClass.COMPUTE_ONLY,
     # hooks.idle_compact_advisory — COMPUTE_ONLY: reads the prompt and one injection record, returns an advisory envelope; writes nothing.
     "hooks.idle_compact_advisory": OpClass.COMPUTE_ONLY,
+    # hooks.holodeck_research_first_nag — COMPUTE_ONLY: reads settings.json, installed_plugins.json and the plugin lib, returns an advisory envelope; writes nothing.
+    "hooks.holodeck_research_first_nag": OpClass.COMPUTE_ONLY,
     # hooks.nudge_named_agent_report_delivery — COMPUTE_ONLY on the same five-question
     # checklist, and the strictest case of it in this group: the op performs NO file I/O
     # whatsoever (not even the read-only existence checks the three above do). It reads

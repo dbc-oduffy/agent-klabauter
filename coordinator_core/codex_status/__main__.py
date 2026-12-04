@@ -138,6 +138,25 @@ def _snapshot_locked(params, sid, cache) -> dict:
             raise ValueError("coverage manifest belongs to a different session")
         state["coverage"] = {key: data.get("coverage", {}).get(key) is True for key in ("subagents", "workflows")}
     save(cache, state)
+    value = _snapshot_value(state, sid, cache)
+    if value["backlog_complete"] and value.get("captured_at") and value.get("remaining_percent") is not None:
+        from coordinator_core.session.context_usage_sidecar import write_usage
+        try:
+            write_usage(sid, {"used_percentage": 100 - value["remaining_percent"],
+                              "remaining_percentage": value["remaining_percent"],
+                              "context_window_size": value["context_window"]}, now=value["captured_at"])
+        except OSError:
+            value["warnings"] = [*value["warnings"], "context advisory sidecar could not be refreshed"]
+    return value
+
+
+def cached_snapshot(sid: str) -> dict:
+    """Render existing accounting state without discovering or advancing transcripts."""
+    cache = settings_home() / "state" / "codex-status" / f"{sid}.json"
+    return _snapshot_value(load(cache, sid), sid, cache)
+
+
+def _snapshot_value(state: dict, sid: str, cache: Path) -> dict:
     value = summary(state, registered_alias(sid))
     limit, basis = _auto_compact_limit(state["threads"].get(sid))
     window = value.get("context_window")
@@ -151,14 +170,6 @@ def _snapshot_locked(params, sid, cache) -> dict:
     value["native_footer_items"] = NATIVE_FOOTER
     value["cache_path"] = str(cache)
     value["pricing_basis"] = "last-known API-equivalent list rates; standard when service tier is absent; not an invoice"
-    if value["backlog_complete"] and value.get("captured_at") and value.get("remaining_percent") is not None:
-        from coordinator_core.session.context_usage_sidecar import write_usage
-        try:
-            write_usage(sid, {"used_percentage": 100 - value["remaining_percent"],
-                              "remaining_percentage": value["remaining_percent"],
-                              "context_window_size": value["context_window"]}, now=value["captured_at"])
-        except OSError:
-            value["warnings"] = [*value["warnings"], "context advisory sidecar could not be refreshed"]
     return value
 
 

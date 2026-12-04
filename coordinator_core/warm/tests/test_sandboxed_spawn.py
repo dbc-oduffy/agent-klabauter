@@ -49,7 +49,7 @@ def test_served_result_returned(monkeypatch):
 
 def test_miss_refused_names_sandbox_and_reason_and_never_spawns_server(monkeypatch, _isolate):
     def no_server(msg, read_deadline_secs=None, hook_path=False):
-        client._spawn_wanted = True
+        client._warm_attempt.spawn_wanted = True
 
     monkeypatch.setattr(client, "_try_warm_dispatch_inner", no_server)
     monkeypatch.setattr(client, "_record_cold_fallback", lambda op=None: None)
@@ -62,7 +62,7 @@ def test_miss_refused_names_sandbox_and_reason_and_never_spawns_server(monkeypat
 
 def test_dispatching_door_spawns_on_the_same_miss(monkeypatch, _isolate):
     def no_server(msg, read_deadline_secs=None, hook_path=False):
-        client._spawn_wanted = True
+        client._warm_attempt.spawn_wanted = True
 
     monkeypatch.setattr(client, "_try_warm_dispatch_inner", no_server)
     monkeypatch.setattr(client, "_record_cold_fallback", lambda op=None: None)
@@ -137,3 +137,34 @@ def test_native_seatbelt_marker_requires_a_sandboxed_process(tmp_path):
     sandboxed = subprocess.check_output(["sandbox-exec", "-p", profile, *probe], cwd=root, env=env, text=True)
     assert stock.strip() == "False"
     assert sandboxed.strip() == "True"
+
+
+def test_warm_miss_is_not_reset_by_a_concurrent_dispatch(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    missed = Event()
+    served = Event()
+    spawned = []
+    monkeypatch.setattr(client, "_record_cold_fallback", lambda op: None)
+    monkeypatch.setattr(client, "_spawn_once", lambda: spawned.append(True))
+
+    def dispatch(msg, read_deadline_secs, hook_path):
+        if msg["method"] == "missing":
+            client._warm_attempt.spawn_wanted = True
+            missed.set()
+            assert served.wait(timeout=1)
+            return None
+        assert missed.wait(timeout=1)
+        return {"result": {}}
+
+    monkeypatch.setattr(client, "_try_warm_dispatch_inner", dispatch)
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(client.try_warm_dispatch, {"method": "missing"})
+        try:
+            assert client.try_warm_dispatch_no_spawn({"method": "available"}) == {"result": {}}
+            assert not client.spawn_wanted()
+        finally:
+            served.set()
+        assert pending.result(timeout=1) is None
+    assert spawned == [True]

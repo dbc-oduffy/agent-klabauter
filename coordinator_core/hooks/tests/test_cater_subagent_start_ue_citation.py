@@ -42,6 +42,22 @@ def test_any_worker_on_a_ue_example_game_repo_repo_gets_the_clause_once(tmp_path
     assert out.count(CITATION_MARK) == 1
 
 
+def test_worker_clause_carries_the_use_example_game_repo_first_line(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.ue_engine_facts import EXAMPLE_GAME_REPO_FIRST_LINE
+
+    repo = _repo(tmp_path, monkeypatch)
+    out = compose_catering(_payload("coordinator:executor", repo), cwd=str(repo))
+    assert out.count(EXAMPLE_GAME_REPO_FIRST_LINE) == 1
+
+
+@pytest.mark.parametrize("ue,example-game-repo", [(False, True), (True, False)])
+def test_no_first_line_without_ue_or_example_game_repo(tmp_path, monkeypatch, ue, example_game_repo):
+    from coordinator_core.ops.dispatch_emit.ue_engine_facts import EXAMPLE_GAME_REPO_FIRST_LINE
+
+    repo = _repo(tmp_path, monkeypatch, ue=ue, example_game_repo=example_game_repo)
+    assert EXAMPLE_GAME_REPO_FIRST_LINE not in compose_catering(_payload("coordinator:executor", repo), cwd=str(repo))
+
+
 def test_op_relay_gets_no_clause(tmp_path, monkeypatch):
     repo = _repo(tmp_path, monkeypatch)
     assert CITATION_MARK not in compose_catering(_payload("coordinator:op-relay", repo), cwd=str(repo))

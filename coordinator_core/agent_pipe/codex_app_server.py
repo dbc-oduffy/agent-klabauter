@@ -70,13 +70,22 @@ def _frame(payload: bytes, opcode: int = 0x1) -> bytes:
 
 
 def _read_exact(stream, n: int) -> bytes:
-    buf = b""
-    while len(buf) < n:
-        chunk = stream.read(n - len(buf))
+    if n <= 0:
+        return b""
+    first = stream.read(n)
+    if not first:
+        raise EOFError("proxy closed")
+    if len(first) == n:
+        return first
+    chunks = [first]
+    remaining = n - len(first)
+    while remaining > 0:
+        chunk = stream.read(remaining)
         if not chunk:
             raise EOFError("proxy closed")
-        buf += chunk
-    return buf
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
 
 
 def _read_upgrade_reply(stream) -> bytes:
@@ -239,10 +248,29 @@ def connect_loopback(port: int, *, timeout: float) -> Iterator[_Conn]:
         sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
     except OSError as exc:
         raise AppServerUnreachable(-1, f"cannot connect to the local app-server: {exc}") from exc
-    with sock, sock.makefile("rb", buffering=0) as reader:
+    with _connect_socket(sock, f"127.0.0.1:{port}", timeout) as conn:
+        yield conn
+
+
+@contextmanager
+def connect_unix(path: str, *, timeout: float) -> Iterator[_Conn]:
+    """Connect directly to the session's existing Unix app-server socket."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        try:
+            sock.settimeout(timeout)
+            sock.connect(path)
+        except OSError as exc:
+            raise AppServerUnreachable(-1, f"cannot connect to the local app-server: {exc}") from exc
+        with _connect_socket(sock, "localhost", timeout) as conn:
+            yield conn
+
+
+@contextmanager
+def _connect_socket(sock: socket.socket, host: str, timeout: float) -> Iterator[_Conn]:
+    with sock, sock.makefile("rb") as reader:
         try:
             conn = _Conn(reader, sock.sendall)
-            _initialize(conn, timeout, host=f"127.0.0.1:{port}")
+            _initialize(conn, timeout, host=host)
             yield conn
         finally:
             try:

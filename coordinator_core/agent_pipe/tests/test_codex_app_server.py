@@ -142,6 +142,21 @@ def test_refused_shape_is_unreachable_and_never_spawns(monkeypatch):
         cas.loaded_threads(_argv("owner"))
 
 
+def test_exact_reader_handles_fragmented_reads_and_preserves_the_next_message():
+    from io import BytesIO
+
+    class Fragmented(BytesIO):
+        def read(self, size):
+            return super().read(min(size, 4096))
+
+    payload = b"0123456789abcdef" * 32768
+    reader = Fragmented(payload + b"next")
+    assert cas._read_exact(reader, len(payload)) == payload
+    assert cas._read_exact(reader, 4) == b"next"
+    with pytest.raises(EOFError, match="proxy closed"):
+        cas._read_exact(Fragmented(payload), len(payload) + 1)
+
+
 def test_frame_roundtrip_masks_client_frames():
     for size in (5, 300, 70000):
         frame = cas._frame(b"a" * size)

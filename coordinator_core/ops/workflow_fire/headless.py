@@ -149,7 +149,7 @@ def _publish_owned_fire(record: dict, repo: Path, fire_id: str, run_id: str | No
     try:
         from coordinator_core.tui_status.session_status import SessionStatusStore
 
-        SessionStatusStore().bind_run(owner, repo, run_id)
+        SessionStatusStore().bind_run(owner, repo, run_id, fire_id=fire_id)
     except Exception:  # noqa: BLE001
         pass
 
@@ -374,31 +374,6 @@ def _executor_root() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
-_WARM_ATTEMPT = threading.local()
-_NO_SPAWN_LOCK = threading.Lock()
-
-
-def _install_no_spawn_seam(client) -> None:
-    """Make the warm client's server spawn a recorded no-op for a headless attempt.
-
-    `try_warm_dispatch` calls `_spawn_once` on a missing endpoint; a source-pinned fire
-    uses a running server or goes cold, never starts one. Other threads pass through.
-    """
-    with _NO_SPAWN_LOCK:
-        if getattr(client._spawn_once, '_headless_no_spawn', False):
-            return
-        original = client._spawn_once
-
-        def guarded() -> None:
-            if getattr(_WARM_ATTEMPT, 'missed', None) is None:
-                original()
-            else:
-                _WARM_ATTEMPT.missed = True
-
-        guarded._headless_no_spawn = True
-        client._spawn_once = guarded
-
-
 def _warm_reply(op: str, params: dict, repo: str, artifacts: Path, timeout: float | None = None) -> dict | None:
     """Ask the warm engine at this worker's published engine root; None means cold.
 
@@ -428,14 +403,11 @@ def _warm_reply(op: str, params: dict, repo: str, artifacts: Path, timeout: floa
             note['token'] = skew.compute_client_token(root)
         except skew.UnstampedEngineRootError:
             return settle('cold', 'unstamped_root')
-        _install_no_spawn_seam(client)
-        _WARM_ATTEMPT.missed = False
-        try:
-            reply = client.try_warm_dispatch({'jsonrpc': '2.0', 'id': 1, 'method': op, 'params': params,
-                                              '_origin_worktree': repo}, read_deadline_secs=timeout)
-            missed = _WARM_ATTEMPT.missed
-        finally:
-            _WARM_ATTEMPT.missed = None
+        reply = client.try_warm_dispatch_no_spawn(
+            {'jsonrpc': '2.0', 'id': 1, 'method': op, 'params': params, '_origin_worktree': repo},
+            read_deadline_secs=timeout,
+        )
+        missed = client.spawn_wanted()
     except Exception as exc:
         return settle('cold', f'warm_preamble_error: {type(exc).__name__}: {exc}')
     if reply is not None:
@@ -464,6 +436,8 @@ def _invoke_source(op: str, params: dict, repo: str, artifacts: Path, timeout: f
 
         # Emission can return a live token: never serialize that reply to the workspace.
         compute_client_token(_executor_root())
+        if params.get('launcher_child') is True:
+            params = {**params, 'headless_runner': True}
         reply = asyncio.run(dispatch_message({'jsonrpc': '2.0', 'id': 1, 'method': op,
                                              'params': params, '_origin_worktree': repo}))
         if 'error' in reply:
@@ -1186,7 +1160,8 @@ def _reverify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float,
             raise ValueError("review runner did not verify the measured revision")
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         return {**receipt, "reverify_error": f"host reverify test leg failed: {exc}"}
-    for key in ("failing", "failing_detail", "passed_alone", "passed_at_base", "pre_existing", "tests_run"):
+    for key in ("failing", "failing_detail", "passed_alone", "passed_at_base", "pre_existing", "tests_run",
+                "zero_run_cause", "import_error", "import_error_text"):
         if key in measured:
             receipt[key] = measured[key]
     receipt["not_run"] = list(dict.fromkeys(
@@ -1327,6 +1302,34 @@ def _cancelled_run_refusal(record: dict) -> str | None:
         return None
 
 
+def _refresh_owner_workflow(record: dict) -> None:
+    if record.get("backend") != "codex" or not record.get("registration_generation"):
+        return
+    try:
+        from coordinator_core.codex_status import WORKFLOW_PROGRESS
+        from coordinator_core.host_hooks.codex_lifecycle import refresh_status_warm
+        from coordinator_core.session.external_registry import lookup
+        from coordinator_core.tui_status.session_status import SessionStatusStore
+
+        sid, root = record["caller_session_id"], record["repo_root"]
+        binding = SessionStatusStore().bound_run(sid, Path(root))
+        if binding is None:
+            return
+        owner, run_id, fire_id = binding
+        if (owner.generation, run_id, fire_id) == (
+            record["registration_generation"], record["run_id"], record["fire_id"]
+        ):
+            registered = lookup(sid) or {}
+            if registered.get("provider") != "codex":
+                return
+            payload = {"session_id": sid, "cwd": root}
+            if isinstance(registered.get("transcript_path"), str):
+                payload["transcript_path"] = registered["transcript_path"]
+            refresh_status_warm(payload, WORKFLOW_PROGRESS)
+    except Exception:
+        return
+
+
 def _preflight_failed(record_path: Path, record: dict, exc: Exception) -> dict:
     """Release a failed reservation and retain the error before a driver starts."""
     record.update(state='exited', exit_code=1, outcome='failed',
@@ -1335,6 +1338,7 @@ def _preflight_failed(record_path: Path, record: dict, exc: Exception) -> dict:
                   outcome_basis='headless preflight failed before execution')
     record['notify_owner_released'] = True
     _save(record_path, record)
+    _refresh_owner_workflow(record)
     if record.get('notify_to'):
         try:
             record.update(_notify(record_path, record))
@@ -1759,10 +1763,16 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                 journal({'type': 'started', 'pid': process.pid, 'script_path': str(script)})
                 with ThreadPoolExecutor(max_workers=8) as workers:
                     pending_agents = []
+                    last_phase, refresh = None, None
                     try:
                         for line in process.stdout:
                             event = json.loads(line)
                             journal(event)
+                            if event.get("type") == "event" and event.get("event") == "phase":
+                                phase = event.get("phase")
+                                if isinstance(phase, str) and phase != last_phase and (refresh is None or refresh.done()):
+                                    last_phase = phase
+                                    refresh = workers.submit(_refresh_owner_workflow, record)
                             if event.get('event') == 'workflow-start':
                                 child_path = event.get('script_path')
                                 if isinstance(child_path, str) and child_path not in child_workflows:
@@ -1851,6 +1861,7 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
     record['notify_owner_released'] = True
     _save(record_path, record)
     journal({'type': 'completed', 'exit_code': record['exit_code']})
+    _refresh_owner_workflow(record)
     if record.get('outcome') == 'failed' and record.get('run_id'):
         # A killed or crashed runtime never reaches the script's halt finaliser, so a `resumed` marker would
         # outlive its fire and hide the run from every halted-only lookup (a refire then mints a fresh run).

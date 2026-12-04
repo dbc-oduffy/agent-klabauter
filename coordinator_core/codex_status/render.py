@@ -1,7 +1,7 @@
 """A complete companion bar; native Codex footer remains built-in items only."""
 from __future__ import annotations
 
-from coordinator_core.tui_status.fields import UNKNOWN, format_line, resolve_name
+from coordinator_core.tui_status.fields import UNKNOWN, footer, format_line, resolve_name
 
 
 NATIVE_FOOTER = ["thread-name"]
@@ -14,14 +14,6 @@ NATIVE_COMBINED_ITEM = "model-with-reasoning"
 
 def registered_alias(sid: str) -> str | None:
     return resolve_name("codex", [sid])
-
-
-def workflow_token(run: object) -> str | None:
-    """`wf <run-id prefix> <outcome or stage>` for the current session's run, None without one."""
-    if not isinstance(run, dict) or not isinstance(run.get("run_id"), str) or not run["run_id"]:
-        return None
-    state = run.get("terminal_outcome") or run.get("stage") or UNKNOWN
-    return f"wf {run['run_id'][:8]} {state}"
 
 
 def render(value: dict) -> str:
@@ -38,7 +30,7 @@ def render(value: dict) -> str:
         middle.append(value.get("model") or MODEL_NOT_OBSERVED)
     if NATIVE_EFFORT_ITEM not in native and NATIVE_COMBINED_ITEM not in native:
         middle.append(value.get("effort") or UNKNOWN)
-    workflow = workflow_token(value.get("workflow"))
+    workflow = footer(value.get("workflow"))
     if workflow:
         middle.append(workflow)
     return format_line(value.get("alias") or UNREGISTERED, value.get("before_compact_percent"), usd, partial,

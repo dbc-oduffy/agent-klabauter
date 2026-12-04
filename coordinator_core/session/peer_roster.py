@@ -120,6 +120,18 @@ class PeerRow:
     the same fact. This field does not re-derive `reachability.
     _not_reachable_reason`'s per-id classification; it reports only the
     harness-wide predicate that classification's first branch consults.
+
+    Joined discovery fields: `repo` is the nearest `.git` ancestor of the
+    registry record's cwd (stat walk, no spawn), `None` for a row with no
+    registry record, never guessed. `provider` is the record's provider, else
+    its router vendor, else `"claude"`; `kind` is unchanged. `box` is the
+    Unimatrix box id (`_unimatrix.paths.box_id`; a local row carries
+    `local_box()`). `unimatrix_address` is the exact `unimatrix-send --to`
+    name, joined on native session id (a face `target`, a codex binding's
+    projected address) or a local Claude record's own name; `None` when two
+    live local records share the name or no endpoint is registered. A
+    foreign-box face is `<name>.<box>`, never the local name. `ready` is
+    `unimatrix_address` set and its endpoint existing.
     """
 
     session_id: str
@@ -136,6 +148,11 @@ class PeerRow:
     pid: Optional[int] = None
     role: str = ROLE_EM
     send_via: Optional[str] = None
+    repo: Optional[str] = None
+    provider: str = "claude"
+    box: Optional[str] = None
+    unimatrix_address: Optional[str] = None
+    ready: bool = False
 
 
 class _FaceJoin(NamedTuple):
@@ -147,6 +164,78 @@ class _FaceJoin(NamedTuple):
 
 
 _NO_JOIN = _FaceJoin({}, set(), {})
+
+
+_UNIMATRIX_MODULES: Dict[str, object] = {}
+
+
+def _unimatrix_module(name: str) -> Optional[object]:
+    """`coordinator/bin/_unimatrix/<name>.py` loaded once by file path; None when it cannot load."""
+    if name not in _UNIMATRIX_MODULES:
+        module = None
+        try:
+            import importlib.util
+
+            path = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / "_unimatrix" / f"{name}.py"
+            spec = importlib.util.spec_from_file_location(f"_peer_roster_unimatrix_{name}", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception:
+            module = None
+        _UNIMATRIX_MODULES[name] = module
+    return _UNIMATRIX_MODULES[name]
+
+
+def _local_box() -> Optional[str]:
+    paths = _unimatrix_module("paths")
+    try:
+        return paths.local_box() if paths is not None else None
+    except Exception:
+        return None
+
+
+def _box_of(raw: Optional[str]) -> Optional[str]:
+    """The Unimatrix box id of a row's `box` field; the local box when the field is absent."""
+    if not raw:
+        return _local_box()
+    paths = _unimatrix_module("paths")
+    try:
+        return paths.box_id(raw) if paths is not None else None
+    except Exception:
+        return None
+
+
+def _endpoint_exists(endpoint: Optional[str]) -> bool:
+    transport = _unimatrix_module("transport")
+    if not endpoint or transport is None:
+        return False
+    try:
+        return bool(transport.endpoint_exists(endpoint))
+    except Exception:
+        return False
+
+
+def _repo_of(cwd: Optional[str]) -> Optional[str]:
+    """Nearest ancestor of `cwd` (itself included) holding `.git`; no git spawn."""
+    if not cwd:
+        return None
+    try:
+        here = Path(cwd)
+        for candidate in (here, *here.parents):
+            if (candidate / ".git").exists():
+                return str(candidate)
+    except OSError:
+        return None
+    return None
+
+
+def _sendable(name: Optional[str], box: Optional[str], endpoint: Optional[str]) -> tuple:
+    """`(unimatrix_address, ready)` for a router name on `box`: box-suffixed when `box` is foreign."""
+    if not name:
+        return None, False
+    local = _local_box()
+    address = name if box is None or box == local else f"{name}.{box}"
+    return address, _endpoint_exists(endpoint)
 
 
 def _peers_json_targets() -> Dict[tuple, Set[str]]:
@@ -258,6 +347,10 @@ def _unjoined_face_rows(
                 pid=None,
                 role=_role_of(fsid, face, external),
                 send_via=SEND_VIA_UNIMATRIX if address is not None else None,
+                provider=face.vendor or "unknown",
+                box=_box_of(face.box),
+                unimatrix_address=address,
+                ready=address is not None and _endpoint_exists(face.messaging_socket_path),
             )
         )
     return rows
@@ -337,6 +430,8 @@ def _worker_rows(
                     kind=provider,
                     pid=int(rec["pid"]),
                     role=ROLE_WORKER_LEG,
+                    provider=provider,
+                    box=_local_box(),
                 )
             )
         except Exception:
@@ -559,6 +654,10 @@ def build_roster(
     external = _external_rows()
     rows: List[PeerRow] = []
     join = _join_vendor_faces(snapshot, raise_on_failure=raise_on_failure) if discovery else _NO_JOIN
+    plain_names = Counter(
+        r.name for r in snapshot.values()
+        if type(r) is harness_registry.RegistryRecord and r.name and _process_alive(r.pid, r.start_epoch)
+    )
     for sid, record in snapshot.items():
         if discovery and isinstance(record, harness_registry.VendorFaceRecord):
             continue
@@ -573,6 +672,23 @@ def build_roster(
         ref = candidate.ref if candidate is not None else None
         running_seconds = max(0.0, now - record.start_epoch)
         kind = getattr(record, "provider", "claude")
+
+        provider = getattr(record, "provider", None) or getattr(record, "vendor", None) or "claude"
+        box = _box_of(getattr(record, "box", None))
+        if isinstance(record, harness_registry.ExternalRegistryRecord):
+            joined_face = join.by_sid.get(sid)
+            if getattr(record, "unimatrix_address", None):
+                uni_address, ready = record.unimatrix_address, bool(record.unimatrix_ready)
+            elif joined_face is not None and kind != "codex":
+                uni_address, ready = _sendable(joined_face.name, box, joined_face.messaging_socket_path)
+            else:
+                uni_address, ready = None, False
+        elif isinstance(record, harness_registry.VendorFaceRecord):
+            uni_address, ready = _sendable(record.name, box, record.messaging_socket_path)
+        elif record.name and record.messaging_socket_path and plain_names[record.name] == 1:
+            uni_address, ready = _sendable(record.name, box, record.messaging_socket_path)
+        else:
+            uni_address, ready = None, False
 
         if discovery:
             face = join.by_sid.get(sid)
@@ -605,6 +721,11 @@ def build_roster(
                 pid=record.pid,
                 role=_role_of(sid, record, external),
                 send_via=send_via,
+                repo=_repo_of(record.cwd),
+                provider=provider,
+                box=box,
+                unimatrix_address=uni_address,
+                ready=ready,
             )
         )
     if discovery:

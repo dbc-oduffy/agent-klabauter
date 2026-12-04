@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from coordinator_core.ops.dispatch_emit import wake_digest
+from coordinator_core.ops.dispatch_emit.ask_compose import _review_test_infra_halt_js
 from coordinator_core.ops.dispatch_emit.landing_integrity import REVERIFY_INDETERMINATE
 from coordinator_core.ops.dispatch_emit.tests.test_grind_compose import _compose
 from coordinator_core.ops.review_mint import execute_review as er
@@ -111,6 +112,14 @@ def test_schema_declares_tests_run_and_not_run_and_keeps_them_optional():
     assert props["not_run"] == {"type": "array", "items": {"type": "string"}}
     assert "tests_run" not in er._REVERIFY_SCHEMA["required"]
     assert "not_run" not in er._REVERIFY_SCHEMA["required"]
+
+
+def test_worker_zero_run_reply_requests_optional_import_error_text():
+    for block in _both():
+        assert "include its import_error_text verbatim when present" in block
+    for field in ("zero_run_cause", "import_error_text"):
+        assert er._REVERIFY_SCHEMA["properties"][field] == {"type": "string"}
+        assert field not in er._REVERIFY_SCHEMA["required"]
 
 
 def test_node_test_files_are_selected_under_node_test_one_file_at_a_time():
@@ -222,6 +231,7 @@ def test_reverify_test_leg_runs_pinned_module_from_product_cwd(monkeypatch, tmp_
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(engine))
     clause = er._test_leg_clause(
         "abc123", "scratch/base.txt", "scratch/result.json", repo_root=str(product), shell="powershell",
+        run_id="ask-fixture",
     )
     command = next(part for part in clause.split(chr(96)) if "coordinator_core.ops.test_leg_run" in part)
     run = subprocess.run(
@@ -234,8 +244,8 @@ def test_reverify_test_leg_runs_pinned_module_from_product_cwd(monkeypatch, tmp_
     assert Path(origin) == module
     assert Path(cwd) == product
     assert argv == [
-        "--base-sha", "abc123", "--head-sha", "HEAD", "--base-export-out", "scratch/base.txt",
-        "--repo-root", product.as_posix(), "--out", "scratch/result.json", "--", "tests/test_sample.py",
+        "--repo-root", product.as_posix(), "--run-id", "ask-fixture", "--out", "scratch/result.json",
+        "--", "tests/test_sample.py",
     ]
 
 
@@ -251,28 +261,39 @@ def test_emitted_reverify_consumes_host_verdict_and_preserves_legacy_route():
         pytest.skip("Node is unavailable")
     block = _phase()
     script = (
-        "async function run(engineOp) { let workerCalls = 0;"
+        "async function run(engineOp, worker = {}) { let workerCalls = 0;"
+        " const _runId = 'test'; let _halted = null;"
         " const phase = () => {}; const _verifyOnly = false;"
         " const _reviewWave = []; const _reviewPrep = null;"
         " const agent = () => (++workerCalls, Promise.resolve({"
-        " edited: [], tests_run: 0, status_before: 'not_run', reverted: [] }));"
+        " edited: [], tests_run: 0, status_before: 'not_run', reverted: [], ...worker }));"
         + block
-        + " return [_reviewReverify, workerCalls]; }"
+        + _review_test_infra_halt_js(None)
+        + " return [_reviewReverify, workerCalls, _halted]; }"
         " const host = { edited: ['a.py','b.py'], tests_run: 1, status_before: 'pass', reverted: [] };"
         " const pass = await run(async (op, params) => {"
         " if (op !== 'review.reverify.host_test_leg' || params.slice_prefixes[0] !== 'prep') throw Error(op);"
         " return host; });"
         " const red = await run(async () => ({...host, status_before: 'fail'}));"
         " const closed = await run(async () => { throw Error('host timeout'); });"
-        " console.log(JSON.stringify([pass, red, closed, await run(undefined)]));"
+        " const empty = { tests_run: 0, status_before: 'indeterminate', zero_run_cause: 'import-error',"
+        " import_error_text: '  cannot import x\\r\\ntraceback' };"
+        " console.log(JSON.stringify([pass, red, closed, await run(undefined),"
+        " await run(async () => ({...host, ...empty})), await run(undefined, empty)]));"
     )
     proc = subprocess.run(
         [node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=10,
     )
     assert proc.returncode == 0, proc.stderr
-    passed, red, closed, legacy = json.loads(proc.stdout)
+    passed, red, closed, legacy, host_empty, worker_empty = json.loads(proc.stdout)
     assert (passed[0]["status_before"], passed[0]["tests_run"], passed[1]) == ("pass", 1, 0)
     assert (red[0]["status_before"], red[0]["tests_run"], red[1]) == ("fail", 1, 1)
     assert (closed[0]["status_before"], closed[1]) == ("indeterminate", 0)
     assert "host timeout" in closed[0]["reverify_error"]
     assert (legacy[0]["status_before"], legacy[1]) == ("not_run", 1)
+    assert (host_empty[1], worker_empty[1]) == (0, 1)
+    for result, _, halt in (host_empty, worker_empty):
+        assert result["zero_run_cause"] == "import-error"
+        assert result["import_error_text"] == "  cannot import x\r\ntraceback"
+        assert halt["halted"] == "test_infra_failure"
+        assert halt["detail"] == "review reverify ran zero tests (import-error): cannot import x"

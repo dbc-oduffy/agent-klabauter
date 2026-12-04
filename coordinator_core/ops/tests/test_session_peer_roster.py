@@ -113,6 +113,11 @@ def test_row_shape(monkeypatch: pytest.MonkeyPatch) -> None:
         "kind",
         "pid",
         "send_via",
+        "repo",
+        "provider",
+        "box",
+        "unimatrix_address",
+        "ready",
     }
     assert row["kind"] == "claude"
     assert row["send_via"] == "SendMessage"
@@ -150,6 +155,28 @@ def test_null_address_rows_say_the_harness_inbox_is_unbound(monkeypatch: pytest.
     assert len(rows) == 2
     assert all(row["address"] is None for row in rows)
     assert all(row["messaging_available"] is False for row in rows)
+
+
+def test_joined_fields_on_every_wire_row(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.session import peer_roster
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sock = tmp_path / "a.sock"
+    sock.write_text("")
+    snap = {
+        "sid-a": _record("agent-klabauter-57", str(sock), cwd=str(repo)),
+        "sid-b": _record("other-12", str(tmp_path / "absent.sock"), cwd=str(tmp_path)),
+    }
+    monkeypatch.setattr(hr, "snapshot", lambda: snap)
+    monkeypatch.setattr(hr, "self_record", lambda: None)
+
+    rows = {r["session_id"]: r for r in _session_peer_roster({})["rows"]}
+    assert all(r["box"] == peer_roster._local_box() and r["provider"] == "claude" for r in rows.values())
+    assert (rows["sid-a"]["repo"], rows["sid-a"]["unimatrix_address"], rows["sid-a"]["ready"]) == (
+        str(repo), "agent-klabauter-57", True)
+    assert (rows["sid-b"]["repo"], rows["sid-b"]["unimatrix_address"], rows["sid-b"]["ready"]) == (
+        None, "other-12", False)
 
 
 def test_empty_registry_yields_empty_rows_no_raise() -> None:

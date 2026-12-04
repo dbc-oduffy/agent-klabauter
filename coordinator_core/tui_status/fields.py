@@ -130,11 +130,12 @@ def footer(run: object | None, *, idle: bool = False) -> str | None:
     """
     if run is None:
         return "wf idle" if idle else None
-    run_id = getattr(run, "run_id", None)
-    if not run_id:
+    field = run.get if isinstance(run, dict) else lambda key: getattr(run, key, None)
+    run_id = field("run_id")
+    if not isinstance(run_id, str) or not run_id:
         return None
-    token = f"wf {run_id} {getattr(run, 'terminal_outcome', None) or getattr(run, 'stage', None) or UNKNOWN}"
-    code = getattr(run, "exit_code", None)
+    token = f"wf {run_id} {field('terminal_outcome') or field('stage') or UNKNOWN}"
+    code = field("exit_code")
     if isinstance(code, int) and not isinstance(code, bool) and code != 0:
         token += f" exit {code}"
     return token

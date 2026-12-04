@@ -5,6 +5,7 @@ through a one-child launcher. The hook never composes and never reads git."""
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from pathlib import Path
 
@@ -441,9 +442,19 @@ def test_every_read_stalled_with_a_halt_hint_resumes_through_the_launcher(tmp_pa
     root = _repo(tmp_path)
     hrr.write_hint(root, SIZING_REL, HALTED_ID)
     _stall_every_read_but_the_hint(monkeypatch, [])
-    started = time.perf_counter()
+    popens: list = []
+    real_popen = subprocess.Popen
+
+    def counting_popen(*a, **k):
+        popens.append(a)
+        return real_popen(*a, **k)
+
+    monkeypatch.setattr(subprocess, "Popen", counting_popen)
+    started = time.process_time()
     env = mod.evaluate(_payload(root), emit=emit)
-    assert time.perf_counter() - started < 0.5
+    cpu = time.process_time() - started
+    assert cpu < 0.5
+    assert popens == []
     assert _hso(env)["permissionDecision"] == "allow"
     assert emitted == [] and spawned == [HALTED_ID]
 

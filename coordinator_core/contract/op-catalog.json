@@ -1733,7 +1733,8 @@
               "SessionStart",
               "Stop",
               "SubagentStop",
-              "PostCompact"
+              "PostCompact",
+              "WorkflowProgress"
             ],
             "type": "string"
           },

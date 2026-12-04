@@ -131,6 +131,28 @@ def test_params_file_must_stay_inside_target_repo(tmp_path: Path) -> None:
         headless._invoke_source('dispatch.emit', {'paramsFile': str(outside)}, str(repo), repo / 'operation', 15)
 
 
+@pytest.mark.parametrize('launcher_child', [False, True])
+def test_headless_emit_recovers_runner_context_for_legacy_launcher_child(tmp_path, monkeypatch, launcher_child):
+    from coordinator_core import ipc
+    from coordinator_core.warm import skew
+
+    params = {'ask': True, 'sizing_path': 'sizing.yaml', 'launcher_child': launcher_child}
+    packet = tmp_path / 'defer-params.json'
+    packet.write_text(json.dumps(params))
+
+    async def observe(message):
+        assert message['method'] == 'dispatch.emit'
+        expected = {**params, 'headless_runner': True} if launcher_child else params
+        assert message['params'] == expected
+        return {'result': {'fire_args': {'runToken': 'private', 'repoRoot': str(tmp_path)}}}
+
+    monkeypatch.setattr(skew, 'compute_client_token', lambda root: 'fixture')
+    monkeypatch.setattr(ipc, 'dispatch_message', observe)
+    reply = headless._invoke_source('dispatch.emit', {'paramsFile': str(packet)}, str(tmp_path), tmp_path / 'op', 15)
+    assert reply == {'fire_args': {'repoRoot': str(tmp_path)}}
+    assert json.loads(packet.read_text()) == params
+
+
 @pytest.mark.parametrize('value', [
     {'run_id': 'ask-native-proof', 'halted_by': {'halted': 'refusal', 'reason': 'sizing-assemble failed'},
      'review': {'receipt': 'review: 0 verdicts'}, 'commit': None,
@@ -486,9 +508,9 @@ def owned_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_worker_ro
     real_bind = session_status.SessionStatusStore.bind_run
     monkeypatch.setattr(session_status, 'settings_home', lambda: tmp_path / 'home')
 
-    def spy(self, o, root, run_id):
-        binds.append((o, Path(root), run_id))
-        real_bind(self, o, root, run_id)
+    def spy(self, o, root, run_id, *, fire_id=None):
+        binds.append((o, Path(root), run_id, fire_id))
+        real_bind(self, o, root, run_id, fire_id=fire_id)
 
     monkeypatch.setattr(session_status.SessionStatusStore, 'bind_run', spy)
 
@@ -515,7 +537,7 @@ def test_registered_caller_stamps_stage_and_fire_record_and_binds_once(owned_sta
     stage = fx.stage()
     assert record['registration_generation'] == 'gen-1'
     assert (stage['fire_id'], stage['registration_generation']) == (record['fire_id'], 'gen-1')
-    assert fx.binds == [(fx.owner, fx.tmp, RUN)]
+    assert fx.binds == [(fx.owner, fx.tmp, RUN, record["fire_id"])]
 
 
 def test_preflight_failure_after_reservation_shows_as_that_attempts_terminal_outcome(owned_start) -> None:
@@ -682,3 +704,48 @@ def test_fire_status_derives_the_iso_twin_from_the_epoch_for_an_already_persiste
     seen = headless.fire.fire_status(path.stem, str(root))
     assert seen['status_checked_at_iso'] == '2026-12-03T21:46:27+00:00'
     assert seen['status_checked_at_iso'] == headless.fire._iso(seen['status_checked_at'])
+def test_workflow_phase_and_terminal_wake_the_bound_codex_owner_without_a_proxy(tmp_path, monkeypatch):
+    from threading import Event
+    from types import SimpleNamespace
+    from coordinator_core.host_hooks import codex_lifecycle
+    from coordinator_core.session import external_registry
+    from coordinator_core.tui_status import session_status
+
+    path = record(tmp_path, "return {};")
+    sid = "00000000-0000-4000-8000-000000000002"
+    owner = session_status.SessionOwner(sid, "gen", repo_root=tmp_path)
+    data = json.loads(path.read_text())
+    data.update(state="running", caller_session_id=sid, run_id="run-a", registration_generation=owner.generation)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    trace = tmp_path / "rollout.jsonl"
+    monkeypatch.setattr(external_registry, "lookup", lambda sid: {"provider":"codex", "transcript_path":str(trace)})
+    store = session_status.SessionStatusStore(tmp_path / "status", resolve_owner=lambda sid: owner)
+    store.bind_run(owner, tmp_path, "run-a", fire_id="test")
+    monkeypatch.setattr(session_status, "SessionStatusStore", lambda: store)
+    seen = []
+    observed = Event()
+
+    def refresh(payload, event):
+        state = json.loads(path.read_bytes())["state"]
+        journal = [json.loads(line) for line in Path(data["journal_path"]).read_text().splitlines()]
+        seen.append((payload, event, state, journal[-1].get("phase") or journal[-1]["type"]))
+        observed.set()
+
+    def stdout():
+        event = {"type":"event", "event":"phase", "phase":"Review"}
+        yield json.dumps(event)
+        assert observed.wait(1)
+        yield json.dumps(event)
+        yield json.dumps({"type":"result", "result":{}})
+
+    monkeypatch.setattr(codex_lifecycle, "refresh_status_warm", refresh)
+    monkeypatch.setattr(codex_lifecycle, "refresh_status_detached", lambda *a: pytest.fail("spawned a status proxy"))
+    monkeypatch.setattr(headless.subprocess, "Popen",
+                        lambda *a, **k: SimpleNamespace(pid=10, stdout=stdout(), wait=lambda:0, poll=lambda:0))
+    assert headless.execute(path, terminal_runner=lambda *args: None)["outcome"] == "clean"
+    payload = {"session_id":sid,"cwd":str(tmp_path),"transcript_path":str(trace)}
+    assert seen == [(payload,"WorkflowProgress","running","Review"),
+                    (payload,"WorkflowProgress","exited","completed")]
+    store.bind_run(owner, tmp_path, "run-a", fire_id="another-fire")
+    headless._refresh_owner_workflow(data)
+    assert len(seen) == 2

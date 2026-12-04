@@ -255,6 +255,16 @@ def _age(seconds) -> str:
     return f"{s}s" if s < 60 else f"{s // 60}m{s % 60:02d}s" if s < 3600 else f"{s // 3600}h{s % 3600 // 60:02d}m"
 
 
+def held_line(to, resp) -> str:
+    """The sender's `held for` line, with the router's `deliver_by` time when it stated one."""
+    by = resp.get("deliver_by")
+    when = (f", delivers by {time.strftime('%H:%M:%S', time.localtime(by))} (next turn start)"
+            if isinstance(by, (int, float)) else "")
+    outcomes = resp.get("outcomes")
+    failed = f"; {len(outcomes)} earlier undelivered ({', '.join(sorted(set(outcomes.values())))})" if outcomes else ""
+    return f"held for {to}: {resp.get('pending', 0)} pending, oldest {_age(resp.get('oldest_age_s') or 0)}{when}{failed}"
+
+
 def _pending_cell(pending) -> str:
     """`N, oldest <age>` from a router `codex_pending` entry; `-` when the peer is not Codex or the router sent none."""
     if not isinstance(pending, dict) or not isinstance(pending.get("pending"), int):
@@ -311,7 +321,8 @@ def _grok_queued_only(name, row, owner) -> bool:
 LEGEND = ("STATE ready: the router holds the peer's leg and queues the text to its spool or turn hook, read at "
           "the peer's next turn; queued-only: a Grok session with no listener, mail waits in its inbox; "
           "session: a registered Claude session reached over its own socket as a next-priority "
-          "user message. ALIVE yes/no/unknown is process evidence on disk, never a read receipt.")
+          "user message. ALIVE yes/no/unknown is process evidence on disk, never a read receipt; unverified: a far "
+          "Mistral row with no fresh origin liveness stamp, not a live session.")
 
 
 def _host_session_id(provider, prefix, name) -> "tuple[str, bool]":
@@ -394,10 +405,12 @@ def _claude_alive(name) -> str:
     return "yes" if _core_module("proc").pid_alive(pid) else "no"
 
 
-def _far_alive(name) -> str:
-    """`yes` for a far row whose mirror entry carries a fresh relay liveness stamp here, else `unknown`."""
+def _far_alive(name, vendor=None) -> str:
+    """`yes` for a far row whose mirror entry carries a fresh relay liveness stamp here, else `unknown` (`unverified` for a Mistral row)."""
     entry = _claude_entry(name)
-    return "yes" if entry and _core_module("protocol").far_liveness_fresh(entry) else "unknown"
+    if entry and _core_module("protocol").far_liveness_fresh(entry):
+        return "yes"
+    return "unverified" if vendor in _ROW_TARGET_PROBE_VENDORS else "unknown"
 
 
 _ROW_TARGET_PROBE_VENDORS = ("vibe", "mistral")
@@ -416,12 +429,12 @@ def _alive_cell(row) -> str:
     if vendor in _ALIVE_PROBES or vendor in _ROW_TARGET_PROBE_VENDORS:
         try:
             if row.get("this_box") is False:
-                return _far_alive(name)
+                return _far_alive(name, vendor)
             if vendor in _ROW_TARGET_PROBE_VENDORS:
                 return _vibe_alive(name, row.get("target"))
             return _ALIVE_PROBES[vendor](name)
         except Exception:
-            return "unknown"
+            return "unverified" if vendor in _ROW_TARGET_PROBE_VENDORS and row.get("this_box") is False else "unknown"
     return "-"
 
 
@@ -623,6 +636,13 @@ def own_session_name(entries=None, parent_of=None, start=None, max_depth: int = 
     return ""
 
 
+def _parent_binding(env, entries) -> "tuple[str, str]":
+    """(roster name, session id) of the one live row carrying the launching session id a headless worker inherits, else ('', id or '')."""
+    parent = env.get("COORDINATOR_PARENT_SESSION_ID") or ""
+    rows = [e["name"] for e in entries if parent and e.get("sessionId") == parent]
+    return (rows[0], parent) if len(rows) == 1 else ("", parent)
+
+
 def _vibe_route(target) -> str:
     """The roster route name of the live Vibe root `target` that owns this shell, else ''."""
     try:
@@ -718,6 +738,8 @@ def main(argv=None) -> int:
         req = {"op": "send", "to": a.to, "text": " ".join(a.text), "as_target": target, "as": "cli"}
         if me := (own_session_name() or _vibe_route(target) or _muse_route(target)):
             req["as_session"] = me
+        elif os.environ.get("COORDINATOR_PARENT_SESSION_ID") and (inherited := _parent_binding(os.environ, _session_entries())[0]):
+            req["as_session"], req["as_target"] = inherited, os.environ["COORDINATOR_PARENT_SESSION_ID"]
     else:
         p.error("give --to NAME and the message text, or --list")
     try:
@@ -737,6 +759,11 @@ def main(argv=None) -> int:
     if not resp.get("ok"):
         prefix = "" if a.list else f"undelivered: {a.to}: "
         print(prefix + resp.get("error", "failed"), file=sys.stderr)
+        if (parent := os.environ.get("COORDINATOR_PARENT_SESSION_ID")) and not a.list \
+                and "no unique live sender binding" in str(resp.get("error", "")):
+            body = json.dumps({"phase": "REQUEST", "session_id": parent, "declared_peak_mb": "<MB>"}, separators=(",", ":"))
+            print(f"next: coordinator-invoke groupem.admission_post '{body}' (replace \"<MB>\" with the integer peak)", file=sys.stderr)
+            return 1
         same_stem = [n for n in resp.get("same_stem") or () if isinstance(n, str) and n]
         if same_stem:
             print("live sessions sharing its stem (pick one with --to): " + ", ".join(same_stem), file=sys.stderr)
@@ -782,8 +809,10 @@ def main(argv=None) -> int:
             print(f"queued, unread for {a.to}: {resp['msg_id']} (no spool or journal row found; the leg has not confirmed reading it)")
         else:
             print(f"queued for {a.to}: {resp.get('msg_id') or 'awaiting consumption'}{note}")
+    elif resp.get("injected") is True:
+        print(f"injected for {a.to}: {resp.get('msg_id')}")
     elif resp.get("held") is True:
-        print(f"held for {a.to}: {resp.get('pending', 0)} pending, oldest {_age(resp.get('oldest_age_s') or 0)}")
+        print(held_line(a.to, resp))
     elif resp.get("user_message_chunk") is True:
         print(f"user_message_chunk {resp.get('session_id')}")
     elif resp.get("reply"):

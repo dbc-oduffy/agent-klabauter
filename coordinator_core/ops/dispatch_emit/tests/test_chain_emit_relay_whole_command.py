@@ -119,7 +119,8 @@ def _relay_params(out: dict) -> dict:
 
 
 @pytest.mark.parametrize("run_json", [False, True])
-def test_deferred_carry_relay_prepares_params_in_dispatch_emit(tmp_path, monkeypatch, run_json):
+@pytest.mark.parametrize("headless_runner", [False, True])
+def test_deferred_carry_relay_prepares_params_in_dispatch_emit(tmp_path, monkeypatch, run_json, headless_runner):
     rdir = tmp_path / "state" / "warp" / _ASK
     rdir.mkdir(parents=True)
     sizing_rel = "state/sizings/canonical.yaml"
@@ -129,6 +130,7 @@ def test_deferred_carry_relay_prepares_params_in_dispatch_emit(tmp_path, monkeyp
     digest = "a1" * 32
     script = des.write_deferred_script(tmp_path, {
         "ask": "build it", "ask_brief": brief, "em_context_digest": digest, "session_id": "owner",
+        "headless_runner": headless_runner,
     })
     params_file = json.loads(re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(), re.M)[1])
     initial = json.loads(Path(params_file).read_text(encoding="utf-8"))
@@ -153,6 +155,7 @@ def test_deferred_carry_relay_prepares_params_in_dispatch_emit(tmp_path, monkeyp
     assert digest not in out["prompts"][0]
     assert op._dispatch_emit(params)["ok"] is True
     emitted = calls[-1]
+    assert (emitted.get("headless_runner") is True) is headless_runner
     assert emitted["em_context_digest"] == digest
     assert emitted["session_id"] == "owner" and emitted["launcher_child"] is True
     assert emitted["target_root"] == tmp_path.as_posix()

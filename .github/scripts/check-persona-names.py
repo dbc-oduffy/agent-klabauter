@@ -303,6 +303,8 @@ PROTECTED_LITERALS = (
     '"game-dev@claude-unreal-holodeck"',
     "REPO_PROJECT_MAKIMA",
     "REPO_CLAUDE_UNREAL_HOLODECK",
+    "hooks.holodeck_research_first_nag",
+    "HOLODECK_HOOK_UE_RESEARCH_FIRST_DISABLED",
     "HALT_PROJECT_RAG_",
 )
 PROTECTED_LITERAL_RE = re.compile(

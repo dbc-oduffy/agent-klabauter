@@ -438,6 +438,6 @@ def test_render_omits_only_the_fields_the_native_footer_shows_and_marks_the_work
     assert combined == render({**base, "native_footer_items": ["model", "reasoning"]})
     assert " m " not in f" {combined} " and " e " not in f" {combined} "
     run = {"run_id": "0123456789", "stage": "build", "terminal_outcome": None}
-    assert render({**base, "workflow": run}).split(" · ")[3] == "wf 01234567 build"
-    assert render({**base, "workflow": {**run, "terminal_outcome": "halted"}}).split(" · ")[3] == "wf 01234567 halted"
+    assert render({**base, "workflow": run}).split(" · ")[3] == "wf 0123456789 build"
+    assert render({**base, "workflow": {**run, "terminal_outcome": "halted"}}).split(" · ")[3] == "wf 0123456789 halted"
     assert "wf " not in render({**base, "workflow": {"stage": "build"}})

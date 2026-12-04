@@ -400,13 +400,13 @@ def test_unreadable_or_malformed_native_footer_config_keeps_model_and_effort(tmp
 
 
 def test_current_session_workflow_is_shown_with_alias_and_coverage_mark(tmp_path, monkeypatch) -> None:
-    run = {"run_id": "97e4fae3aabbccdd", "stage": "review", "terminal_outcome": None, "fire_id": "f", "exit_code": None}
+    run = {"run_id": "ask-20261203T232242-f5e729", "stage": "review", "terminal_outcome": None, "fire_id": "f", "exit_code": None}
     monkeypatch.setattr(hook, "current_workflow", lambda sid: run if sid == SID else None)
     title = _handled_title(tmp_path, monkeypatch, coverage={"subagents": False, "workflows": True})
-    assert title.startswith("actual-route · gpt-6.2-sol · high · wf 97e4fae3 review · ")
+    assert title.startswith("actual-route · gpt-6.2-sol · high · wf ask-20261203T232242-f5e729 review · ")
     assert title.endswith(f"~$1.23{PARTIAL_MARK}")
     monkeypatch.setattr(hook, "current_workflow", lambda sid: {**run, "terminal_outcome": "failed", "exit_code": 1})
-    assert " · wf 97e4fae3 failed · " in _handled_title(tmp_path, monkeypatch)
+    assert " · wf ask-20261203T232242-f5e729 failed exit 1 · " in _handled_title(tmp_path, monkeypatch)
     monkeypatch.setattr(hook, "current_workflow", lambda sid: None)
     assert "wf " not in _handled_title(tmp_path, monkeypatch)
 
@@ -562,3 +562,42 @@ def test_windows_title_uses_directory_daemon_and_confirms_owner(tmp_path, monkey
     result = hook.apply_title(value(), str(tmp_path))
     assert result["updated"] is (SID in loaded)
     assert ("thread/name/set" in [method for method, _ in calls]) is (SID in loaded)
+
+
+def test_workflow_refresh_uses_existing_unix_socket_or_skips_without_a_proxy(tmp_path, monkeypatch):
+    calls = []
+    connection = _connection(calls, [SID], tmp_path)
+    _patch_app_server(monkeypatch, connection)
+    monkeypatch.setattr(hook.CodexAdapter, "proxy_argv", lambda self: pytest.fail("started a proxy"))
+    sock = "existing-socket"
+    monkeypatch.setattr(hook.session_server, "read_record", lambda sid: {"sock":sock})
+    monkeypatch.setattr(hook.session_server, "read_directory_port", lambda cwd: None)
+
+    def connect(path, *, timeout):
+        assert path == sock and timeout <= 0.2
+        return contextlib.nullcontext(connection)
+
+    monkeypatch.setattr(hook.codex_app_server, "connect_unix", connect)
+    assert hook.apply_title(value(), str(tmp_path), existing_server_only=True)["updated"]
+    monkeypatch.setattr(hook.session_server, "read_record", lambda sid: None)
+    assert hook.apply_title(value(), str(tmp_path), existing_server_only=True) == {
+        "updated": False, "reason": "no existing Codex status endpoint"
+    }
+
+
+def test_workflow_event_updates_title_from_cache_without_collecting_usage(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(hook, "cached_snapshot", lambda sid: value())
+    monkeypatch.setattr(hook, "snapshot", lambda params: pytest.fail("rescanned transcripts during workflow progress"))
+    monkeypatch.setattr(hook, "is_box_holder", lambda sid: pytest.fail("read nominations for ordinary workflow progress"))
+    monkeypatch.setattr(hook, "current_workflow", lambda sid: {"run_id":"run-a", "stage":"Review"})
+    monkeypatch.setattr(hook, "record_result", lambda *args: None)
+
+    def apply(snapshot, cwd, *, existing_server_only):
+        assert existing_server_only and cwd == str(tmp_path)
+        seen.append(hook.status_title(snapshot))
+        return {"updated": True}
+
+    monkeypatch.setattr(hook, "apply_title", apply)
+    assert hook.handle({"session_id":SID, "cwd":str(tmp_path)}, hook.WORKFLOW_PROGRESS)["updated"]
+    assert "wf run-a Review" in seen[0]

@@ -2650,8 +2650,10 @@ def _review_test_infra_halt_js(sizing_rel: Optional[str]) -> str:
         "+ ' is a file this run wrote and it failed collection; the in-run fix leg could not make it collect', "
         "next_action: 'Fix ' + _roP + ' so it collects; the engine re-runs the leg and resumes this paused run itself (' + "
         + json.dumps(_PAUSE_LISTING) + " + ')' }; } "
-        "else { _halted = { halted: 'test_infra_failure', run_id: _runId, "
-        "detail: 'review reverify ran zero tests (' + _reviewReverify.zero_run_cause + ')', "
+        "else { const _first = typeof _reviewReverify.import_error_text === 'string' "
+        "? _reviewReverify.import_error_text.split(/\\r?\\n/, 1)[0].trim().slice(0, 300) : ''; "
+        "_halted = { halted: 'test_infra_failure', run_id: _runId, "
+        "detail: 'review reverify ran zero tests (' + _reviewReverify.zero_run_cause + ')' + (_first ? ': ' + _first : ''), "
         "next_action: 'The engine re-derives the targeted tests and resumes this paused run itself (' + "
         + json.dumps(_PAUSE_LISTING) + " + ')' }; } }"
     )

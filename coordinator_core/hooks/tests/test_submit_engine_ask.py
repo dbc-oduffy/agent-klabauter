@@ -94,6 +94,8 @@ def test_submit_call_is_what_every_guard_names() -> None:
 def test_minted_step_names_the_fire_not_the_submit() -> None:
     text = warp_fire.minted_step("state/warp/x/run.js")
     assert "state/warp/x/run.js" in text and "workflow.fire" in text
+    assert "Keep this mint staged during a Group EM hold" in text
+    assert "After admission, fire its deferred script" in text
     assert "do not call engine_ask.submit again" in text
     assert warp_fire.fire_command() not in text
     assert warp_fire.fire_command() in warp_fire.fire_step()

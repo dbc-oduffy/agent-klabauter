@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -107,3 +108,87 @@ def test_phase_unknown_on_exception(monkeypatch: pytest.MonkeyPatch, tmp_path: P
 
     monkeypatch.setattr(poll, "session_workflow_run_ids", boom)
     assert session_route_phase(tmp_path, "s") == "unknown"
+
+
+@pytest.mark.parametrize("legacy_binding", [False, True])
+@pytest.mark.parametrize("state,exit_code,driver_live,reservation_age,expected", [
+    ("running", None, True, 0, "in_flight"),
+    ("running", None, False, 0, "unknown"),
+    ("pending", None, False, 1, "in_flight"),
+    ("pending", None, False, 31, "unknown"),
+    ("exited", 1, False, 0, "halted"),
+    ("exited", 0, False, 0, "unknown"),
+])
+def test_native_guard_uses_bound_fire_without_harness_record(
+    monkeypatch, tmp_path, state, exit_code, driver_live, reservation_age, expected, legacy_binding,
+):
+    from coordinator_core.hooks import _em_post_fire
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, stamp_run_fire, write_run_stage_at
+    from coordinator_core.ops.workflow_fire import fire
+    from coordinator_core.tui_status import session_status
+
+    sid = "00000000-0000-4000-8000-000000000002"
+    run_id = "ask-native"
+    owner = session_status.SessionOwner(sid, "registration", repo_root=tmp_path)
+    store = session_status.SessionStatusStore(tmp_path / "status", resolve_owner=lambda _: owner)
+    monkeypatch.setattr(session_status, "SessionStatusStore", lambda: store)
+    _route(monkeypatch, [], None)
+    _touched(monkeypatch, [])
+    monkeypatch.setattr(sizing, "_repo_root", lambda _: str(tmp_path))
+    registry = tmp_path / "fire-records"
+    registry.mkdir()
+    monkeypatch.setattr(fire, "_registry_dir", lambda _: registry)
+    monkeypatch.setattr(fire, "_driver_live", lambda _: driver_live)
+
+    store.bind_run(owner, tmp_path, run_id, fire_id=None if legacy_binding else "native-fire")
+    stage_dir = record_dir(tmp_path, run_id)
+    write_run_stage_at(stage_dir, "staged", session_id=sid)
+    if legacy_binding:
+        assert stamp_run_fire(tmp_path, run_id, "native-fire", owner.generation)
+    receipt = {
+        "fire_id": "native-fire", "run_id": run_id, "executor": "headless", "caller_session_id": sid,
+        "registration_generation": owner.generation, "repo_root": str(tmp_path),
+        "state": state, "exit_code": exit_code, "reserved_at": time.time() - reservation_age,
+    }
+    path = registry / "native-fire.json"
+    path.write_text(json.dumps(receipt), encoding="utf-8")
+
+    phase = session_route_phase(tmp_path, sid)
+    assert (phase, phase.run_id) == (expected, run_id)
+    assert _em_post_fire.live_run_ids(sid, str(tmp_path)) == ([run_id] if expected == "in_flight" else [])
+    assert session_sizing_state({"cwd": str(tmp_path)}, sid) == (True, False)
+
+    path.write_text(json.dumps({**receipt, "registration_generation": "retired"}), encoding="utf-8")
+    assert session_route_phase(tmp_path, sid) == "unfired"
+    assert _em_post_fire.live_run_ids(sid, str(tmp_path)) == []
+
+
+@pytest.mark.parametrize("caller, same_repo, started, driver_live, expected", [
+    ("requesting-codex", True, True, True, "in_flight"),
+    ("other-codex", True, True, True, "unfired"),
+    ("requesting-codex", False, True, True, "unfired"),
+    ("requesting-codex", True, False, True, "unfired"),
+    ("requesting-codex", True, True, False, "unfired"),
+])
+def test_native_prior_fire_requires_the_same_caller_and_repo(
+    monkeypatch, tmp_path, caller, same_repo, started, driver_live, expected,
+):
+    from coordinator_core.ops.workflow_fire import fire
+    from coordinator_core.tui_status import session_status
+
+    _route(monkeypatch, [], None)
+    store = session_status.SessionStatusStore(tmp_path / "status", resolve_owner=lambda _: None)
+    monkeypatch.setattr(session_status, "SessionStatusStore", lambda: store)
+    registry = tmp_path / "fire-records"
+    registry.mkdir()
+    monkeypatch.setattr(fire, "_registry_dir", lambda _: registry)
+    monkeypatch.setattr(fire, "_driver_live", lambda _: driver_live)
+    receipt = {
+        "fire_id": "native-fire", "run_id": "ask-native", "executor": "headless",
+        "caller_session_id": caller, "repo_root": str(tmp_path if same_repo else tmp_path / "other"),
+        "execution_started": started, "state": "running",
+    }
+    (registry / "native-fire.json").write_text(json.dumps(receipt), encoding="utf-8")
+
+    phase = session_route_phase(tmp_path, "requesting-codex", "ask-native")
+    assert (phase, phase.run_id) == (expected, "ask-native" if expected == "in_flight" else None)

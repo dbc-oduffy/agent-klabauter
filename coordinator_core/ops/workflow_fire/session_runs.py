@@ -79,24 +79,46 @@ def _journal_phase(registry: Path, fire_id: str) -> str | None:
     except OSError:
         return None
     for line in reversed(tail.splitlines()):
+        if b'"phase"' not in line and b'"agent"' not in line:
+            continue
         try:
             event = json.loads(line)
         except (ValueError, UnicodeError):
             continue
-        if isinstance(event, dict) and event.get("type") == "agent":
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "event" and event.get("event") == "phase":
+            phase = _display_phase(event.get("phase"))
+            if phase is not None:
+                return phase
+        if event.get("type") == "agent":
             label = event.get("label")
             options = event.get("options")
-            if not isinstance(label, str) and isinstance(options, dict):
-                label = options.get("label")
+            if isinstance(options, dict):
+                phase = _display_phase(options.get("phase"))
+                if phase is not None:
+                    return phase
+                if not isinstance(label, str):
+                    label = options.get("label")
             if isinstance(label, str):
                 prefix = label.partition(":")[0]
                 return prefix if prefix in ("review", "plan-author") else "executing"
     return None
 
 
+def _display_phase(value: object) -> str | None:
+    if not isinstance(value, str) or not value.isprintable():
+        return None
+    phase = value.strip()
+    if not 0 < len(phase) <= 40:
+        return None
+    canonical = phase.casefold()
+    return canonical if canonical in ("review", "plan-author", "executing") else phase
+
+
 def scoped_session_run_status(
     repo_root: Path, session_id: str, generation: str, observed_at: float | None, *,
-    bound_run_id: str | None = None, only_run_id: str | None = None,
+    bound_run_id: str | None = None, bound_fire_id: str | None = None, only_run_id: str | None = None,
 ) -> SessionRun | None:
     """Recover the current owned fire in this repo, preferring active runs over finished runs."""
     from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_stage
@@ -108,16 +130,18 @@ def scoped_session_run_status(
         return None
     if bound_run_id:
         stage = read_run_stage(repo_root, bound_run_id) or {}
-        fire_id = stage.get("fire_id")
-        if (isinstance(fire_id, str) and safe_id(fire_id)
-                and stage.get(SUBMITTER_FIELD, stage.get("session_id")) == session_id
+        fire_id = bound_fire_id
+        if (fire_id is None and stage.get(SUBMITTER_FIELD, stage.get("session_id")) == session_id
                 and stage.get("registration_generation") == generation
                 and stage.get("stage") in ("minted", "staged")):
+            fire_id = stage.get("fire_id")
+        if isinstance(fire_id, str) and safe_id(fire_id):
             record = fire._read_record(fire._record_path(registry, fire_id))
             if (_owned_fire(record, fire_id, session_id) and record.get("run_id") == bound_run_id
-                    and record.get("registration_generation", generation) == generation
-                    and record.get("state") in ("pending", "running")):
-                return _project_fire(registry, record, stage)
+                    and record.get("registration_generation", generation) == generation):
+                record = _observe_headless_state(record)
+                if record.get("state") in ("pending", "running"):
+                    return _project_fire(registry, record, stage)
 
     latest: dict[str, tuple[tuple[float, str], dict, dict]] = {}
     for path in registry.glob("*.json"):
@@ -152,7 +176,7 @@ def scoped_session_run_status(
             original = _epoch(stage.get("started_at"))
             if observed_at is None or started is None or original is None or min(started, original) < int(observed_at) + 1:
                 continue
-        latest[run_id] = (key, record, stage)
+        latest[run_id] = (key, _observe_headless_state(record), stage)
 
     if not latest:
         return None
@@ -167,6 +191,14 @@ def _owned_fire(record: dict | None, fire_id: str, session_id: str) -> bool:
             and record.get("caller_session_id") == session_id and record.get("fire_id") == fire_id)
 
 
+def _observe_headless_state(record: dict) -> dict:
+    if record.get("state") != "running" or not isinstance(record.get("pid"), int):
+        return record
+    from coordinator_core.ops.workflow_fire.notify import _refresh_headless
+
+    return _refresh_headless(record)
+
+
 def _project_fire(registry: Path, record: dict, stage: dict) -> SessionRun:
     fire_id = record["fire_id"]
     run_id, state = record["run_id"], record["state"]
@@ -178,6 +210,10 @@ def _project_fire(registry: Path, record: dict, stage: dict) -> SessionRun:
     if stage.get("fire_id") == fire_id:
         current = _run_stage(run_id, stage, include_phase=True)
         if current is not None and (state != "exited" or current.terminal_outcome is not None):
+            if state == "running" and current.stage in ("minted", "staged"):
+                phase = _journal_phase(registry, fire_id)
+                if phase is not None:
+                    return SessionRun(run_id, phase, fire_id=fire_id)
             return SessionRun(run_id, current.stage, current.terminal_outcome, fire_id, exit_code)
     if state == "exited":
         return SessionRun(run_id, state, outcome if outcome in ("clean", "unknown") else "unknown", fire_id, exit_code)

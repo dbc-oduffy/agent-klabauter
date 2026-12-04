@@ -445,3 +445,10 @@ def test_halted_runs_withheld_path_owns_nothing(owned_repo, monkeypatch: pytest.
 
     idx.add_run(owned_repo, "halted-run", ["scripts/withheld.py"])
     assert not _post_fire_advised(mod.op(_edit(owned_repo, "scripts/withheld.py")))
+
+
+def test_native_fire_retains_the_open_em_row_exemption(em_repo, monkeypatch):
+    _runs(monkeypatch, [])
+    monkeypatch.setattr(pf, "_native_live_run_id", lambda sid, root: "r1")
+    assert pf.is_product_path(str(em_repo / "src" / "peer.py"), str(em_repo), "s1") is True
+    assert pf.is_product_path(str(em_repo / "docs" / "verdict.md"), str(em_repo), "s1") is False

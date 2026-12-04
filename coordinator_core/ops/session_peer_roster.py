@@ -50,6 +50,11 @@ def _row_to_dict(row: "peer_roster.PeerRow") -> Dict[str, Any]:
         "kind": row.kind,
         "pid": row.pid,
         "send_via": row.send_via,
+        "repo": row.repo,
+        "provider": row.provider,
+        "box": row.box,
+        "unimatrix_address": row.unimatrix_address,
+        "ready": row.ready,
     }
 
 
@@ -66,7 +71,15 @@ def _session_peer_roster(params: dict, repo_root: Optional[Path] = None) -> dict
     Returns:
         {"rows": [{"session_id", "address", "name", "ref", "cwd", "status",
                     "running_seconds", "is_self", "self_determination",
-                    "messaging_available", "kind", "pid", "send_via"}, ...]}
+                    "messaging_available", "kind", "pid", "send_via", "repo",
+                    "provider", "box", "unimatrix_address", "ready"}, ...]}
+
+    `unimatrix_address` is the exact `unimatrix-send.py --to` name for the
+    session (joined on native session id, box-suffixed when foreign; null
+    when none is registered or the name is shared by two live local
+    sessions), `ready` is whether its endpoint exists now, `box` the
+    Unimatrix box id, `provider` the session's vendor, and `repo` the git
+    root of its registry cwd (null with no registry record).
 
     Discovery roster: local sessions of every vendor, each with the address
     to send to and `send_via` naming the send command (`SendMessage` for a

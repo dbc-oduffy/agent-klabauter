@@ -1076,6 +1076,29 @@ def test_runtime_check_is_read_only(runtime_box, monkeypatch):
     assert not hp.parent.exists()
 
 
+@pytest.mark.parametrize(("doctrine", "hook_drift"), [
+    ("current", False), ("stale", False), ("missing", False), ("current", True),
+])
+def test_codex_runtime_check_reports_managed_peer_doctrine(runtime_box, doctrine, hook_drift):
+    root, hp = runtime_box
+    dest = ui.settings_home() / "unimatrix"
+    ui.seed_codex_hook(hp, dest, str(root))
+    if hook_drift:
+        data = json.loads(hp.read_text())
+        del data["hooks"]["Stop"]
+        hp.write_text(json.dumps(data))
+    rules = ui.codex_rules_path()
+    block = ui.render_peer_doctrine(dest)
+    content = {"current": block, "stale": block.replace("peer doctrine", "old doctrine"), "missing": ""}[doctrine]
+    rules.write_text(f"operator before\n{content}operator after\n")
+    before = (rules.read_bytes(), hp.read_bytes())
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, check=True, out=out) == 0
+    assert f"peer_doctrine={doctrine}" in out.getvalue()
+    assert ("hook Stop drift" in out.getvalue()) is hook_drift
+    assert (rules.read_bytes(), hp.read_bytes()) == before
+
+
 @pytest.mark.parametrize("failure", ["missing", "empty", "conflict"])
 def test_runtime_skill_failure_withholds_ready_and_allows_retry(runtime_box, monkeypatch, failure):
     root, hp = runtime_box

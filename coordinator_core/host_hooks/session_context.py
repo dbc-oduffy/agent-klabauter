@@ -45,8 +45,13 @@ def family_of(payload, family=None) -> str | None:
 def engine_dispatch_steer(family: str | None) -> str:
     """EM session-start steer: dispatch goes through the engine; a native child is given the family's worker-tier model."""
     from coordinator_core.agent_pipe.model_tiers import model_for_agent
-    text = ("Dispatch goes through the engine: submit work with `coordinator-invoke engine_ask.submit "
-            "--params-file <file>` (the engine-ask skill), not native spawn_agent.")
+    text = (
+        "For work already requiring formal engine routing, use "
+        "`coordinator-invoke engine_ask.submit --params-file <file>` (the engine-ask skill). "
+        "Preserve provenance and authorization for direct PM asks and expressly authorized relays. "
+        "For ordinary peer research intake, a specific gap and a good-faith statement that they tried the corpus are sufficient. "
+        "Ask for specifics when the report is vague. A PM quotation or query log is optional."
+    )
     if not family:
         return text + " A native child you must spawn is passed an explicit worker-tier `model`; never leave it unset, which inherits this EM's model."
     try:

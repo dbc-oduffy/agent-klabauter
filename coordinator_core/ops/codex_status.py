@@ -2,6 +2,7 @@
 import sys
 import threading
 
+from coordinator_core.codex_status import WORKFLOW_PROGRESS
 from coordinator_core.ipc import register_op, CallerFacingValidationError
 from coordinator_core.group_em.atomic_record import LockTimeout
 
@@ -15,7 +16,7 @@ PARAMS_SCHEMA = {
 }
 
 
-REFRESH_EVENTS = ("SessionStart", "Stop", "SubagentStop", "PostCompact")
+REFRESH_EVENTS = ("SessionStart", "Stop", "SubagentStop", "PostCompact", WORKFLOW_PROGRESS)
 REFRESH_PAYLOAD_KEYS = ("session_id", "cwd", "transcript_path", "agent_transcript_path")
 REFRESH_PARAMS_SCHEMA = {
     "type": "object", "properties": {

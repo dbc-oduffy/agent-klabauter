@@ -15,15 +15,15 @@ import uuid
 from coordinator_core.agent_pipe import codex_app_server
 from coordinator_core.agent_pipe.codex import CodexAdapter
 from coordinator_core.session import external_registry
-from .__main__ import snapshot
+from .__main__ import cached_snapshot, snapshot
 from .collect import load, save, bind_subagent_stop
 from .model import warn
-from . import session_server
+from . import WORKFLOW_PROGRESS, session_server
 from .render import render
 from coordinator_core.group_em.atomic_record import holder_lock
 from coordinator_core._settings_home import settings_home
 
-EVENTS = ("SessionStart", "Stop", "SubagentStop", "PostCompact")
+EVENTS = ("SessionStart", "Stop", "SubagentStop", "PostCompact", WORKFLOW_PROGRESS)
 # TRAP: a cold proxy spawn plus upgrade/initialize measures ~0.6s on Windows; a 0.2s handshake
 # never completes ("no upgrade reply") and the title silently never lands. This runs off the
 # hook's wait (warm op thread or detached child), so the bound can cover a cold spawn; the
@@ -61,7 +61,7 @@ def is_box_holder(sid: str) -> bool:
         return False
 
 
-def apply_title(value: dict, cwd: str) -> dict:
+def apply_title(value: dict, cwd: str, *, existing_server_only: bool = False) -> dict:
     """One bounded metadata transaction, only in the confirmed loaded namespace."""
     sid = value["session_id"]
     title = status_title(value)
@@ -77,7 +77,11 @@ def apply_title(value: dict, cwd: str) -> dict:
                 connection = stack.enter_context(codex_app_server.connect_loopback(port, timeout=0.2))
             except codex_app_server.AppServerError:
                 pass
+        if connection is None and record and existing_server_only:
+            connection = stack.enter_context(codex_app_server.connect_unix(record["sock"], timeout=0.2))
         if connection is None:
+            if existing_server_only:
+                return {"updated": False, "reason": "no existing Codex status endpoint"}
             argv = CodexAdapter().proxy_argv()
             if record:
                 argv = [*argv, "--sock", record["sock"]]
@@ -111,7 +115,10 @@ def apply_title(value: dict, cwd: str) -> dict:
         # The identity owner performs the atomic metadata update. A status title
         # never becomes the source of truth for the task that was assigned. The registry is keyed
         # by the hook session id, never the thread id.
-        record = preserve(sid, strip_compass(actual.get("name")))
+        actual_name = actual.get("name")
+        if existing_server_only and isinstance(actual_name, str) and actual_name.startswith(COMPASS):
+            title = status_title({**value, "group_em_holder": is_box_holder(sid)})
+        record = preserve(sid, strip_compass(actual_name))
         if not isinstance(record, dict) or record.get("session_id") != sid or "original_task_title" not in record:
             return {"updated": False, "reason": "original task title was not durably preserved"}
         if actual.get("name") == title:
@@ -207,26 +214,31 @@ def _handle(payload: dict, event: str) -> dict:
                 except (OSError, ValueError, TypeError, AttributeError):
                     warn(state, "SubagentStop child ownership could not be confirmed from its transcript")
                 save(cache, state)
-        value = snapshot({"session_id": sid, "rollouts": paths})
+        progress = event == WORKFLOW_PROGRESS
+        value = cached_snapshot(sid) if progress else snapshot({"session_id": sid, "rollouts": paths})
         if ownership is not None:
             value["subagent_stop_ownership"] = ownership
         value["native_footer_items"] = native_footer_items()
         value["workflow"] = current_workflow(sid)
         value["text"] = render(value)
-        value["group_em_holder"] = is_box_holder(sid)
+        if not progress:
+            value["group_em_holder"] = is_box_holder(sid)
         thread_id = rollout_thread_id(payload.get("transcript_path"))
         if thread_id and thread_id != sid:
             value["thread_id"] = thread_id
         # A missing alias renders the `unregistered` label; a cwd or a guessed
         # UUID suffix is never substituted as a SendMessage identity.
-        cache = Path(value["cache_path"])
         # Cached application history cannot establish the currently displayed title.
         # apply_title reads current native metadata before deciding unchanged.
         try:
-            result = apply_title(value, cwd)
+            if progress:
+                result = apply_title(value, cwd, existing_server_only=True)
+            else:
+                result = apply_title(value, cwd)
         except Exception as exc:
             return {"updated": False, "reason": f"{type(exc).__name__}: {exc}", "snapshot": value}
-        if result.get("updated"):
+        if result.get("updated") and not progress:
+            cache = Path(value["cache_path"])
             with holder_lock(cache, timeout=0.05, poll_interval=0.005):
                 state = load(cache, sid)
                 state["last_applied_title"] = result["title"]

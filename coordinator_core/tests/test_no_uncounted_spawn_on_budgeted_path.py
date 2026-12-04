@@ -684,8 +684,8 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/hooks/idle_compact_advisory.py",
         ("_handler",),
     ),
-    "hooks.example_game_repo_research_first_nag": (
-        "coordinator_core/hooks/example_game_repo_research_first.py",
+    "hooks.holodeck_research_first_nag": (
+        "coordinator_core/hooks/ue_research_first.py",
         ("_handler",),
     ),
     "plan.apply_mechanical_repairs": (

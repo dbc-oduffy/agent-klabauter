@@ -132,9 +132,11 @@ class SessionStatusStore:
             raise OSError("session status publication is busy") from exc
         return snapshot
 
-    def bind_run(self, owner: SessionOwner, repo_root: Path, run_id: str) -> None:
+    def bind_run(self, owner: SessionOwner, repo_root: Path, run_id: str, *, fire_id: str | None = None) -> None:
         """Bind a new submission and carry forward this registration's published usage."""
         binding = {"repo_root": str(repo_root.absolute()), "run_id": run_id}
+        if fire_id is not None:
+            binding["fire_id"] = fire_id
         path = self._path(owner)
         try:
             with held_lock(path, timeout=0.05):
@@ -161,6 +163,28 @@ class SessionStatusStore:
         if binding is not None:
             row["binding"] = binding
         atomic_write_bytes(path, json.dumps(row, allow_nan=False).encode("utf-8"))
+
+    def bound_run(self, session_id: str, repo_root: Path) -> tuple[SessionOwner, str, str | None] | None:
+        """Read the current registration's exact run binding without a registry scan."""
+        if not _is_native_uuid(session_id):
+            return None
+        owner = self._resolve_owner(session_id)
+        if owner is None or owner.session_id != session_id:
+            return None
+        try:
+            row = json.loads(self._path(owner).read_bytes())
+            if not self._matches(row["owner"], owner):
+                return None
+            binding = row["binding"]
+            run_id = binding["run_id"]
+            fire_id = binding.get("fire_id")
+            if not isinstance(run_id, str) or (fire_id is not None and not isinstance(fire_id, str)):
+                return None
+            if Path(binding["repo_root"]).resolve() == repo_root.resolve() and self._resolve_owner(session_id) == owner:
+                return owner, run_id, fire_id
+        except (OSError, ValueError, AttributeError, KeyError, TypeError):
+            pass
+        return None
 
     def read(self, session_id: str) -> SessionStatus | None:
         """Read one publication for the current registration of exactly this UUID."""
@@ -197,7 +221,8 @@ class SessionStatusStore:
                 run = None
                 if owner.repo_root is not None:
                     run = scoped_session_run_status(
-                        root, session_id, owner.generation, owner.observed_at, bound_run_id=binding["run_id"]
+                        root, session_id, owner.generation, owner.observed_at, bound_run_id=binding["run_id"],
+                        bound_fire_id=binding.get("fire_id"),
                     )
                 if run is None:
                     run = session_run_status(root, session_id, binding["run_id"], include_phase=True,

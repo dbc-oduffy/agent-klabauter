@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import sys
 from typing import Any, Callable
 from pathlib import Path
 
@@ -88,7 +89,6 @@ def _sent_before_validation(record: dict, target: str) -> bool:
 
 def _headless_owner_live(record: dict) -> bool:
     """Defer to an active writer; an explicit release transfers notification ownership."""
-    import psutil
     from coordinator_core.ops.workflow_fire import fire
 
     if record.get("notify_owner_released") is True:
@@ -97,6 +97,11 @@ def _headless_owner_live(record: dict) -> bool:
     birth = record.get("notify_owner_birth", record.get("pid_birth"))
     if type(pid) is not int or pid <= 0:
         return False
+    if sys.platform == "win32" and birth is not None and fire._driver_live({"pid": pid, "pid_birth": birth}):
+        return True
+
+    import psutil
+
     try:
         owner = psutil.Process(pid)
         if not owner.is_running() or owner.status() == psutil.STATUS_ZOMBIE:

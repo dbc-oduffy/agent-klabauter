@@ -549,7 +549,7 @@ _last_cold_bucket: "str | None" = None
 #: True when the last `_try_warm_dispatch_inner` call hit "no server" -- the one miss that
 #: starts a server. The inner only records it; `try_warm_dispatch` acts on it, so a caller of
 #: `try_warm_dispatch_no_spawn` reaches no spawn site.
-_spawn_wanted = False
+_warm_attempt = threading.local()
 
 
 #: Per-call like `_last_cold_bucket`: why the last call was refused over the
@@ -2194,7 +2194,7 @@ def try_warm_dispatch(
     signal rather than propagated.
     """
     result = try_warm_dispatch_no_spawn(msg, read_deadline_secs=read_deadline_secs, hook_path=hook_path)
-    if _spawn_wanted:
+    if spawn_wanted():
         try:
             _spawn_once()
         except Exception as exc:  # noqa: BLE001 -- Backstop 2: never fail the op
@@ -2209,8 +2209,7 @@ def try_warm_dispatch_no_spawn(
 
     `spawn_wanted()` reports whether the miss was the one that would have. Same return and
     never-raises contract; a caller that must not spawn (a sandboxed codex EM) uses this."""
-    global _spawn_wanted
-    _spawn_wanted = False
+    _warm_attempt.spawn_wanted = False
     try:
         result = _try_warm_dispatch_inner(msg, read_deadline_secs, hook_path)
     except Exception as exc:  # noqa: BLE001 -- Backstop 2: never fail the op
@@ -2226,8 +2225,8 @@ def try_warm_dispatch_no_spawn(
 
 
 def spawn_wanted() -> bool:
-    """True when the last dispatch missed because no server was listening."""
-    return _spawn_wanted
+    """True when this thread missed because no server was listening."""
+    return getattr(_warm_attempt, "spawn_wanted", False)
 
 
 def _record_permanent_preamble_failure(exc: Exception) -> None:
@@ -2369,7 +2368,7 @@ def _record_cold_fallback(op: "str | None" = None) -> None:
 def _try_warm_dispatch_inner(
     msg: dict, read_deadline_secs: Optional[float] = None, hook_path: bool = False
 ) -> Optional[dict]:
-    global _foreign_root_reason, _last_cold_bucket, _spawn_wanted
+    global _foreign_root_reason, _last_cold_bucket
 
     _foreign_root_reason = None
     # AC3: a per-call classification, reset every call -- never a permanent,
@@ -2590,7 +2589,7 @@ def _try_warm_dispatch_inner(
                     if outcome is False:
                         _last_cold_bucket = COLD_BUCKET_SPAWN_TRIGGERING_MISS
                         return None
-                _spawn_wanted = True
+                _warm_attempt.spawn_wanted = True
                 _last_cold_bucket = COLD_BUCKET_SPAWN_TRIGGERING_MISS
                 return None
         except PermissionError as exc:

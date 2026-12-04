@@ -222,16 +222,17 @@ class _InlineThread:
         self.target(*self.args)
 
 
-def test_refresh_op_acks_and_runs_the_hook_refresh_with_the_consumed_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("event", ("Stop", "WorkflowProgress"))
+def test_refresh_op_acks_and_runs_the_hook_refresh_with_the_consumed_payload(monkeypatch: pytest.MonkeyPatch, event) -> None:
     import threading
     from coordinator_core.codex_status import hook
     from coordinator_core.ops import codex_status as op
     seen = []
     monkeypatch.setattr(hook, 'handle', lambda payload, event: seen.append((payload, event)) or {'updated': True})
     monkeypatch.setattr(threading, 'Thread', _InlineThread)
-    params = {'event': 'Stop', 'session_id': SID, 'cwd': 'C:/r', 'transcript_path': 'C:/t'}
+    params = {'event': event, 'session_id': SID, 'cwd': 'C:/r', 'transcript_path': 'C:/t'}
     assert op.refresh(params) == {'accepted': True}
-    assert seen == [({'session_id': SID, 'cwd': 'C:/r', 'transcript_path': 'C:/t'}, 'Stop')]
+    assert seen == [({'session_id': SID, 'cwd': 'C:/r', 'transcript_path': 'C:/t'}, event)]
 
 
 def test_refresh_op_reports_a_real_failure_and_stays_quiet_on_a_benign_skip(monkeypatch: pytest.MonkeyPatch, capsys) -> None:

@@ -4,6 +4,8 @@ import json
 import sys
 import time
 
+import pytest
+
 from coordinator_core.ops.workflow_fire import headless
 
 
@@ -74,6 +76,28 @@ def test_host_verify_uses_typed_tally_and_keeps_raw_phase_output(tmp_path):
     assert phase["exit_code"] == 1
     assert phase["encoding"] == "utf-8"
     assert "1 failed, 1 passed" in phase["stdout"]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_host_reverify_keeps_a_collection_import_error(tmp_path, monkeypatch):
+    _pin(tmp_path)
+    test = tmp_path / "test_reviewed.py"
+    test.write_text("import missing_review_reverify_fixture_module\n", encoding="utf-8")
+    monkeypatch.setattr(headless, "_invoke_source", lambda *_args: {"inventories": [{
+        "edited": [test.name], "owned": [test.name],
+    }]})
+
+    result = headless._reverify_test_leg(
+        {"base": "a" * 40, "slice_prefixes": ["prep"], "run_key": "run"},
+        str(tmp_path), tmp_path / "operations", 30,
+    )
+    measured = json.loads((tmp_path / result["sidecar_path"]).read_text(encoding="utf-8"))
+    assert result["tests_run"] == 0
+    assert result["status_before"] == "indeterminate"
+    assert result["zero_run_cause"] == measured["zero_run_cause"]
+    assert result["import_error_text"] == measured["import_error_text"]
+    assert test.name in result["import_error_text"]
 
 
 def test_host_verify_rejects_other_run_and_pytest_argument_injection(tmp_path):

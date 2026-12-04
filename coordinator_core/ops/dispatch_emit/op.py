@@ -2727,12 +2727,15 @@ def _prepare_chain_carry(params: dict, ref: object) -> dict:
     carry = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(carry, dict) or carry.get("launcher_child") is not True:
         raise ValueError("invalid deferred emit carry artifact")
+    saved_headless_runner = carry.get("headless_runner") is True
     # Carry owns only the brief and launcher context written by _bind_chain_carry.
     carry = {
         **_brief_carry(carry),
         **{key: carry[key] for key in ("target_root", "session_id") if key in carry},
         "launcher_child": True,
     }
+    if saved_headless_runner:
+        carry["headless_runner"] = True
     if "run_json_parent" in ref:
         parent = ref["run_json_parent"]
         run_file = _chain_record_dir(root, parent) / "run.json"
@@ -2761,6 +2764,8 @@ def _bind_chain_carry(params: dict, reply: dict, carry_id: str) -> None:
     root = (reply.get("fire_args") or {}).get("repoRoot") or target
     path = _chain_carry_path(Path(root), reply.get("run_id"), carry_id)
     carry = {**_brief_carry(params), "target_root": target, "launcher_child": True}
+    if params.get("headless_runner") is True:
+        carry["headless_runner"] = True
     if isinstance(params.get("session_id"), str) and params["session_id"]:
         carry["session_id"] = params["session_id"]
     atomic_write_bytes(path, json.dumps(carry, ensure_ascii=True).encode("utf-8"))

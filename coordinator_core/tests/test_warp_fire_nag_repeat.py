@@ -38,6 +38,8 @@ def test_non_claude_hosts_get_the_invoke_route_in_every_nag_form(tmp_path):
         first = warp_fire.nag_text(f"s-{host}", state_dir=tmp_path, host=host, repeat=True)
         second = warp_fire.nag_text(f"s-{host}", state_dir=tmp_path, host=host, repeat=True)
         assert INVOKE in first and INVOKE in second
+        assert "Reconcile any prior mint or fire receipt first" in second
+        assert "For new work after admission" in second
         assert "Workflow" not in first and "Workflow" not in second
 
 

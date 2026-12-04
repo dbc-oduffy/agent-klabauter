@@ -223,7 +223,7 @@ FORWARDED_ENV_PREFIXES = CALLER_PREFIXES
 #:
 #: WHY A SECOND LIST RATHER THAN A WIDER PREFIX. The prefixes model a NAMESPACE the guards
 #: own and extend without telling this module, so a prefix is the only workable allowlist for
-#: them. These five are the opposite shape: they are OS/harness names this module does not
+#: them. These names are the opposite shape: they are OS/harness names this module does not
 #: own, they will never grow by convention, and a prefix that admitted `HOME` would admit
 #: every `HOME*` a session ever exports. Enumerating them is the narrower door, not the wider
 #: one. Add a name here only when an op is measured reading it from `payload["env"]`.
@@ -243,6 +243,7 @@ FORWARDED_ENV_NAMES = frozenset(
         "USERPROFILE",
         "CLAUDE_PROJECT_DIR",
         "COORDINATOR_AUTONOMOUS_ASK_OK",
+        "HOLODECK_HOOK_UE_RESEARCH_FIRST_DISABLED",
     }
 )
 

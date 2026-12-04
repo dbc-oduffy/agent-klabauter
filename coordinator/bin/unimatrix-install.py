@@ -4110,6 +4110,9 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
         template = _peer_doctrine_template(plugin_root)
         peer_block = render_peer_doctrine(dest, template, resolve_skills_root(plugin_root)[0])
         if check:
+            doctrine = _seed().seed_block(codex_rules_path(), peer_block, DOCTRINE_BEGIN, DOCTRINE_END, check=True)
+            status = {"present": "current", "updated": "stale", "added": "missing", "created": "missing"}[doctrine]
+            print(f"Codex runtime: peer_doctrine={status}", file=out)
             print("Codex runtime: native trust not probed (read-only)", file=out)
             return 0
         copied = []

@@ -286,3 +286,17 @@ def test_bind_run_keeps_usage_of_its_own_registration_only(owners, tmp_path):
     assert store.read(first.session_id).usage is None
     current[first.session_id] = first
     assert store.read(first.session_id).usage == usage
+
+
+def test_bound_live_fire_reads_one_receipt_when_stage_has_no_fire_stamp(tmp_path, fires, monkeypatch):
+    owner = status.SessionOwner(str(uuid4()), "gen-1", repo_root=tmp_path)
+    store = status.SessionStatusStore(tmp_path / "snapshots", resolve_owner=lambda sid: owner)
+    store.bind_run(owner, tmp_path, "run-a", fire_id="fire-2")
+    put_fire(fires, owner, "fire-2", "run-a", started_at=2)
+    put_phase(fires, "fire-2", "review:coordinator:op-relay")
+
+    def fail_scan(*args):
+        pytest.fail("the registered active fire must not enumerate fire history")
+
+    monkeypatch.setattr(type(fires), "glob", fail_scan)
+    assert store.read(owner.session_id).run == status.SessionRun("run-a", "review", fire_id="fire-2")

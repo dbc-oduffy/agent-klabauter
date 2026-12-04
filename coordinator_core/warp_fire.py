@@ -73,8 +73,9 @@ def minted_step(script_path: Optional[str] = None) -> str:
     """One sentence for a run already minted but not started (a `fire:false` submit): start it, never re-submit."""
     target = f" `{script_path}`" if script_path else ""
     return (
-        f"Next step, the only one: start the minted run by firing its deferred script{target} "
-        "(`coordinator-invoke workflow.fire`), once; do not call engine_ask.submit again."
+        "Keep this mint staged during a Group EM hold. After admission, "
+        f"fire its deferred script{target} with `coordinator-invoke workflow.fire` once. "
+        "Retain the existing receipt and do not call engine_ask.submit again."
     )
 
 
@@ -186,4 +187,9 @@ def nag_text(
         return lead + fire_step(sizing_rel, host)
     if not repeat:
         return ""
+    if host in NO_WORKFLOW_HOSTS:
+        return (
+            f"{NAG_REPEAT_PREFIX} #{n}] {lead}Reconcile any prior mint or fire receipt first. "
+            f"For new work after admission, call `{fire_command(sizing_rel, host)}` once."
+        )
     return f"{NAG_REPEAT_PREFIX} #{n}] {lead}call `{fire_command(sizing_rel, host)}`, once."

@@ -158,6 +158,56 @@ def test_active_canonical_binding_reads_the_keyed_fire(tmp_path, registry, monke
     )
 
 
+@pytest.mark.parametrize("stamp", ["minted", "staged"])
+def test_generic_run_stage_shows_latest_workflow_phase(tmp_path, registry, stamp):
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_fire
+    from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
+    from coordinator_core.tui_status.fields import footer
+
+    run_id = "run-a"
+    stage = record_dir(tmp_path, run_id)
+    write_run_stage_at(stage, stamp, session_id=SESSION)
+    assert stamp_run_fire(tmp_path, run_id, "current", "generation")
+    scope = {"executor": "headless", "run_id": run_id, "registration_generation": "generation"}
+    put(registry, "current", **scope)
+    journal = registry / "headless" / "current" / "journal.jsonl"
+    journal.parent.mkdir(parents=True)
+    baseline = [{"type": "agent", "options": {"label": "scout-haiku:1", "phase": "Scouts"}}]
+
+    def observed(*events):
+        journal.write_text("\n".join(map(json.dumps, [*baseline, *events])), encoding="utf-8")
+        run = scoped_session_run_status(tmp_path, SESSION, "generation", None, bound_run_id=run_id)
+        return footer(run)
+
+    assert observed() == "wf run-a Scouts"
+    phase = {"type": "event", "event": "phase", "phase": "Specialists"}
+    assert observed(phase) == "wf run-a Specialists"
+    assert observed(phase, {**phase, "phase": "\x1b[1mInvalid"}) == "wf run-a Specialists"
+    put(registry, "current", **scope, state="exited", outcome="failed", exit_code=1)
+    assert observed(phase) == "wf run-a failed exit 1"
+
+
+def test_stale_running_receipt_yields_live_survivor_then_unknown_without_writes(tmp_path, registry, monkeypatch):
+    from coordinator_core.ops.workflow_fire import notify
+    from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
+
+    scope = {"executor": "headless", "registration_generation": "generation"}
+    put(registry, "older", **scope, run_id="run-a", started_at=1, pid=101)
+    put(registry, "newer", **scope, run_id="run-b", started_at=2, pid=102)
+    files = {path: path.read_bytes() for path in registry.glob("*.json")}
+    live_pids = {101}
+    monkeypatch.setattr(notify, "_headless_owner_live", lambda record: record.get("pid") in live_pids)
+
+    def read():
+        return scoped_session_run_status(tmp_path, SESSION, "generation", None,
+                                         bound_run_id="run-b", bound_fire_id="newer")
+
+    assert read() == SessionRun("run-a", "running", fire_id="older")
+    live_pids.clear()
+    assert read() == SessionRun("run-b", "exited", "unknown", "newer")
+    assert {path: path.read_bytes() for path in registry.glob("*.json")} == files
+
+
 def test_two_active_fires_then_newer_ends_selects_the_survivor_and_keeps_open_only(tmp_path, registry):
     from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
 

@@ -30,7 +30,7 @@ DEAD = "dead"
 
 COMMIT_REFRESH_MIN_S = 60.0
 CACHE_ENTRIES_MAX = 1024
-FLAG_ROW = "blocker-dead"
+FLAG_ROW = "held-blocker-dead"
 FLAGGED_SUFFIX = ".flagged"
 _NONCE_PREFIX = "held-"
 
@@ -299,6 +299,55 @@ def held_entries(root: object) -> list[tuple[str, dict]]:
     return out
 
 
+def _sizing_runs(root: Path, want: str) -> list[str]:
+    """Every run id whose `run.json` `sizing_rel` normalizes to `want`, from the record and scratch run dirs."""
+    from coordinator_core.ops.dispatch_emit import ask_contract, run_token
+
+    found: set = set()
+    for base in (ask_contract.RECORD_DIR_ROOT, ask_contract.RUN_DIR_ROOT):
+        try:
+            children = sorted((root / base).iterdir())
+        except OSError:
+            continue
+        for child in children:
+            try:
+                data = json.loads((child / "run.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            named = data.get("sizing_rel") if isinstance(data, dict) else None
+            if isinstance(named, str) and named and run_token.normalize_sizing_rel(root, named) == want:
+                found.add(child.name)
+    return sorted(found)
+
+
+def waiting_runs(root: object) -> dict[str, tuple[str, ...]]:
+    """`{submitting run id: run_end blocker ids}` of the held entries: the runs parked behind the spool after-queue.
+
+    The header persists no run id, so a held entry's payload sizing resolves to every run dir whose
+    `run.json` names that sizing. Pure read of files; an unreadable entry or run dir is skipped."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    repo = Path(str(root))
+    out: dict = {}
+    for spool_id, header in held_entries(repo):
+        refs = tuple(sorted({
+            str(b["ref"]) for b in header.get("typed_blockers") or ()
+            if isinstance(b, dict) and b.get("kind") == "run_end" and b.get("ref")
+        }))
+        if not refs:
+            continue
+        try:
+            _, raw = record.read_entry(record.entry_path(str(repo), spool_id))
+            key = record.coalesce_key(json.loads(raw))
+        except (OSError, ValueError):
+            continue
+        if not key or not key.startswith("sizing:"):
+            continue
+        for run_id in _sizing_runs(repo, run_token.normalize_sizing_rel(repo, key[len("sizing:"):])):
+            out[run_id] = tuple(sorted({*out.get(run_id, ()), *refs}))
+    return out
+
+
 def dead_idents(dead: list) -> list:
     """Sorted `kind:ref` identities of the dead blockers: the key a PM flag's marker records."""
     return sorted(f"{b['kind']}:{b['ref']}" for b in dead)
@@ -334,6 +383,28 @@ def _surface_dead(root: Path, spool_id: str, dead: list) -> str:
     return DEAD
 
 
+_RESUMABLE_PAUSE = "commit"
+
+
+def _owner_halted(root: Path, blocker: dict) -> bool:
+    """True when a `run_end` blocker's run holds a terminal marker (halted, superseded, landed or closed): a terminal run holds nothing, so the entry behind it releases. Only `resumed` holds."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, halted_run
+
+    ref = str(blocker.get("ref") or "")
+    if blocker.get("kind", "run_end") != "run_end" or not ref or ref.startswith(blocker_check.SPOOL_REF_PREFIX):
+        return False
+    try:
+        marker = halted_run.read_strict(co_tenant_owner.record_dir(root, ref))
+    except (ValueError, OSError):
+        return False
+    if not marker:
+        return False
+    status = marker.get("status")
+    if status == halted_run.STATUS_HALTED:
+        return marker.get("halted") != _RESUMABLE_PAUSE
+    return status in (halted_run.STATUS_SUPERSEDED, halted_run.STATUS_LANDED, halted_run.STATUS_CLOSED)
+
+
 def evaluate(root: object, header: dict) -> str:
     """`ready` when every blocker has cleared (or `on_blocker_dead: proceed` and the rest cleared), `dead` while a
     dead blocker's PM flag stands, else `held`. Spawns nothing; its one write is the PM flag and marker for a newly dead set
@@ -343,6 +414,12 @@ def evaluate(root: object, header: dict) -> str:
     dead: list = []
     waiting = False
     for blocker in stage_wait.typed_blockers(header):
+        try:
+            released = _owner_halted(base, blocker)
+        except Exception:  # noqa: BLE001 -- an unreadable terminal marker falls through to the blocker check
+            released = False
+        if released:
+            continue
         try:
             verdict = blocker_check.evaluate(base, blocker)
         except Exception:  # noqa: BLE001 -- an unevaluable blocker holds the entry; it never fires it

@@ -1222,6 +1222,7 @@ _REVERIFY_SCHEMA = {
 #: Owned-first leg result: `tests_run` counts what ran, `not_run` names the capped remainder.
 _REVERIFY_SCHEMA["properties"]["tests_run"] = {"type": "integer"}
 _REVERIFY_SCHEMA["properties"]["zero_run_cause"] = {"type": "string"}
+_REVERIFY_SCHEMA["properties"]["import_error_text"] = {"type": "string"}
 _REVERIFY_SCHEMA["properties"]["not_run"] = {"type": "array", "items": {"type": "string"}}
 _REVERIFY_SCHEMA["properties"]["passed_alone"] = {"type": "array", "items": {"type": "string"}}
 _REVERIFY_SCHEMA["properties"]["passed_at_base"] = {"type": "array", "items": {"type": "string"}}
@@ -1381,7 +1382,8 @@ def _test_leg_clause(
         "detach it or wait on it. Its JSON gives `failing`, `failing_detail` and `passed_alone`; the "
         "node test files above are the only tests run outside it. If the runner receipt has tests_run 0 and "
         "status error with zero_run_cause, return tests_run 0, status_before indeterminate, and that "
-        "zero_run_cause. Return empty failing, failing_detail and reverted lists and stop before probe or revert. "
+        "zero_run_cause. From the same receipt, include its import_error_text verbatim when present. "
+        "Return empty failing, failing_detail and reverted lists and stop before probe or revert. "
     )
 
 

@@ -40,7 +40,7 @@ def test_warm_reply_is_used_inside_the_bar_without_a_cold_spawn(tmp_path: Path, 
         seen.append(msg)
         return {'jsonrpc': '2.0', 'id': 1, 'result': {'status': 'gated'}}
 
-    monkeypatch.setattr(client, 'try_warm_dispatch', served)
+    monkeypatch.setattr(client, 'try_warm_dispatch_no_spawn', served)
     started = time.process_time()
     result = headless._invoke_source('dispatch.ask_gate', ASK, str(tmp_path), tmp_path / 'op', 15)
     assert time.process_time() - started < 0.5
@@ -53,7 +53,7 @@ def test_warm_reply_is_used_inside_the_bar_without_a_cold_spawn(tmp_path: Path, 
 
 
 def test_warm_error_envelope_raises_like_cold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warm_env) -> None:
-    monkeypatch.setattr(client, 'try_warm_dispatch',
+    monkeypatch.setattr(client, 'try_warm_dispatch_no_spawn',
                         lambda msg, **k: {'jsonrpc': '2.0', 'id': 1, 'error': {'code': -32004}})
     with pytest.raises(RuntimeError, match='-32004'):
         headless._invoke_source('dispatch.ask_gate', ASK, str(tmp_path), tmp_path / 'op', 15)
@@ -63,15 +63,18 @@ def test_warm_attempt_never_spawns_a_server(tmp_path: Path, monkeypatch: pytest.
     spawned = []
     monkeypatch.setattr(client, '_spawn_once', lambda: spawned.append(1))
 
-    def missing(msg, **kwargs) -> None:
-        client._spawn_once()
-        return None
+    spawn = client._spawn_once
 
-    monkeypatch.setattr(client, 'try_warm_dispatch', missing)
+    def missing(msg, read_deadline_secs, hook_path):
+        client._warm_attempt.spawn_wanted = True
+
+    monkeypatch.setattr(client, '_try_warm_dispatch_inner', missing)
+    monkeypatch.setattr(client, '_record_cold_fallback', lambda op: None)
     reply = headless._warm_reply('dispatch.ask_gate', ASK, str(tmp_path), tmp_path)
     assert reply is None and spawned == []
     assert route(tmp_path)['reason'] == 'no_server'
-    client._spawn_once()
+    assert client._spawn_once is spawn
+    assert client.try_warm_dispatch({'method': 'dispatch.ask_gate'}) is None
     assert spawned == [1]
 
 
@@ -98,19 +101,16 @@ def test_no_server_falls_through_cold_with_reason(tmp_path: Path, monkeypatch: p
     monkeypatch.setattr(client, 'is_warm_enabled', lambda: True)
     monkeypatch.setattr(skew, 'compute_client_token', lambda root=None: 'tok')
 
-    def missing(msg, **kwargs) -> None:
-        client._spawn_once()
-
-    monkeypatch.setattr(client, 'try_warm_dispatch', missing)
-    cold_fallthrough(tmp_path, monkeypatch, 'no_server')
+    cold_fallthrough(tmp_path, monkeypatch, 'no_server',
+                    try_warm_dispatch_no_spawn=lambda msg, **kwargs: None, spawn_wanted=lambda: True)
 
 
 def test_skew_or_silent_reply_falls_through_cold_with_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A None reply after a possible delivery still re-runs the op cold, once, with the reason on disk."""
     monkeypatch.setattr(client, 'is_warm_enabled', lambda: True)
     monkeypatch.setattr(skew, 'compute_client_token', lambda root=None: 'tok')
-    monkeypatch.setattr(client, 'try_warm_dispatch', lambda msg, **k: None)
-    cold_fallthrough(tmp_path, monkeypatch, 'no_warm_reply')
+    monkeypatch.setattr(client, 'try_warm_dispatch_no_spawn', lambda msg, **k: None)
+    cold_fallthrough(tmp_path, monkeypatch, 'no_warm_reply', spawn_wanted=lambda: False)
 
 
 def test_unstamped_root_falls_through_cold_with_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -119,12 +119,12 @@ def test_unstamped_root_falls_through_cold_with_reason(tmp_path: Path, monkeypat
     def unstamped(root=None):
         raise skew.UnstampedEngineRootError('no stamp', root=tmp_path, root_exists=True)
 
-    monkeypatch.setattr(client, 'try_warm_dispatch', lambda msg, **k: pytest.fail('asked an unstamped root'))
+    monkeypatch.setattr(client, 'try_warm_dispatch_no_spawn', lambda msg, **k: pytest.fail('asked an unstamped root'))
     cold_fallthrough(tmp_path, monkeypatch, 'unstamped_root', token=unstamped)
 
 
 def test_warm_disabled_falls_through_cold_with_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(client, 'try_warm_dispatch', lambda msg, **k: pytest.fail('warm disabled'))
+    monkeypatch.setattr(client, 'try_warm_dispatch_no_spawn', lambda msg, **k: pytest.fail('warm disabled'))
     cold_fallthrough(tmp_path, monkeypatch, 'warm_disabled', is_warm_enabled=lambda: False)
 
 
@@ -139,7 +139,7 @@ def test_warm_read_is_bounded_by_the_caller_timeout(tmp_path: Path, monkeypatch:
         seen.update(kwargs)
         return {'jsonrpc': '2.0', 'id': 1, 'result': {}}
 
-    monkeypatch.setattr(client, 'try_warm_dispatch', served)
+    monkeypatch.setattr(client, 'try_warm_dispatch_no_spawn', served)
     headless._invoke_source('dispatch.ask_gate', ASK, str(tmp_path), tmp_path / 'op', 7)
     assert seen == {'read_deadline_secs': 7}
 

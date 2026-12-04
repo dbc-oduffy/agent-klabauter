@@ -629,6 +629,7 @@ def test_darwin_unix_socket_eperm_survives_warm_only_dispatch(monkeypatch):
         raise PermissionError(errno.EPERM, "Operation not permitted")
 
     monkeypatch.setattr(client.sys, "platform", "darwin")
+    monkeypatch.setattr(client.election, "socket_path", lambda *args, **kwargs: "/tmp/warm.sock")
     monkeypatch.setattr(client, "_open_pipe", denied)
     assert client.try_warm_dispatch_no_spawn(_MSG) is None
     assert client.last_cold_reason() == "warm Unix socket connect denied (EPERM)"

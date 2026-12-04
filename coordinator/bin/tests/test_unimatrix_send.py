@@ -903,19 +903,28 @@ def test_gem_refuses_text_to_and_list(monkeypatch, capsys, extra) -> None:
     assert exc.value.code == 2 and "--gem takes no text, --to or --list" in capsys.readouterr().err
 
 
-def test_a_miss_prints_nearest_live_and_drops_the_agents_line(monkeypatch, capsys) -> None:
+def test_a_miss_prints_stem_sharing_live_sessions_and_drops_the_agents_line(monkeypatch, capsys) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: "")
-    rc, _ = _run(monkeypatch, {"ok": False, "error": "no unique live session named fo", "nearest": ["foo", "fob"],
-                               "peers": ["a", "b"]}, ["--to", "fo", "hi"])
+    rc, _ = _run(monkeypatch, {"ok": False, "error": "no session is registered under the name foo-em",
+                               "same_stem": ["foo-e7", "foo-15"], "peers": ["a", "b"]}, ["--to", "foo-em", "hi"])
     err = capsys.readouterr().err
-    assert rc == 1 and "nearest live: foo, fob" in err and "agents:" not in err
+    assert rc == 1 and "no session is registered under the name foo-em" in err and "no unique" not in err
+    assert "foo-e7, foo-15" in err and "agents:" not in err and "nearest" not in err
 
 
-def test_a_miss_without_nearest_keeps_the_agents_line(monkeypatch, capsys) -> None:
+def test_a_miss_with_no_stem_sharing_session_prints_no_hint_and_no_agents_line(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(us, "_mirror_name", lambda n: "")
+    rc, _ = _run(monkeypatch, {"ok": False, "error": "no session is registered under the name zz-1",
+                               "same_stem": [], "peers": ["mistral", "codex"]}, ["--to", "zz-1", "hi"])
+    err = capsys.readouterr().err
+    assert rc == 1 and "sharing its stem" not in err and "agents:" not in err and "mistral" not in err
+
+
+def test_a_refusal_without_same_stem_keeps_the_agents_line(monkeypatch, capsys) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: "")
     rc, _ = _run(monkeypatch, {"ok": False, "error": "no peer", "peers": ["a", "b"]}, ["--to", "fo", "hi"])
     err = capsys.readouterr().err
-    assert rc == 1 and "agents: a, b" in err and "nearest live" not in err
+    assert rc == 1 and "agents: a, b" in err and "sharing its stem" not in err
 
 
 def _far_entries(monkeypatch):
@@ -979,8 +988,10 @@ def test_list_alive_for_a_far_row_is_unknown_without_a_fresh_relay_stamp(monkeyp
     import time
     _claude_entry(tmp_path, "far-claude", os.getpid())
     _claude_entry(tmp_path, "far-fresh", os.getpid(), unimatrixFarLiveAt=time.time())
-    for vendor in ("claude", "vibe", "muse"):
+    for vendor in ("claude", "muse"):
         assert _alive_for(monkeypatch, capsys, vendor, "far-claude", this_box=False) == "unknown"
+    for vendor in ("vibe", "mistral"):
+        assert _alive_for(monkeypatch, capsys, vendor, "far-claude", this_box=False) == "unverified"
     assert _alive_for(monkeypatch, capsys, "claude", "far-fresh", this_box=False) == "yes"
 
 
