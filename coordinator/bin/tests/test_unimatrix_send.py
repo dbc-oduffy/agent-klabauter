@@ -1188,3 +1188,21 @@ def test_enqueue_state_no_native_receipt_is_unknown_and_a_plain_refusal_is_not_e
 def test_no_native_receipt_literal_matches_the_router_refusal_text() -> None:
     router = (Path(__file__).resolve().parents[1] / "unimatrix-peer-router.py").read_text(encoding="utf-8")
     assert us.NO_NATIVE_RECEIPT in router
+
+
+@pytest.mark.parametrize("reply", [
+    {"ok": False, "error": "delivery failed: Codex steering acknowledgement unavailable; delivery is uncertain"},
+    {"ok": False, "unconfirmed": True, "error": "receipt unavailable"},
+])
+def test_send_steer_receipt_loss_is_unconfirmed_and_does_not_signal_retry(monkeypatch, capsys, reply):
+    monkeypatch.setattr(us, "_session_entries", lambda: [])
+    monkeypatch.setattr(us, "own_target", lambda: "caller")
+    monkeypatch.setattr(us, "own_session_name", lambda: "")
+    monkeypatch.delenv("COORDINATOR_PARENT_SESSION_ID", raising=False)
+    result, router = _run(monkeypatch, reply, ["--to", "codex-fixture", "offline probe"])
+    captured = capsys.readouterr()
+    assert len(router.reqs) == 1
+    assert result == 0, captured.err
+    assert "delivery unconfirmed" in captured.err and "check before resending" in captured.err
+    assert "undelivered" not in captured.err
+    assert not captured.out

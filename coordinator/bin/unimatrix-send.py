@@ -757,8 +757,13 @@ def main(argv=None) -> int:
         print(f"diagnose with: {_doctor_command()}", file=sys.stderr)
         return 1
     if not resp.get("ok"):
+        error = str(resp.get("error", "failed"))
+        if not a.list and (resp.get("unconfirmed") is True or error.endswith("; delivery is uncertain")):
+            detail = error.removeprefix("delivery failed: ")
+            print(f"delivery unconfirmed: {a.to}: {detail}; check before resending", file=sys.stderr)
+            return 0
         prefix = "" if a.list else f"undelivered: {a.to}: "
-        print(prefix + resp.get("error", "failed"), file=sys.stderr)
+        print(prefix + error, file=sys.stderr)
         if (parent := os.environ.get("COORDINATOR_PARENT_SESSION_ID")) and not a.list \
                 and "no unique live sender binding" in str(resp.get("error", "")):
             body = json.dumps({"phase": "REQUEST", "session_id": parent, "declared_peak_mb": "<MB>"}, separators=(",", ":"))

@@ -2,7 +2,7 @@
 import asyncio
 import importlib.util
 import json
-import sys
+from types import SimpleNamespace
 
 import pytest
 from pathlib import Path
@@ -104,8 +104,8 @@ def test_log_carries_one_inbound_and_one_injected_line_per_message(tmp_path, mon
         fake = FakeCodex()
         r = _router(fake.adapter, tmp_path, monkeypatch)
         sends = [asyncio.create_task(_send(r, f"m{i}")) for i in range(3)]
-        for _ in range(30):
-            await asyncio.sleep(0)
+        held = await asyncio.wait_for(asyncio.gather(*sends[1:]), timeout=2)
+        assert all(reply["held"] for reply in held)
         await fake.run_turn()
         for _ in range(30):
             await asyncio.sleep(0)
@@ -270,6 +270,7 @@ async def _reply(text):
 
 def _socket_route(monkeypatch, **ws_kwargs):
     """One fake app-server for every connection codex_turn opens; the socket turn's reply is scripted."""
+    monkeypatch.setattr(pc, "sys", SimpleNamespace(platform="linux"))
     ws = FakeSocketWs(**ws_kwargs)
     monkeypatch.setattr(pc, "WsClient", ws)
     monkeypatch.setattr(pc, "_native_sender_thread", lambda text, peers_file=None: SENDER)
@@ -367,7 +368,6 @@ def test_an_oversized_envelope_keeps_the_socket_route(monkeypatch):
     assert "mcpServerStatus/list" not in _methods(ws)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="private-session steering is POSIX-only")
 @pytest.mark.parametrize("error", [TimeoutError(), EOFError(), pc.RpcError("turn/steer", {"code": -32602})])
 def test_active_turn_receipt_failure_only_queues_on_a_proven_refusal(monkeypatch, error):
     ws = _socket_route(monkeypatch)
