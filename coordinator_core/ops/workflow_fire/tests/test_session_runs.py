@@ -233,7 +233,7 @@ def test_recovery_reads_the_owned_admission_without_listing_fire_history(tmp_pat
 @pytest.mark.parametrize("stamp", ["minted", "staged"])
 def test_generic_run_stage_shows_latest_workflow_phase(tmp_path, registry, stamp):
     from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_fire
-    from coordinator_core.ops.workflow_fire.session_runs import scoped_session_run_status
+    from coordinator_core.ops.workflow_fire.session_runs import journal_phase_event, scoped_session_run_status
     from coordinator_core.tui_status.fields import footer
 
     run_id = "run-a"
@@ -258,7 +258,11 @@ def test_generic_run_stage_shows_latest_workflow_phase(tmp_path, registry, stamp
     start = {"type": "event", "event": "agent-start", "phase": "plan", "label": "pre-planning:game-dev"}
     assert observed(phase, start) == "wf run-a pre-planning"
     worker = {"type": "agent", "options": {"phase": "Plan", "label": "research-leg:game-dev/G1"}}
+    assert journal_phase_event(worker) == "research-leg"
     assert observed(phase, start, worker) == "wf run-a research-leg"
+    label_only = {"type": "agent", "options": {"label": "plan-author:1"}}
+    assert journal_phase_event(label_only) is None
+    assert observed(phase, label_only) == "wf run-a plan-author"
     assert observed(phase, {**start, "label": "arbitrary:private"}) == "wf run-a Specialists"
     put(registry, "current", **scope, state="exited", outcome="failed", exit_code=1)
     assert observed(phase) == "wf run-a failed exit 1"

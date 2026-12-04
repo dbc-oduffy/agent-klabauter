@@ -80,6 +80,13 @@ def journal_phase_event(event: dict) -> str | None:
             return _display_phase(event.get("phase"))
         if event.get("event") == "agent-start":
             return _planning_activity(event.get("phase"), event.get("label"))
+    if event.get("type") == "agent" and isinstance(options := event.get("options"), dict):
+        phase = _display_phase(options.get("phase"))
+        if phase is not None:
+            label = event.get("label")
+            if not isinstance(label, str):
+                label = options.get("label")
+            return _planning_activity(phase, label) or phase
     return None
 
 
@@ -111,12 +118,8 @@ def _journal_phase(registry: Path, fire_id: str) -> str | None:
         if event.get("type") == "agent":
             label = event.get("label")
             options = event.get("options")
-            if isinstance(options, dict):
-                if not isinstance(label, str):
-                    label = options.get("label")
-                phase = _display_phase(options.get("phase"))
-                if phase is not None:
-                    return _planning_activity(phase, label) or phase
+            if not isinstance(label, str) and isinstance(options, dict):
+                label = options.get("label")
             if isinstance(label, str):
                 prefix = label.partition(":")[0]
                 return prefix if prefix in ("review", "plan-author") else "executing"
