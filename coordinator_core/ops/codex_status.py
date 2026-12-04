@@ -27,23 +27,46 @@ REFRESH_PARAMS_SCHEMA = {
 
 
 MAX_CONCURRENT_REFRESHES = 4
+MAX_PENDING_PROGRESS = 64
 _refresh_slots = threading.BoundedSemaphore(MAX_CONCURRENT_REFRESHES)
+_refresh_lock = threading.Lock()
+_active_progress: set[str] = set()
+_pending_progress: dict[str, dict] = {}
 
 
-def _refresh_worker(payload: dict, event) -> None:
+def _apply_refresh(payload: dict, event: str) -> None:
+    from coordinator_core.codex_status.hook import handle, record_result
+
     try:
-        from coordinator_core.codex_status.hook import handle, record_result
-        try:
-            result = handle(payload, event)
-        except Exception as exc:  # noqa: BLE001 -- the ack already left; last-refresh.json is the failure surface
-            reason = f"{type(exc).__name__}: {exc}"
-            record_result(payload.get("session_id"), event, {"updated": False, "reason": reason})
-            print(f"codex status: {reason}", file=sys.stderr)
-            return
-        if not result.get("updated") and result.get("reason") not in {"unchanged", "no exact registered route alias"}:
-            print(f"codex status: {result.get('reason')}", file=sys.stderr)
-    finally:
-        _refresh_slots.release()
+        result = handle(payload, event)
+    except Exception as exc:  # noqa: BLE001 -- the ack already left; last-refresh.json is the failure surface
+        reason = f"{type(exc).__name__}: {exc}"
+        record_result(payload.get("session_id"), event, {"updated": False, "reason": reason})
+        print(f"codex status: {reason}", file=sys.stderr)
+        return
+    if not result.get("updated") and result.get("reason") not in {"unchanged", "no exact registered route alias"}:
+        print(f"codex status: {result.get('reason')}", file=sys.stderr)
+
+
+def _refresh_worker(payload: dict, event: str) -> None:
+    try:
+        while True:
+            _apply_refresh(payload, event)
+            with _refresh_lock:
+                if event == WORKFLOW_PROGRESS:
+                    _active_progress.discard(payload["session_id"])
+                sid = next((key for key in _pending_progress if key not in _active_progress), None)
+                if sid is None:
+                    _refresh_slots.release()
+                    return
+                _active_progress.add(sid)
+                payload, event = _pending_progress.pop(sid), WORKFLOW_PROGRESS
+    except BaseException:
+        with _refresh_lock:
+            if event == WORKFLOW_PROGRESS:
+                _active_progress.discard(payload["session_id"])
+            _refresh_slots.release()
+        raise
 
 
 @register_op("codex_status.refresh", params_schema=REFRESH_PARAMS_SCHEMA)
@@ -61,12 +84,28 @@ def refresh(params, repo_root=None) -> dict:
     if event not in REFRESH_EVENTS:
         raise CallerFacingValidationError("codex_status.refresh: unsupported refresh event")
     payload = {key: p[key] for key in REFRESH_PAYLOAD_KEYS if isinstance(p.get(key), str)}
-    if not _refresh_slots.acquire(blocking=False):
-        return {"accepted": True, "skipped": "busy"}
+    progress = event == WORKFLOW_PROGRESS
+    sid = payload.get("session_id")
+    if progress and not sid:
+        raise CallerFacingValidationError("codex_status.refresh: missing progress session_id")
+    with _refresh_lock:
+        if (progress and sid in _active_progress) or not _refresh_slots.acquire(blocking=False):
+            if not progress:
+                return {"accepted": True, "skipped": "busy"}
+            if sid not in _pending_progress and len(_pending_progress) >= MAX_PENDING_PROGRESS:
+                return {"accepted": False, "skipped": "progress queue full"}
+            _pending_progress[sid] = payload
+            return {"accepted": True, "queued": True}
+        if progress:
+            _pending_progress.pop(sid, None)
+            _active_progress.add(sid)
     try:
         threading.Thread(target=_refresh_worker, args=(payload, event), name="codex-status-refresh", daemon=True).start()
     except BaseException:
-        _refresh_slots.release()
+        with _refresh_lock:
+            if progress:
+                _active_progress.discard(sid)
+            _refresh_slots.release()
         raise
     return {"accepted": True}
 

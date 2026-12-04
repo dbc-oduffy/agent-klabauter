@@ -202,6 +202,11 @@ def test_payload_without_a_repository_never_dials_the_warm_door(monkeypatch: pyt
     assert warm_door.calls == [] and len(spawned) == 1
 
 
+def test_full_progress_queue_is_not_acknowledged_by_warm_client(warm_door) -> None:
+    warm_door.response = {**WARM_OK, 'result': {'accepted': False, 'skipped': 'progress queue full'}}
+    assert not life.refresh_status_warm({'session_id': SID, 'cwd': 'C:/r'}, 'WorkflowProgress')
+
+
 def test_warm_dial_never_outlasts_its_wall(monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
     from coordinator_core.warm import client
@@ -317,3 +322,47 @@ def test_refresh_op_over_its_concurrency_cap_acks_busy_and_starts_no_worker(monk
     finally:
         for _ in range(held):
             op._refresh_slots.release()
+
+
+def test_saturated_refresh_pool_drains_latest_progress_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    from coordinator_core.ops import codex_status as op
+
+    workers, observed = [], []
+    monkeypatch.setattr(op, '_refresh_slots', threading.BoundedSemaphore(4))
+    monkeypatch.setattr(op, '_active_progress', set())
+    monkeypatch.setattr(op, '_pending_progress', {})
+    monkeypatch.setattr(op, 'MAX_PENDING_PROGRESS', 2)
+    monkeypatch.setattr(op, '_apply_refresh', lambda payload, event: observed.append((payload, event)))
+
+    class ScheduledThread(_InlineThread):
+        def start(self):
+            workers.append(lambda: self.target(*self.args))
+
+    monkeypatch.setattr(threading, 'Thread', ScheduledThread)
+
+    def progress(sid, transcript):
+        return op.refresh({'event': 'WorkflowProgress', 'session_id': sid, 'cwd': 'C:/r',
+                           'transcript_path': transcript})
+
+    assert progress(SID, 'C:/already-running') == {'accepted': True}
+    for _ in range(3):
+        assert op.refresh({'event': 'Stop', 'session_id': SID, 'cwd': 'C:/r'}) == {'accepted': True}
+    assert progress(SID, 'C:/review') == {'accepted': True, 'queued': True}
+    assert progress('another', 'C:/unrelated') == {'accepted': True, 'queued': True}
+    assert progress('overflow', 'C:/ignored') == {'accepted': False, 'skipped': 'progress queue full'}
+    assert progress(SID, 'C:/terminal') == {'accepted': True, 'queued': True}
+    assert len(workers) == 4
+
+    workers[1]()
+    assert progress(SID, 'C:/terminal-after-slot-freed') == {'accepted': True, 'queued': True}
+    assert len(workers) == 4
+    workers[0]()
+    workers[2]()
+    workers[3]()
+    assert [payload['transcript_path'] for payload, event in observed if event == 'WorkflowProgress'] == [
+        'C:/unrelated', 'C:/already-running', 'C:/terminal-after-slot-freed',
+    ]
+    assert not op._pending_progress and not op._active_progress
+    for _ in range(4):
+        assert op._refresh_slots.acquire(blocking=False)

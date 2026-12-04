@@ -2996,9 +2996,9 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "b360d1f5c192bf3eadbe02d863e5efb3c78b0075",
-    "coordinator_core/_engine_published_at": "46fab3680c48373bf69aef6e81c66a0e62a458fa",
-    "coordinator_core/_engine_source_head": "7903e3c54e7a1c85289e0cf04938aea7e5013bdc",
-    "coordinator_core/_engine_stamp": "7903e3c54e7a1c85289e0cf04938aea7e5013bdc",
+    "coordinator_core/_engine_published_at": "f0a49bfde4ef71446ca0736bf0603fb2b07280f1",
+    "coordinator_core/_engine_source_head": "52fcea314208c4c00dee82d6bf069b62cbcba1fb",
+    "coordinator_core/_engine_stamp": "52fcea314208c4c00dee82d6bf069b62cbcba1fb",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
     "coordinator_core/_repo_root_probe.py": "2d8edfa8cd9343436a650584da430aa87ae0397d",
@@ -6096,7 +6096,7 @@
     "coordinator_core/host_hooks/backstop.py": "8a2287e860c4c53a74a14f06fbe30fae9062aa39",
     "coordinator_core/host_hooks/branch_creation.py": "8f2d96f369a746ee71a41e34c5129dd1d126a484",
     "coordinator_core/host_hooks/codex_adapter.py": "3097de940c41f8a220da7035ad7314570dbcd04c",
-    "coordinator_core/host_hooks/codex_lifecycle.py": "335dc47ae66886bed696bb95bf769d5fff8558a3",
+    "coordinator_core/host_hooks/codex_lifecycle.py": "610a5042d60f05b61b71e78ffbaffdde44dc9d88",
     "coordinator_core/host_hooks/codex_tools.py": "87619cf5e43770766f0297cbf8a09681f3845eff",
     "coordinator_core/host_hooks/cold_chain.py": "a7d0d45185b423716e7f5f18fed120fe2ae1e3d0",
     "coordinator_core/host_hooks/contract.py": "9440bbc149d9b7ca65c10b6d22f32d03a24aa366",
@@ -6116,7 +6116,7 @@
     "coordinator_core/host_hooks/tests/test_codex_adapter.py": "f4acbd9d377b4982b2a32d2a43a541294f6c6ceb",
     "coordinator_core/host_hooks/tests/test_codex_branch_creation.py": "fc870a08c000d0ce80b4ec8074e56fb3e9d644b1",
     "coordinator_core/host_hooks/tests/test_codex_em_subagent_live_shape.py": "5abb1c736fff73c1b9bd84491eb1d42f3b64d493",
-    "coordinator_core/host_hooks/tests/test_codex_lifecycle.py": "1abbd150663ab38117c07961d1801e14baf7ba94",
+    "coordinator_core/host_hooks/tests/test_codex_lifecycle.py": "a56b688cf2dd5f4dc50f1b24ec906b98878f9562",
     "coordinator_core/host_hooks/tests/test_codex_tool_policy.py": "c6595bb0033788aeaa9d31b33b99d6e790ba029a",
     "coordinator_core/host_hooks/tests/test_cold_chain.py": "ade3ab133fd52f8621d477be1640d8bea971f8e5",
     "coordinator_core/host_hooks/tests/test_cold_chain_spawns.py": "8e5afe23648dda1beee2b4e33d85b26111d0232e",
@@ -6932,7 +6932,7 @@
     "coordinator_core/ops/code_intel_freshness.py": "70d4919383389b86f661a6c7a0d0448971f1ad07",
     "coordinator_core/ops/code_intel_workstate_index.py": "bb550dbfb26ef5f04bbc56c9d1c916457bc4fc11",
     "coordinator_core/ops/codex_runner.py": "0a5b928d4a1a3904605c9a0c3770420863aa87a1",
-    "coordinator_core/ops/codex_status.py": "4fb1354f83eb03392eae608bdb6064f6369056ff",
+    "coordinator_core/ops/codex_status.py": "a21c4f419876a025cfbe9338f3e0c483b0e72594",
     "coordinator_core/ops/commit_anchors.py": "2fa401aa171bf22aa45b8a04f61f8b00626f7343",
     "coordinator_core/ops/commit_join_divergence_report.py": "94434e1f01532dad33bc58e640ccdf4c1f638d89",
     "coordinator_core/ops/completion_nature.py": "f764061d7d8ae6f36d4a78999e4b3a72855ccd83",
@@ -14943,5 +14943,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "2433972e1951599d8cc324e82151d64202824723"
+  "source_head": "4379c4599fa94ca1bca8e65325296468c39a48a0"
 }
