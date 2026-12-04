@@ -288,10 +288,16 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
             if exit_code is not None:
                 record = fire._read_record(record_path) or record
                 if record.get('state') == 'running':
+                    observed_at = time.time()
                     record.update(state='exited', exit_code=exit_code,
+                                  ended_at=observed_at, status_checked_at=observed_at,
+                                  outcome='failed' if exit_code else 'unknown',
+                                  outcome_basis='headless driver exited without a terminal checkpoint',
+                                  notify_owner_released=True, _annotation_version=fire._ANNOTATION_VERSION,
                                   startup_log_tail=fire._startup_log_tail(log))
                     record = fire._write_record(record_path, record)
                     _write_driver_receipt(record_path, record, child.pid, exit_code)
+                    _refresh_owner_workflow(record)
                 break
             time.sleep(fire._LIVENESS_POLL_INTERVAL_S)
         return record
