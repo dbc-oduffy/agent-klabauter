@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 
 from coordinator_core.codex_status import hook
-from coordinator_core.tui_status.fields import PARTIAL_MARK
 import pytest
 
 SID = "01a1b63c-040a-76f2-a9b9-929d9a0d0098"
@@ -40,7 +39,7 @@ def test_metadata_title_write_requires_loaded_namespace_and_preserved_task(tmp_p
         return {"session_id": sid, "original_task_title": title}
     monkeypatch.setattr(hook.external_registry, "preserve_task_title", preserve, raising=False)
     result = hook.apply_title(value(), str(tmp_path))
-    title = "actual-route · model not yet observed · unknown · unknown · ~$1.23"
+    title = "actual-route · unknown · unknown · ▱▱▱▱▱ – · ~$1.23"
     assert result == {"updated": True, "title": title}
     assert [call[0] for call in calls] == ["thread/loaded/list", "thread/read", "preserve", "thread/name/set"]
     assert calls[-1][1] == {"threadId": SID, "name": title}
@@ -170,14 +169,14 @@ def test_unregistered_alias_still_attempts_the_title_write_with_the_label(tmp_pa
     monkeypatch.setattr(hook, "apply_title", attempt)
     result = hook.handle({"session_id": SID, "cwd": str(tmp_path)}, "Stop")
     assert result["reason"] != "no exact registered route alias"
-    assert len(seen) == 1 and seen[0].startswith("unregistered · model not yet observed · ")
+    assert len(seen) == 1 and seen[0].startswith("unknown · unknown · ")
 
 
-def test_unregistered_and_unobserved_labels_replace_bare_unknown_in_alias_and_model_slots() -> None:
+def test_unobserved_alias_and_model_slots_read_unknown_like_every_host() -> None:
     from coordinator_core.codex_status.render import render
     bare = {"coverage": {}, "backlog_complete": True}
     slots = render(bare).split(" · ")
-    assert slots[0] == "unregistered" and slots[1] == "model not yet observed"
+    assert slots[:3] == ["unknown", "unknown", "unknown"]
     known = render({**bare, "alias": "actual-route", "model": "gpt-6.2-sol", "effort": "low"}).split(" · ")
     assert known[:3] == ["actual-route", "gpt-6.2-sol", "low"]
 
@@ -250,19 +249,19 @@ def test_gpt_62_sol_cached_input_prices_through_the_hook_with_plus_while_coverag
     value = hook.handle({"session_id": SID, "cwd": str(tmp_path), "transcript_path": str(rollout)}, "Stop")["snapshot"]
     assert value["priced_events"] == 1 and value["unpriced_events"] == 0
     assert value["usd"] == pytest.approx(0.00205)  # 500 uncached @2 + 500 cached @0.10 + 100 out @10, per 1M
-    assert hook.status_title({**value, "alias": "actual-route"}) == f"actual-route · gpt-6.2-sol · low · unknown · ~$0.00{PARTIAL_MARK}"
+    assert hook.status_title({**value, "alias": "actual-route"}) == "actual-route · gpt-6.2-sol · low · ▱▱▱▱▱ – · ~$0.00+"
     assert "$" in value["text"] and value["text"] == render(value)
     assert value["coverage"] == {"subagents": False, "workflows": False}
 
 
 def test_status_title_is_the_render_line_with_model_effort_and_gauge_slots() -> None:
-    value = {"alias": "actual-route", "model": "gpt-6.2-sol", "effort": "high", "before_compact_percent": 42.0,
+    value = {"alias": "actual-route", "model": "gpt-6.2-sol", "effort": "high", "budget_used_percent": 42.0,
              "usd": 1.5, "priced_events": 1, "backlog_complete": True, "coverage": {"subagents": True, "workflows": True}}
     title = hook.status_title(value)
     assert title == hook.render(value)
     assert title.startswith("actual-route · gpt-6.2-sol · high · ") and "42" in title and title.endswith("~$1.50")
-    assert hook.status_title({k: v for k, v in value.items() if k != "before_compact_percent"}).count("unknown") == 1
-    assert hook.status_title({**value, "alias": None}).startswith("unregistered · gpt-6.2-sol · high · ")
+    assert "▱▱▱▱▱ –" in hook.status_title({k: v for k, v in value.items() if k != "budget_used_percent"})
+    assert hook.status_title({**value, "alias": None}).startswith("unknown · gpt-6.2-sol · high · ")
 
 
 def test_previously_unpriced_gpt_62_sol_events_reprice_on_the_next_refresh(
@@ -276,12 +275,12 @@ def test_previously_unpriced_gpt_62_sol_events_reprice_on_the_next_refresh(
     monkeypatch.setattr(status_model, "estimate_usd", lambda *a, **kw: None)  # the table before the rate existed
     before = hook.handle(payload, "Stop")["snapshot"]
     assert before["priced_events"] == 0 and before["unpriced_events"] == 1
-    assert hook.status_title({**before, "alias": "actual-route"}) == "actual-route · gpt-6.2-sol · low · unknown · unknown"
+    assert hook.status_title({**before, "alias": "actual-route"}) == "actual-route · gpt-6.2-sol · low · ▱▱▱▱▱ – · unknown"
     monkeypatch.setattr(status_model, "estimate_usd", priced)
     after = hook.handle(payload, "Stop")["snapshot"]
     assert after["priced_events"] == 1 and after["unpriced_events"] == 0
     assert after["usd"] == pytest.approx(0.00205)
-    assert hook.status_title({**after, "alias": "actual-route"}) == f"actual-route · gpt-6.2-sol · low · unknown · ~$0.00{PARTIAL_MARK}"
+    assert hook.status_title({**after, "alias": "actual-route"}) == "actual-route · gpt-6.2-sol · low · ▱▱▱▱▱ – · ~$0.00+"
     assert "~$" in after["text"] and not after["text"].endswith("unknown")
 
 
@@ -364,34 +363,6 @@ def _handled_title(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **snap) -> s
     return seen[0]
 
 
-def test_native_model_and_reasoning_items_are_not_repeated_in_the_title(tmp_path, monkeypatch) -> None:
-    assert " · gpt-6.2-sol · high · " in _handled_title(tmp_path, monkeypatch)
-    _footer_config(tmp_path, ["thread-name", "git-branch", "model", "reasoning"])
-    title = _handled_title(tmp_path, monkeypatch)
-    assert "gpt-6.2-sol" not in title and "high" not in title
-    assert title.startswith("actual-route · ") and title.endswith("~$1.23")
-    _footer_config(tmp_path, ["thread-name", "model"])
-    assert _handled_title(tmp_path, monkeypatch).startswith("actual-route · high · ")
-    _footer_config(tmp_path, ["model-with-reasoning", "thread-name"])
-    title = _handled_title(tmp_path, monkeypatch)
-    assert "gpt-6.2-sol" not in title and "high" not in title and title.startswith("actual-route · ")
-
-
-@pytest.mark.parametrize("footer,model_native,effort_native", [
-    (["thread-name"], False, False),
-    (["thread-name", "model", "reasoning"], True, True),
-    (["thread-name", "model"], True, False),
-    (["thread-name", "reasoning"], False, True),
-    (["thread-name", "model-with-reasoning"], True, True),
-])
-def test_model_and_effort_show_exactly_once_across_title_and_footer(tmp_path, monkeypatch, footer, model_native, effort_native) -> None:
-    _footer_config(tmp_path, footer)
-    title = _handled_title(tmp_path, monkeypatch)
-    assert (title.count("gpt-6.2-sol") + int(model_native)) == 1
-    assert (title.count(" high ") + int(effort_native)) == 1
-    assert title.startswith("actual-route · ") and "~$1.23" in title
-
-
 def test_failed_footer_read_never_rewrites_the_personal_config(tmp_path, monkeypatch) -> None:
     _footer_config(tmp_path, ["thread-name", "git-branch"])
     config = tmp_path / "codex-home" / "config.toml"
@@ -404,23 +375,14 @@ def test_failed_footer_read_never_rewrites_the_personal_config(tmp_path, monkeyp
     assert config.read_bytes() == before
 
 
-def test_unreadable_or_malformed_native_footer_config_keeps_model_and_effort(tmp_path, monkeypatch) -> None:
-    (tmp_path / "codex-home").mkdir()
-    (tmp_path / "codex-home" / "config.toml").write_text("[tui\nnot toml", encoding="utf-8")
-    assert hook.native_footer_items() == []
-    _footer_config(tmp_path, "model")
-    assert hook.native_footer_items() == []
-    assert " · gpt-6.2-sol · high · " in _handled_title(tmp_path, monkeypatch)
-
-
 def test_current_session_workflow_is_shown_with_alias_and_coverage_mark(tmp_path, monkeypatch) -> None:
     run = {"run_id": "ask-20261203T232242-f5e729", "stage": "review", "terminal_outcome": None, "fire_id": "f", "exit_code": None}
     monkeypatch.setattr(hook, "current_workflow", lambda sid: run if sid == SID else None)
     title = _handled_title(tmp_path, monkeypatch, coverage={"subagents": False, "workflows": True})
-    assert title.startswith("actual-route · gpt-6.2-sol · high · wf ask-20261203T232242-f5e729 review · ")
-    assert title.endswith(f"~$1.23{PARTIAL_MARK}")
+    assert title.startswith("actual-route · gpt-6.2-sol · high · ")
+    assert title.endswith(" · ~$1.23+ · wf ask-20261203T232242-f5e729 review")
     monkeypatch.setattr(hook, "current_workflow", lambda sid: {**run, "terminal_outcome": "failed", "exit_code": 1})
-    assert " · wf ask-20261203T232242-f5e729 failed exit 1 · " in _handled_title(tmp_path, monkeypatch)
+    assert _handled_title(tmp_path, monkeypatch).endswith(" · wf ask-20261203T232242-f5e729 failed exit 1")
     monkeypatch.setattr(hook, "current_workflow", lambda sid: None)
     assert "wf " not in _handled_title(tmp_path, monkeypatch)
 
@@ -447,7 +409,7 @@ def test_alias_rebinds_on_the_first_event_after_registration_following_new(tmp_p
     hook.handle(payload, "SessionStart")
     rows.append("coordinator-content-repo-codex-machine-a-3043")
     hook.handle(payload, "Stop")
-    assert seen[0].startswith("unregistered · ") and seen[1].startswith("coordinator-content-repo-codex-machine-a-3043 · ")
+    assert seen[0].startswith("unknown · ") and seen[1].startswith("coordinator-content-repo-codex-machine-a-3043 · ")
 
 
 def test_failed_title_refresh_is_silent_on_stderr_and_recorded(tmp_path, monkeypatch, capsys) -> None:

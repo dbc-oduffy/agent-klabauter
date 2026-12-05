@@ -185,12 +185,14 @@ class World:
         monkeypatch.setattr(publish, "assert_dest_on_declared_ref", lambda *a, **k: True)
         monkeypatch.setattr(publish, "assert_dest_engine_root_viable", lambda *a, **k: True)
         monkeypatch.setattr(publish, "dispatch_standalone_guards", lambda *a, **k: None)
-        monkeypatch.setattr(publish, "assert_authored_parity", lambda target: None)
+        monkeypatch.setattr(publish, "assert_authored_parity", lambda *a, **k: None)
         monkeypatch.setattr(publish, "dispatch_percolate_post_rsync", self._post_rsync)
         monkeypatch.setattr(publish, "dispatch_percolate_inject", lambda *a, **k: ())
         monkeypatch.setattr(publish, "dispatch_percolate_pre_ci", lambda *a, **k: None)
         monkeypatch.setattr(publish, "emit_door_name_map_for_publish_row", lambda *a, **k: None)
         monkeypatch.setattr(publish, "_door_emission_is_reportable", lambda target: False)
+        # trap: the fixture source has no origin, so the real source-commit ref push refuses the round.
+        monkeypatch.setattr(publish, "_push_stamped_source_commits", lambda *a, **k: None)
         # The post-commit dry-refire gate re-runs the real engine against the committed root; this
         # fixture mirror carries a stub engine tree, so it is out of scope here (own tests cover it).
         from coordinator_core.publish import dry_refire_gate

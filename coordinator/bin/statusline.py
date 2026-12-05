@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""statusline — render `<peer-name> · <model> · <effort> · <gauge>` and publish the context reading.
+"""statusline [claude|grok|agy] — render `<peer-name> · <model> · <effort> · <gauge> · <spend>` and publish the context reading.
+
+ONE ENTRYPOINT, ONE LINE. Every host's status-line command is `<settings-home>/bin/statusline <host>`;
+`canonical_line` is the only formatter, and the engine's renderers (Codex bar, Vibe title) call it too.
 
 THE LABEL IS AN ADDRESS, NOT A DECORATION. The leading segment is the name this
 session answers to over SendMessage, so an operator can read one terminal's
@@ -63,7 +66,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import shlex
 import shutil
 import subprocess
@@ -640,6 +642,51 @@ def _gauge_text(value: int | None) -> str:
     return f"{_BAR_FULL * filled}{_BAR_EMPTY * (_BAR_CELLS - filled)} {value}%"
 
 
+UNKNOWN = "unknown"
+#: Hosts with a status-line command surface; each runs `<settings-home>/bin/statusline <host>`.
+HOSTS = ("claude", "grok", "agy")
+
+
+def spend_text(usd: object, partial: bool = False) -> str | None:
+    """`~$N.NN`, `+` appended when coverage is partial; None for an unobserved or non-finite figure."""
+    if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not math.isfinite(usd):
+        return None
+    return f"~${max(0.0, usd):.2f}" + ("+" if partial else "")
+
+
+def canonical_line(name: str | None, model: str | None, effort: str | None, pct: object,
+                   spend: str | None, workflow: str | None = None, *, glyphs: tuple = (),
+                   styled: bool = False) -> str:
+    """The one status line every host renders: `name · model · effort · gauge · spend[ · workflow]`.
+
+    invariant: every slot is always present and an unobserved one reads `unknown` (the gauge `▱▱▱▱▱ –`),
+    never zero; Claude, Grok, agy, Codex's bar and Vibe's title all format through here.
+    `pct` is percent of the pre-compaction budget used. `styled` adds the Claude tones.
+    """
+    value = None if isinstance(pct, bool) or not isinstance(pct, (int, float)) or not math.isfinite(pct) else round(pct)
+    gauge = _gauge_text(value)
+    spend = spend or UNKNOWN
+    sep = " · "
+    if styled:
+        gauge, spend, sep = _colorize(value, gauge), _colorize(None, spend), _colorize(None, sep)
+    segments = [*(g for g in glyphs if g), name or UNKNOWN, model or UNKNOWN, effort or UNKNOWN, gauge, spend]
+    if workflow:
+        segments.append(workflow)
+    return sep.join(segments)
+
+
+def _peer_host_line(host: str, payload: dict | None) -> str:
+    """One peer host's payload through the engine's `coordinator_core.tui_status.<host>.status_fields`."""
+    found: dict = {}
+    if payload is not None:
+        try:
+            found = _engine_module(f"coordinator_core.tui_status.{host}").status_fields(payload) or {}
+        except Exception:  # noqa: BLE001 -- an unresolvable engine renders every slot unknown, never a blank line
+            found = {}
+    return canonical_line(found.get("name"), found.get("model"), found.get("effort"), found.get("context_pct"),
+                          found.get("spend"), found.get("workflow"))
+
+
 def _workspace_root(payload: dict) -> str | None:
     """The repo root this session is working in, for the Group EM join.
 
@@ -829,28 +876,6 @@ def _stdout_utf8() -> None:
                 pass
 
 
-def _fields_module():
-    """The status-line field contract, or None. An engine whose `fields` predates the width
-    budget (no `terminal_columns`) yields to the tree's own copy, so a stale engine cannot
-    crash the render; with neither, the caller renders the legacy line."""
-    try:
-        fields = _engine_module("coordinator_core.tui_status.fields")
-        if hasattr(fields, "terminal_columns"):
-            return fields
-    except Exception:  # noqa: BLE001 -- the status line must never crash
-        return None
-    try:
-        import importlib.util
-
-        path = Path(__file__).resolve().parents[2] / "coordinator_core" / "tui_status" / "fields.py"
-        spec = importlib.util.spec_from_file_location("_statusline_tree_fields", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module if hasattr(module, "terminal_columns") else None
-    except Exception:  # noqa: BLE001
-        return None
-
-
 def main(argv: list[str] | None = None) -> int:
     """`argv` defaults to `sys.argv[1:]`; the warm door calls `main(argv)` uniformly across
     every `coordinator/bin/` entrypoint (`coordinator_core.warm.serve_classifier`)."""
@@ -858,6 +883,10 @@ def main(argv: list[str] | None = None) -> int:
     _stdout_utf8()
     if args[:1] == ["--selftest"]:
         return _selftest()
+    if args[:1] and args[0] not in HOSTS:
+        sys.stdout.write(canonical_line(None, None, None, None, None) + "\n")
+        return 0
+    host = args[0] if args[:1] else "claude"
 
     raw = _read_raw_stdin()
     try:
@@ -866,6 +895,10 @@ def main(argv: list[str] | None = None) -> int:
         payload = None
     if not isinstance(payload, dict):
         payload = None
+
+    if host != "claude":
+        sys.stdout.write(_peer_host_line(host, payload) + "\n")
+        return 0
 
     session_id = str(payload.get("session_id") or "") if payload is not None else ""
     if payload is not None:
@@ -888,9 +921,7 @@ def main(argv: list[str] | None = None) -> int:
     if not model and pct is None:
         return 0
 
-    fields = _fields_module()
-    label = (fields.resolve_name("claude", [session_id]) if fields is not None else None) or _peer_name(session_id)
-    folder = _folder(payload) if not label else None
+    label = _peer_name(session_id) or _folder(payload)
     standing = _group_em(payload, session_id)
     # Uhura outranks the Group EM ON THE LABEL ONLY, and the Group EM glyph
     # is unaffected: a session can hold both, and scarlet answers "will a PM
@@ -901,38 +932,10 @@ def main(argv: list[str] | None = None) -> int:
     # its own colour so neither reads as the other.
     receiver = _colorize_scarlet(_UHURA_GLYPH) if holds_uhura else None
     label_color = _colorize_scarlet if holds_uhura else _colorize_gold if standing else None
-    if fields is not None:
-        total = os.environ.get(_GAUGE_ENV, "").strip().lower() == "total"
-        cost = _session_cost_segment(payload, session_id, styled=False)
-        amount = re.match(r"~\$(\d+(?:\.\d+)?)", cost) if cost else None
-        usd = float(amount.group(1)) if amount else None
-        context = pct if total or pct is None else 100 - pct
-        extras = tuple(s for s in (model, effort, folder) if s)
-        sep = " · "
-        badges = [badge for badge in (receiver, standing) if badge]
-        columns = fields.terminal_columns()
-        if columns is not None:
-            columns -= len(badges) * 5  # Two columns for each glyph, three for its separator.
-        line = fields.format_line(label, context, usd, partial=bool(cost and cost.endswith("+")),
-                                  middle=extras, label_remaining=not total, columns=columns)
-        parts = line.split(sep)
-        if label and label_color:
-            parts[0] = label_color(parts[0])
-        gauge = int(bool(label))
-        if gauge < len(parts) and parts[gauge] and not parts[gauge].startswith("~$"):
-            parts[gauge] = _colorize(pct, parts[gauge])
-        sys.stdout.write(sep.join((*badges, *parts)) + "\n")
-        return 0
-
-    label = label or folder
     if label and label_color:
         label = label_color(label)
-    segments = [s for s in (receiver, standing, label, model, effort) if s]
-    segments.append(_colorize(pct, _gauge_text(pct)))
-    cost = _session_cost_segment(payload, session_id)
-    if cost:
-        segments.append(cost)
-    sys.stdout.write(_colorize(None, " · ").join(segments) + "\n")
+    cost = _session_cost_segment(payload, session_id, styled=False)
+    sys.stdout.write(canonical_line(label, model, effort, pct, cost, glyphs=(receiver, standing), styled=True) + "\n")
     return 0
 
 

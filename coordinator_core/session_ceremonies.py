@@ -199,6 +199,16 @@ def perform(request: dict) -> dict:
               "ceremony_completed": False, "decision_object": _decision_object(stdout)}
     # Native code owns the run and final receipts. Driver exit alone never
     # establishes that the ceremony's decisions and closing gates passed.
+    if request["ceremony"] == "handoff" and request["phase"] == "brief" and output.get("exit_code") == 0:
+        from coordinator_core.baton_assemble import handoff_apply_advice
+
+        advice = handoff_apply_advice(
+            result["decision_object"] or {}, request.get("artifact_path") or "", request.get("title"),
+            root=Path(request["repo_root"]), session_id=request.get("session_id"),
+        )
+        if advice:
+            result["decisions_template"] = advice["decisions_template"]
+            result["apply_command"] = advice["apply_command"]
     scripts = re.findall(r'Workflow\(\{\s*scriptPath:\s*"([^"]+)"\s*\}\)', stdout)
     result["workflow_fires"] = []
     if scripts and request.get("fire", True):

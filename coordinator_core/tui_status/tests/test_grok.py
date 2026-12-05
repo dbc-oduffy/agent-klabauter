@@ -22,24 +22,26 @@ def test_full_payload_prints_name_budget_used_and_spend(tmp_path: Path, monkeypa
     peers(tmp_path, monkeypatch, [{"vendor": "grok", "target": "s1", "name": "grok-one"}])
     out = grok.line({"session_id": "s1", "context_window": {"remaining_percentage": 60},
                      "auto_compact_threshold_percent": 80, "cost": {"total_cost_usd": 1.234}})
-    assert out == "grok-one · ## 50% ctx · ~$1.23"
-    assert "unknown" not in out and "▰" not in out and "▱" not in out
+    assert out == "grok-one · unknown · unknown · ▰▰▱▱▱ 50% · ~$1.23"
+
+
+def test_model_and_effort_render_when_the_payload_names_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    peers(tmp_path, monkeypatch, [{"vendor": "grok", "target": "s1", "name": "grok-one"}])
+    out = grok.line({"session_id": "s1", "model": {"display_name": "grok-5"}, "effort": "high"})
+    assert out.startswith("grok-one · grok-5 · high · ")
 
 
 def test_threshold_nested_under_context_window_renders_budget_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [{"vendor": "grok", "target": "s1", "name": "grok-one"}])
     out = grok.line({"session_id": "s1", "context_window": {"remaining_percentage": 72, "auto_compact_threshold_percent": 80},
                      "cost": {"total_cost_usd": 1.5}})
-    assert out == "grok-one · ## 35% ctx · ~$1.50"
-    assert "unknown" not in out
+    assert out == "grok-one · unknown · unknown · ▰▰▱▱▱ 35% · ~$1.50"
 
 
 def test_budget_is_empty_at_full_window_and_full_at_compact() -> None:
     assert grok.budget_used(100, 80) == 0.0
     assert grok.budget_used(20, 80) == 100.0
     assert grok.budget_used(0, 80) == 100.0
-    assert grok._ascii_context(0) == "0% ctx"
-    assert grok._ascii_context(100) == "##### 100% ctx"
     assert grok.budget_used(None, 80) is None
     assert grok.budget_used(50, 0) is None
     assert grok.budget_used(True, 80) is None
@@ -47,13 +49,13 @@ def test_budget_is_empty_at_full_window_and_full_at_compact() -> None:
 
 def test_absent_keys_print_unknown_in_each_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [])
-    assert grok.line({}) == "unknown · unknown · unknown"
+    assert grok.line({}) == "unknown · unknown · unknown · ▱▱▱▱▱ – · unknown"
 
 
 def test_window_without_threshold_is_unknown_not_before_compact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     peers(tmp_path, monkeypatch, [])
     out = grok.line({"session_id": "s1", "context_window": {"remaining_percentage": 90}})
-    assert "ctx" not in out and out.count("unknown") == 3
+    assert "▱▱▱▱▱ –" in out and "%" not in out
 
 
 def test_before_compact_clamps_at_zero() -> None:
@@ -134,11 +136,11 @@ def test_run_lifecycle_start_progress_completion_and_failure(wf) -> None:
     owner = registry.register(SID_A, "g1")
     for stage in ("staged", "merging"):
         store.publish(owner, run=run(stage))
-        assert f" · wf {WF_ID} " + stage + " · " in grok.line({"session_id": SID_A, "cost": {"total_cost_usd": 1}})
+        assert grok.line({"session_id": SID_A, "cost": {"total_cost_usd": 1}}).endswith(f" · ~$1.00 · wf {WF_ID} {stage}")
     store.publish(owner, run=run("landed", "landed", 0))
-    assert grok.line({"session_id": SID_A}).split(" · ")[1] == f"wf {WF_ID} landed"
+    assert grok.line({"session_id": SID_A}).split(" · ")[-1] == f"wf {WF_ID} landed"
     store.publish(owner, run=run("halted", "halted", 1))
-    assert grok.line({"session_id": SID_A}).split(" · ")[1] == f"wf {WF_ID} halted exit 1"
+    assert grok.line({"session_id": SID_A}).split(" · ")[-1] == f"wf {WF_ID} halted exit 1"
     store.publish(owner, run=None)
     assert "wf " not in grok.line({"session_id": SID_A})
 
@@ -172,9 +174,9 @@ def test_unreadable_store_degrades_to_an_absent_slot(wf, monkeypatch: pytest.Mon
     assert "wf " not in grok.line({"session_id": SID_A})
 
 
-def test_workflow_slot_precedes_context_gauge_and_cost(wf) -> None:
+def test_workflow_slot_follows_context_gauge_and_cost(wf) -> None:
     registry, store = wf
     store.publish(registry.register(SID_A, "g1"), run=run("staged"))
     out = grok.line({"session_id": SID_A, "context_window": {"remaining_percentage": 60, "auto_compact_threshold_percent": 80},
                      "cost": {"total_cost_usd": 1.234}})
-    assert out.endswith(f"wf {WF_ID} staged · ## 50% ctx · ~$1.23")
+    assert out.endswith(f"▰▰▱▱▱ 50% · ~$1.23 · wf {WF_ID} staged")

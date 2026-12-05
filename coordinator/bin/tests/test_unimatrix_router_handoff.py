@@ -63,7 +63,7 @@ class Box:
         self.sh = tmp_path / "settings"
         self.home = tmp_path / "home"
         self.dest = self.sh / "unimatrix"
-        self.src = tmp_path / "src"
+        self.src = tmp_path / "engine" / "coordinator" / "bin"
         self.sessions = self.home / ".claude" / "sessions"
         self.monkeypatch = monkeypatch
         self.seen_pids = set()
@@ -73,17 +73,19 @@ class Box:
                            ("UNIMATRIX_TEST_NS", uuid.uuid4().hex)):
             monkeypatch.setenv(var, str(value))
         monkeypatch.delenv("UNIMATRIX_AUTOLINK_NO_ROUTER", raising=False)
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
         # A pytest tmp_path overruns the AF_UNIX path limit (104 on macOS), so the router dies at bind.
         self.socks = tempfile.mkdtemp(prefix="hs-", dir="/tmp" if os.name == "posix" else None)
         weakref.finalize(self, shutil.rmtree, self.socks, True)
         monkeypatch.setenv("UNIMATRIX_LOOPBACK_SOCKS", self.socks)
-        self.src.mkdir()
+        self.src.mkdir(parents=True)
         names = set(ui.VENDORED_SCRIPTS) | set(ui.OPTIONAL_SCRIPTS) | {p.name for p in BIN.glob("unimatrix-*.py")}
         for name in sorted(names):
             (self.src / name).write_bytes((BIN / name).read_bytes())
         (self.src / "lib").mkdir()
         for name in ui.VENDORED_LIB:
             (self.src / "lib" / name).write_bytes((BIN / "lib" / name).read_bytes())
+        shutil.copytree(BIN / "_unimatrix", self.src / "_unimatrix", ignore=shutil.ignore_patterns("__pycache__"))
         _swap(self.src / "unimatrix-roster.py", ENDPOINT_ANCHOR, ENDPOINT_NAMESPACED)
         self.dest.mkdir(parents=True)
         (self.dest / "peers.json").write_text(

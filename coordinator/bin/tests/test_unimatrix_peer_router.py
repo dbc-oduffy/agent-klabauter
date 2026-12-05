@@ -246,8 +246,8 @@ def test_native_routes_share_one_process_with_independent_credentials(box, count
                   f"start_process_ms={elapsed:.2f}")
             for peer in peers:
                 post_frame(router.endpoint_of(peer["name"]), frame_to(box, sender.path, "em", peer["target"]))
-            await until(lambda: len(sender.frames) == count)
-            assert {frame["from_name"] for frame in sender.frames} == set(router.faces)
+            await until(lambda: len(sender.frames) == count - 1 and len(log) == count)
+            assert {frame["from_name"] for frame in sender.frames} == set(router.faces) - {peers[0]["name"]}
             assert {name for name, text in log} == set(router.faces)
             if count > 1:
                 face = registrations[0]
@@ -301,14 +301,15 @@ def test_two_senders_two_peers_reply_labelled_to_each_sender(box):
             for sender, name in ((s1, "em-one"), (s2, "em-two")):
                 for peer in ("codex-a", "agy-a"):
                     post_frame(r.endpoint_of(peer), frame_to(box, sender.path, name, f"q-{name}-{peer}"))
-            await until(lambda: len(s1.frames) == 2 and len(s2.frames) == 2)
+            await until(lambda: len(s1.frames) == 1 and len(s2.frames) == 1 and len(log) == 4)
+            await asyncio.sleep(0.3)
             for sender, name in ((s1, "em-one"), (s2, "em-two")):
+                assert len(sender.frames) == 1
                 contents = " ".join(sender.contents())
-                for peer in ("codex-a", "agy-a"):
-                    assert f"[reply] {peer}: " in contents
-                    assert f"q-{name}-{peer}" in contents
+                assert "[reply] agy-a: " in contents and f"q-{name}-agy-a" in contents
+                assert "[reply] codex-a: " not in contents
                 for f in sender.frames:
-                    assert f["provenance"]["vendor"] in ("codex", "agy")
+                    assert f["provenance"]["vendor"] == "agy"
                     assert f["from"] == f"uds:{r.endpoint_of(f['provenance']['peer'])}"
             seen = " ".join(t for _, t in log)
             assert "[em-one] q-em-one-codex-a" in seen
@@ -339,8 +340,8 @@ def test_concurrent_turns_on_one_peer_serialise(box):
         try:
             for i in range(3):
                 post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", f"m{i}"))
-            await until(lambda: len(s.frames) == 3)
-            assert state["calls"] == 3 and state["max"] == 1
+            await until(lambda: state["calls"] == 3 and state["active"] == 0)
+            assert state["max"] == 1 and s.frames == []
         finally:
             s.close()
             await r.stop()
@@ -364,8 +365,8 @@ def test_different_peers_run_concurrently(box):
         try:
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "x"))
             post_frame(r.endpoint_of("agy-a"), frame_to(box, s.path, "em", "y"))
-            await until(lambda: len(s.frames) == 2)
-            assert state["max"] == 2
+            await until(lambda: state["max"] == 2)
+            await until(lambda: state["active"] == 0)
         finally:
             s.close()
             await r.stop()
@@ -381,16 +382,16 @@ def test_adapter_failure_replies_delivery_failed_to_sender(box):
         s = FakeSender(str(box / "s.sock"))
         await r.start()
         try:
-            post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "hi"))
+            post_frame(r.endpoint_of("agy-a"), frame_to(box, s.path, "em", "hi"))
             await until(lambda: len(s.frames) == 1)
-            assert "[reply] codex-a: delivery failed: socket gone" in s.contents()[0]
+            assert "[reply] agy-a: delivery failed: socket gone" in s.contents()[0]
         finally:
             s.close()
             await r.stop()
     run(go())
 
 
-def test_peer_to_peer_send_returns_labelled_reply_on_the_connection(box):
+def test_peer_to_peer_send_to_codex_returns_no_reply_on_the_connection(box):
     async def go():
         log = []
         r = make_router(box, echo_adapters(log))
@@ -399,9 +400,9 @@ def test_peer_to_peer_send_returns_labelled_reply_on_the_connection(box):
             resp = await asyncio.to_thread(pr.request_line, r.ctl,
                                            {"op": "send", "as": "agy-a", "to": "codex-a", "text": "ping"})
             assert resp["ok"] is True
-            assert resp["reply"].startswith("[codex-a] codex saw: ")
-            assert "[agy-a] ping" in resp["reply"]
-            assert "--to agy-a '<your reply>'" in resp["reply"]
+            assert "reply" not in resp
+            assert "codex saw" not in json.dumps(resp)
+            assert "[agy-a] ping" in log[0][1]
             bad = await asyncio.to_thread(pr.request_line, r.ctl, {"op": "send", "to": "nobody", "text": "x"})
             assert bad["ok"] is False and bad["peers"] == ["agy-a", "codex-a"]
         finally:
@@ -447,7 +448,7 @@ def test_frame_from_a_registered_peer_gets_no_reply_back(box):
         try:
             post_frame(r.endpoint_of("codex-a"), frame_to(box, r.endpoint_of("agy-a"), "agy-a", "from agy"))
             await until(lambda: len(log) == 1)
-            post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "from claude"))
+            post_frame(r.endpoint_of("agy-a"), frame_to(box, s.path, "em", "from claude"))
             await until(lambda: len(s.frames) == 1)
             assert len(log) == 2  # the peer-origin frame ran a turn but produced no echo loop
         finally:
@@ -1498,7 +1499,7 @@ def test_router_with_no_peers_json_registers_locks_and_retires_them_when_release
             await r.refresh_discovered()  # idempotent
             assert sorted(r.faces) == [pr.readable_peer_name("agy", "conv-7"), cxn]
             post_frame(r.endpoint_of(cxn), frame_to(box, s.path, "em", "hello"))
-            await until(lambda: len(s.frames) == 1)
+            await until(lambda: len(log) == 1)
             assert log[0][0] == cxn
             assert r.peers[cxn]["tui"] is True and "tui" not in r.peers[pr.readable_peer_name("agy", "conv-7")]
             ep, entry = r.endpoint_of(cxn), r.faces[cxn].reg.entry
@@ -1723,7 +1724,8 @@ def test_empty_and_ack_frames_are_not_delivered_or_answered(box):
             for body in ("   ", "ok", "Thanks!", "Got it."):
                 post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", body))
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "real question"))
-            await until(lambda: len(s.frames) == 1)
+            await until(lambda: len(log) == 1)
+            await asyncio.sleep(0.3)
             assert [t for _, t in log] == [pr.wrap_inbound("em", "real question", vendor="codex")]
             assert (await r._dispatch({"op": "send", "to": "codex-a", "text": "ok"}))["ok"] is False
         finally:
@@ -1741,7 +1743,8 @@ def test_reply_labelled_frame_with_content_is_not_delivered_or_answered(box):
         try:
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "[reply] The answer is 42"))
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "real question"))
-            await until(lambda: len(s.frames) == 1)
+            await until(lambda: len(log) == 1)
+            await asyncio.sleep(0.3)
             assert [t for _, t in log] == [pr.wrap_inbound("em", "real question", vendor="codex")]
         finally:
             s.close()
@@ -1805,9 +1808,11 @@ def test_harvested_reply_reaches_the_sender_framed_reply_peer_text(box):
         try:
             for peer in ("codex-a", "agy-a"):
                 post_frame(r.endpoint_of(peer), frame_to(box, s.path, "em", "question"))
-            await until(lambda: len(s.frames) == 2)
-            for peer in ("codex-a", "agy-a"):
-                assert sum(f"\n[reply] {peer}: " in c for c in s.contents()) == 1
+            await until(lambda: len(s.frames) == 1)
+            await asyncio.sleep(0.3)
+            assert len(s.frames) == 1
+            assert sum("\n[reply] agy-a: " in c for c in s.contents()) == 1
+            assert sum("\n[reply] codex-a: " in c for c in s.contents()) == 0
         finally:
             s.close()
             await r.stop()
@@ -2222,9 +2227,9 @@ def test_peer_send_to_unknown_session_fails_and_other_senders_turn_still_replies
             assert bad["ok"] is False
             self_send = await r._dispatch({"op": "send", "as": "codex-a", "to": "codex-a", "text": "hi"})
             assert self_send["ok"] is False and "cannot send to self" in self_send["error"]
-            post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "question"))
+            post_frame(r.endpoint_of("agy-a"), frame_to(box, s.path, "em", "question"))
             await until(lambda: len(s.frames) == 1)
-            assert "\n[reply] codex-a: " in s.contents()[0]
+            assert "\n[reply] agy-a: " in s.contents()[0]
         finally:
             s.close()
             await r.stop()
@@ -2958,7 +2963,7 @@ def test_not_delivered_send_exits_nonzero_with_reason_and_delivered_exits_zero(b
     bad, good = run(go())
     out = capsys.readouterr()
     assert bad == 1 and "not delivered" in out.err
-    assert good == 0 and "codex saw" in out.out
+    assert good == 0 and "sent to codex-a" in out.out and "codex saw" not in out.out
 
 
 def test_list_shows_per_peer_readiness_leg_present_or_not(box, capsys, monkeypatch):
@@ -3878,7 +3883,7 @@ def test_shutdown_drains_an_in_flight_send_before_the_router_stops(box):
         await asyncio.wait_for(served, 10)
         return resp
     resp = run(go())
-    assert resp["ok"] is True and "late reply" in resp["reply"]
+    assert resp["ok"] is True and "reply" not in resp and "late reply" not in json.dumps(resp)
 
 
 def test_restart_verb_refreshes_installed_copies_from_the_stamp_then_restarts(tmp_path, capsys):
@@ -4116,7 +4121,8 @@ def test_cli_uses_bound_codex_name_for_both_legs_after_registration(box, legacy_
         other = dict(bound, name="repo-codex-box-43", target=THR_2, session_id=THR_2,
                      provider="codex", box="box", schema_version=1, address_version=1)
         rows = [legacy, bound] if legacy_first else [bound, legacy]
-        r = make_router(box, echo_adapters(), [*rows, other])
+        seen = []
+        r = make_router(box, echo_adapters(seen), [*rows, other])
         r.peers_file = str(box / "peers.json")
         await r.start()
         try:
@@ -4138,8 +4144,12 @@ def test_cli_uses_bound_codex_name_for_both_legs_after_registration(box, legacy_
 
             roster = await cli(THR_2, "--list")
             assert name + "\t" in roster and legacy["name"] + "\t" not in roster
-            assert f"[{name}] outbound proof" in await cli(THR_1, "--to", other["name"], "outbound proof")
-            assert "return proof" in await cli(THR_2, "--to", THR_1, "return proof")
+            routes = json.loads((Path(r.state_dir) / "footer-routes.json").read_text(encoding="utf-8"))
+            assert routes["codex"] == {THR_1: name, THR_2: other["name"]}
+            assert "sent to" in await cli(THR_1, "--to", other["name"], "outbound proof")
+            assert "sent to" in await cli(THR_2, "--to", THR_1, "return proof")
+            assert any(f"[{name}] outbound proof" in text for _, text in seen)
+            assert any("return proof" in text for _, text in seen)
         finally:
             await r.stop()
     run(go())

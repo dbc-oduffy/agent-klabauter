@@ -59,7 +59,7 @@ def test_pipe_router_faces_and_private_acl(tmp_path):
             assert response["peers"] == ["codex-test"]
             response = await asyncio.to_thread(router.request_line, r.ctl,
                 {"op": "send", "to": "codex-test", "text": "test message"})
-            assert response["ok"] and "test message" in response["reply"]
+            assert response["ok"] and "reply" not in response and "test message" in calls[0]
             import win32security
             sd = r.server.security.SECURITY_DESCRIPTOR
             assert sd.GetSecurityDescriptorDacl().GetAceCount() == 1
@@ -203,14 +203,14 @@ def test_outbound_frame_is_written_by_its_registered_face(tmp_path):
             inbound = router._contract().build_frame(destination, "claude-receiver", "question")
             await r.handle_inbound("codex-test", inbound)
             for _ in range(100):
-                if len(seen) == 2:
+                if len(seen) == 1:
                     break
                 await asyncio.sleep(0.01)
-            assert len(seen) == 2
-            assert client_pids == [r.faces["codex-test"].pid] * 2
+            await asyncio.sleep(0.2)
+            assert len(seen) == 1
+            assert client_pids == [r.faces["codex-test"].pid]
             assert all(frame["from"] == "uds:" + r.endpoint_of("codex-test") for frame in seen)
             assert "direct message" in seen[0]["message"]["content"]
-            assert "reply from adapter" in seen[1]["message"]["content"]
         finally:
             receiver.close()
             await r.stop()

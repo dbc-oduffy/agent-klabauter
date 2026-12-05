@@ -116,7 +116,14 @@ def run_under_bar(launcher: ModuleType, args: list[str]) -> int | None:
         return None
     pty_bar.drop_owned()
     command = [sys.executable, str(here / "unimatrix-codex-launch.py"), *args]
-    return host.run_with_bar(command, lambda pid: status_bar_line.line_for_pid("codex", pid))
+    return host.run_with_bar(command, lambda pid: status_bar_line.line_for_pid("codex", pid, render=codex_bar_text))
+
+
+def codex_bar_text(session_id: str) -> str:
+    """The session's canonical status line from its cached Codex accounting; never discovers or advances transcripts."""
+    from coordinator_core.codex_status.__main__ import cached_snapshot
+
+    return cached_snapshot(session_id)["text"]
 
 
 def main(argv: list[str] | None = None) -> int:

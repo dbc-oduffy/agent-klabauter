@@ -70,6 +70,8 @@ from coordinator_core.ops.dispatch_emit.landing_targeted_tests import (  # noqa:
     ZERO_RUN_CAUSE_KEY,
     INVARIANT_UNMEASURED,
     Finding,
+    forced_exit_cause_read,
+    is_forced_rc_floor,
     tests_failed_finding,
     unmeasured_finding,
     zero_run_cause_note,
@@ -525,6 +527,7 @@ class GateFindings(list):
     unrun_owed: Sequence[str] = ()
     unknown_ids: Sequence[str] = ()
     peer_advisory: Sequence[Finding] = ()
+    forced_exit_cause: str = ""
 
 
 class RetestAwait(Finding):
@@ -577,6 +580,7 @@ def landing_test_gate(
     out.foreign_evidence = {**carried, **foreign}
     out.unrun_owed, out.unknown_ids = unrun, findings.unknown_ids
     out.peer_advisory = findings.peer_advisory
+    out.forced_exit_cause = findings.forced_exit_cause
     return out, "failed"
 
 
@@ -1031,6 +1035,11 @@ def _landing_test_gate_body(
         findings, check = failed_targeted_tests(verdict, retest_remedy(params, files), measured=False, nodes=nodes)
         if any(f.reason == REVIEW_REVERIFY_INDETERMINATE for f in findings):
             return findings, check
+        if check == ZERO_FAIL_CHECK and not nodes and is_forced_rc_floor(verdict) and _test_leg_green(worktree_root, run_id):
+            # invariant: a recorded green test-leg outranks the forced-rc synthetic failure count; a verdict naming a node, or an absent/red leg, never reaches here.
+            cleared = GateFindings()
+            cleared.forced_exit_cause = forced_exit_cause_read(verdict)
+            return cleared, "pass-on-retest"
         if check == UNRUN_OWED:
             owed = GateFindings()
             owed.unrun_owed = _unrun_nodes(verdict, nodes)

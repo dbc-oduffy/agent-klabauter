@@ -1,5 +1,7 @@
 """ask_brief loading, refusals and JS rendering; GateVerdict.resume_plan emission."""
 
+import os
+
 import pytest
 
 from coordinator_core.ops.dispatch_emit.ask_brief import (
@@ -155,3 +157,19 @@ def test_backslash_context_path_resolves_to_the_same_file(tmp_path: Path) -> Non
     (tmp_path / "docs" / "ctx.md").write_text("c", encoding="utf-8")
     b = load_em_brief(tmp_path, brief="t", brief_file=None, context=["docs\\ctx.md"])
     assert b.context == ("docs/ctx.md",)
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="uid-scoped harness layout is POSIX-only")
+def test_uid_scoped_harness_scratchpad_context_is_admitted(tmp_path):
+    from coordinator_core.ops.dispatch_emit import ask_brief
+
+    pad = tmp_path / f"claude-{os.getuid()}" / "s" / "128312995889" / "scratchpad"
+    pad.mkdir(parents=True)
+    memo = pad / "memo.md"
+    memo.write_text("memo\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    resolved, carried = ask_brief._context_path(repo, str(memo), "sess")
+    assert carried == memo.resolve().as_posix()
+    with pytest.raises(ask_brief.EmBriefRefused, match="outside the repo root"):
+        ask_brief._context_path(repo, str(tmp_path / "claude-0x" / "s" / "1" / "scratchpad" / "memo.md"), "sess")

@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import sys
 import time
-import tomllib
 import uuid
 
 from coordinator_core.agent_pipe import codex_app_server
@@ -127,17 +126,6 @@ def apply_title(value: dict, cwd: str, *, existing_server_only: bool = False) ->
     return {"updated": True, "title": title}
 
 
-def native_footer_items() -> list[str]:
-    """The user's native `tui.status_line` items; empty on any unreadable or malformed config."""
-    base = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    try:
-        with (base / "config.toml").open("rb") as handle:
-            items = tomllib.load(handle).get("tui", {}).get("status_line")
-    except (OSError, ValueError, AttributeError):
-        return []
-    return items if isinstance(items, list) and all(isinstance(item, str) for item in items) else []
-
-
 def current_workflow(sid: str) -> dict | None:
     """This exact session's current-registration run, or None; a failed read never reaches the title."""
     try:
@@ -220,7 +208,6 @@ def _handle(payload: dict, event: str) -> dict:
         value = cached_snapshot(sid) if progress else snapshot({"session_id": sid, "rollouts": paths})
         if ownership is not None:
             value["subagent_stop_ownership"] = ownership
-        value["native_footer_items"] = native_footer_items()
         value["workflow"] = current_workflow(sid)
         value["text"] = render(value)
         if not progress:

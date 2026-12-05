@@ -1,9 +1,9 @@
-"""agy statusLine renderer: name from the registry, context from window remaining/used percentage, spend from cost, lifetime tokens, or token total."""
+"""agy statusLine fields: name from the registry, pre-compaction budget used, spend from cost or priced lifetime tokens."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from coordinator_core.tui_status.fields import UNKNOWN, _gauge, format_line, resolve_name
+from coordinator_core.tui_status.fields import canonical_line, payload_effort, payload_model, resolve_name, spend_text
 from coordinator_core.usage.price_table import estimate_usd
 
 if TYPE_CHECKING:
@@ -17,7 +17,10 @@ def _pct(raw: object) -> float | None:
 
 
 def context_pct(payload: dict) -> float | None:
-    """Remaining context percentage from `context_window` (or top level); uses `before_compact` when a threshold is present."""
+    """Percent of the pre-compaction budget used, rising to 100 at compaction; None unless agy reports a threshold.
+
+    invariant: a window percentage without the compaction threshold is not a before-compact figure, so it renders unknown.
+    """
     window = payload.get("context_window")
     window = window if isinstance(window, dict) else payload
     remaining = _pct(window.get("remaining_percentage"))
@@ -25,34 +28,11 @@ def context_pct(payload: dict) -> float | None:
         used = _pct(window.get("used_percentage"))
         if used is not None:
             remaining = max(0.0, min(100.0, 100.0 - used))
-    if remaining is None:
-        return None
     threshold = window.get("auto_compact_threshold_percent")
     if threshold is None:
         threshold = payload.get("auto_compact_threshold_percent")
-    if threshold is not None:
-        from coordinator_core.tui_status.grok import before_compact
-        return before_compact(remaining, threshold)
-    return max(0.0, min(100.0, remaining))
-
-
-def _token_total_label(payload: dict) -> str | None:
-    window = payload.get("context_window")
-    if not isinstance(window, dict):
-        return None
-    inp = window.get("total_input_tokens")
-    out = window.get("total_output_tokens")
-    total = 0.0
-    for v in (inp, out):
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
-            total += float(v)
-    if total <= 0:
-        return None
-    if total >= 1_000_000:
-        return f"{total / 1_000_000:.1f}M tok"
-    if total >= 1_000:
-        return f"{total / 1_000:.1f}k tok"
-    return f"{int(total)} tok"
+    from coordinator_core.tui_status.grok import budget_used
+    return budget_used(remaining, threshold)
 
 
 def usd_or_none(raw: object) -> float | None:
@@ -120,22 +100,21 @@ def workflow_token(payload: dict) -> str | None:
         return None
     from coordinator_core.tui_status.fields import footer
 
-    return footer(status.run, idle=True)
+    return footer(status.run)
+
+
+def status_fields(payload: dict) -> dict:
+    """The canonical status fields of one agy statusLine payload.
+
+    Spend is the payload `cost`, else lifetime tokens priced from the engine price table (marked partial).
+    """
+    cost = usd_or_none(payload.get("cost"))
+    spend = spend_text(cost) if cost is not None else spend_text(priced_lifetime_usd(payload), partial=True)
+    return {"name": resolve_name("agy", [payload.get("session_id"), payload.get("conversation_id")]),
+            "model": payload_model(payload), "effort": payload_effort(payload),
+            "context_pct": context_pct(payload), "spend": spend, "workflow": workflow_token(payload)}
 
 
 def line(payload: dict) -> str:
-    """The status line for one agy statusLine payload."""
-    name = resolve_name("agy", [payload.get("session_id"), payload.get("conversation_id")])
-    ctx = context_pct(payload)
-    token = workflow_token(payload)
-    middle = (token,) if token else ()
-    cost = usd_or_none(payload.get("cost"))
-    if cost is not None:
-        return format_line(name, ctx, cost, middle=middle)
-    priced = priced_lifetime_usd(payload)
-    if priced is not None:
-        return format_line(name, ctx, priced, partial=True, middle=middle)
-    tok = _token_total_label(payload)
-    if tok is not None:
-        return " · ".join((name or UNKNOWN, *middle, UNKNOWN if ctx is None else _gauge(ctx), tok))
-    return format_line(name, ctx, None, middle=middle)
+    """The status line for one agy statusLine payload, through the one canonical formatter."""
+    return canonical_line(**status_fields(payload))

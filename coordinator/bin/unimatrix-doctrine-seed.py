@@ -514,12 +514,13 @@ def _skill_refresh_lock(root):
         if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
             raise OSError(f"managed skill refresh lock is not a regular file: {path}")
         transport = _skill_transport()
-        if not transport.lock_file(lock):
+        # trap: the lock is a real OS call; sys.platform can be faked to win32 while os.name stays posix.
+        if not transport.lock_file(lock, windows=os.name == "nt"):
             raise OSError(f"managed skill refresh in progress: {root}")
         try:
             yield
         finally:
-            transport.unlock_file(lock)
+            transport.unlock_file(lock, windows=os.name == "nt")
 
 
 def _skill_entry_identity(path):

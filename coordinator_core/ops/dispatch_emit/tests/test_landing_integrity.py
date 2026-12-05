@@ -1088,3 +1088,59 @@ def test_named_foreign_takes_only_ids_the_baseline_names_foreign():
     base = {"foreign": [{"id": "t.py::a", "evidence": "x"}, "t.py::b"], "pre_existing": ["t.py::c"]}
     assert ltt.named_foreign(base, ["t.py::a", "t.py::b", "t.py::c", "t.py::d"]) == {"t.py::a", "t.py::b"}
     assert ltt.named_foreign({}, ["t.py::a"]) == set()
+
+
+_FORCED_FLOOR = {"status": "fail", "tests_failed": 1, "tests_run": 23, "baseline": None,
+                 "summary": "[forced-exit] rc=1: session guard forced the exit | x"}
+
+
+def _write_leg(root, **record):
+    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+
+    path = measured_rev_record_path(root, "r1").parent / li.TEST_LEG_RECORD
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+@pytest.mark.parametrize("count", [None, 0, 1])
+def test_green_test_leg_outranks_a_forced_rc_synthetic_failure_and_records_the_cause(tmp_path, count):
+    root = _repo(tmp_path)
+    _write_leg(root, status="pass", tests_run=23, failing=[])
+    verdict = {**_FORCED_FLOOR, "tests_failed": count}
+    findings, check = li.landing_test_gate(root, {"targeted_tests": verdict}, "r1")
+    assert (list(findings), check) == ([], "pass-on-retest")
+    assert findings.forced_exit_cause == "session guard forced the exit"
+
+
+def test_green_test_leg_without_a_named_cause_says_what_was_read(tmp_path):
+    root = _repo(tmp_path)
+    _write_leg(root, status="pass", tests_run=23)
+    findings, check = li.landing_test_gate(root, {"targeted_tests": {**_FORCED_FLOOR, "summary": "x"}}, "r1")
+    assert check == "pass-on-retest"
+    assert findings.forced_exit_cause.startswith("unrecorded (no [forced-exit] line in the verdict's summary")
+
+
+@pytest.mark.parametrize("leg", [
+    None,
+    {"status": "fail", "tests_run": 23, "failing": ["t.py::test_x"]},
+    {"status": "pass", "tests_run": 23, "failing": ["t.py::test_x"]},
+])
+def test_forced_rc_failure_still_refuses_without_a_green_test_leg(tmp_path, leg):
+    root = _repo(tmp_path)
+    if leg is not None:
+        _write_leg(root, **leg)
+    findings, check = li.landing_test_gate(root, {"targeted_tests": _FORCED_FLOOR}, "r1")
+    assert check == li.ZERO_FAIL_CHECK and findings[0].reason == li.ZERO_FAIL_UNATTRIBUTED
+    assert findings[0].forced_exit_cause == "session guard forced the exit"
+    assert findings.forced_exit_cause == ""
+
+
+def test_green_test_leg_never_overrides_a_verdict_naming_a_failing_node(tmp_path):
+    root = _repo(tmp_path)
+    _write_leg(root, status="pass", tests_run=23, failing=[])
+    verdict = {**_FORCED_FLOOR, "failed_tests": ["t.py::test_x"]}
+    findings, check = li.landing_test_gate(root, {"targeted_tests": verdict}, "r1")
+    assert check == li.UNKNOWN_ONLY and findings.unknown_ids == ["t.py::test_x"] and findings.forced_exit_cause == ""
+    caused = {**_FORCED_FLOOR, "baseline": {"caused": ["t.py::test_x"]}}
+    findings, check = li.landing_test_gate(root, {"targeted_tests": caused}, "r1")
+    assert check == "failed" and findings and findings.forced_exit_cause == ""

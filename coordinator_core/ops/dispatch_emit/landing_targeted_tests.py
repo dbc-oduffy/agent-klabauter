@@ -70,11 +70,14 @@ RETEST_ATTEMPTS_PARAM = "retest_attempts"
 
 @dataclass(frozen=True)
 class Finding:
-    """One refused landing path: the repo-relative path, the reason name, and a one-line detail."""
+    """One refused landing path: the repo-relative path, the reason name, and a one-line detail.
+    ``forced_exit_cause`` is the structured cause of a forced-rc synthetic failure (``forced_exit_cause_read``),
+    empty on every other finding."""
 
     path: str
     reason: str
     detail: str
+    forced_exit_cause: str = ""
 
 
 def tests_failed_finding(path: str, detail: str) -> Finding:
@@ -249,12 +252,14 @@ def zero_collected_cause(verdict: Mapping) -> str:
     )
 
 
-def zero_fail_finding(detail: str) -> Finding:
-    """The ``test-verdict-names-no-failure`` finding; the remedy is ``retest_step``, so this is the halt of ``remedy_or_halt``."""
+def zero_fail_finding(detail: str, forced_cause: str = "") -> Finding:
+    """The ``test-verdict-names-no-failure`` finding; the remedy is ``retest_step``, so this is the halt of ``remedy_or_halt``.
+    ``forced_cause`` lands in the finding's ``forced_exit_cause`` field."""
     from coordinator_core.ops.dispatch_emit.halt_remedy_class import remedy_or_halt
 
     return remedy_or_halt(
-        ZERO_FAIL_UNATTRIBUTED, _in_leg_attempt, lambda _f: Finding("", ZERO_FAIL_UNATTRIBUTED, detail), attempts=1,
+        ZERO_FAIL_UNATTRIBUTED, _in_leg_attempt,
+        lambda _f: Finding("", ZERO_FAIL_UNATTRIBUTED, detail, forced_cause), attempts=1,
     )
 
 
@@ -562,6 +567,26 @@ def forced_exit_cause(verdict: Mapping) -> str:
     return "unrecorded"
 
 
+def is_forced_rc_floor(verdict: Mapping, nodes: Sequence[str] = ()) -> bool:
+    """True when a no-baseline ``fail`` verdict's only failure is the synthetic floor of a forced rc: tests ran,
+    the count is None, 0 or 1, and no failing node id is carried or passed in ``nodes``."""
+    if verdict.get("baseline") or verdict.get("status") != "fail" or not _ran_tests(verdict.get("tests_run")):
+        return False
+    carried = verdict.get("failed_tests")
+    if any(str(n).strip() for n in [*nodes, *(carried if isinstance(carried, list) else [])]):
+        return False
+    count = verdict.get("tests_failed")
+    return count is None or (isinstance(count, int) and not isinstance(count, bool) and 0 <= count <= 1)
+
+
+def forced_exit_cause_read(verdict: Mapping) -> str:
+    """``forced_exit_cause`` text, or, when the verdict names none, ``unrecorded`` plus the keys read."""
+    cause = forced_exit_cause(verdict)
+    if cause != "unrecorded":
+        return cause
+    return "unrecorded (no [forced-exit] line in the verdict's summary, reason, detail or error)"
+
+
 def failed_targeted_tests(
     verdict: Optional[Mapping], remedy: Optional[str] = None, measured: bool = True,
     nodes: Sequence[str] = (), cleared: Collection[str] = (),
@@ -625,7 +650,8 @@ def failed_targeted_tests(
             return [zero_fail_finding(
                 f"forced exit with zero failing tests: {tests_run} tests ran, the failure count "
                 f"({count}) is the synthetic floor of a forced rc, and no failing node id was recorded "
-                f"(cause: {forced_exit_cause(verdict)}){note}; re-run: {remedy or retest_remedy(None)}",
+                f"(cause: {forced_exit_cause_read(verdict)}){note}; re-run: {remedy or retest_remedy(None)}",
+                forced_exit_cause_read(verdict),
             )], ZERO_FAIL_CHECK
         shown = f"{count} " if isinstance(count, int) else ""
         if status == "error" and count == 0:

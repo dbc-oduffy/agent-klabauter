@@ -502,3 +502,27 @@ def test_result_refuses_a_result_file_naming_another_run(tmp_path, monkeypatch):
     monkeypatch.setattr(ops, "_runs", lambda: runs)
     with pytest.raises(ipc.CallerFacingValidationError, match="not the requested"):
         ipc._REGISTRY["ceremony.result"]({"run_id": asked})
+
+
+def test_handoff_brief_result_carries_template_and_apply_line_as_fields(ceremony_request, tmp_path, monkeypatch):
+    home = tmp_path / "settings-home"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    from coordinator_core import baton_assemble as ba
+
+    decision = {"judgment_points": ba._build_judgment_points("handoff"), "directives": []}
+    monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 0, "stdout": json.dumps(decision), "stderr": ""})
+    ceremony_request.update(ceremony="handoff", phase="brief", title="handoff title")
+    result = worker.perform(ceremony_request)
+    template = tmp_path / ".coordinator-local" / "subagent-share" / ceremony_request["session_id"] / "handoff-decisions.json"
+    assert result["decisions_template"] == str(template)
+    assert str(home / "bin") in result["apply_command"]
+    assert str(template) in result["apply_command"]
+    assert template.is_file()
+
+
+def test_non_handoff_and_failed_brief_results_carry_no_apply_line_fields(ceremony_request, monkeypatch):
+    monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 0, "stdout": "{}", "stderr": ""})
+    assert "apply_command" not in worker.perform(ceremony_request)
+    ceremony_request.update(ceremony="handoff", phase="brief")
+    monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 1, "stdout": "", "stderr": "x"})
+    assert "apply_command" not in worker.perform(ceremony_request)

@@ -125,7 +125,7 @@ def test_cost_segment_is_last_and_equals_the_fixture_total(tmp_path):
 
 def test_cost_segment_absent_without_transcript_path(tmp_path):
     line = _run(_payload(), tmp_path).stdout.decode("utf-8").strip()
-    assert "~$" not in line and line.endswith("%")
+    assert "~$" not in line and line.endswith("% · unknown")
 
 
 def test_cost_segment_absent_not_zero_when_session_is_unreadable(tmp_path):
@@ -259,3 +259,10 @@ def test_gauge_counts_current_usage_tokens_not_a_percentage_of_the_whole_window(
                           "cache_creation_input_tokens": 530, "cache_read_input_tokens": 298120}}
     line = _run(json.dumps(payload).encode("utf-8"), tmp_path).stdout.decode("utf-8")
     assert "30%" in line  # 298654 / (1000000 - 13000); the percentage route reads 76%
+
+
+
+def test_an_unknown_host_argument_prints_an_unknown_line_not_the_claude_path(capsys):
+    mod = _load_statusline()
+    assert mod.main(["grk"]) == 0
+    assert capsys.readouterr().out.strip() == mod.canonical_line(None, None, None, None, None)

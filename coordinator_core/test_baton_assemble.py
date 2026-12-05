@@ -34,6 +34,7 @@ Run: python -m pytest coordinator_core/test_baton_assemble.py -q
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -8846,6 +8847,47 @@ class TestBriefHandoffNamesTemplateAndApplyLine:
             exit_code = 0
 
         monkeypatch.setattr(ba, "brief", lambda *a, **k: _Result())
+
+    @pytest.fixture(autouse=True)
+    def _tmp_settings_home(self, tmp_path, monkeypatch):
+        home = tmp_path / "settings-home"
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+        return home
+
+    def test_apply_line_command_word_is_the_absolute_settings_home_launcher(
+        self, tmp_path, monkeypatch, capsys, _tmp_settings_home
+    ):
+        self._fake_brief(monkeypatch, ba._build_judgment_points("handoff"))
+        monkeypatch.setattr(ba, "resolve_repo_root", lambda *a, **k: tmp_path)
+        monkeypatch.setattr(ba, "_resolve_current_session_id", lambda: "sid-1")
+
+        ba.main(["brief", "handoff"])
+
+        line = [l for l in capsys.readouterr().err.splitlines() if "apply with:" in l][0]
+        launcher = str(_tmp_settings_home / "bin" / ("baton-assemble.exe" if os.name == "nt" else "baton-assemble"))
+        assert launcher in line
+        assert "apply with: baton-assemble " not in line and 'apply with: & "baton-assemble"' not in line
+
+    @pytest.mark.parametrize("host,suffix", [("nt", "baton-assemble.exe"), ("posix", "baton-assemble")])
+    def test_launcher_follows_host_and_lives_under_settings_home(self, host, suffix, _tmp_settings_home):
+        launcher = ba._baton_assemble_launcher(host)
+        assert launcher == str(_tmp_settings_home / "bin" / suffix)
+        rendered = ba._render_command_line([launcher, "apply", "handoff"], host)
+        if host == "nt":
+            assert rendered == f'& "{launcher}" apply handoff'
+        else:
+            assert rendered.split()[0] == launcher
+
+    def test_advice_data_carries_template_and_apply_command(self, tmp_path, _tmp_settings_home):
+        points = ba._build_judgment_points("handoff")
+        advice = ba.handoff_apply_advice(
+            {"judgment_points": points}, "state/handoffs/x.md", "T", root=tmp_path, session_id="sid-1"
+        )
+        template = tmp_path / ".coordinator-local" / "subagent-share" / "sid-1" / "handoff-decisions.json"
+        assert advice["decisions_template"] == str(template)
+        assert advice["decisions_template_written"] is True
+        assert str(_tmp_settings_home / "bin") in advice["apply_command"]
+        assert str(template) in advice["apply_command"]
 
     def test_main_brief_handoff_prints_template_path_and_apply_line(
         self, tmp_path, monkeypatch, capsys

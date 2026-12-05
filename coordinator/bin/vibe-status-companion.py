@@ -387,7 +387,7 @@ def unread_badge(sid: str) -> str:
 
 
 def status_line(sid: str, home: Path | None = None, *, resolve_owner=None, store=None) -> str:
-    """`[✉N ]address · model · ctx · ~$usd · workflow` for one session UUID; every unobserved slot is `unknown`.
+    """`[✉N ]` then the canonical status line for one session UUID; every unobserved slot is `unknown`.
 
     invariant: the unread badge is computed before the engine check, so an unstamped or absent engine still shows it;
     an unstamped root is named as `(engine root unstamped: <root>)`.
@@ -397,7 +397,7 @@ def status_line(sid: str, home: Path | None = None, *, resolve_owner=None, store
     note = f" (engine root unstamped: {unstamped})" if unstamped else ""
     if not _engine_ready():
         return f"{badge}unknown{note}"
-    from coordinator_core.tui_status.fields import UNKNOWN, format_line
+    from coordinator_core.tui_status.fields import canonical_line, spend_text
 
     home = home or vibe_home()
     meta = session_meta(home, sid)
@@ -408,8 +408,8 @@ def status_line(sid: str, home: Path | None = None, *, resolve_owner=None, store
     usd, partial = (None, False)
     if calls is not None:
         usd, partial = usage_usd(model_usages(calls, model, rates_from_config(home)))
-    workflow = workflow_token(sid, store) or "idle"
-    line = format_line(routing_name(sid, resolve_owner), context_pct(calls, model, home), usd, partial, middle=(model or UNKNOWN, workflow))
+    line = canonical_line(routing_name(sid, resolve_owner), model, None, context_pct(calls, model, home),
+                          spend_text(usd, partial), workflow_token(sid, store))
     return f"{badge}{line}{note}"
 
 

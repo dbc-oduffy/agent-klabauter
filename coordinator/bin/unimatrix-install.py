@@ -644,7 +644,7 @@ def _copy_if_changed(src, dst, on_copy=None, check=False) -> None:
         on_copy(dst)
 
 
-VENDORED_LIB = ("python_interp.py", "unimatrix_box_mux.py", "unimatrix_relay_sessions.py", "unimatrix_relay_queue.py", "session_detach.py",
+VENDORED_LIB = ("python_interp.py", "unimatrix_box_mux.py", "unimatrix_relay_sessions.py", "session_detach.py",
                 "unimatrix_pair_contract.py", "cc_invoke.py", "engine_bootstrap.py",
                 "machine_local_impl_resolve.py", "unimatrix_far_addresses.py", "unimatrix_capabilities.py", "__init__.py")  # sibling lib/ modules the installed scripts load by path or import; __init__ makes `import lib` put lib/ on sys.path
 UNSHIPPED_LIB = ("unimatrix_test_home.py",)  # loaded by path only under UNIMATRIX_TEST_HOME; absent from installs by design
@@ -1999,7 +1999,6 @@ if "_unimatrix" not in sys.modules and str(_BIN_DIR) not in sys.path:
     sys.path.insert(0, str(_BIN_DIR))
 from _unimatrix.install_toml import (  # noqa: E402, F401
     _STATUS_DEFAULT,
-    _STATUS_PATHS,
     _footer_state,
     _footer_write,
     _status_edit,
@@ -2540,14 +2539,13 @@ def unseed_grok_hook(hooks_path):
     return "removed"
 
 
-TUI_STATUS_MODULE = "coordinator_core.tui_status"
-TUI_STATUS_LAUNCHER = "unimatrix-tui-status-launch.py"
-# Trap: agy and Grok run the status line from a cwd with no coordinator_core on sys.path, so a bare
-# `-m` fails on every render; the launcher puts the engine root on sys.path. agy on Windows splits a
-# `-c` one-liner at its spaces and quotes, so no argument may hold either. The -c form below is kept
-# only to recognise (and replace) entries an earlier install wrote.
-_TUI_STATUS_BOOT = ("import runpy,sys;sys.path.insert(0,sys.argv.pop(1));"
-                    f"runpy.run_module('{TUI_STATUS_MODULE}',run_name='__main__')")
+#: The one installed status-line entrypoint every host runs as `<settings-home>/bin/statusline <host>`.
+STATUS_LINE_DOOR = "statusline"
+# Forms earlier installs wrote; recognised only so a re-install replaces them.
+_LEGACY_TUI_STATUS_MODULE = "coordinator_core.tui_status"
+_LEGACY_TUI_STATUS_LAUNCHER = "unimatrix-tui-status-launch.py"
+_LEGACY_TUI_STATUS_BOOT = ("import runpy,sys;sys.path.insert(0,sys.argv.pop(1));"
+                           f"runpy.run_module('{_LEGACY_TUI_STATUS_MODULE}',run_name='__main__')")
 
 
 # Trap: Grok on Windows spawns `command` as one process image (a quote in it is error 123). A `.ps1`
@@ -2558,32 +2556,32 @@ GROK_STATUS_SCRIPT = "coordinator-statusline.cmd"
 GROK_LEGACY_STATUS_SCRIPTS = ("coordinator-statusline.ps1",)
 
 
-def _grok_ps1_form(host) -> bool:
+def _grok_cmd_form(host, platform=None) -> bool:
     """True when this host's status line is a path-only script: Grok on Windows starts `command` as one process image."""
-    return host == "grok" and os.name == "nt"
+    return host == "grok" and (platform or os.name) == "nt"
 
 
-def _grok_status_script_text(engine_root, dest_dir=None) -> str:
-    """The `.cmd` body: the console python runs the launcher; stdin is inherited, every path double-quoted."""
-    launcher = (Path(dest_dir) if dest_dir else settings_home() / "unimatrix") / TUI_STATUS_LAUNCHER
-    q = lambda v: '"' + str(v).replace("%", "%%") + '"'
-    return f"@echo off\r\n{q(_console_python())} {q(launcher)} {q(engine_root)} grok\r\n"
+def status_line_door(platform=None) -> str:
+    """`<settings-home>/bin/statusline` (`statusline.exe` on Windows), forward slashes, 8.3-shortened when spaced."""
+    door = settings_home() / "bin" / (f"{STATUS_LINE_DOOR}.exe" if (platform or os.name) == "nt" else STATUS_LINE_DOOR)
+    text = str(door)
+    return (_short_path(text) if " " in text else text).replace("\\", "/")
 
 
-def _tui_status_command(host, engine_root=None, dest_dir=None, config_dir=None) -> str:
-    """The status-line command: the installed launcher script run by the console python, one bare word per argument.
+def _grok_status_script_text(platform=None) -> str:
+    """The `.cmd` body: the installed door with the host argument; stdin is inherited."""
+    return f'@echo off\r\n"{status_line_door(platform).replace("%", "%%")}" grok\r\n'
 
-    Grok on Windows (with a `config_dir`) gets only the path of the `.ps1` that runs it.
+
+def _tui_status_command(host, config_dir=None, platform=None) -> str:
+    """The host's status-line command: the installed door and the host name, with no interpreter or engine path.
+
+    Grok on Windows (with a `config_dir`) gets only the path of the `.cmd` that runs the door.
     """
-    if engine_root and config_dir and _grok_ps1_form(host):
+    if config_dir and _grok_cmd_form(host, platform):
         script = Path(config_dir) / GROK_STATUS_SCRIPT
         return (_short_path(str(script)) if " " in str(script) and script.exists() else str(script)).replace("\\", "/")
-    if engine_root:
-        launcher = (Path(dest_dir) if dest_dir else settings_home() / "unimatrix") / TUI_STATUS_LAUNCHER
-        argv = [_console_python(), launcher, str(engine_root), host]
-    else:
-        argv = [_console_python(), "-m", TUI_STATUS_MODULE, host]
-    return _quote_argv([(_short_path(str(a)) if " " in str(a) else str(a)).replace("\\", "/") for a in argv])
+    return _quote_argv([status_line_door(platform), host])
 
 
 def _status_command_ours(value, host) -> bool:
@@ -2596,23 +2594,25 @@ def _status_command_ours(value, host) -> bool:
     except ValueError:
         return False
     argv = [a.strip('"') for a in argv]
-    if len(argv) == 1 and host == "grok" and Path(argv[0].replace("\\", "/")).name in (
-            GROK_STATUS_SCRIPT, *GROK_LEGACY_STATUS_SCRIPTS):
+    name = lambda a: Path(a.replace("\\", "/")).name
+    if len(argv) == 1 and host == "grok" and name(argv[0]) in (GROK_STATUS_SCRIPT, *GROK_LEGACY_STATUS_SCRIPTS):
         return True
-    if argv[-3:] == ["-m", TUI_STATUS_MODULE, host]:
+    if len(argv) == 2 and name(argv[0]) in (STATUS_LINE_DOOR, f"{STATUS_LINE_DOOR}.exe") and argv[1] == host:
         return True
-    if len(argv) == 4 and Path(argv[1].replace("\\", "/")).name == TUI_STATUS_LAUNCHER and argv[3] == host:
+    if argv[-3:] == ["-m", _LEGACY_TUI_STATUS_MODULE, host]:
         return True
-    return len(argv) == 5 and argv[1] == "-c" and argv[2] == _TUI_STATUS_BOOT and argv[4] == host
+    if len(argv) == 4 and name(argv[1]) == _LEGACY_TUI_STATUS_LAUNCHER and argv[3] == host:
+        return True
+    return len(argv) == 5 and argv[1] == "-c" and argv[2] == _LEGACY_TUI_STATUS_BOOT and argv[4] == host
 
 
 def _agy_status_norm(value):
-    """agy's statusLine with the empty `type` key agy writes into it on its own settings rewrite dropped.
+    """agy's statusLine with a `type` key of `""` or `"command"` dropped.
 
     Trap: agy turns our `{"command": ...}` into `{"type": "", "command": ...}`; compared raw, our own
     value never reads as present and the post-edit check refuses every re-install.
     """
-    if isinstance(value, dict) and value.get("type") == "":
+    if isinstance(value, dict) and value.get("type") in ("", "command"):
         return {k: v for k, v in value.items() if k != "type"}
     return value
 
@@ -2649,7 +2649,25 @@ def _host_status_state(path):
     return state
 
 
-def seed_host_status_line(config_path, host, *, uninstall=False, engine_root=None, dest_dir=None) -> str:
+def _refresh_grok_status_script(script: Path) -> bool:
+    """Write the Windows Grok `.cmd` when its body is not the door call; True when it changed.
+
+    trap: the `.cmd` path is the config value, so a stale body (an old interpreter or engine root)
+    reads as `present` unless the body itself is compared.
+    """
+    body = _grok_status_script_text("nt")
+    try:
+        if script.read_bytes().decode("utf-8") == body:
+            return False
+    except (OSError, UnicodeDecodeError):
+        pass
+    _footer_write(script, body)
+    for name in GROK_LEGACY_STATUS_SCRIPTS:
+        script.with_name(name).unlink(missing_ok=True)
+    return True
+
+
+def seed_host_status_line(config_path, host, *, uninstall=False) -> str:
     """Own only the agy `statusLine` / Grok `[ui.status_line]` value; restore only while it remains our exact value.
 
     The ownership record keeps the pre-install text, so an untouched file returns byte for byte; a file
@@ -2658,7 +2676,7 @@ def seed_host_status_line(config_path, host, *, uninstall=False, engine_root=Non
     path = Path(config_path)
     state_path = path.with_name(f".coordinator-status-line-{host}.json")
     text = path.read_bytes().decode("utf-8") if path.exists() else None
-    command = _tui_status_command(host, engine_root, dest_dir, path.parent)
+    command = _tui_status_command(host, path.parent)
     script = path.with_name(GROK_STATUS_SCRIPT)
     if uninstall:
         if not state_path.exists():
@@ -2695,7 +2713,7 @@ def seed_host_status_line(config_path, host, *, uninstall=False, engine_root=Non
         return "restored"
     current, wanted = _host_status_value(host, text, command)
     if current == wanted:
-        return "present"
+        return "updated" if _grok_cmd_form(host) and _refresh_grok_status_script(script) else "present"
     state = _host_status_state(state_path) if state_path.exists() else None
     if current is not None and _status_command_ours(current, host) and (state is None or text != state["after"]):
         # Our own older value (another engine root, or the bare `-m` form) in an edited file: swap
@@ -2719,10 +2737,8 @@ def seed_host_status_line(config_path, host, *, uninstall=False, engine_root=Non
     if _host_status_value(host, replacement, command)[0] != wanted:
         raise ValueError("status-line edit did not address the host's status line")
     path.parent.mkdir(parents=True, exist_ok=True)
-    if engine_root and _grok_ps1_form(host):
-        _footer_write(script, _grok_status_script_text(engine_root, dest_dir))
-        for name in GROK_LEGACY_STATUS_SCRIPTS:
-            path.with_name(name).unlink(missing_ok=True)
+    if _grok_cmd_form(host):
+        _refresh_grok_status_script(script)
     record = {"version": 1, "host": host, "existed": existed, "before": base, "after": replacement, "managed": wanted}
     _footer_write(state_path, json.dumps(record, ensure_ascii=False) + "\n")
     _footer_write(path, replacement)
@@ -4232,7 +4248,7 @@ def enroll_agy_runtime(engine_root, *, consent=False, check=False, dest_dir=None
         install_scripts(root / "coordinator" / "bin", dest)
         state = seed_agy_hook(hp, dest, str(root))
         print(f"Agy runtime: hooks={state}", file=out)
-        seed_host_status_line(settings, "agy", engine_root=str(root), dest_dir=dest)
+        print(f"Agy runtime: status line {seed_host_status_line(settings, 'agy')}", file=out)
         if not launcher_sac_blocked():
             seed_agy_allow_rule(settings, rules=agy_absolute_allow_rules(dest))
         _seed_agy_config(hp.with_name("config.json"), out)
@@ -4330,7 +4346,7 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
         except OSError as exc:
             print(f"Grok runtime: ~/.local/bin link not made ({exc})", file=out)
         print(f"Grok runtime: hooks={seed_grok_hook(hp, dest, str(root))}", file=out)
-        print(f"Grok runtime: status line {seed_host_status_line(config, 'grok', engine_root=str(root), dest_dir=dest)}", file=out)
+        print(f"Grok runtime: status line {seed_host_status_line(config, 'grok')}", file=out)
         print(f"Grok runtime: peer doctrine {seed_peer_doctrine(grok_rules_path(), peer_block)}", file=out)
         missing = _seed_standing_doctrine(
             out, False, False, None, None, None, None,
@@ -5210,7 +5226,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
         if not want.get(label):
             continue
         try:
-            res = seed_host_status_line(config, label, engine_root=engine_root, dest_dir=dest)
+            res = seed_host_status_line(config, label)
             print(f"{label} status line {res} in {config}", file=out)
         except (OSError, ValueError) as exc:
             missing.append(f"{label} status line")

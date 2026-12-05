@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import sqlite3
+from contextlib import closing
 import time
 import uuid
 from pathlib import Path
@@ -25,7 +26,7 @@ def _uid(tag):
 
 
 def _db(home, ids, child_ids=()):
-    with sqlite3.connect(Path(home) / "state_5.sqlite") as conn:
+    with closing(sqlite3.connect(Path(home) / "state_5.sqlite")) as conn, conn:
         conn.execute("CREATE TABLE threads(id TEXT,cwd TEXT,source TEXT,thread_source TEXT,agent_path TEXT)")
         for tid in ids:
             conn.execute("INSERT INTO threads VALUES(?,?,?,?,?)", (tid, str(home), "vscode", "user", None))
@@ -93,7 +94,7 @@ def _roster_105(home):
 
 
 def _db_more(home, ids):
-    with sqlite3.connect(Path(home) / "state_5.sqlite") as conn:
+    with closing(sqlite3.connect(Path(home) / "state_5.sqlite")) as conn, conn:
         for tid in ids:
             conn.execute("INSERT INTO threads VALUES(?,?,?,?,?)", (tid, str(home), "vscode", "user", None))
 

@@ -2350,23 +2350,22 @@ def test_agy_hook_commands_carry_no_backslash_on_any_os(tmp_path):
     assert len(commands) == 5 and all("\\" not in c for c in commands)
 
 
-def test_tui_status_command_has_no_backslash_for_bash_to_strip(monkeypatch):
-    monkeypatch.setattr(ui, "_console_python", lambda: "\\py\\python.exe")
-    for root in ("\\eng\\root", None):
-        cmd = ui._tui_status_command("grok", root)
+def test_tui_status_command_has_no_backslash_for_bash_to_strip(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "settings_home", lambda: Path("C:\\Users\\me\\.coordinator-claude-settings"))  # abs-path-ok: carve-out=coordinator-bin-tests-statusline-door-mirror-fixtures
+    for host in ("grok", "agy"):
+        cmd = ui._tui_status_command(host, platform="nt")
         assert "\\" not in cmd
-        assert ui._status_command_ours({"command": cmd}, "grok")
+        assert ui._status_command_ours({"command": cmd}, host)
 
 
 def test_tui_status_command_quotes_short_and_spaced_arguments(monkeypatch):
-    spaced = "C:\\Program Files\\py\\python.exe"
-    monkeypatch.setattr(ui, "_console_python", lambda: spaced)
-    monkeypatch.setattr(ui, "_short_path", lambda p: p.replace("Program Files", "PROGRA~1"))
-    cmd = ui._tui_status_command("agy", "C:\\Program Files\\eng", "C:\\Program Files\\u")
-    assert shlex.split(cmd) == ["C:/PROGRA~1/py/python.exe", "C:/PROGRA~1/u/unimatrix-tui-status-launch.py", "C:/PROGRA~1/eng", "agy"]
-    assert "-c" not in cmd.split()
+    monkeypatch.setattr(ui, "settings_home", lambda: Path("C:\\Users\\Jo Do\\.coordinator-claude-settings"))  # abs-path-ok: carve-out=coordinator-bin-tests-statusline-door-mirror-fixtures
+    monkeypatch.setattr(ui, "_short_path", lambda p: p.replace("Jo Do", "JODO~1"))
+    assert shlex.split(ui._tui_status_command("agy", platform="nt")) == [
+        "C:/Users/JODO~1/.coordinator-claude-settings/bin/statusline.exe", "agy"]  # abs-path-ok: carve-out=coordinator-bin-tests-statusline-door-mirror-fixtures
     monkeypatch.setattr(ui, "_short_path", lambda p: p)
-    assert shlex.split(ui._tui_status_command("agy", "C:\\Program Files\\eng", "C:\\Program Files\\u")) == ["C:/Program Files/py/python.exe", "C:/Program Files/u/unimatrix-tui-status-launch.py", "C:/Program Files/eng", "agy"]
+    assert shlex.split(ui._tui_status_command("agy", platform="nt")) == [
+        "C:/Users/Jo Do/.coordinator-claude-settings/bin/statusline.exe", "agy"]  # abs-path-ok: carve-out=coordinator-bin-tests-statusline-door-mirror-fixtures
 
 
 def test_hook_command_is_forward_slash_quoted_and_old_forms_are_still_claimed(monkeypatch, tmp_path):
@@ -3943,16 +3942,16 @@ def test_codex_footer_default_is_idempotent_and_uninstall_owned(tmp_path,before)
     assert restored==original and restored_tui==original_tui
 
 
-def test_codex_footer_preserves_custom_widgets_and_foreign_toml(tmp_path):
+def test_codex_footer_replaces_box_drift_and_keeps_foreign_toml(tmp_path):
     cfg=tmp_path/'config.toml'
     before='# keep me\nmodel="m"\n[tui]\ntheme="custom" # keep exact\nstatus_line = [\n "git-branch", "current-dir", "five-hour-limit", "model", "reasoning"\n]\n[mcp_servers.foreign]\nurl="http://example"\n'
     cfg.write_text(before)
     assert ui.seed_codex_status_line(cfg)=='updated'
     text=cfg.read_text(); parsed=tomllib.loads(text)
-    assert parsed['tui']['status_line']==['git-branch','thread-name','five-hour-limit','model','reasoning']
+    assert parsed['tui']['status_line']==['thread-name']
     assert '# keep me\nmodel="m"' in text and 'theme="custom" # keep exact' in text
     assert '[mcp_servers.foreign]\nurl="http://example"' in text
-    cfg.write_text(text.replace('"git-branch"','"weekly-limit"'))
+    cfg.write_text(text.replace('"thread-name"','"weekly-limit"'))
     changed=cfg.read_bytes()
     assert ui.seed_codex_status_line(cfg,uninstall=True)=='retained-customized'
     assert cfg.read_bytes()==changed
@@ -3964,12 +3963,12 @@ def test_codex_footer_does_not_read_fake_tui_header_inside_string(tmp_path):
     assert ui.seed_codex_status_line(cfg)=='updated'
     parsed=tomllib.loads(cfg.read_text())
     assert '["current-dir"]' in parsed['notice']
-    assert parsed['tui']['status_line']==['thread-name','weekly-limit']
+    assert parsed['tui']['status_line']==['thread-name']
 
 
 @pytest.mark.parametrize('original,expected',[
     (None,['thread-name']),
-    (['git-branch','model','context-remaining'],['thread-name','git-branch','model','context-remaining']),
+    (['git-branch','model','context-remaining'],['thread-name']),
 ])
 def test_codex_footer_upgrade_drops_natives_we_seeded(tmp_path,original,expected):
     cfg=tmp_path/'config.toml'
@@ -3990,14 +3989,14 @@ def test_codex_footer_invalid_toml_never_overwritten(tmp_path):
     assert cfg.read_text()=='[tui\n'
 
 
-def test_codex_footer_upgrade_retains_custom_additions_without_seeded_duplicates(tmp_path):
+def test_codex_footer_upgrade_replaces_custom_additions_with_the_one_list(tmp_path):
     cfg = tmp_path / 'config.toml'
     old = ['thread-name', 'model-with-reasoning', 'context-remaining']
     cfg.write_text('[tui]\nstatus_line=' + json.dumps(old + ['git-branch']) + '\n')
     cfg.with_name('.coordinator-status-line.json').write_text(json.dumps(
         {'version': 1, 'present': False, 'original': None, 'managed': old}))
     assert ui.seed_codex_status_line(cfg) == 'updated'
-    assert tomllib.loads(cfg.read_text())['tui']['status_line'] == ['thread-name', 'git-branch']
+    assert tomllib.loads(cfg.read_text())['tui']['status_line'] == ['thread-name']
     assert ui.seed_codex_status_line(cfg) == 'present'
 
 
@@ -4010,7 +4009,7 @@ def test_codex_footer_is_automatic_in_install_and_owned_uninstall(monkeypatch,tm
     output=io.StringIO()
     assert ui.main(['--install','--hosts','codex'], version_text='2.1.316',dest_dir=tmp_path/'dest',out=output)==0
     assert 'codex status footer updated' in output.getvalue()
-    assert tomllib.loads(cfg.read_text())['tui']['status_line']==['thread-name','git-branch']
+    assert tomllib.loads(cfg.read_text())['tui']['status_line']==['thread-name']
     output=io.StringIO()
     assert ui.main(['--uninstall','--hosts','codex'],dest_dir=tmp_path/'dest',out=output)==0
     assert 'codex status footer restored' in output.getvalue()
@@ -4242,46 +4241,33 @@ def _fake_engine(tmp_path):
     return tmp_path / "eng"
 
 
-def test_tui_status_command_runs_from_a_cwd_without_the_engine(tmp_path):
-    root = _fake_engine(tmp_path)
-    dest = tmp_path / "dest"
-    dest.mkdir()
-    shutil.copy(ui._BIN_DIR / ui.TUI_STATUS_LAUNCHER, dest / ui.TUI_STATUS_LAUNCHER)
-    cmd = ui._tui_status_command("agy", root, dest)
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-    proc = subprocess.run(cmd, shell=True, cwd=elsewhere, env=env, capture_output=True, text=True)
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.strip() == "host=agy"
-    assert ui._status_command_ours({"command": cmd}, "agy")
-    assert not ui._status_command_ours({"command": cmd}, "grok")
+def test_tui_status_command_is_the_door_and_host_with_no_interpreter_or_engine(monkeypatch):
+    monkeypatch.setattr(ui, "settings_home", lambda: Path("/home/me/.coordinator-claude-settings"))
+    for host in ("grok", "agy"):
+        cmd = ui._tui_status_command(host, platform="posix")
+        assert shlex.split(cmd) == ["/home/me/.coordinator-claude-settings/bin/statusline", host]
+        assert ui._status_command_ours({"command": cmd}, host)
+        assert not ui._status_command_ours({"command": cmd}, "agy" if host == "grok" else "grok")
 
 
-def test_tui_status_command_is_launcher_with_no_space_or_quote_in_any_argument(monkeypatch):
-    monkeypatch.setattr(ui, "_console_python", lambda: "\\py\\python.exe")
-    cmd = ui._tui_status_command("agy", "\\eng\\root", "\\dest\\unimatrix")
-    argv = shlex.split(cmd, posix=False)
-    assert argv == ["/py/python.exe", "/dest/unimatrix/" + ui.TUI_STATUS_LAUNCHER, "/eng/root", "agy"]
-    assert not any(c in a for a in argv for c in " \"'") and "-c" not in argv
-    assert ui._status_command_ours({"command": cmd}, "agy")
-    assert not ui._status_command_ours({"command": cmd}, "grok")
+def test_every_earlier_status_command_form_is_ours(monkeypatch):
+    for legacy in (f'/py/python.exe -c "{ui._LEGACY_TUI_STATUS_BOOT}" /eng agy',
+                   "/py/python3 /u/unimatrix-tui-status-launch.py /eng agy",
+                   "/py/python3 -m coordinator_core.tui_status agy"):
+        assert ui._status_command_ours({"command": legacy}, "agy")
+        assert not ui._status_command_ours({"command": legacy}, "grok")
 
 
 def test_tui_status_legacy_dash_c_form_is_ours_and_replaced(tmp_path):
-    legacy = f'/py/python.exe -c "{ui._TUI_STATUS_BOOT}" /eng agy'
-    assert ui._status_command_ours({"command": legacy}, "agy")
+    legacy = f'/py/python.exe -c "{ui._LEGACY_TUI_STATUS_BOOT}" /eng agy'
     cfg = tmp_path / "settings.json"
     cfg.write_text(json.dumps({"statusLine": {"command": legacy}}))
-    assert ui.seed_host_status_line(cfg, "agy", engine_root="/eng", dest_dir=tmp_path / "u") == "updated"
-    new = json.loads(cfg.read_text())["statusLine"]["command"]
-    assert ui.TUI_STATUS_LAUNCHER in new and "-c" not in new.split()
+    assert ui.seed_host_status_line(cfg, "agy") == "updated"
+    assert json.loads(cfg.read_text())["statusLine"]["command"] == ui._tui_status_command("agy")
 
 
 def test_tui_status_install_upgrades_our_bare_module_form(monkeypatch, tmp_path):
     _, agy, grok = _tui_home(monkeypatch, tmp_path)
-    root = _fake_engine(tmp_path)
-    monkeypatch.setattr(ui, "resolve_engine_root", lambda: (str(root), "test"))
     agy.parent.mkdir(parents=True)
     grok.parent.mkdir(parents=True)
     agy.write_text(json.dumps({"theme": "dark", "statusLine": {"command": "/py/python3 -m coordinator_core.tui_status agy"}}))
@@ -4289,81 +4275,78 @@ def test_tui_status_install_upgrades_our_bare_module_form(monkeypatch, tmp_path)
     rc, out = _tui_main(tmp_path, "--install")
     assert "agy status line updated" in out and "grok status line updated" in out
     data = json.loads(agy.read_text())
-    assert data["theme"] == "dark" and data["statusLine"]["command"] == ui._tui_status_command("agy", str(root), tmp_path / "dest")
+    assert data["theme"] == "dark" and data["statusLine"]["command"] == ui._tui_status_command("agy")
     parsed = tomllib.loads(grok.read_text())
-    assert parsed["x"] == 1 and parsed["ui"]["status_line"]["command"] == ui._tui_status_command("grok", str(root), tmp_path / "dest", grok.parent)
+    assert parsed["x"] == 1 and parsed["ui"]["status_line"]["command"] == ui._tui_status_command("grok", grok.parent)
     rc, out = _tui_main(tmp_path, "--install")
     assert "agy status line present" in out and "grok status line present" in out
 
 
-def test_tui_status_grok_windows_command_is_one_ps1_path_and_script_runs(monkeypatch, tmp_path):
-    monkeypatch.setattr(ui, "_grok_ps1_form", lambda host: host == "grok")
-    monkeypatch.setattr(ui, "_console_python", lambda: sys.executable)
-    root = _fake_engine(tmp_path)
-    dest = tmp_path / "dest"
-    dest.mkdir()
-    shutil.copy(ui._BIN_DIR / ui.TUI_STATUS_LAUNCHER, dest / ui.TUI_STATUS_LAUNCHER)
+def test_tui_status_grok_windows_command_is_one_cmd_path_that_calls_the_door(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "_grok_cmd_form", lambda host, platform=None: host == "grok")
+    monkeypatch.setattr(ui, "settings_home", lambda: tmp_path / "settings")
     cfg = tmp_path / "grokhome" / "config.toml"
     cfg.parent.mkdir()
-    legacy = f'/py/python.exe -c "{ui._TUI_STATUS_BOOT}" /eng grok'
+    legacy = f'/py/python.exe -c "{ui._LEGACY_TUI_STATUS_BOOT}" /eng grok'
     cfg.write_text('[ui.status_line]\ntype = "command"\ncommand = ' + json.dumps(legacy) + "\n")
-    assert ui.seed_host_status_line(cfg, "grok", engine_root=str(root), dest_dir=dest) == "updated"
+    assert ui.seed_host_status_line(cfg, "grok") == "updated"
     cmd = tomllib.loads(cfg.read_text())["ui"]["status_line"]["command"]
-    assert cmd == (cfg.parent / ui.GROK_STATUS_SCRIPT).as_posix() and not any(c in cmd for c in " \"'\\")
-    assert (cfg.parent / ui.GROK_STATUS_SCRIPT).is_file()
+    script = cfg.parent / ui.GROK_STATUS_SCRIPT
+    assert cmd == script.as_posix() and not any(c in cmd for c in " \"'\\")
+    assert script.read_bytes().decode() == ui._grok_status_script_text("nt")
     assert ui._status_command_ours({"command": cmd}, "grok") and not ui._status_command_ours({"command": cmd}, "agy")
-    assert ui._status_command_ours({"command": legacy}, "grok")
-    assert ui.seed_host_status_line(cfg, "grok", engine_root=str(root), dest_dir=dest) == "present"
+    assert ui.seed_host_status_line(cfg, "grok") == "present"
+    script.write_text('@echo off\r\n"C:\\Python312\\python.exe" "C:\\u\\unimatrix-tui-status-launch.py" "C:\\dev\\claude-klabauter" grok\r\n')  # abs-path-ok: carve-out=coordinator-bin-tests-statusline-door-mirror-fixtures
+    assert ui.seed_host_status_line(cfg, "grok") == "updated"
+    assert script.read_bytes().decode() == ui._grok_status_script_text("nt")
     assert ui.seed_host_status_line(cfg, "grok", uninstall=True) == "restored"
-    assert not (cfg.parent / ui.GROK_STATUS_SCRIPT).exists()
+    assert not script.exists()
     cfg.write_text('[ui.status_line]\ntype = "command"\ncommand = "my-line"\n')
-    assert ui.seed_host_status_line(cfg, "grok", engine_root=str(root), dest_dir=dest) == "retained-customized"
+    assert ui.seed_host_status_line(cfg, "grok") == "retained-customized"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="spawns the installed status script as Grok does on Windows")
 def test_tui_status_grok_legacy_ps1_upgrades_to_a_directly_spawnable_script(monkeypatch, tmp_path):
-    """Grok 4.7 spawns `command` as one process image: a `.ps1` there is os error 193; ours must spawn."""
-    monkeypatch.setattr(ui, "_console_python", lambda: sys.executable)
-    root = _fake_engine(tmp_path)
-    dest = tmp_path / "dest"
-    dest.mkdir()
-    shutil.copy(ui._BIN_DIR / ui.TUI_STATUS_LAUNCHER, dest / ui.TUI_STATUS_LAUNCHER)
+    """Grok spawns `command` as one process image: a `.ps1` there is os error 193; ours must spawn."""
+    door = tmp_path / "door.cmd"
+    door.write_bytes(b"@echo off\r\necho host=%1\r\n")
+    monkeypatch.setattr(ui, "status_line_door", lambda platform=None: door.as_posix())
     cfg = tmp_path / "grokhome" / "config.toml"
     cfg.parent.mkdir()
     legacy_script = cfg.parent / ui.GROK_LEGACY_STATUS_SCRIPTS[0]
     legacy_script.write_text("old")
     cfg.write_text('[ui.status_line]\ntype = "command"\ncommand = ' + json.dumps(legacy_script.as_posix()) + "\n")
-    assert ui.seed_host_status_line(cfg, "grok", engine_root=str(root), dest_dir=dest) == "updated"
+    assert ui.seed_host_status_line(cfg, "grok") == "updated"
     cmd = tomllib.loads(cfg.read_text())["ui"]["status_line"]["command"]
     assert cmd.endswith(ui.GROK_STATUS_SCRIPT) and not legacy_script.exists()
     done = subprocess.run([cmd], input="{}", capture_output=True, text=True, timeout=60, cwd=tmp_path)
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0 and done.stdout.strip() == "host=grok", done.stderr
 
 
 def test_tui_status_grok_legacy_command_in_toml_literal_string_is_replaced(monkeypatch, tmp_path):
-    monkeypatch.setattr(ui, "_grok_ps1_form", lambda host: False)
-    legacy = f'C:\\py\\python.exe -c "{ui._TUI_STATUS_BOOT}" D:\\eng grok'
+    monkeypatch.setattr(ui, "_grok_cmd_form", lambda host, platform=None: False)
+    legacy = f'C:\\py\\python.exe -c "{ui._LEGACY_TUI_STATUS_BOOT}" D:\\eng grok'
     cfg = tmp_path / "config.toml"
     cfg.write_text(f"x = 1\n[ui.status_line]\ntype = \"command\"\ncommand = '''{legacy}'''\n")
-    assert ui.seed_host_status_line(cfg, "grok", engine_root="/eng", dest_dir=tmp_path / "u") == "updated"
+    assert ui.seed_host_status_line(cfg, "grok") == "updated"
     parsed = tomllib.loads(cfg.read_text())
-    assert parsed["x"] == 1 and ui.TUI_STATUS_LAUNCHER in parsed["ui"]["status_line"]["command"]
+    assert parsed["x"] == 1 and parsed["ui"]["status_line"]["command"] == ui._tui_status_command("grok")
     cfg.write_text('[ui.status_line]\ntype = "command"\ncommand = \'\'\'my-line\'\'\'\n')
-    assert ui.seed_host_status_line(cfg, "grok", engine_root="/eng") == "retained-customized"
+    assert ui.seed_host_status_line(cfg, "grok") == "retained-customized"
 
 
 def test_tui_status_agy_empty_type_key_is_ours(tmp_path):
     """agy rewrites its settings and adds `"type": ""` to our statusLine; that value is still ours."""
     cfg = tmp_path / "settings.json"
     cfg.write_text(json.dumps({"theme": "dark", "statusLine": {"type": "", "command": "/py/python3 -m coordinator_core.tui_status agy"}}))
-    assert ui.seed_host_status_line(cfg, "agy", engine_root="/eng") == "updated"
-    want = ui._tui_status_command("agy", "/eng")
+    assert ui.seed_host_status_line(cfg, "agy") == "updated"
+    want = ui._tui_status_command("agy")
     assert json.loads(cfg.read_text())["statusLine"]["command"] == want
-    assert ui.seed_host_status_line(cfg, "agy", engine_root="/eng") == "present"
+    assert ui.seed_host_status_line(cfg, "agy") == "present"
     cfg.write_text(json.dumps({"theme": "dark", "statusLine": {"type": "", "command": want}}, indent=4))
-    assert ui.seed_host_status_line(cfg, "agy", engine_root="/eng") == "present"
+    assert ui.seed_host_status_line(cfg, "agy") == "present"
     fresh = tmp_path / "fresh" / "settings.json"
-    assert ui.seed_host_status_line(fresh, "agy", engine_root="/eng") == "created"
+    assert ui.seed_host_status_line(fresh, "agy") == "created"
     fresh.write_text(json.dumps({"statusLine": {"type": "", "command": want}, "added": 1}))
     assert ui.seed_host_status_line(fresh, "agy", uninstall=True) == "restored"
     assert json.loads(fresh.read_text()) == {"added": 1}
@@ -6534,7 +6517,7 @@ def test_host_roots_default_to_disposable_profiles(tmp_path):
         assert Path(os.environ[variable]).is_relative_to(tmp_path)
 
 
-def test_codex_personal_status_widgets_survive_reapply_and_a_failed_read(tmp_path, monkeypatch):
+def test_codex_box_footer_drift_converges_on_reapply_and_a_failed_read_is_kept(tmp_path, monkeypatch):
     _home(monkeypatch, tmp_path)
     config = tmp_path / "config.toml"
     personal = 'model = "m"\n[tui]\nstatus_line = ["git-branch", "model", "five-hour-limit"]\n'
@@ -6544,7 +6527,7 @@ def test_codex_personal_status_widgets_survive_reapply_and_a_failed_read(tmp_pat
         rc, _ = _run(["--install", "--hosts", "codex"], None, dest, tmp_path / "agy.json")
         assert rc in (0, 7)
     widgets = tomllib.loads(config.read_text(encoding="utf-8"))["tui"]["status_line"]
-    assert widgets == ["thread-name", "git-branch", "model", "five-hour-limit"]
+    assert widgets == ["thread-name"]
     settled = config.read_bytes()
     _run(["--install", "--hosts", "codex"], None, dest, tmp_path / "agy.json")
     assert config.read_bytes() == settled

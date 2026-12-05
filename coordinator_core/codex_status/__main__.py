@@ -12,8 +12,8 @@ from coordinator_core.group_em.atomic_record import holder_lock, LockTimeout
 from coordinator_core._settings_home import settings_home
 from .collect import advance, discover, load, registered_paths, rollout_for, save
 from .model import descendants, ingest, summary, warn
-from .render import render, registered_alias, NATIVE_FOOTER
-from coordinator_core.tui_status.grok import before_compact
+from .render import render, registered_alias
+from coordinator_core.tui_status.grok import before_compact, budget_used
 
 
 def _auto_compact_limit(row: dict | None = None) -> tuple[int | None, str | None]:
@@ -164,10 +164,10 @@ def _snapshot_value(state: dict, sid: str, cache: Path) -> dict:
         before = before_compact(value.get("remaining_percent"), 100 * limit / window)
         if before is not None:
             value["before_compact_percent"] = before
+            value["budget_used_percent"] = budget_used(value.get("remaining_percent"), 100 * limit / window)
             value["context_basis"] = basis
             value["auto_compact_token_limit"] = limit
     value["text"] = render(value)
-    value["native_footer_items"] = NATIVE_FOOTER
     value["cache_path"] = str(cache)
     value["pricing_basis"] = "last-known API-equivalent list rates; standard when service tier is absent; not an invoice"
     return value

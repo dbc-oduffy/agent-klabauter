@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +56,8 @@ def _in_session_scratchpad(resolved: Path, session_id: str | None) -> bool:
     ``session_id=None`` admits any session's scratchpad (existence pre-check only); an empty
     string admits none.
     """
+    if session_id != "" and _in_uid_scratchpad(resolved):
+        return True
     try:
         parts = resolved.relative_to(Path(tempfile.gettempdir()).resolve()).parts
     except ValueError:
@@ -62,6 +65,21 @@ def _in_session_scratchpad(resolved: Path, session_id: str | None) -> bool:
     if not (len(parts) >= 5 and parts[0] == "claude" and parts[3] == "scratchpad"):
         return False
     return session_id is None or (bool(session_id) and parts[2] == session_id)
+
+
+def _in_uid_scratchpad(resolved: Path) -> bool:
+    """True for a file under ``/tmp/claude-<uid>/s/<n>/scratchpad/`` owned by this uid.
+
+    external-constraint: this harness layout carries no session id, so the binding is the
+    uid-owned `claude-<uid>` parent the harness creates per user."""
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return False
+    parts = resolved.parts
+    for i, part in enumerate(parts):
+        if part == f"claude-{getuid()}" and len(parts) > i + 4 and parts[i + 1] == "s" and parts[i + 3] == "scratchpad":
+            return Path(*parts[: i + 1]).stat().st_uid == getuid()
+    return False
 
 
 def _context_path(repo_root: Path, raw: str, session_id: str | None = "") -> tuple[Path, str]:

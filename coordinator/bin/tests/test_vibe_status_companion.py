@@ -269,9 +269,9 @@ def test_status_line_follows_stage_changes_without_a_refresh(tmp_path: Path):
 
     vsc.follow(sid, seen.append, home=home, iterations=4, sleep=lambda _: store.publish(owner, run=next(later)),
                resolve_owner=lambda s: owner, store=store)
-    assert [line.split(" · ")[2] for line in seen] == ["wf abcdef01 plan", "wf abcdef01 build", "wf abcdef01 landed"]
+    assert [line.split(" · ")[-1] for line in seen] == ["wf abcdef01 plan", "wf abcdef01 build", "wf abcdef01 landed"]
     first = seen[0].split(" · ")
-    assert first[0] == "proj-mistral-box-7" and first[1] == "m1" and first[-1].startswith("~$0.00")
+    assert first[:3] == ["proj-mistral-box-7", "m1", "unknown"] and first[4].startswith("~$0.00")
 
 
 def test_a_replaced_registration_shows_neither_old_run_nor_old_address(tmp_path: Path):
@@ -282,7 +282,7 @@ def test_a_replaced_registration_shows_neither_old_run_nor_old_address(tmp_path:
     store = _store(tmp_path, new)
     store.publish(old, run=SessionRun("11111111aaaa", "plan"))
     line = vsc.status_line(sid, tmp_path, resolve_owner=lambda s: new, store=store)
-    assert "new-addr" in line and "old-addr" not in line and "wf 11111111" not in line and " idle" in line
+    assert "new-addr" in line and "old-addr" not in line and "wf " not in line
 
 
 def test_follow_ends_when_its_own_session_lock_goes_away_and_not_before(tmp_path: Path):
@@ -369,7 +369,7 @@ def test_context_percent_is_the_newest_calls_input_plus_output_over_the_catalog_
     _catalog(tmp_path, _cat_model("m1-id", 400_000, aliases=("m1",)))
     assert _pct(tmp_path, sid) == pytest.approx(25.0)
     line = vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None)
-    assert "25% ctx" in line
+    assert "▰▱▱▱▱ 25%" in line
 
 
 def test_a_config_threshold_beats_the_catalog(tmp_path: Path):
@@ -387,7 +387,7 @@ def test_an_unmatched_model_is_unknown_never_another_models_threshold(tmp_path: 
     _journal(tmp_path, sid, _call("a", model="other", inp=100, cached=0, out=1))
     _catalog(tmp_path, _cat_model("m1", 400_000))
     assert _pct(tmp_path, sid) is None
-    assert vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None).split(" · ")[-2] == "unknown"
+    assert vsc.status_line(sid, tmp_path, resolve_owner=lambda s: None).split(" · ")[3] == "▱▱▱▱▱ –"
 
 
 def test_no_journal_or_a_non_positive_or_malformed_threshold_is_unknown(tmp_path: Path):

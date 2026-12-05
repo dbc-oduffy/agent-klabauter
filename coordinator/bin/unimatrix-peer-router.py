@@ -826,6 +826,7 @@ HELD_REPLY = "[unimatrix-router] held behind an unechoed Codex item"
 INFLIGHT_AGE_BOUND_S = 120
 HOLD_BOUND_S = INFLIGHT_AGE_BOUND_S
 AGED_OUTCOME = "inflight-aged-undelivered"
+STRANDED_REPLY = "[unimatrix-peer-codex] queued item stranded"  # unimatrix-peer-codex.py STRANDED
 NOT_DELIVERED_PREFIXES = ("[unimatrix-peer-agy] not delivered", "[unimatrix-peer-agy] delivery failed",
                           "delivery failed:")
 
@@ -3255,6 +3256,14 @@ class Router:
         p = {**box["p"], "on_queued": on_queued, "on_echoed": lambda: self._on_echo(peer, item)}
         try:
             reply = await self.adapters["codex"](p, item["text"])
+            if reply == STRANDED_REPLY and not item["echoed"]:
+                self.log("STRANDED", peer, ",".join(m["id"] for m in item["msgs"]), "re-enqueue")
+                reply = await self.adapters["codex"](p, item["text"])
+                if reply == STRANDED_REPLY and not item["echoed"]:
+                    ids = [m["id"] for m in item["msgs"]]
+                    self.log("STRAND-FAILED", peer, ",".join(ids))
+                    box["failed"] = (box["failed"] + ids)[-20:]
+                    return "delivery failed: queued item stranded twice and was not delivered"
             return reply
         finally:
             if box["inflight"] is item:
@@ -4509,8 +4518,8 @@ class Router:
         if rows is None:
             rows = self._session_rows()
         for e in rows:
-            if (not (name in [*_contract().mirror_addresses(e), *_contract().projected_addresses(e)]
-                     or (isinstance(name, str) and name.lower() in {a.lower() for a in _box_id_aliases(e)}))
+            if (name not in [*_contract().mirror_addresses(e), *_contract().projected_addresses(e),
+                                                        *_box_id_aliases(e)]
                     or name in self.peers or name in self.transport_sources):
                 continue
             ep, pid = e.get("messagingSocketPath"), e.get("pid")

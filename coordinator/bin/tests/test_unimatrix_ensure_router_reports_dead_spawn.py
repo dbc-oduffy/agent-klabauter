@@ -41,7 +41,7 @@ def test_supervisor_health_probe_skips_all_roster_work(monkeypatch):
 
     def request(ctl, frame, timeout):
         calls.append(frame["op"])
-        return asyncio.run(router.Router._dispatch(None, frame))
+        return asyncio.run(router.Router._dispatch_once(None, frame))
 
     monkeypatch.setattr(router, "request_line", request)
     assert mod.router_answers("isolated-router")
