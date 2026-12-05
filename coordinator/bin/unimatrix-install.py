@@ -5169,7 +5169,10 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     except (OSError, ValueError, PipeCapabilityRefused) as exc:
         unupgraded = [("installed copies", f"could not be re-checked after the upgrade: {exc}")]
     for path, reason in unupgraded:
-        print(f"REFUSE: {path}: {reason}; this installer cannot upgrade that copy, replace it from the engine source", file=out)
+        remedy = "replace it from the engine source"
+        if path == invoke_launcher_path() and engine_root:
+            remedy = f"rebuild it: python {Path(engine_root) / 'scripts' / 'setup.py'} --i-am-agent --warm on"
+        print(f"REFUSE: {path}: {reason}; this installer cannot upgrade that copy, {remedy}", file=out)
     if want_agy:
         try:
             res = seed_agy_hook(hp, dest, engine_root)

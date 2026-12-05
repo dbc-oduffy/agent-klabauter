@@ -6442,6 +6442,7 @@ def test_install_refusal_names_the_uncopyable_launcher_and_a_failed_recheck_stil
     rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
     launcher_lines = [line for line in out.splitlines() if line.startswith(f"REFUSE: {stale['launcher']}:")]
     assert rc == 4 and len(launcher_lines) == 1 and "cannot upgrade that copy" in launcher_lines[0], out
+    assert "setup.py --i-am-agent --warm on" in launcher_lines[0], out
 
     real, calls = ui.installed_freshness, []
 
