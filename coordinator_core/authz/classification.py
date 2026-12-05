@@ -241,9 +241,6 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # "reads the run-token records and each candidate run's own stage file only: no
     # state/warp listing, no spawn, never writes" (submit_engine_ask._reconcile_handler).
     "hooks.submit_engine_ask_reconcile": OpClass.COMPUTE_ONLY,
-    # dispatch.live_measure — MUTATING (inventory): the restart-and-measure leg
-    # restarts a paused run to measure it.
-    "dispatch.live_measure": OpClass.MUTATING,
     # engine_ask.submit — MUTATING: the envelope-free submit for non-Claude callers; runs the
     # same gates as hooks.submit_engine_ask and emits the run through dispatch.emit.
     "engine_ask.submit": OpClass.MUTATING,
@@ -2475,6 +2472,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   3. Persistent state across processes? YES: the commit sha, the archived rows and the swept ledgers persist.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.grind_bookkeep": OpClass.MUTATING,
+    # dispatch.live_measure — MUTATING: slot-post appends a G-EM request line and the run leg restarts the serve (ops/dispatch_emit/live_measure_stage.py).
+    "dispatch.live_measure": OpClass.MUTATING,
     # dispatch.land_credited — MUTATING: commits a run's credited paths via a CAS ref move and writes a receipt.
     "dispatch.land_credited": OpClass.MUTATING,
     # close.background — MUTATING: pays a run's queued close legs off the critical path
@@ -3279,6 +3278,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "groupem.roll_call": OpClass.MUTATING,
     "groupem.roll_call_reply": OpClass.MUTATING,
     "groupem.roll_call_status": OpClass.COMPUTE_ONLY,
+    "groupem.roll_call_document": OpClass.MUTATING,
+    "groupem.roll_call_start": OpClass.MUTATING,
     # groupem.standing -- COMPUTE_ONLY: reads the nomination record and the
     # session registry; claims and writes nothing.
     "groupem.standing": OpClass.COMPUTE_ONLY,

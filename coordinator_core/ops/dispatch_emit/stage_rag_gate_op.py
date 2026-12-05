@@ -126,9 +126,9 @@ def _halted_ids(rows: list[dict], wf_dirs: list[Path], halted_segments: list[str
         head = next((_head(wf / f"agent-{agent_id}.jsonl", _HEAD_BYTES) for wf in wf_dirs
                      if (wf / f"agent-{agent_id}.jsonl").is_file()), "")
         named = _segments_named(_launch_text(head), base, segment_dirs)
-        keys[agent_id] = named or ()
         if named is None:
             continue
+        keys[agent_id] = named
         if (named and set(named) <= halted) or (not named and root_halted):
             ids.add(agent_id)
     return ids, keys
@@ -242,6 +242,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     a gated agent whose launch prompt names only halted segments under ``<scratch_dir>/``, and a silent
     gated ``scout*`` agent whose subject and segment hold passing ``rescout`` rows, is ``excused`` with
     ``excused_by`` halted_segment|rescout; empty ``segment_dirs`` excuses nothing by segment).
+    ``web_only: true`` on a ``research`` stage (the caller found the run's sources web alone) sets the tier none.
     Tier none is ``not_applicable``; tier rag or ue arms the gate even when the repo is stale or
     unserved. Returns ``{verdict: not_applicable|ok|degraded|rag_not_used|transcript_unreadable,
     tier, rag_calls, per_worker, roles_source, halted_by?, reason?}``; ``verdict`` is rag_not_used
@@ -250,8 +251,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     never zero, and never halts.
     """
     root = str(params.get("repo_root") or repo_root or Path.cwd())
-    tier = rag_use.rag_tier(root)
     stage = params.get("stage")
+    tier = rag_use.TIER_NONE if stage == "research" and params.get("web_only") is True else rag_use.rag_tier(root)
     stamp: dict[str, Any] = {"tier": tier}
     if isinstance(stage, str) and stage:
         stamp["stage"] = stage
@@ -299,11 +300,11 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
 
 def _semantic_lane_down(root: str) -> bool:
-    """True when project_health judges the repo's semantic lane down or partial; an unjudgeable health read is not down."""
+    """True when project_health judges the repo's semantic lane down, partial or mid-recount; any other unjudgeable health read is not down."""
     from coordinator_core.ops.dispatch_emit import rag_health
 
     entry = rag_health.repo_verdict(root)
-    return bool(entry) and entry.get("verdict") not in _HEALTH_UNJUDGED
+    return bool(entry) and (entry.get("verdict") not in _HEALTH_UNJUDGED or rag_health.is_mid_recount(entry))
 
 
 def _structural_calls(wf_dirs: list[Path], agent_id: str) -> int:
@@ -436,5 +437,17 @@ def _judge(root: str, tier: str, rows: list[dict], plugin_root: Any, stamp: dict
     if verdict == rag_use.DEGRADED and gated_all_errored and gated_timeouts > 0:
         out[rag_use.SEARCH_DEGRADED_KEY] = True
     if halted_by:
-        out["halted_by"] = halted_by
+        out["halted_by"] = _with_segments(halted_by, segment_of or {})
     return out
+
+
+def _with_segments(halted_by: dict, segment_of: dict) -> dict:
+    """`halted_by` with each agent carrying `segment`: the one segment dir its launch prompt names, `""` for the root segment.
+
+    An agent whose prompt names no segment data or several segments carries none: its segment is not known.
+    """
+    agents = []
+    for agent in halted_by.get("agents") or ():
+        named = segment_of.get(str(agent.get("agent_id") or "")) if isinstance(agent, dict) else None
+        agents.append({**agent, "segment": named[0] if named else ""} if named is not None and len(named) <= 1 else agent)
+    return {**halted_by, "agents": agents} if "agents" in halted_by else halted_by

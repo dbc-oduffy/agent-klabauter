@@ -1,4 +1,4 @@
-"""The continuation fire: spool once, fire one child once, sweep a dead parent, retry a failed fire to the cap."""
+"""The continuation fire: spool once, fire one child once, sweep a dead parent, hold a failed fire and admit it once the cause clears."""
 
 from __future__ import annotations
 
@@ -136,39 +136,55 @@ def test_a_failed_start_retries_the_same_child_and_script_then_fires(tmp_path):
     rec = _record()
     run_dir = _park(tmp_path, rec)
     hook = Hook(tmp_path, fail_starts=1)
-    with pytest.raises(RuntimeError):
-        cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start)
+    t0 = 1_000_000.0
+    held = cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start, now=t0)
+    assert held["status"] == "held" and "worker did not spawn" in held["fire_failed"] and held["retry_at"] > t0
     failed = cf.read_marker(run_dir)
     assert failed["attempts"] == 1 and "worker did not spawn" in failed["fire_failed"] and not failed.get("fired")
     assert cf.owed(run_dir) is True
-    result = cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start)
+    result = cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start, now=held["retry_at"])
     assert result["status"] == "fired" and result["child_stamp"] == failed["child_stamp"]
     assert len(hook.evaluated) == 1 and len(hook.started) == 2
     assert hook.started[0]["args"] == hook.started[1]["args"]
     assert "fire_failed" not in cf.read_marker(run_dir)
 
 
-def test_a_fire_failing_to_the_cap_is_exhausted_and_the_rows_stay_owed_to_no_one(tmp_path):
+def test_a_fire_fires_on_the_fourth_call_once_the_cause_clears(tmp_path):
+    rec = _record()
+    run_dir = _park(tmp_path, rec)
+    hook = Hook(tmp_path, fail_starts=3)
+    clock = 1_000_000.0
+    for _ in range(3):
+        held = cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start, now=clock)
+        assert held["status"] == "held"
+        clock = held["retry_at"]
+    assert cf.owed(run_dir) is True and cf.read_marker(run_dir)["attempts"] == 3
+    result = cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start, now=clock)
+    assert result["status"] == "fired" and len(hook.started) == 4
+    assert cf.owed(run_dir) is False and "fire_failed" not in cf.read_marker(run_dir)
+
+
+def test_a_held_fire_is_not_retried_before_its_deadline(tmp_path):
     rec = _record()
     run_dir = _park(tmp_path, rec)
     hook = Hook(tmp_path, fail_starts=99)
-    for _ in range(cf.FIRE_ATTEMPT_CAP - 1):
-        with pytest.raises(RuntimeError):
-            cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start)
-    last = cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start)
-    assert last["status"] == "exhausted" and "worker did not spawn" in last["fire_failed"]
-    assert len(hook.started) == cf.FIRE_ATTEMPT_CAP
-    again = cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start)
-    assert again["status"] == "exhausted" and len(hook.started) == cf.FIRE_ATTEMPT_CAP
-    assert cf.owed(run_dir) is False and cf.has_owed(tmp_path) is False
+    t0 = 1_000_000.0
+    first = cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start, now=t0)
+    early = cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start, now=t0 + 1)
+    assert early["status"] == "held" and early["retry_at"] == first["retry_at"] and len(hook.started) == 1
+    assert cf.owed(run_dir) is True
+    for _ in range(10):
+        late = cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start, now=cf.read_marker(run_dir)["retry_at"])
+        assert late["status"] == "held"
+    assert len(hook.started) == 11 and cf.has_owed(tmp_path) is True
 
 
 def test_a_refusal_by_the_submit_hook_is_a_failed_attempt(tmp_path):
     rec = _record()
     run_dir = _park(tmp_path, rec)
     hook = Hook(tmp_path, refuse=True)
-    with pytest.raises(cf.ContinuationRefused):
-        cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start)
+    result = cf.mint_and_fire(tmp_path, rec, evaluate=hook.evaluate, start=hook.start)
+    assert result["status"] == "held"
     assert hook.started == [] and "no row" in cf.read_marker(run_dir)["fire_failed"]
 
 
@@ -184,7 +200,7 @@ def test_sweep_fires_the_child_of_a_parent_whose_token_is_dead(tmp_path, monkeyp
     _park(tmp_path, rec)
     _live_token(monkeypatch, live=False)
     hook = Hook(tmp_path)
-    assert cf.sweep(tmp_path, evaluate=hook.evaluate, start=hook.start) == {"fired": 1, "failed": 0, "exhausted": 0}
+    assert cf.sweep(tmp_path, evaluate=hook.evaluate, start=hook.start) == {"fired": 1, "failed": 0, "held": 0}
     assert len(hook.started) == 1
     assert cf.sweep(tmp_path, evaluate=hook.evaluate, start=hook.start)["fired"] == 0
     assert len(hook.started) == 1
@@ -210,19 +226,34 @@ def test_sweep_waits_out_the_token_ttl_for_a_parent_that_minted_no_token(tmp_pat
     assert cf.sweep(tmp_path, evaluate=hook.evaluate, start=hook.start)["fired"] == 1
 
 
-def test_sweep_never_raises_and_notices_an_exhausted_continuation_once(tmp_path, monkeypatch):
+def test_sweep_holds_with_one_notice_per_period_then_fires_when_the_cause_clears(tmp_path, monkeypatch):
     rec = _record()
-    _park(tmp_path, rec)
+    run_dir = _park(tmp_path, rec)
+    _live_token(monkeypatch, live=False)
+    hook = Hook(tmp_path, fail_starts=5)
+    noticed: list = []
+    clock = time.time()
+    counts = []
+    for _ in range(5):
+        counts.append(
+            cf.sweep(tmp_path, now=clock, evaluate=hook.evaluate, start=hook.start, on_held=lambda r, res: noticed.append(res))
+        )
+        clock = cf.read_marker(run_dir)["retry_at"]
+    assert [c["held"] for c in counts] == [1] * 5 and all(c["failed"] == 0 for c in counts)
+    assert len(noticed) == 1 and noticed[0]["status"] == "held" and len(hook.started) == 5
+    later = cf.sweep(tmp_path, now=clock, evaluate=hook.evaluate, start=hook.start, on_held=lambda r, res: noticed.append(res))
+    assert later == {"fired": 1, "failed": 0, "held": 0} and len(noticed) == 1
+
+
+def test_sweep_notices_again_after_the_notice_period(tmp_path, monkeypatch):
+    _park(tmp_path, _record())
     _live_token(monkeypatch, live=False)
     hook = Hook(tmp_path, fail_starts=99)
     noticed: list = []
-    counts = [
-        cf.sweep(tmp_path, evaluate=hook.evaluate, start=hook.start, on_exhausted=lambda r, res: noticed.append(res))
-        for _ in range(cf.FIRE_ATTEMPT_CAP + 1)
-    ]
-    assert [c["failed"] for c in counts] == [1] * (cf.FIRE_ATTEMPT_CAP - 1) + [0, 0]
-    assert counts[cf.FIRE_ATTEMPT_CAP - 1]["exhausted"] == 1
-    assert len(noticed) == 1 and len(hook.started) == cf.FIRE_ATTEMPT_CAP
+    t0 = time.time()
+    for at in (t0, t0 + cf.HELD_NOTICE_PERIOD_S + 1):
+        cf.sweep(tmp_path, now=at, evaluate=hook.evaluate, start=hook.start, on_held=lambda r, res: noticed.append(res))
+    assert len(noticed) == 2
 
 
 def test_sweep_ignores_a_dir_untouched_past_the_lookback(tmp_path, monkeypatch):
@@ -233,6 +264,19 @@ def test_sweep_ignores_a_dir_untouched_past_the_lookback(tmp_path, monkeypatch):
     hook = Hook(tmp_path)
     assert cf.sweep(tmp_path, evaluate=hook.evaluate, start=hook.start)["fired"] == 0
     assert cf.has_owed(tmp_path) is False
+
+
+def test_sweep_keeps_a_pending_retry_live_past_the_lookback(tmp_path, monkeypatch):
+    run_dir = _park(tmp_path, _record())
+    _live_token(monkeypatch, live=False)
+    hook = Hook(tmp_path, fail_starts=1)
+    clock = time.time()
+    assert cf.sweep(tmp_path, now=clock, evaluate=hook.evaluate, start=hook.start)["held"] == 1
+    old = clock - cf.SWEEP_LOOKBACK_S - 60
+    os.utime(run_dir, (old, old))
+    later = clock + cf.SWEEP_LOOKBACK_S + cf.BACKOFF_MAX_S
+    assert cf.has_owed(tmp_path, now=later) is True
+    assert cf.sweep(tmp_path, now=later, evaluate=hook.evaluate, start=hook.start)["fired"] == 1
 
 
 def test_the_child_stamp_is_never_the_parent_or_an_existing_run_dir(tmp_path):

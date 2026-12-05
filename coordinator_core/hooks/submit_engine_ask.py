@@ -1003,9 +1003,12 @@ def _retire_spooled_twins(call: dict, run_id: str) -> None:
         return
     try:
         from coordinator_core.ask_spool import record
+        from coordinator_core.hooks._engine_ask_gates import QUEUE_FIRE_KEY
 
+        qf = payload.get(QUEUE_FIRE_KEY)
+        issued = qf.get("issued_deadline") if isinstance(qf, Mapping) else None
         for root in list(call["roots"]):
-            record.supersede_pending(str(root), dict(payload), run_id)
+            record.supersede_pending(str(root), dict(payload), run_id, issued_deadline=issued)
     except Exception:  # noqa: BLE001 - a spool read/rename error must not fail the submit
         pass
 
@@ -1591,9 +1594,15 @@ def _emit_within_budget(
         run_token.WRITE_GATE.set(gate)
         work()
 
+    from coordinator_core.ops.workflow_fire.issued_deadline import DeadlineRefused, current_issued_deadline
+
+    bound = current_issued_deadline()
+    join_s = _emit_join_s() if budget_s is None else budget_s
+    if bound is not None:
+        join_s = min(join_s, bound.remaining_s())
     thread = threading.Thread(target=_in_scope(gated), daemon=True)
     thread.start()
-    thread.join(_emit_join_s() if budget_s is None else budget_s)
+    thread.join(join_s)
     if thread.is_alive():
         minted = appeared() if scan else []
         if minted:
@@ -1606,6 +1615,8 @@ def _emit_within_budget(
             )
         # The cancel keeps the abandoned thread from publishing its record after this answer.
         cancelled_in = gate.cancel()
+        if bound is not None and cancelled_in != "committed":
+            bound.remaining_ns()
         if cancelled_in == "writing":
             raise _EmitOverran(_STALLED_RECORD_WRITE, stalled=True)
         if cancelled_in == "committed":  # the record published between the scan above and the cancel
@@ -4065,6 +4076,16 @@ def _mint_resume_parent(root: Path, run_id: str) -> None:
         pass
 
 
+def _script_over_cap(script: Path) -> bool:
+    """True when the stored script is over the Workflow runner's byte cap, which refuses it; it is recomposed instead."""
+    from coordinator_core.ops.dispatch_emit.emit import _WORKFLOW_SCRIPT_BYTE_CAP
+
+    try:
+        return script.stat().st_size > _WORKFLOW_SCRIPT_BYTE_CAP
+    except OSError:
+        return True
+
+
 def _script_names_missing_prompt(script: Path, rd: Path, run_id: str) -> bool:
     """True when the stored script reads a `<run_id>/prompts/<name>.md` the run's prompts dir lacks.
 
@@ -4312,6 +4333,8 @@ def _resume_route(
                 absent = True
             if absent is not False:  # a missing prompt or a stalled check: recompose, never launch
                 on_disk = False
+        if on_disk is True and _script_over_cap(script):
+            on_disk = False
         if on_disk is True and not stalled:
             if refusal is not None:
                 return _refuse(refusal), None

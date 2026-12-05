@@ -27,7 +27,7 @@ from coordinator_core.hooks.doc_data_extensions import _DOC_DATA_EXTENSIONS
 from coordinator_core.machine_profile import apply_guard_level
 from coordinator_core.session import general_work_scope
 from coordinator_core.session.engine_route_state import session_sizing_state as _session_sizing_state
-from coordinator_core.warp_fire import fire_command
+from coordinator_core.warp_fire import fire_command, staged_pending, staged_step
 
 _EXT_EXECUTOR_MAP: dict[str, str] = {
     ".py": "python-executor",
@@ -67,7 +67,10 @@ _DEVOPS_FILENAME_RE = re.compile(
 _SESSION_SIZING = "<this session's sizing path>"
 
 
-def _fire(sizing_rel: str | None = None, host: str | None = None) -> str:
+def _fire(sizing_rel: str | None = None, host: str | None = None, session_id: str | None = None) -> str:
+    staged = staged_pending(session_id)
+    if staged is not None:
+        return staged_step(staged or None)
     return f"Call `{fire_command(sizing_rel, host)}`, once."
 
 
@@ -81,8 +84,8 @@ def sized_advisory(host: str | None = None) -> str:
     return "[em-code-dispatch nudge] EM edits route through the warp run. " + _fire(_SESSION_SIZING, host)
 
 
-def route_unfired_deny(host: str | None = None) -> str:
-    return "Sized S or larger; its engine run has not fired. " + _fire(_SESSION_SIZING, host)
+def route_unfired_deny(host: str | None = None, session_id: str | None = None) -> str:
+    return "Sized S or larger; its engine run has not fired. " + _fire(_SESSION_SIZING, host, session_id)
 
 
 _SIZED_ADVISORY = sized_advisory()
@@ -100,7 +103,7 @@ def _bootstrap_dirs() -> list[str]:
     DIVERGENCE FROM THE JS MIRROR — `<settings-home>/bin` is resolved
     independently of the HOME guard, via the canonical
     `coordinator_core._settings_home.settings_home()` (COORDINATOR_SETTINGS_HOME,
-    else CLAUDE_HOME, else the platform home, with `.coordinator-claude-settings`
+    else CLAUDE_HOME, else the platform home, with `.agent-coordinator-settings`
     appended to the latter two). That resolver has a Windows rung `Path.home()`
     that a bare `$HOME` read does not, so gating it behind `HOME` would drop the
     live executable surface's carve-out on exactly the platform where HOME is
@@ -321,8 +324,8 @@ def shell_write_budget(
     return result if handled else None
 
 
-def _closed_text(rec: dict, host: str | None = None) -> str:
-    return f"XS hand edits closed. {_fire(host=host)} Put `git diff {rec['base_sha'][:12]}` in the ask."
+def _closed_text(rec: dict, host: str | None = None, session_id: str | None = None) -> str:
+    return f"XS hand edits closed. {_fire(host=host, session_id=session_id)} Put `git diff {rec['base_sha'][:12]}` in the ask."
 
 
 class _Unprojectable(Exception):
@@ -338,8 +341,8 @@ def _strict() -> bool:
         return False
 
 
-def _latched_text(host: str | None = None) -> str:
-    return "XS hand edits closed until engine-ask fires. " + _fire(host=host)
+def _latched_text(host: str | None = None, session_id: str | None = None) -> str:
+    return "XS hand edits closed until engine-ask fires. " + _fire(host=host, session_id=session_id)
 
 
 def _latch(xlb, root, session_id: str, unmeasured_path: str | None = None) -> None:
@@ -383,7 +386,7 @@ def advised_deny_envelope(root, session_id, paths: tuple = (), host: str | None 
             return None
         if paths and not any(_em_post_fire.is_product_path(p, root, session_id) for p in paths):
             return None
-        text = "Product writes closed until engine-ask fires. " + _fire(host=host)
+        text = "Product writes closed until engine-ask fires. " + _fire(host=host, session_id=session_id)
         return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", text)) or None
     except Exception:
         return None
@@ -468,17 +471,17 @@ def _budget_core(
     except Exception:
         return False, None
     if unfired:
-        return True, _budget_deny(route_unfired_deny(host))
+        return True, _budget_deny(route_unfired_deny(host, session_id))
     if rec is None:
         return False, None
     kind = rec.get("kind")
     if s_plus:
         return False, None
-    over_text = lambda u: _budget_text("XS budget spent (projected):", u) + " Size S or larger. " + _fire(host=host)
+    over_text = lambda u: _budget_text("XS budget spent (projected):", u) + " Size S or larger. " + _fire(host=host, session_id=session_id)
     if rec.get("corrupt"):
         return True, _budget_deny(over_text(xlb.Usage(0, 0, True)))
     if xlb.deny_count(rec) >= xlb.GOLF_DENY_LIMIT:
-        return True, _budget_deny(_closed_text(rec, host))
+        return True, _budget_deny(_closed_text(rec, host, session_id))
     covered, siblings = _patch_batch(payload, file_path)
     if covered:
         if opened_here:
@@ -488,7 +491,7 @@ def _budget_core(
         usage = _with_siblings(xlb, root, rec, xlb.measure(root, rec, file_path, project()), file_path, siblings)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, _Unprojectable) else f"{type(exc).__name__}: {exc}"
-        text = f"Budget unmeasurable ({reason}).{_trajectory(xlb, root, rec, file_path)} Size S or larger. {_fire(host=host)}"
+        text = f"Budget unmeasurable ({reason}).{_trajectory(xlb, root, rec, file_path)} Size S or larger. {_fire(host=host, session_id=session_id)}"
         if shell and _strict():
             _latch(xlb, root, session_id, file_path)
             _charge_unmeasured(xlb, root, session_id, file_path)
@@ -504,10 +507,10 @@ def _budget_core(
             except Exception:
                 denies = 0
             if denies >= xlb.GOLF_DENY_LIMIT:
-                return True, _budget_deny(_closed_text(rec, host))
+                return True, _budget_deny(_closed_text(rec, host, session_id))
         return True, _budget_deny(over_text(usage) + ("" if opened_here else _applied_text(xlb, root, rec)))
     if _strict() and xlb.is_advised(rec):
-        return True, _budget_deny(_latched_text(host))
+        return True, _budget_deny(_latched_text(host, session_id))
     try:
         for path in (file_path, *(path for path, _ in siblings)):
             xlb.add_path(root, session_id, path)

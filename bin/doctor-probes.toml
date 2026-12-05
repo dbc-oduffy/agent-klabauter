@@ -120,6 +120,19 @@ severity_if_fail = "degraded"
 remediation = "An engine edit in agent-klabauter takes effect only when a publish round lands it — editing coordinator_core/ does not change what runs. Publish with: python coordinator/bin/coordinator-publish.py; that round-end write also refreshes the provenance record this probe reads"
 
 [[probe]]
+id = "agent-klabauter.door.provenance"
+cluster = "registry"
+weight = "cheap"
+interactivity = "assert"
+fix = "python3 scripts/setup.py"
+symptom_keywords = ["did not exit within 86400s", "stale door", "door provenance mismatch", "orphan door provenance sidecar", "installed door older than door sources"]
+triage = true
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_door_provenance"
+required = false
+severity_if_fail = "degraded"
+remediation = "Run python3 scripts/setup.py from the engine root to rebuild the installed door; for an orphan sidecar, delete the named file (it describes no installed binary)"
+
+[[probe]]
 id = "agent-klabauter.registry.key"
 cluster = "registry"
 weight = "standard"

@@ -49,6 +49,8 @@ def main(argv: list[str] | None = None) -> int:
     for f in findings:
         if f.kind == "source-fails":
             print(f"SOURCE-FAILS {f.rel}" + (" (absent at ref)" if f.nodeid.endswith("<absent-at-ref>") else ""))
+            for line in f.detail.splitlines():
+                print(f"    {line}")
         else:
             print(f"DIVERGES {f.nodeid}")
     for rel, lineno, _before, _after in touched:

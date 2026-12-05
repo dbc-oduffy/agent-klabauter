@@ -286,7 +286,7 @@ def get_poisoned_modules() -> Dict[str, BaseException]:
     return dict(_POISONED_MODULES)
 
 
-def _eager_import_all() -> None:
+def _eager_import_all(deadline: "float | None" = None) -> None:
     """Import every hook module, firing each one's register_op(...) side-effect.
 
     Full-load routine, mirroring coordinator_core.ops._eager_import_all() in
@@ -313,9 +313,13 @@ def _eager_import_all() -> None:
       3. Recorded in _POISONED_MODULES so a later lookup of one of that
          module's ops can raise the real cause.
 
-    Signature pinned for C2 (later wave): zero arguments, returns None.
+    An optional monotonic deadline leaves later imports to targeted dispatch.
     """
+    from time import monotonic
+
     for module_path in _EAGER_HOOK_MODULES:
+        if deadline is not None and monotonic() >= deadline:
+            break
         try:
             importlib.import_module(module_path)
         except Exception as exc:  # noqa: BLE001 — intentional broad catch, see docstring

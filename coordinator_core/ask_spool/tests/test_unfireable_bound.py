@@ -68,28 +68,13 @@ def test_driven_by_session_refusal_is_terminal_on_first_sight_and_notifies_the_s
     assert note["status"] == "withdrawn" and note["spool_id"] == sid and note["reason"].startswith("unfireable: ")
 
 
-def test_an_old_entry_past_the_attempt_cap_is_withdrawn_on_its_first_claim(tmp_path):
-    sid = _spool(tmp_path, spooled_ago=2 * _DAY, attempts=335)
-    counts = drain.run(str(tmp_path), evaluate=_Refusing("LockTimeout: engine busy"))
-    assert counts["withdrawn"] == 1 and counts["failed"] == 0
-    assert _state(tmp_path, sid, record.WITHDRAWN_SUFFIX)
-    assert drain.run(str(tmp_path), evaluate=_Refusing("LockTimeout: engine busy")) == {
-        "minted": 0, "skipped": 0, "failed": 0, "notified": 0, "coalesced": 0, "withdrawn": 0,
-    }
-
-
-def test_a_transient_failure_stays_pending_below_the_attempt_cap(tmp_path):
-    sid = _spool(tmp_path, spooled_ago=2 * _DAY, attempts=drain.UNFIREABLE_ATTEMPTS - 2)
+@pytest.mark.parametrize("spooled_ago", [60.0, 2 * _DAY])
+@pytest.mark.parametrize("attempts", [2, 335, 500])
+def test_a_transient_failure_stays_pending_at_any_attempt_count_and_age(tmp_path, attempts, spooled_ago):
+    sid = _spool(tmp_path, spooled_ago=spooled_ago, attempts=attempts)
     counts = drain.run(str(tmp_path), evaluate=_Refusing("LockTimeout: engine busy"))
     assert counts["failed"] == 1 and counts["withdrawn"] == 0
     assert _state(tmp_path, sid, record.PENDING_SUFFIX) and not _state(tmp_path, sid, record.WITHDRAWN_SUFFIX)
-
-
-def test_a_young_entry_at_the_attempt_cap_stays_pending(tmp_path):
-    sid = _spool(tmp_path, spooled_ago=60.0, attempts=drain.UNFIREABLE_ATTEMPTS + 50)
-    counts = drain.run(str(tmp_path), evaluate=_Refusing("LockTimeout: engine busy"))
-    assert counts["failed"] == 1 and counts["withdrawn"] == 0
-    assert _state(tmp_path, sid, record.PENDING_SUFFIX)
 
 
 def test_a_stranded_wait_entry_notifies_the_session_driving_the_resumed_run(tmp_path, monkeypatch):

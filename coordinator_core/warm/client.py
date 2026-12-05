@@ -1937,10 +1937,26 @@ def _reconcile_or_indeterminate(
     engine = {"pid": data["engine_pid"]} if isinstance(data.get("engine_pid"), int) else None
     status = _reconcile_poll(pipe, token, dispatch_key, engine)
     reply = _reconciled_reply(msg, status)
-    deadline = time.monotonic() + RECONCILE_SETTLE_SECS
+    settle_budget = RECONCILE_SETTLE_SECS
+    bound = None
+    try:
+        from coordinator_core.ops.workflow_fire.issued_deadline import DeadlineRefused, current_issued_deadline
+
+        bound = current_issued_deadline()
+        if bound is not None:
+            settle_budget = min(settle_budget, bound.remaining_s())
+    except DeadlineRefused:
+        settle_budget = 0.0
+    deadline = time.monotonic() + settle_budget
     interval = RECONCILE_SETTLE_INTERVAL_SECS
     while reply is None and _still_running(status):
-        remaining = deadline - time.monotonic()
+        if bound is not None:
+            try:
+                remaining = min(deadline - time.monotonic(), bound.remaining_s())
+            except DeadlineRefused:
+                break
+        else:
+            remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         time.sleep(min(interval, remaining))

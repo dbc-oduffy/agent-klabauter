@@ -66,6 +66,50 @@ def test_compose_script_emits_fine_under_the_runner_byte_cap() -> None:
     assert len(script.encode("utf-8")) <= _WORKFLOW_SCRIPT_BYTE_CAP
 
 
+def _over_cap_emit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str):
+    from coordinator_core.ops.dispatch_emit import op
+
+    monkeypatch.setattr(op, "check_agent_types_resolve", lambda *a, **k: None)
+    monkeypatch.setattr(op, "_run_checks_memoized", lambda s: [])
+    monkeypatch.setattr(op, "deliver_script", lambda s: s)
+    with pytest.raises(op.ScriptOverCapError) as excinfo:
+        op._emit_script_file(
+            tmp_path / "s.mjs", script, receipt_plan_path=None, params={}, receipt_extras=None,
+            plan_findings=[], session_id="s", agent_type_host=None, before_write=lambda: None,
+        )
+    return str(excinfo.value)
+
+
+def test_over_cap_script_without_rows_names_composition_not_lanes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    message = _over_cap_emit(tmp_path, monkeypatch, "x" * (_WORKFLOW_SCRIPT_BYTE_CAP + 1))
+
+    assert "engine defect" in message
+    assert "--lanes" not in message
+    assert "no inventory rows" in message
+    assert "split the inventory into parts" not in message
+
+
+def test_over_cap_script_with_rows_still_names_lanes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = "a[0] = _runRow(x)\n" + "x" * _WORKFLOW_SCRIPT_BYTE_CAP
+    message = _over_cap_emit(tmp_path, monkeypatch, script)
+
+    assert "--lanes" in message
+    assert "split the inventory into parts" in message
+
+
+def test_residual_window_never_cuts_a_code_span_or_an_operand_sentence() -> None:
+    from coordinator_core.ops.dispatch_emit.ask_compose import _residual_window
+
+    text = "Alpha beta gamma delta. " * 30
+
+    assert _residual_window(text, False, False) == (0, len(text))
+    lead_a, tail_b = _residual_window(text, True, True)
+    assert lead_a > 0 and tail_b < len(text)
+    assert text[:lead_a].endswith(". ") and text[:tail_b].endswith(". ")
+    assert _residual_window("`" + text, False, False) is None
+    assert _residual_window("short. text.", False, False) is None
+
+
 def test_inventory_over_max_rows_is_refused_before_compose(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops.dispatch_emit import inventory_mint
 

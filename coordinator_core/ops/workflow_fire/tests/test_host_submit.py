@@ -83,3 +83,118 @@ def test_ordinary_receiver_supplies_launcher_identity_and_codex_route(allocation
     assert result["fire_error"] == "fixture-fire-refusal: fixture"
     assert receiver().receive(params, **caller) == result
     assert len(minted) == len(fired) == 1
+
+
+def test_pending_claim_is_complete_when_first_visible(allocation, monkeypatch):
+    import json
+    import subprocess
+    import sys
+
+    receiver, params, caller = allocation
+    primary = receiver()
+    snapshots = []
+    submits = []
+    original_dump = json.dump
+    original_link = os.link
+
+    def observe():
+        return subprocess.check_output(
+            [sys.executable, "-c",
+             "from pathlib import Path; import sys; p=Path(sys.argv[1]); "
+             "sys.stdout.buffer.write(p.read_bytes() if p.exists() else b'absent')",
+             str(primary.receipt)],
+            timeout=1,
+        )
+
+    def after_claim():
+        snapshots.append(observe())
+        assert receiver().receive(params, **caller) == {"refused": "reconcile-existing-submit"}
+
+    def pause_before_write(*args, **kwargs):
+        after_claim()
+        return original_dump(*args, **kwargs)
+
+    def observe_link(source, target, *args, **kwargs):
+        if target != primary.receipt:
+            return original_link(source, target, *args, **kwargs)
+        snapshots.append(observe())
+        original_link(source, target, *args, **kwargs)
+        after_claim()
+
+    monkeypatch.setattr(host_submit.json, "dump", pause_before_write)
+    monkeypatch.setattr(host_submit.os, "link", observe_link)
+    result = {"run_id": "fixture"}
+    monkeypatch.setattr(host_submit, "_engine_ask_submit", lambda p, w: submits.append(p) or result)
+    assert primary.receive(params, **caller) == result
+    assert receiver().receive(params, **caller) == result
+    assert len(submits) == 1
+    assert snapshots[0] == b"absent"
+    assert json.loads(snapshots[1])["binding"]
+
+
+def test_directory_sync_failure_does_not_dispatch_or_redrive(allocation, monkeypatch):
+    import stat
+
+    receiver, params, caller = allocation
+    original_fsync = os.fsync
+    submits = []
+
+    def fail_directory(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("directory sync failed")
+        return original_fsync(fd)
+
+    monkeypatch.setattr(host_submit.os, "fsync", fail_directory)
+    monkeypatch.setattr(host_submit, "_engine_ask_submit", lambda p, w: submits.append(p))
+    with pytest.raises(OSError, match="directory sync failed"):
+        receiver().receive(params, **caller)
+    assert receiver().receive(params, **caller) == {"refused": "reconcile-existing-submit"}
+    assert not submits
+
+
+@pytest.mark.parametrize("case", ["fresh", "replay", "claim", "forged"])
+def test_bounded_receiver_at_expiry(allocation, monkeypatch, case):
+    from coordinator_core.ops.workflow_fire import issued_deadline as contract
+
+    receiver, params, caller = allocation
+    primary = receiver()
+    boot, now = contract.boot_clock()
+    expires = now + 1
+    current = now
+    approval = contract.IssuedDeadline("fixture", contract.request_digest(params), boot, expires)
+    original_publish = host_submit.HostSubmit._publish_pending
+    result = {"run_id": "fixture"}
+    dispatched = []
+    monkeypatch.setattr(contract, "boot_clock", lambda: (boot, current))
+    monkeypatch.setattr(host_submit, "_engine_ask_submit", lambda *args: dispatched.append(args) or result)
+
+    def publish(self, binding):
+        nonlocal current
+        original_publish(self, binding)
+        current = expires
+
+    import inspect
+    if "issued_deadline" in inspect.signature(host_submit.HostSubmit).parameters:
+        primary = host_submit.HostSubmit(authorized_params=params, workspace=primary.workspace,
+                                         receipt_directory=primary.receipt.parent,
+                                         launcher_session_id=primary.launcher_session_id,
+                                         issued_deadline=approval)
+    if case in ("replay", "forged"):
+        assert primary.receive(params, **caller) == result
+    if case == "claim":
+        monkeypatch.setattr(host_submit.HostSubmit, "_publish_pending", publish)
+    else:
+        current = expires
+    if case == "forged":
+        assert primary.receive(params, **{**caller, "native_birth": 0}) == {"refused": "launch-identity-mismatch"}
+        assert dispatched and len(dispatched) == 1
+    elif case == "replay":
+        assert primary.receive(params, **caller) == result
+        assert len(dispatched) == 1
+    else:
+        assert primary.receive(params, **caller) == {"refused": "issued-deadline-expired"}
+        assert not dispatched
+        if case == "fresh":
+            assert not primary.receipt.exists()
+        else:
+            assert primary.receive(params, **caller) == {"refused": "issued-deadline-expired"}

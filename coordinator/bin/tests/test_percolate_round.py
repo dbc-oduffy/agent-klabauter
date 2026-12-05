@@ -550,8 +550,8 @@ def _run_round(tmp_path, monkeypatch, *, ci_returncode=0, ci_exists=True, gate_f
     _install_sibling_cli_stub(monkeypatch, spy)
     _stub_destination_head(monkeypatch, dest)
     monkeypatch.setattr(_mod.subprocess, "run", spy)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     parser = _mod._build_parser()
@@ -988,8 +988,8 @@ def test_high_tier_scan_hit_aborts_before_step3(tmp_path, monkeypatch, capsys):
 # ---------------------------------------------------------------------------
 
 def test_resolve_percolate_root_failure_returns_usage_error(tmp_path, monkeypatch):
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(tmp_path / "unused"))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(tmp_path / "unused"))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(tmp_path / "unused"))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(tmp_path / "unused"))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     # `resolve-root` is a `_run_step` call, so it resolves through `_sibling_cli`
@@ -1024,8 +1024,8 @@ def test_resolve_percolate_root_failure_returns_usage_error(tmp_path, monkeypatc
 def test_branch0_gate_failure_returns_usage_error(tmp_path, monkeypatch):
     percolate_root = tmp_path / "percolate-root"
     (percolate_root / "setup").mkdir(parents=True)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: None)
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(tmp_path / "unused"))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: None)
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(tmp_path / "unused"))
 
     parser = _mod._build_parser()
     args = parser.parse_args(["alpha", "--percolate-root", str(percolate_root), "--yes"])
@@ -1039,8 +1039,8 @@ def test_resolve_dest_failure_returns_usage_error(tmp_path, monkeypatch):
     (percolate_root / "setup").mkdir(parents=True)
     source_dir = tmp_path / "source"
     source_dir.mkdir()
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: None)
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: None)
 
     parser = _mod._build_parser()
     args = parser.parse_args(["alpha", "--percolate-root", str(percolate_root), "--yes"])
@@ -1109,8 +1109,8 @@ def test_inverse_drift_failure_returns_fail(tmp_path, monkeypatch):
 
     monkeypatch.setattr(_mod, "_sibling_cli", _drift_fail_sibling)
     monkeypatch.setattr(_mod.subprocess, "run", spy)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     parser = _mod._build_parser()
@@ -1142,8 +1142,8 @@ def test_real_run_failure_returns_fail(tmp_path, monkeypatch):
         return spy(cmd, **kwargs)
 
     monkeypatch.setattr(_mod.subprocess, "run", _real_fail)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     parser = _mod._build_parser()
@@ -1187,8 +1187,8 @@ def test_real_run_partial_row_failure_exits_nonzero_with_verdict(tmp_path, monke
         return spy(cmd, **kwargs)
 
     monkeypatch.setattr(_mod.subprocess, "run", _real_partial)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     parser = _mod._build_parser()
@@ -1236,8 +1236,8 @@ def test_real_run_partial_row_failure_via_stderr_only_still_fails(tmp_path, monk
         return spy(cmd, **kwargs)
 
     monkeypatch.setattr(_mod.subprocess, "run", _real_mismatch)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     parser = _mod._build_parser()
@@ -1296,8 +1296,8 @@ def test_fully_failed_real_run_keeps_existing_exit_code(tmp_path, monkeypatch):
         return spy(cmd, **kwargs)
 
     monkeypatch.setattr(_mod.subprocess, "run", _real_all_failed)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     parser = _mod._build_parser()
@@ -1345,8 +1345,8 @@ def test_failed_real_run_verdict_block_carries_one_line_cause(tmp_path, monkeypa
         return spy(cmd, **kwargs)
 
     monkeypatch.setattr(_mod.subprocess, "run", _real_failed)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     args = _mod._build_parser().parse_args(
@@ -1382,8 +1382,8 @@ def _round_with_publish_stub(tmp_path, monkeypatch, publish_stub):
         return spy(cmd, **kwargs)
 
     monkeypatch.setattr(_mod.subprocess, "run", _run)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
     args = _mod._build_parser().parse_args(["alpha", "--percolate-root", str(percolate_root), "--yes"])
     buf = io.StringIO()
@@ -1538,8 +1538,8 @@ def test_review_warnings_yield_pass_with_warnings_verdict(tmp_path, monkeypatch)
     # the commit leg below stopped being skipped).
     _install_sibling_cli_stub(monkeypatch, spy2)
     monkeypatch.setattr(_mod.subprocess, "run", spy2)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir2))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest2))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir2))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest2))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     parser = _mod._build_parser()
@@ -1644,8 +1644,8 @@ def test_lock_spans_real_run_and_commit(tmp_path, monkeypatch):
     monkeypatch.setattr(_mod.subprocess, "run", _recording_run)
     monkeypatch.setattr(_commit_mod, "commit_paths", _recording_commit)
     monkeypatch.setattr(Path, "exists", lambda self: True)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
     monkeypatch.setattr(
         _mod, "_round_held_lock", lambda target, **kw: _RecordingLockCtx(order, target, **kw)
@@ -1779,8 +1779,8 @@ def test_lock_timeout_fails_loud_before_real_run(tmp_path, monkeypatch):
             return False
 
     monkeypatch.setattr(_mod.subprocess, "run", spy)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
     monkeypatch.setattr(_mod, "_round_held_lock", lambda target, **kw: _TimeoutLockCtx(target, **kw))
 
@@ -1856,8 +1856,8 @@ def test_failed_row_refuses_with_reason_and_no_push(tmp_path, monkeypatch):
         return spy(cmd, **kwargs)
 
     monkeypatch.setattr(_mod.subprocess, "run", _real_fail)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     parser = _mod._build_parser()
@@ -2065,8 +2065,8 @@ def test_crash_after_commit_before_clear_leaves_marker_standing(tmp_path, monkey
 
     monkeypatch.setattr(_mod.subprocess, "run", spy)
     monkeypatch.setattr(_mod, "_clear_round_failure_marker", _crash_on_clear)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     parser = _mod._build_parser()
@@ -2164,8 +2164,8 @@ def test_review_warnings_refusal_leaves_marker_standing_even_with_no_publish(tmp
     source_dir.mkdir()
 
     monkeypatch.setattr(_mod.subprocess, "run", spy)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     parser = _mod._build_parser()
@@ -2208,8 +2208,8 @@ def test_review_warnings_refuse_publish_and_print_notice_naming_reason(tmp_path,
     (percolate_root / "setup").mkdir(parents=True)
 
     monkeypatch.setattr(_mod.subprocess, "run", spy)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     parser = _mod._build_parser()
@@ -2254,8 +2254,8 @@ def test_noop_with_dest_already_in_sync_does_nothing(tmp_path, monkeypatch):
     _install_manifest_stub(monkeypatch, spy)
     _install_sibling_cli_stub(monkeypatch, spy)
     monkeypatch.setattr(_mod.subprocess, "run", spy)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     parser = _mod._build_parser()
@@ -2292,8 +2292,8 @@ def test_realrun_noop_with_unpushed_dest_commits_still_publishes(tmp_path, monke
     _install_sibling_cli_stub(monkeypatch, spy)
     _stub_destination_head(monkeypatch, dest)
     monkeypatch.setattr(_mod.subprocess, "run", spy)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     parser = _mod._build_parser()
@@ -2354,8 +2354,8 @@ def test_push_happens_inside_held_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(_mod.subprocess, "run", _recording_run)
     monkeypatch.setattr(_commit_mod, "commit_paths", _recording_commit)
     monkeypatch.setattr(Path, "exists", lambda self: True)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
     monkeypatch.setattr(
         _mod, "_round_held_lock", lambda target, **kw: _RecordingLockCtx(order, target, **kw)
@@ -3237,8 +3237,8 @@ def test_default_no_op_reports_pass_noop_from_single_real_run(tmp_path, monkeypa
     _install_manifest_stub(monkeypatch, spy)
     _install_sibling_cli_stub(monkeypatch, spy)
     monkeypatch.setattr(_mod.subprocess, "run", spy)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(dest))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(dest))
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
 
     parser = _mod._build_parser()
@@ -3305,7 +3305,7 @@ def test_round_refuses_a_repo_relative_root_naming_it(flag, monkeypatch, capsys,
     """A `repo:path` root is refused naming the flag, the value and the absolute
     form, before the gate runs; an existing directory passes the check."""
     gate_calls = []
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda t, r: gate_calls.append(r) or None)
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda t, r, *_: gate_calls.append(r) or None)
     bad = "agent-klabauter:scratch/agent-klabauter-pub"
     args = _mod._build_parser().parse_args(["alpha", flag, bad, "--yes"])
     assert _mod._cmd_round(args) == _mod._EXIT_USAGE
@@ -3811,8 +3811,8 @@ def _drive_field7_round(tmp_path, monkeypatch, result):
     monkeypatch.setattr(_mod, "_regenerate_field7", lambda pub, ref: "stale deny entry: x")
     monkeypatch.setattr(_mod, "_field7_preflight", _REAL_FIELD7_PREFLIGHT)
     monkeypatch.setattr(_mod, "_sibling_cli", lambda script: publish)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(tmp_path))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(tmp_path))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(tmp_path))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(tmp_path))
     reached: list = []
     monkeypatch.setattr(_mod, "_cmd_round_default", lambda *a, **k: reached.append(1) or _mod._EXIT_OK)
     args = _mod._build_parser().parse_args(["agent-klabauter", "--percolate-root", str(tmp_path), "--yes"])
@@ -3877,8 +3877,8 @@ def _drive_bar_round(tmp_path, monkeypatch, src, capsys, source_ref=None, fake_r
         monkeypatch.setattr(_mod, "_resolve_shipped_sha", lambda root, ref: _BAR_SHA)
     percolate_root = tmp_path / "percolate-root"
     (percolate_root / "setup").mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root: str(src))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root: str(tmp_path / "dest"))
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda target, root, source_ref=None: str(src))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda target, root, source_ref=None: str(tmp_path / "dest"))
     reached = []
     import coordinator_core.percolate.source_preflight as sp
 

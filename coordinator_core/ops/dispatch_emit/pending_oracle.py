@@ -156,6 +156,10 @@ def spool_refire(
         root = Path(main_worktree_root(Path(root))).resolve()
         if recovery_event is None or not safe_id(run_id) or not is_engine_served_root(root):
             return False
+        from coordinator_core.ops.workflow_fire.issued_deadline import issued_run_binding
+
+        if "issued_deadline" in recovery_event or issued_run_binding(root, run_id=run_id) is not None:
+            return False
         from coordinator_core.ask_spool.drain import recovery_obstruction
 
         if recovery_obstruction(root, run_id, sizing_rel):

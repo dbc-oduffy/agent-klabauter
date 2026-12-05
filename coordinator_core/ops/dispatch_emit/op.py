@@ -2462,15 +2462,22 @@ def _emit_script_file(
 
     cap = _emit_mod.runner_byte_cap()
     if cap is not None and len(script_bytes) > cap:
+        row_count = script.count("] = _runRow(")
+        if row_count or params.get("inventory_path") or tranche_record:
+            remedy = (
+                "split the inventory into parts of fewer rows "
+                "(`emit-dispatch-workflow --inventory <record> --lanes` writes write-disjoint, byte-bounded parts)"
+            )
+        else:
+            remedy = (
+                "the composed ask script is over the cap with no inventory rows: "
+                "an engine defect in the composition, report it (or submit through the headless executor to run this ask)"
+            )
         over = ScriptOverCapError(
             f"bound script is {len(script_bytes)} bytes, over the Workflow runner's "
-            f"{cap}-byte cap. " + (
-                "Split the inventory with `emit-dispatch-workflow --inventory <record> --lanes`."
-                if params.get("inventory_path") or tranche_record
-                else "Submit through the headless executor to run this ask."
-            ),
+            f"{cap}-byte cap -- {remedy}",
             script_size=len(script_bytes),
-            row_count=script.count("] = _runRow("),
+            row_count=row_count,
         )
         if tranche_record:
             over.tranche_inventory = tranche_record

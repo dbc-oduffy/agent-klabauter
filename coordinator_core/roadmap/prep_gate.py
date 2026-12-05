@@ -188,7 +188,7 @@ ENGINE_ERROR = "ENGINE-ERROR"
 CLASS_ORDER = (
     "SPINE", "CENSUS", "EXTERNAL_DEPS", "PRIME_EXIT", "CI_RETIRED", "EXECUTOR_COMMIT",
     "EXECUTOR_HEAVY", "TEST_RUNNER_OUT_OF_ROLE", "EXECUTOR_MERGE", "GITIGNORED_WRITES", "CAPABILITIES",
-    "ANCHOR", "SCHEMA", "RULINGS", "REGISTER", "DONE_CLAUSE",
+    "SOURCE_PIN", "ANCHOR", "SCHEMA", "RULINGS", "REGISTER", "DONE_CLAUSE",
 )
 
 #: ``classes["CAPABILITIES"]["kind"]`` for an absent ``capabilities`` key; the
@@ -1918,6 +1918,20 @@ def _capabilities(fm: Dict[str, Any]) -> Dict[str, Any]:
     return _pass("capabilities key declared")
 
 
+def _source_pin(fm: Dict[str, Any]) -> Dict[str, Any]:
+    """Re-hash a declared ``local_source_identity``; an absent key passes."""
+    if "local_source_identity" not in fm:
+        return _pass("no local_source_identity declared")
+    from coordinator_core.roadmap.local_source_identity import verify_identity
+
+    identity = fm["local_source_identity"]
+    result = verify_identity(identity)
+    if result["ok"]:
+        n = len(identity["files"])
+        return _pass(f"local source identity verified: {n} files under {identity['root']}")
+    return _defect(result["kind"], result["detail"])
+
+
 def _anchors(fm: Dict[str, Any], text: str, edge_root: Any) -> Dict[str, Any]:
     """Dry-run every declared anchor check against the tree at authoring time.
 
@@ -3394,6 +3408,7 @@ def evaluate_plan(
             "EXECUTOR_MERGE": _executor_merge(raw_spine_rows(text)),
             "GITIGNORED_WRITES": _gitignored_writes(raw_spine_rows(text), gitignored_roots),
             "CAPABILITIES": _capabilities(fm),
+            "SOURCE_PIN": _source_pin(fm),
             "ANCHOR": _anchors(fm, text, edge_root),
             "SCHEMA": _schema(fm, prime_exit, parse_error),
             "RULINGS": _rulings(text, edge_root),
@@ -3560,6 +3575,11 @@ def _authoring_fix_lines(failing_classes: "Sequence[str] | set") -> List[str]:
             "  fix: declare `capabilities: []` for a plan with no user-facing capability, "
             "or entries with role/click_path/ui_consumer; mise-prep-upgrade derives `[]` "
             "where the body names no UI consumer"
+        )
+    if "SOURCE_PIN" in failing_classes:
+        lines.append(
+            "  fix: re-record `local_source_identity` (root plus per-file sha256) "
+            "or restore the named file"
         )
     if "REGISTER" in failing_classes:
         lines.append(_REGISTER_FIX)

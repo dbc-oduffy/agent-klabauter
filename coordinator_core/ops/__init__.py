@@ -89,6 +89,7 @@ from __future__ import annotations
 import importlib
 import logging as _logging
 import sys as _sys
+import time as _time
 import traceback as _traceback
 from typing import Dict, List, Tuple
 
@@ -191,6 +192,8 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.dispatch_emit.stage_receipts", 'registers "dispatch.write_receipt"'),
     ("coordinator_core.ops.dispatch_emit.research_belt_gate_op", 'registers "dispatch.research_belt_gate"'),
     ("coordinator_core.ops.dispatch_emit.grind_bookkeep", 'registers "dispatch.grind_bookkeep"'),
+    ("coordinator_core.ops.dispatch_emit.live_measure_stage", 'registers "dispatch.live_measure"'),
+    ("coordinator_core.ops.dispatch_emit.restore_retired_mint", 'registers "dispatch.restore_retired_mint"'),
     ("coordinator_core.ops.ceremony.close_background", 'registers "close.background"'),
     ("coordinator_core.ops.ceremony.close_review", 'registers "close.review"'),
     ("coordinator_core.ops.dispatch_emit.ask_gate", 'registers "dispatch.ask_gate"'),
@@ -523,11 +526,14 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.session_peer_roster", 'registers "session.peer_roster"'),
     ("coordinator_core.ops.codex_runner", 'registers "codex_runner.start", "codex_runner.result"'),
     ("coordinator_core.ops.agent_pipe", 'registers "agent_pipe.start", "agent_pipe.send", "agent_pipe.list_live"'),
+    ("coordinator_core.ops.apm_consult", 'registers "apm.consult"'),
     ("coordinator_core.ops.group_em_enter", 'registers "groupem.enter"'),
     ("coordinator_core.ops.group_em_stamp", 'registers "groupem.stamp"'),
     ("coordinator_core.ops.group_em_resolve_addressee", 'registers "groupem.resolve_addressee"'),
     ("coordinator_core.ops.group_em_idle_report", 'registers "groupem.idle_report"'),
     ("coordinator_core.ops.group_em_roll_call", 'registers "groupem.roll_call", "groupem.roll_call_reply", "groupem.roll_call_status"'),
+    ("coordinator_core.ops.group_em_roll_call_document", 'registers "groupem.roll_call_document"'),
+    ("coordinator_core.ops.group_em_roll_call_start", 'registers "groupem.roll_call_start"'),
     ("coordinator_core.ops.group_em_standing", 'registers "groupem.standing"'),
     ("coordinator_core.ops.group_em_box_hold", 'registers "groupem.box_hold"'),
     ("coordinator_core.ops.group_em_goal_board_refresh", 'registers "groupem.goal_board_refresh"'),
@@ -968,7 +974,7 @@ def get_poisoned_modules() -> Dict[str, BaseException]:
     return dict(_POISONED_MODULES)
 
 
-def _eager_import_all() -> None:
+def _eager_import_all(deadline: "float | None" = None) -> None:
     """Import every production op module, firing each one's register_op(...)
     side-effect. This is the exact set of imports that used to run
     unconditionally at package-init time; it is now also independently
@@ -986,12 +992,17 @@ def _eager_import_all() -> None:
          module's ops can raise the real cause (see coordinator_core.ipc).
     See the module docstring's "Negative-spec" for the try/except-pass
     anti-pattern this deliberately avoids.
+
+    `deadline` (a `time.monotonic()` instant) stops the loop once passed; the modules left
+    register on their first targeted per-op import. None imports them all.
     """
     for module_path, _note in _EAGER_OP_MODULES:
+        if deadline is not None and _time.monotonic() >= deadline:
+            break
         try:
             if module_path == "coordinator_core.hooks":
                 hooks_module = importlib.import_module(module_path)
-                hooks_module._eager_import_all()
+                hooks_module._eager_import_all(deadline=deadline)
                 for poisoned_path, poisoned_exc in hooks_module.get_poisoned_modules().items():
                     _POISONED_MODULES[poisoned_path] = poisoned_exc
             else:

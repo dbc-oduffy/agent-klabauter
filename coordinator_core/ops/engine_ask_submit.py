@@ -447,6 +447,25 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
             private_spec = validate_private_engine_config(params["private_engine"], backend=backend)
         except ValueError as exc:
             return {"refused": "bad-request", "reason": str(exc)}
+    from dataclasses import asdict
+    from coordinator_core.ops.workflow_fire.issued_deadline import (
+        DeadlineRefused, bind_issued_run, current_issued_deadline,
+    )
+
+    bound = current_issued_deadline()
+    if bound is not None:
+        try:
+            bound.remaining_ns()
+        except DeadlineRefused as exc:
+            return {"refused": exc.code, "reason": f"Issued submit deadline refused ({exc.code})."}
+    queue_fire = {
+        "backend": backend, "executor": executor, "notify_to": target,
+        "caller_session_id": params.get("session_id"), "private_engine": private_spec,
+        "start": params.get("fire", True),
+        "headless_runner": params.get("fire", True) and executor == "headless",
+    }
+    if bound is not None:
+        queue_fire["issued_deadline"] = asdict(bound)
     reply = submit_ask(
         ask=params.get("ask"),
         sizing=params.get("sizing"),
@@ -459,12 +478,7 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         require_em=True,
         evaluate=evaluate,
         extras={k: params.get(k) for k in _EXTRA_KEYS},
-        queue_fire={
-            "backend": backend, "executor": executor, "notify_to": target,
-            "caller_session_id": params.get("session_id"), "private_engine": private_spec,
-            "start": params.get("fire", True),
-            "headless_runner": params.get("fire", True) and executor == "headless",
-        },
+        queue_fire=queue_fire,
     )
     if isinstance(reply, dict) and reply.get("queued"):
         return reply
@@ -477,6 +491,8 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         }
     if "refused" in reply:
         return reply
+    if bound is not None and reply.get("run_id") and reply.get("script_path"):
+        bind_issued_run(params["cwd"], reply["run_id"], reply["script_path"], bound)
     if backend == "codex":
         from coordinator_core.ops.workflow_fire.headless_em_grant import registered_launch_observation
         from coordinator_core.session.caller_env import effective_caller_env
@@ -515,6 +531,24 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
                             "Reconcile the returned fire ID before retrying."
                         )
                         break
+        except DeadlineRefused as exc:
+            reply["fire_error"] = f"{exc.code}: issued deadline refused launch"
+            reply["fire"] = {
+                "refused": exc.code,
+                "reason": f"Issued submit deadline refused launch ({exc.code}).",
+                "run_id": reply.get("run_id"),
+                "execution_started": False,
+            }
+            if reply.get("run_id"):
+                try:
+                    from coordinator_core.ask_spool.drain import _halt_minted_without_dispatch
+
+                    _halt_minted_without_dispatch(
+                        Path(params["cwd"]), reply["run_id"], params.get("session_id"), 0.0,
+                        cause=exc.code, halted=exc.code,
+                    )
+                except Exception:
+                    pass
         except SpawnIndeterminate as exc:
             reply["fire_error"] = str(exc)
             reply["fire"] = {"state": "indeterminate", "run_id": exc.run_id, "error": exc.error}

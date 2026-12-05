@@ -234,6 +234,12 @@ def _fire_plan(params: dict) -> dict:
             if run_id is not None and run_id != issued_id:
                 raise ValueError("refire run_id differs from the issued ask script")
             run_id = issued_id
+    elif run_id is None and script.match("scratch/warp/ask-*.workflow.mjs"):
+        from coordinator_core.ops.dispatch_emit.run_token import is_ask_run_id
+
+        issued_id = script.name.removesuffix(".workflow.mjs")
+        if is_ask_run_id(issued_id):
+            run_id = issued_id
     backend = params.get("backend")
     if backend is not None:
         check_backend(backend)
@@ -259,6 +265,21 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
     run_id, backend, executor = plan["run_id"], plan["backend"], plan["executor"]
     if executor not in ("headless", "claude"):
         raise ValueError("executor must be headless or claude")
+    from coordinator_core.ops.workflow_fire.issued_deadline import (
+        DeadlineRefused, current_issued_deadline, issued_run_binding, parse_issued_deadline,
+    )
+
+    context_bound = current_issued_deadline()
+    durable_bound = issued_run_binding(repo_root, run_id=run_id, script_path=script_path)
+    param_bound = parse_issued_deadline(params["issued_deadline"]) if "issued_deadline" in params else None
+    if param_bound is not None and durable_bound is None and context_bound is None:
+        raise DeadlineRefused("binding-mismatch")
+    present_bounds = [b for b in (context_bound, durable_bound, param_bound) if b is not None]
+    if any(b != present_bounds[0] for b in present_bounds[1:]):
+        raise DeadlineRefused("binding-mismatch")
+    issued_bound = present_bounds[0] if present_bounds else None
+    if issued_bound is not None and executor != "headless":
+        raise DeadlineRefused("invalid-fire-binding")
 
     def _spawn(refire: bool) -> dict:
         if executor == "headless":
@@ -268,6 +289,8 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
             if private_spec is not None and principal.role != "em":
                 raise PermissionError("only the EM may select a private native engine build")
             private_args = {'private_engine': private_spec} if private_spec is not None else {}
+            if issued_bound is not None:
+                private_args['issued_deadline'] = issued_bound
 
             return start(
                 script_path, cwd=str(repo_root) if repo_root is not None else None,
@@ -293,7 +316,7 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
         )
 
     record = _spawn(params.get("refire") is True)
-    if (record.get("already_fired") and params.get("refire") is not True
+    if (issued_bound is None and record.get("already_fired") and params.get("refire") is not True
             and Path(script_path).match("scratch/warp/ask-*.workflow.mjs")
             and record.get("state") == "exited" and record.get("exit_code") not in (0, None)):
         record = _spawn(True)

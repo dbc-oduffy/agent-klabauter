@@ -498,6 +498,18 @@ def mint(
     path = _record_path(repo_root, run_id)
     if path is None:
         raise ValueError(f"run token: no git common dir under {repo_root} or a malformed run id {run_id!r}")
+    from dataclasses import asdict
+    from coordinator_core.ops.workflow_fire.issued_deadline import (
+        DeadlineRefused, bind_issued_run, current_issued_deadline, issued_run_binding,
+    )
+
+    context_bound = current_issued_deadline()
+    durable_bound = issued_run_binding(repo_root, run_id=run_id)
+    if context_bound is not None and durable_bound is not None and context_bound != durable_bound:
+        raise DeadlineRefused("binding-mismatch")
+    effective_bound = context_bound or durable_bound
+    if effective_bound is not None:
+        effective_bound.remaining_ns()
     token = secrets.token_hex(16)
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {
@@ -509,10 +521,14 @@ def mint(
         "sizing_rel": sizing_rel,
         "kind": kind,
     }
+    if effective_bound is not None:
+        record["issued_deadline"] = asdict(effective_bound)
     if ask_sha256:
         record["ask_sha256"] = ask_sha256
     if marker:
-        _publish_record(path, json.dumps(record, sort_keys=True))
+        _publish_record(path, json.dumps(record, sort_keys=True), issued_deadline=effective_bound)
+        if effective_bound is not None:
+            bind_issued_run(repo_root, run_id, script_path, effective_bound)
         return token
     # Receipt first: unlinking first would erase the remint case's receipt. The spent receipt stays:
     # it matches only the landed token's digest, so a re-mint still answers that token already_landed.
@@ -540,7 +556,9 @@ def mint(
         for stale_params in (_chan.params_path(repo_root, run_id), _chan.land_params_path(repo_root, run_id)):
             if stale_params is not None:
                 stale_params.unlink(missing_ok=True)
-    _publish_record(path, json.dumps(record, sort_keys=True))
+    _publish_record(path, json.dumps(record, sort_keys=True), issued_deadline=effective_bound)
+    if effective_bound is not None:
+        bind_issued_run(repo_root, run_id, script_path, effective_bound)
     _drop_legacy(repo_root, run_id)
     _index("index_mint", repo_root, run_id, record["minted_at"])
     return token
@@ -557,7 +575,7 @@ def _assert_creatable(directory: str) -> None:
     os.remove(probe)
 
 
-def _publish_record(path: Path, text: str) -> None:
+def _publish_record(path: Path, text: str, *, issued_deadline: object = None) -> None:
     """Write `text` to a sibling temp file and replace `path` with it, unless the context's `WriteGate`
     was cancelled meanwhile: a write that outlives its abandoned caller leaves no record, only a
     removed temp file. Raises `RecordWriteCancelled` then."""
@@ -566,11 +584,19 @@ def _publish_record(path: Path, text: str) -> None:
     gate = WRITE_GATE.get()
     if gate is not None and not gate.begin():
         raise RecordWriteCancelled(path.stem)
+    if issued_deadline is None:
+        from coordinator_core.ops.workflow_fire.issued_deadline import current_issued_deadline
+
+        issued_deadline = current_issued_deadline()
+    if issued_deadline is not None:
+        issued_deadline.remaining_ns()
     _assert_creatable(str(path.parent))
     fd, tmp = tempfile.mkstemp(prefix=".mint.", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
+        if issued_deadline is not None:
+            issued_deadline.remaining_ns()
         if gate is not None and not gate.commit(path.stem):
             raise RecordWriteCancelled(path.stem)
         _replace_with_retry(tmp, str(path))

@@ -286,19 +286,25 @@ def _rerun_alone(repo_root: Path, ids: List[str]) -> List[str]:
 
 #: Wall-clock cap on the one batched base export measuring the write-set reds nobody measured.
 _BASE_MEASURE_BUDGET_S = 240.0
-_MEASURE_RETRIES = 1
+_MEASURE_BACKOFF_BASE_S = 2.0
+_MEASURE_BACKOFF_CEILING_S = 30.0
+_MEASURE_MAX_RETRIES = 5
 
 
 def _measure_retrying(sha: str, ids: List[str], repo_root: Path) -> Tuple[Set[str], Set[str], Optional[str]]:
-    """`reverify_base_measure.measure_ids` re-run up to `_MEASURE_RETRIES` times while it answers an error;
-    the last answer stands, so a persistent fault still reports its reason."""
+    """`reverify_base_measure.measure_ids` re-run with backoff while it answers an error that differs from
+    the previous one; an identical repeat is the same failure, so that answer stands as the held reason."""
     from coordinator_core.ops import reverify_base_measure
 
     answer = reverify_base_measure.measure_ids(sha, ids, str(repo_root), _BASE_MEASURE_BUDGET_S)
-    for _ in range(_MEASURE_RETRIES):
-        if answer[2] is None:
-            break
-        answer = reverify_base_measure.measure_ids(sha, ids, str(repo_root), _BASE_MEASURE_BUDGET_S)
+    waited = 0
+    while answer[2] is not None and waited < _MEASURE_MAX_RETRIES:
+        time.sleep(min(_MEASURE_BACKOFF_BASE_S * (2 ** min(waited, 16)), _MEASURE_BACKOFF_CEILING_S))
+        waited += 1
+        again = reverify_base_measure.measure_ids(sha, ids, str(repo_root), _BASE_MEASURE_BUDGET_S)
+        if again[2] is not None and again[2] == answer[2]:
+            return again
+        answer = again
     return answer
 
 
@@ -377,6 +383,146 @@ def _red_at_head(
     return red, record, error
 
 
+_FOREIGN_MERGE_LINE_CAP = 20000
+
+
+def _merge_foreign_delta(own: bytes, post: bytes, head: bytes) -> Optional[bytes]:
+    """``head`` plus the hunks ``post`` adds over ``own`` (the worktree's foreign hunks). ``apply_own_delta``
+    refuses an image over its line cap; a larger test file is merged here, still up to a bound, and a hunk
+    colliding with a HEAD change answers None as it does there.
+
+    trap: a co-tenant test file past the cap answered None, so every foreign red in it stayed unattributed."""
+    import difflib
+
+    from coordinator_core.git.own_delta_merge import MAX_MERGE_LINES, apply_own_delta
+
+    merged = apply_own_delta(own, post, head)
+    if merged is not None:
+        return merged
+    sizes = [len(x.splitlines()) for x in (own, post, head)]
+    if max(sizes) <= MAX_MERGE_LINES or max(sizes) > _FOREIGN_MERGE_LINE_CAP:
+        return None
+
+    def edits(base: List[bytes], other: List[bytes]) -> List[Tuple[int, int, Tuple[bytes, ...]]]:
+        matcher = difflib.SequenceMatcher(None, base, other, autojunk=False)
+        return [
+            (i1, i2, tuple(other[j1:j2])) for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag != "equal"
+        ]
+
+    def collide(a: Tuple[int, int, tuple], b: Tuple[int, int, tuple]) -> bool:
+        if a[0] == a[1] and b[0] == b[1]:
+            return a[0] == b[0]
+        if a[0] == a[1]:
+            return b[0] < a[0] < b[1]
+        if b[0] == b[1]:
+            return a[0] < b[0] < a[1]
+        return a[0] < b[1] and b[0] < a[1]
+
+    base = own.splitlines(keepends=True)
+    ours = edits(base, post.splitlines(keepends=True))
+    theirs = edits(base, head.splitlines(keepends=True))
+    combined = list(theirs)
+    for edit in ours:
+        if edit in theirs:
+            continue
+        if any(collide(edit, t) for t in theirs):
+            return None
+        combined.append(edit)
+    combined.sort(key=lambda e: (e[0], e[1]))
+    out: List[bytes] = []
+    pos = 0
+    for i1, i2, lines in combined:
+        out.extend(base[pos:i1])
+        out.extend(lines)
+        pos = i2
+    out.extend(base[pos:])
+    return b"".join(out)
+
+
+def _written_print(repo_root: Path, run_id: str, rel: str) -> Optional[bytes]:
+    """The bytes of ``rel`` as the run's agent last wrote it (its write-time print), or None when no print is
+    recorded, the path was deleted, or the object is unreadable. Past the checkpoint splitter's match bound this
+    is the run's side of the file: what changed since is a peer's."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops.dispatch_emit import run_write_prints
+
+    try:
+        sha = (run_write_prints.read(repo_root, run_id) or {}).get(rel)
+        obj = git_objects.read_object(resolve_git_common_dir(repo_root), sha) if sha else None
+    except Exception:  # noqa: BLE001 -- an unreadable print attributes nothing
+        return None
+    return obj[1] if obj is not None and obj[0] == "blob" else None
+
+
+def _wrote_set(repo_root: Path, run_id: str, footprint: Set[str]) -> Tuple[Optional[list], Set[str]]:
+    """``(declared, wrote)``: the manifest's declared review paths (None when unreadable) and every path the run
+    wrote: the footprint, the declared paths, the recorded write set and the printed writes."""
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+
+    declared = cov._manifest_declared_paths(measured_rev_record_path(repo_root, run_id).with_name(_MANIFEST))
+    wrote = {
+        _norm(p) for p in (
+            *footprint, *(declared or []), *cov._own_write_set(repo_root, run_id), *cov._printed_writes(repo_root, run_id),
+        )
+    }
+    return declared, wrote
+
+
+def _test_defs(source: bytes) -> Optional[Tuple[Dict[str, str], List[str]]]:
+    """``({test name: dump}, [dump of every other top-level statement])`` of a Python source; None when it does
+    not parse. A ``Test*`` class contributes its methods as tests and its other members as shared code."""
+    try:
+        tree = ast.parse(source.decode("utf-8"))
+    except (SyntaxError, ValueError):
+        return None
+    defs: Dict[str, str] = {}
+    shared: List[str] = []
+
+    def take(stmts: list) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name.startswith("test"):
+                defs[stmt.name] = ast.dump(stmt)
+            elif isinstance(stmt, ast.ClassDef) and stmt.name.startswith("Test"):
+                take(stmt.body)
+            else:
+                shared.append(ast.dump(stmt))
+
+    take(tree.body)
+    return defs, sorted(shared)
+
+
+def _touched_by_own_hunks(repo_root: Path, run_id: str, nodes: List[str], wrote: Set[str]) -> Set[str]:
+    """The ``nodes`` the run's own hunks touch: a node in a file the run wrote whose test body differs from
+    HEAD's in the run's own blob, or whose file's shared code (imports, helpers, fixtures) the run changed. A
+    file the run wrote that cannot be split, or that HEAD lacks, touches every node in it."""
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+
+    files = sorted({_node_file(n) for n in nodes if _node_file(n) in wrote})
+    if not files:
+        return set()
+    try:
+        heads = cov._head_sources(repo_root, files)
+        own_blobs = cov.own_hunk_overrides(repo_root, run_id, files)
+    except Exception:  # noqa: BLE001 -- unmeasured: every node in a written file counts as touched
+        return {n for n in nodes if _node_file(n) in files}
+    whole: Set[str] = set()
+    changed: Dict[str, Set[str]] = {}
+    for rel in files:
+        head, own = heads.get(rel), own_blobs.get(rel) or _written_print(repo_root, run_id, rel)
+        head_defs = _test_defs(head) if head is not None and own is not None else None
+        own_defs = _test_defs(own) if own is not None else None
+        if head_defs is None or own_defs is None or head_defs[1] != own_defs[1]:
+            whole.add(rel)
+            continue
+        changed[rel] = {name for name in {*head_defs[0], *own_defs[0]} if head_defs[0].get(name) != own_defs[0].get(name)}
+    return {
+        n for n in nodes
+        if _node_file(n) in whole
+        or _test_name(n) in changed.get(_node_file(n), ())
+    }
+
+
 def _foreign_only_overrides(repo_root: Path, run_id: str, files: List[str], wrote: Set[str]) -> Dict[str, bytes]:
     """``{test file: HEAD plus only the foreign hunks}`` for each tracked ``files`` entry whose worktree bytes
     carry hunks beyond the run's own. A file the run never wrote is its worktree bytes whole; one it wrote is
@@ -399,10 +545,9 @@ def _foreign_only_overrides(repo_root: Path, run_id: str, files: List[str], wrot
             continue
         if rel not in wrote:
             merged: Optional[bytes] = post
-        elif rel in own_blobs:
-            merged = apply_own_delta(own_blobs[rel], post, heads[rel])
         else:
-            merged = None
+            own = own_blobs.get(rel) or _written_print(repo_root, run_id, rel)
+            merged = _merge_foreign_delta(own, post, heads[rel]) if own is not None else None
         if merged is not None and merged != heads[rel]:
             out[rel] = merged
     return out
@@ -449,21 +594,17 @@ def _foreign_only_red(
     run's own red test would pass as foreign."""
     if not run_id or not ids:
         return {}, {}
-    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
     from coordinator_core.ops.dispatch_emit import co_tenant_owner
-    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
 
-    declared = cov._manifest_declared_paths(measured_rev_record_path(repo_root, run_id).with_name(_MANIFEST))
-    wrote = {
-        _norm(p) for p in (
-            *footprint, *(declared or []), *cov._own_write_set(repo_root, run_id), *cov._printed_writes(repo_root, run_id),
-        )
-    }
+    declared, wrote = _wrote_set(repo_root, run_id, footprint)
     if declared is None or not wrote:
         return {}, {}
     files = sorted({_node_file(n) for n in ids if _node_file(n).endswith(".py")})
     overrides = _foreign_only_overrides(repo_root, run_id, files, wrote)
-    live = {n: _node_file(n) for n in ids if _node_file(n) in overrides}
+    live = {
+        n: _node_file(n) for n in ids
+        if _node_file(n) in overrides and _defines_test(overrides[_node_file(n)], _test_name(n))
+    }
     red = sorted(_red_at_foreign_only(repo_root, live, overrides)) if live else []
     runs: Dict[str, List[str]] = {}
     for node in red:
@@ -474,6 +615,11 @@ def _foreign_only_red(
         if held:
             runs[node] = sorted(held)
     return {n: [_node_file(n)] for n in red}, runs
+
+
+def _defines_test(image: bytes, name: str) -> bool:
+    """True when ``image`` holds a ``def <name>`` line, so a call or comment naming the test is not liveness."""
+    return re.search(rb"^[ \t]*(?:async[ \t]+)?def[ \t]+" + re.escape(name.encode("utf-8")) + rb"\b", image, re.M) is not None
 
 
 def _norm(path: str) -> str:
@@ -496,6 +642,11 @@ def _rel(path: str, repo_root: Path) -> str:
 
 def _node_file(node_id: str) -> str:
     return _norm(node_id.split("::", 1)[0])
+
+
+def _test_name(node_id: str) -> str:
+    """The test function name of a node id: the last ``::`` part without its parameter suffix."""
+    return node_id.split("::")[-1].split("[", 1)[0]
 
 
 def _read_manifest(snapshot_dir: Path) -> Optional[dict]:
@@ -1480,9 +1631,13 @@ def review_reverify(
     base_export_path: str = "",
     export_failing_path: str = "",
     leg_passed: Optional[List[str]] = None,
+    ruled_foreign: Optional[Dict[str, str]] = None,
+    revise_notes: Optional[list] = None,
 ) -> dict:
     """List the review edits since the snapshot, or (``failing`` given) invert the findings those
-    tests implicate; ``probe`` opens or closes the pre-review probe. See the module docstring."""
+    tests implicate; ``probe`` opens or closes the pre-review probe. ``ruled_foreign`` (``{node id: owning
+    run}``) and ``revise_notes`` (parsed into the same map) are an EM's sibling-owned ruling: a ruled red the
+    run's own hunks never touch lands ``sibling_owned``, one they touch stays blocking. See the module docstring."""
     if probe not in (None, "open", "close"):
         return _fail('probe must be "open" or "close"', failing is not None)
     if probe == "open" and failing is None:
@@ -1772,6 +1927,19 @@ def review_reverify(
     if foreign_leg:
         foreign_red = {**foreign_red, **foreign_leg}
         foreign_red_runs = {**foreign_leg_runs, **foreign_red_runs}
+    ruling = dict(ruled_foreign or {})
+    if revise_notes:
+        from coordinator_core.ops.dispatch_emit.revise_foreign_ruling import parse_revise_ruling
+
+        ruling = {**parse_revise_ruling(revise_notes, ids), **ruling}
+    ruled_adopted: Dict[str, str] = {}
+    if ruling and revert:
+        pending = [n for n in candidates if n in unattributed and n in ruling and n not in sibling_owned and n not in foreign_red]
+        if pending:
+            _declared, wrote = _wrote_set(repo_root, run_id, {*edited, *created_set, *outside})
+            touched = _touched_by_own_hunks(repo_root, run_id, pending, wrote | {*rels, *created_set})
+            ruled_adopted = {n: ruling[n] for n in pending if n not in touched}
+            sibling_owned = sorted({*sibling_owned, *ruled_adopted})
     if sibling_owned or foreign_red:
         unattributed = [n for n in unattributed if n not in sibling_owned and n not in foreign_red]
     unmeasured: List[str] = []
@@ -1867,6 +2035,7 @@ def review_reverify(
         "recollect": sorted({_node_file(n) for n in renamed_node}),
         "ruled_pre_existing": {n: ruled[n] for n in pre_existing if n in ruled},
         "sibling_owned": sibling_owned,
+        "ruled_foreign": ruled_adopted,
         "foreign_red": foreign_red,
         "mirror_only_red": mirror_only,
         "foreign_red_runs": foreign_red_runs,
@@ -1896,6 +2065,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     ``cause_files`` (``{node id: [paths]}``; the caller must supply it for a node to class
     ``sibling_owned``), optional ``failing_output`` (``{node id: failure text}``; absent
     ``cause_files``, the dirty repo paths named by the node id and its text are derived as cause files).
+    optional ``ruled_foreign`` (``{node id: owning run}``) and ``revise_notes`` (live revise notes) rule reds
+    sibling-owned (see ``review_reverify``).
     ``slice_prefixes`` (list[str]) replaces ``slice_prefix`` to read several snapshots in one call:
     the reply is ``{"inventories": [<one reply per prefix, in order>], "error": None}``.
     Keying scope: show_top."""
@@ -1939,8 +2110,16 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     failing_output = params.get("failing_output")
     if failing_output is not None and not isinstance(failing_output, dict):
         return _fail("review.reverify failing_output must map node ids to failure text", revert, shape)
+    ruled_foreign = params.get("ruled_foreign")
+    if ruled_foreign is not None and not isinstance(ruled_foreign, dict):
+        return _fail("review.reverify ruled_foreign must map node ids to an owning run token", revert, shape)
+    revise_notes = params.get("revise_notes")
+    if revise_notes is not None and not isinstance(revise_notes, list):
+        return _fail("review.reverify revise_notes must be a list of notes", revert, shape)
     return review_reverify(
         repo_root,
+        ruled_foreign={str(k): str(v or "") for k, v in ruled_foreign.items()} if ruled_foreign else None,
+        revise_notes=revise_notes or None,
         cause_files=cause_files,
         failing_output={str(k): str(v) for k, v in failing_output.items()} if failing_output else None,
         base=str(params.get("base") or ""),

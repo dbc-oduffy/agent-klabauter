@@ -41,6 +41,7 @@ from coordinator_core.ops.dispatch_emit.ask_staged_prompts import (
     Stager,
     MIN_STAGE_BYTES,
     PROMPTS_DIR,
+    bind_script_literals,
     compact_staging,
     deliver_script,
     decode_literal as _decode_literal,
@@ -11716,19 +11717,87 @@ def _finish_script(
     script = _share_regex_literals(script)
     script = _share_pure_exprs(script)
     script = _share_body_blocks(script)
-    script = _hoist_invoke(script)
-    script = _hoist_stage(script)
+    unhoisted = script
+    script = _hoist_stage(_hoist_invoke(script))
     unfolded = refuse_unfolded_legs("ask", script)
     if unfolded:
         raise AskComposeRefused("; ".join(unfolded))
     cap = _emit._WORKFLOW_SCRIPT_BYTE_CAP
     total = len(deliver_script(script).encode("utf-8"))
-    can_stage_more = _ACTIVE_STAGER.get() is not None and any(f < _STAGE_FLOOR.get() for f in _OVERFLOW_STAGE_FLOORS)
+    stager = _ACTIVE_STAGER.get()
+    if total > _compose_size.ASK_SCRIPT_CEILING_BYTES and stager is not None:
+        script = _hoist_stage(_hoist_invoke(_stage_residual_runs(unhoisted, stager)))
+        unfolded = refuse_unfolded_legs("ask", script)
+        if unfolded:
+            raise AskComposeRefused("; ".join(unfolded))
+        total = len(deliver_script(script).encode("utf-8"))
+    can_stage_more = stager is not None and any(f < _STAGE_FLOOR.get() for f in _OVERFLOW_STAGE_FLOORS)
     exceeds_runner = total > cap and _emit.runner_byte_cap() is not None
     if exceeds_runner or (can_stage_more and total > min(cap, _compose_size.ASK_SCRIPT_CEILING_BYTES)):
         usable = None if exceeds_runner else (total, script)
         raise _OverCap(_compose_size.cap_refusal(total, cap, _body_components(meta, b)), usable)
     return script
+
+
+_RESIDUAL_MIN_BODY_BYTES = 250
+
+
+def _bound_bytes(script: str) -> int:
+    """UTF-8 size of ``script`` as `op._emit_script_file` delivers it (engine commands bound), the figure the runner cap binds."""
+    return len(bind_script_literals(script).encode("utf-8"))
+
+
+def _residual_window(text: str, lead_open: bool, tail_open: bool) -> Optional[tuple[int, int]]:
+    """The ``[a, b)`` span of ``text`` safe to stage, or None.
+
+    Both ends sit after a sentence end with an even backtick count before them, so no code span is cut; a side
+    adjoining a dynamic operand (``lead_open`` / ``tail_open``) keeps its first / last sentence inline. None for an
+    odd backtick count: its unmatched tick pairs with a neighbouring operand."""
+    if text.count("`") % 2:
+        return None
+    cuts = [0, len(text)]
+    for m in re.finditer(r"[.;:] |\n", text):
+        if text.count("`", 0, m.end()) % 2 == 0:
+            cuts.append(m.end())
+    cuts = sorted(set(cuts))
+    a = cuts[1] if lead_open and len(cuts) > 2 else cuts[0]
+    b = cuts[-2] if tail_open and len(cuts) > 2 else cuts[-1]
+    if len(text[a:b].encode("utf-8")) < _RESIDUAL_MIN_BODY_BYTES:
+        return None
+    return a, b
+
+
+def _stage_residual_runs(script: str, stager: Stager) -> str:
+    """``script`` with each large single-quoted static run that `stage_literal_runs` left inline cut to record-file pointers.
+
+    Only the sentence-aligned window of a run (`_residual_window`) moves; the rest stays inline, so no code span
+    or command is split across the file. A run occurring more than once is left to the fragment hoist."""
+    edits: list[tuple[int, int, str]] = []
+    for run in literal_runs(script):
+        start, end = run[0][0], run[-1][1]
+        texts = [_decode_literal(script[s + 1 : e - 1]) for s, e in run]
+        if any(t is None for t in texts) or script.count(script[start:end]) > 1:
+            continue
+        text = "".join(texts)  # type: ignore[arg-type]
+        window = _residual_window(
+            text, script[max(0, start - 3) : start] == " + ", script[end : end + 3] == " + "
+        )
+        if window is None:
+            continue
+        a, b = window
+        parts = [_js_string_literal(text[:a])] if a else []
+        parts.append(stager("residual", text[a:b]))
+        if b < len(text):
+            parts.append(_js_string_literal(text[b:]))
+        edits.append((start, end, "(" + " + ".join(parts) + ")"))
+    out: list[str] = []
+    last = 0
+    for start, end, expr in edits:
+        out.append(script[last:start])
+        out.append(expr)
+        last = end
+    out.append(script[last:])
+    return "".join(out)
 
 
 def _body_components(meta: str, b: list[str]) -> list[tuple[str, int]]:

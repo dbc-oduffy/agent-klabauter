@@ -182,12 +182,21 @@ def _map_agent_tools(head, src, plan) -> None:
     names = [t.strip().strip("\"'") for t in raw.strip().strip("[]").replace(",", " ").split()]
     mapped = []
     for t in names:
-        native = plan.cfg["tools"].get(t)
-        if native is None:
+        native = _native_tools(plan.cfg, t)
+        if not native:
             plan.miss("agent-tool", src, f"tool {t!r} has no agy name; dropped")
-        elif native not in mapped:
-            mapped.append(native)
+        mapped.extend(n for n in native if n not in mapped)
+    if mapped:
+        mapped.extend(n for n in plan.cfg.get("always_tools", []) if n not in mapped)
     head[i:end] = [f"tools: [{', '.join(mapped)}]"] if mapped else []
+
+
+def _native_tools(cfg, tool) -> list:
+    """Native names for one Claude tool token: a `tools` entry (str or list), or `mcp_tools` for any `mcp__*` name; empty when unmapped."""
+    native = cfg["tools"].get(tool)
+    if native is None and tool.startswith("mcp__"):
+        native = cfg.get("mcp_tools")
+    return [native] if isinstance(native, str) else list(native or [])
 
 
 def _agents(plan, plugin_root) -> None:
@@ -211,6 +220,13 @@ def _agents(plan, plugin_root) -> None:
             else:
                 head[i] = f"model: {new}"
         _map_agent_tools(head, src, plan)
+        for key, value in plan.cfg.get("agent_frontmatter", {}).items():
+            line = f"{key}: {json.dumps(value)}"
+            j, _ = _field(head, key)
+            if j is None:
+                head.append(line)
+            else:
+                head[j] = line
         _ensure_description(head, body, _field(head, "name")[1] or Path(rel).stem)
         text = _join_frontmatter(head, body)
         plan.put(src, text.encode("utf-8"), "agent", src)
@@ -333,17 +349,29 @@ def _skills(plan, plugin_root) -> None:
                 plan.put_file(f"{out_dir}/{rel}", p, "skill-file", f"{src}/{rel}")
 
 
-def _hook_matcher(matcher, event, plan):
+def _hook_matcher(matcher, event, plan) -> str:
     mapped = []
     for tok in matcher.split("|"):
         t = tok.strip()
-        if t in plan.cfg["tools"]:
-            mapped.append(plan.cfg["tools"][t])
-            continue
-        if TOOL_NAME_RE.fullmatch(t):
-            plan.miss("matcher", "hooks/hooks.json", f"{event}: tool {t!r} has no agy name")
-        mapped.append(t)
+        if MCP_MATCHER_RE.fullmatch(t):
+            native = ["call_mcp_tool"]
+        elif t in plan.cfg["tools"]:
+            native = _native_tools(plan.cfg, t)
+        else:
+            if TOOL_NAME_RE.fullmatch(t):
+                plan.miss("matcher", "hooks/hooks.json", f"{event}: tool {t!r} has no agy name")
+            native = [t]
+        mapped.extend(n for n in native if n not in mapped)
     return "|".join(mapped)
+
+
+MCP_MATCHER_RE = re.compile(r"mcp__(?P<server>.+?)__.*")
+
+
+def _matcher_servers(matcher) -> list:
+    """MCP server names a Claude matcher scopes to (`mcp__<server>__...` tokens), in order."""
+    found = (MCP_MATCHER_RE.fullmatch(t.strip()) for t in matcher.split("|"))
+    return list(dict.fromkeys(m["server"] for m in found if m))
 
 
 def _flatten_groups(groups, event, plan):
@@ -507,6 +535,18 @@ def to_vibe(rc, out, err):
     return outv
 
 
+def door_tries(rest):
+    """Door launches in order: hook-run elsewhere; on Windows hook-run.exe, then hook-run.cmd via COMSPEC (Smart App Control installs only the .cmd)."""
+    bin_dir = settings_home() / "bin"
+    if os.name != "nt":
+        return [[str(bin_dir / "hook-run"), *rest]]
+    exe, cmd = bin_dir / "hook-run.exe", bin_dir / "hook-run.cmd"
+    shell = os.environ.get("COMSPEC") or "cmd.exe"
+    via_cmd = '"%s" /d /s /c "%s"' % (shell, subprocess.list2cmdline([str(cmd), *rest]))
+    tries = [[str(exe), *rest], via_cmd]
+    return tries if exe.is_file() or not cmd.is_file() else tries[::-1]
+
+
 def main(argv):
     quiet = "--quiet" in argv
     # --pass-2 (agy parity flag) is a no-op here: exit 2 is translated to a deny verdict below.
@@ -519,11 +559,7 @@ def main(argv):
     if script:
         skip |= {"--script", script}
     rest = [a for a in argv if a not in skip]
-    if script:
-        target, target_argv = [sys.executable, script], []
-    else:
-        target = [str(settings_home() / "bin" / ("hook-run.exe" if os.name == "nt" else "hook-run"))]
-        target_argv = rest
+    tries = [[sys.executable, script]] if script else door_tries(rest)
     env = dict(os.environ, COORDINATOR_DOOR_STDIN_MODE="hook")
     try:
         payload = sys.stdin.buffer.read()
@@ -540,14 +576,19 @@ def main(argv):
     extra = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if vibe else {}
     if not vibe:
         extra["stderr"] = subprocess.DEVNULL if quiet else None
-    try:
-        res = subprocess.run(
-            [*target, *target_argv], env=env, input=payload, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **extra,
-        )
-        rc = res.returncode
-    except OSError as exc:
-        sys.stderr.write("vibe-hook-run: cannot run %s: %s\\n" % (target[0], exc))
+    failed = []
+    for attempt in tries:
+        try:
+            res = subprocess.run(
+                attempt, env=env, input=payload, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **extra,
+            )
+            break
+        except OSError as exc:
+            failed.append("%s: %s" % (attempt if isinstance(attempt, str) else attempt[0], exc))
+    else:
+        sys.stderr.write("vibe-hook-run: cannot run the door, tried %s\\n" % "; ".join(failed))
         return 127
+    rc = res.returncode
     if not vibe:
         return rc
     out = res.stdout.decode("utf-8", "replace")
@@ -570,8 +611,9 @@ SHIM_REL = "hooks/agy-hook-run.py"
 GUARD_REL = "unimatrix-host-guard.py"
 SHIM_SOURCE = '''"""agy hook launcher: runs the settings-home hook-run door with stdin mode `hook`, shell-neutral.
 
-argv: [--quiet] [--pass-2] [--host-guard <guard.py> --host agy] <hook-run args...>. --quiet drops the door's
-stderr; --pass-2 maps its exit 2 to 0; --host-guard first asks the host guard (shim, agy adapter, DIY nag)
+argv: [--quiet] [--pass-2] [--server <name>]... [--host-guard <guard.py> --host agy] <hook-run args...>. --quiet drops the door's
+stderr; --pass-2 maps its exit 2 to 0; --server allows a `call_mcp_tool` event for any other MCP server
+without running the door; --host-guard first asks the host guard (shim, agy adapter, DIY nag)
 and answers with its deny or reasoned ask, else falls through to the door.
 An agy tool event (payload carries `toolCall`) is translated to the Claude shape for the door and the
 door's verdict back to an explicit agy decision (agy fails closed on `{}`); any other payload passes whole.
@@ -663,8 +705,11 @@ def to_claude(raw):
         return raw, False
     args = call.get("args") if isinstance(call.get("args"), dict) else {}
     name = str(call.get("name") or "")
-    if name == "run_command":
-        name, args = "Bash", {"command": str(args.get("CommandLine") or "")}
+    if name in ("run_command", "manage_task"):
+        name, args = "Bash", {"command": str(args.get("CommandLine") or args.get("Command") or "")}
+    elif name == "call_mcp_tool":
+        name = "mcp__%s__%s" % (args.get("ServerName") or "", args.get("ToolName") or "")
+        args = args.get("Arguments") if isinstance(args.get("Arguments"), dict) else {}
     ws = p.get("workspacePaths")
     cwd = str(ws[0]) if isinstance(ws, list) and ws else p.get("cwd") if isinstance(p.get("cwd"), str) else ""
     out = {"hook_event_name": agy_event(p),
@@ -692,21 +737,56 @@ def to_agy(rc, out, err):
     return {"decision": "allow"}
 
 
+def other_server(raw, servers):
+    """The agy reply to send when a `call_mcp_tool` event targets a server outside `servers`, else None."""
+    try:
+        p = json.loads(raw)
+    except ValueError:
+        return None
+    call = p.get("toolCall") if isinstance(p, dict) else None
+    if not (isinstance(call, dict) and call.get("name") == "call_mcp_tool"):
+        return None
+    args = call.get("args") if isinstance(call.get("args"), dict) else {}
+    if args.get("ServerName") in servers:
+        return None
+    return "{}" if agy_event(p) == "PostToolUse" else json.dumps({"decision": "allow"})
+
+
+def door_tries(rest):
+    """Door launches in order: hook-run elsewhere; on Windows hook-run.exe, then hook-run.cmd via COMSPEC (Smart App Control installs only the .cmd)."""
+    bin_dir = settings_home() / "bin"
+    if os.name != "nt":
+        return [[str(bin_dir / "hook-run"), *rest]]
+    exe, cmd = bin_dir / "hook-run.exe", bin_dir / "hook-run.cmd"
+    shell = os.environ.get("COMSPEC") or "cmd.exe"
+    via_cmd = '"%s" /d /s /c "%s"' % (shell, subprocess.list2cmdline([str(cmd), *rest]))
+    tries = [[str(exe), *rest], via_cmd]
+    return tries if exe.is_file() or not cmd.is_file() else tries[::-1]
+
+
 def main(argv):
     quiet = "--quiet" in argv
     pass_2 = "--pass-2" in argv
     guard = argv[argv.index("--host-guard") + 1] if "--host-guard" in argv[:-1] else None
     host = argv[argv.index("--host") + 1] if "--host" in argv[:-1] else "agy"
+    servers = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--server"]
     skip = {"--quiet", "--pass-2"}
+    drop = set()
     if guard:
         skip |= {"--host-guard", guard, "--host", host}
-    rest = [a for a in argv if a not in skip]
-    door = settings_home() / "bin" / ("hook-run.exe" if os.name == "nt" else "hook-run")
+    drop |= {i + k for i, a in enumerate(argv[:-1]) if a == "--server" for k in (0, 1)}
+    rest = [a for i, a in enumerate(argv) if a not in skip and i not in drop]
+    tries = door_tries(rest)
     env = dict(os.environ, COORDINATOR_DOOR_STDIN_MODE="hook")
     try:
         payload = sys.stdin.buffer.read()
     except (OSError, ValueError):
         payload = b""
+    if servers:
+        reply = other_server(payload, servers)
+        if reply is not None:
+            sys.stdout.write(reply)
+            return 0
     if guard:
         answer = guard_answer(payload, guard, host)
         if answer is not None:
@@ -716,14 +796,19 @@ def main(argv):
     extra = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if agy else {}
     if not agy:
         extra["stderr"] = subprocess.DEVNULL if quiet else None
-    try:
-        res = subprocess.run(
-            [str(door), *rest], env=env, input=payload, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **extra,
-        )
-        rc = res.returncode
-    except OSError as exc:
-        sys.stderr.write("agy-hook-run: cannot run %s: %s\\n" % (door, exc))
+    failed = []
+    for attempt in tries:
+        try:
+            res = subprocess.run(
+                attempt, env=env, input=payload, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **extra,
+            )
+            break
+        except OSError as exc:
+            failed.append("%s: %s" % (attempt if isinstance(attempt, str) else attempt[0], exc))
+    else:
+        sys.stderr.write("agy-hook-run: cannot run the door, tried %s\\n" % "; ".join(failed))
         return 127
+    rc = res.returncode
     if not agy:
         return 0 if pass_2 and rc == 2 else rc
     out = res.stdout.decode("utf-8", "replace")
@@ -1070,7 +1155,11 @@ def _hooks(plan, plugin_root) -> None:
                     continue
             for group in groups:
                 if isinstance(group, dict) and isinstance(group.get("matcher"), str):
+                    servers = _matcher_servers(group["matcher"])
                     group["matcher"] = _hook_matcher(group["matcher"], event, plan)
+                    for h in group.get("hooks") if servers and isinstance(group.get("hooks"), list) else ():
+                        if isinstance(h, dict) and h.get("command") in adapted:
+                            h["command"] += "".join(f" --server {_quote_if_space(s)}" for s in servers)
     named = {_hook_name(event): {event: events[event]} for event in sorted(events)} if isinstance(events, dict) else {}
     plan.put(plan.cfg["hooks_path"], _json_bytes(named), "hooks", "hooks/hooks.json")
     if shim:
@@ -1084,16 +1173,27 @@ Coordinator skills and agents are authored against Claude Code tool names; use t
 - `Read` -> `read_file`
 - `Write` -> `write_file`
 - `Edit` / `MultiEdit` -> `edit_file`
-- `Bash` -> `run_command`
-- `Glob` / `Grep` -> `example-retrieval-repo` MCP tools first, else `run_command` with `rg` / `git grep`
+- `Bash` / `PowerShell` -> `run_command` (`manage_task` for background tasks)
+- `Glob` / `Grep` -> `read_file` for a known path, else `run_command` with `rg` / `git grep`
 - `Agent` -> `invoke_subagent`
 - `AskUserQuestion` -> `ask_question`
-- `SendMessage` -> `unimatrix-send.py` (`--to <peer> "<msg>"`)
+- `SendMessage` -> `send_message` to your parent; `unimatrix-send.py` (`--to <peer> "<msg>"`) for a peer session
+- `WebSearch` / `WebFetch` -> `search_web`
+- `ToolSearch` / `mcp__<server>__<tool>` -> `call_mcp_tool` (`ServerName`, `ToolName`, `Arguments`); `list_resources` / `read_resource` for MCP resources
 - `Workflow` -> write `.coordinator-local/em-submit.json` and run `coordinator-invoke engine_ask.submit` + `workflow.fire_wait`
 """
 
 
 def _rules(plan, plugin_root) -> None:
+    if getattr(plan, "host", None) == "agy":
+        head = [f"trigger: {plan.cfg['rules_trigger']}"]
+        data = _join_frontmatter(head, AGY_TOOL_SURFACE_MAPPING).encode("utf-8")
+        cap = plan.cfg["max_text_bytes"]
+        if len(data) > cap:
+            plan.miss("oversize", DOCTRINE_SOURCES[0], f"{len(data)} bytes exceeds the {cap}-byte cap")
+            return
+        plan.put(plan.cfg["rules_path"], data, "rules", DOCTRINE_SOURCES[0])
+        return
     text = _doctrine_text(plugin_root)
     if text is None:
         plan.miss("rules", DOCTRINE_SOURCES[0], "no global-doctrine/CLAUDE.md beside the plugin root")
@@ -1115,8 +1215,6 @@ def _rules(plan, plugin_root) -> None:
         head.insert(0, line)
     else:
         head[i] = line
-    if getattr(plan, "host", None) == "agy":
-        body = body.rstrip() + "\n\n" + AGY_TOOL_SURFACE_MAPPING
     data = _join_frontmatter(head, body).encode("utf-8")
     cap = plan.cfg["max_text_bytes"]
     if len(data) > cap:

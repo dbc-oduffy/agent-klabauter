@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import os
+import tempfile
 import secrets
 from collections.abc import Mapping
 from pathlib import Path
@@ -135,3 +136,59 @@ def revoke(token: Any) -> None:
         _grant_file(token).unlink()
     except (OSError, headless_em_grant.HeadlessEmGrantError):
         pass
+
+
+def _issued_spool_path(repo_root: str, spool_id: str) -> Path:
+    identity = _canonical([os.path.realpath(repo_root), spool_id]).encode("utf-8")
+    name = hashlib.sha256(identity).hexdigest() + ".json"
+    return headless_em_grant._settings_home() / "state" / "issued-spool" / name
+
+
+def _issued_spool_value(payload: bytes, spec: Mapping) -> dict:
+    return {
+        "payload_sha256": hashlib.sha256(payload).hexdigest(),
+        "token_sha256": hashlib.sha256(spec["token"].encode("utf-8")).hexdigest(),
+        "issued_deadline": spec["issued_deadline"],
+    }
+
+
+def bind_issued_spool(repo_root: str, spool_id: str, payload: bytes, spec: Mapping) -> None:
+    value = _issued_spool_value(payload, spec)
+    if not verify(spec, value["payload_sha256"], repo_root):
+        raise ValueError("issued queue grant did not verify")
+    path = _issued_spool_path(repo_root, spool_id)
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".issued-spool.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(_canonical(value).encode("utf-8"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temp, path)
+        except FileExistsError:
+            if json.loads(path.read_bytes()) != value:
+                raise ValueError("issued queue binding already exists")
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def issued_spool_verified(repo_root: str, spool_id: str, payload: bytes, spec: Optional[Mapping]) -> bool:
+    path = _issued_spool_path(repo_root, spool_id)
+    try:
+        value = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return spec is None or "issued_deadline" not in spec
+    except (OSError, ValueError):
+        return False
+    try:
+        return spec is not None and value == _issued_spool_value(payload, spec) and verify(
+            spec, value["payload_sha256"], repo_root,
+        )
+    except (TypeError, KeyError, AttributeError):
+        return False

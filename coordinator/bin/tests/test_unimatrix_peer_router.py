@@ -2128,6 +2128,71 @@ def test_transport_capacity_preserves_existing_verified_returns(dirs, monkeypatc
     assert r.transport_origins[face]["source"] == "em"
 
 
+def _live_sessions(dirs, *names):
+    for name in names:
+        (dirs / "sessions" / f"{name}.json").write_text(json.dumps(
+            {"name": name, "pid": os.getpid(), "messagingSocketPath": str(dirs / f"{name}.sock"), "startedAt": 1}))
+
+
+@portable
+def test_transport_listener_cap_evicts_the_least_recently_used_idle_face_and_its_reply_still_routes(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    _live_sessions(dirs, "s1", "s2")
+    monkeypatch.setattr(r, "_spawn_face", lambda name: asyncio.sleep(0))
+    monkeypatch.setattr(pr, "MAX_TRANSPORT_LISTENERS", 2)
+    del r.transport_sources["t"], r.transport_targets["t"]
+    oldest = run(r._transport_face("em", "other"))
+    second = run(r._transport_face("em", "s1"))
+    assert run(r._transport_face("em", "other")) == oldest
+    third = run(r._transport_face("em", "s2"))
+    assert set(r.transport_sources) == {oldest, third} and second not in r.transport_sources
+    assert second in r.transport_origins
+    routed = []
+
+    async def via_transport(sender, to, text):
+        routed.append((sender, to))
+        return {"ok": True, "written": True}
+    monkeypatch.setattr(r, "_transport_send_to_session", via_transport)
+    resp = run(r._dispatch({"op": "send", "as": "s1", "to": second, "text": "reply"}))
+    assert resp["ok"] is True and routed == [("s1", "em")], (resp, routed)
+
+
+@portable
+def test_transport_listener_cap_never_evicts_a_face_with_a_send_in_flight(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    _live_sessions(dirs, "s1", "s2")
+    monkeypatch.setattr(r, "_spawn_face", lambda name: asyncio.sleep(0))
+    monkeypatch.setattr(pr, "MAX_TRANSPORT_LISTENERS", 2)
+    del r.transport_sources["t"], r.transport_targets["t"]
+    busy = run(r._transport_face("em", "other"))
+    idle = run(r._transport_face("em", "s1"))
+    r.transport_sending[busy] = 1
+    third = run(r._transport_face("em", "s2"))
+    assert set(r.transport_sources) == {busy, third} and idle not in r.transport_sources
+    r.transport_sending[third] = 1
+    with pytest.raises(RuntimeError, match="capacity"):
+        run(r._transport_face("s1", "s2"))
+    assert set(r.transport_sources) == {busy, third}
+
+
+@portable
+def test_transport_origin_cap_forgets_the_least_recently_used_unbound_origin_and_its_receipt(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    _live_sessions(dirs, "s1", "s2")
+    monkeypatch.setattr(r, "_spawn_face", lambda name: asyncio.sleep(0))
+    monkeypatch.setattr(pr, "MAX_TRANSPORT_ORIGINS", 2)
+    del r.transport_sources["t"], r.transport_targets["t"]
+    oldest = run(r._transport_face("em", "other"))
+    second = run(r._transport_face("em", "s1"))
+    receipt = dirs / "state" / "transport-origins" / (oldest + ".json")
+    assert receipt.exists()
+    r._release_transport(oldest, forget=False)
+    r._release_transport(second, forget=False)
+    third = run(r._transport_face("em", "s2"))
+    assert set(r.transport_origins) == {second, third}
+    assert not receipt.exists() and oldest not in r.transport_used
+
+
 @portable
 def test_a_transport_face_is_never_a_delivery_target(dirs, monkeypatch):
     r, sent, em_sock = _transport_router(dirs, monkeypatch)

@@ -40,6 +40,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -703,6 +704,16 @@ def codex_is_sendable_root(metadata):
     return metadata.get('agent_path') in (None, '/root')
 
 
+def _host_session_ended(provider, sid) -> bool:
+    """True when host-sessions/<provider>/<sid>.json carries ended_at: a positive death witness."""
+    path = _roster().delivery_settings_home() / "host-sessions" / provider / f"{sid}.json"
+    try:
+        row = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(row, dict) and "ended_at" in row
+
+
 def lock_held(path) -> bool:
     """True while another process holds the lock on `<id>.lock`; a free or unreadable file is not live.
 
@@ -812,7 +823,9 @@ STALE_CODEX_ERROR = "Codex peer is stale: no live attached process"
 NO_REPLY_MARKERS = {"[unimatrix-peer-codex] no reply before timeout",
                     "[unimatrix-peer-grok] no reply before timeout"}
 HELD_REPLY = "[unimatrix-router] held behind an unechoed Codex item"
-STRANDED_REPLY = "[unimatrix-peer-codex] queued item stranded"  # unimatrix-peer-codex.py STRANDED
+INFLIGHT_AGE_BOUND_S = 120
+HOLD_BOUND_S = INFLIGHT_AGE_BOUND_S
+AGED_OUTCOME = "inflight-aged-undelivered"
 NOT_DELIVERED_PREFIXES = ("[unimatrix-peer-agy] not delivered", "[unimatrix-peer-agy] delivery failed",
                           "delivery failed:")
 
@@ -1104,6 +1117,7 @@ def _receipt(reached, frame, far):
 
 
 TRANSPORT_HOP_LIMIT = 2
+MAX_DIRECT_REPLIES = 256
 SLOT_RECEIVERS = frozenset({"slot", "slot-admission"})  # receivers that name the slot-admission role
 SLOT_ROLE = "group-em"
 
@@ -1546,7 +1560,11 @@ def default_adapters() -> dict:
     async def muse(peer, text):
         return await _core_module("adapters.muse").deliver(peer, text)
 
-    return {"codex": codex, "agy": agy, "grok": grok, "mistral": vibe, "muse": muse}
+    async def codex_steer(peer, text) -> "str | None":
+        m = mod("unimatrix-peer-codex.py", "codex")
+        return await m.steer_native(m.socket_path(), peer["target"], text)
+
+    return {"codex": codex, "codex_steer": codex_steer, "agy": agy, "grok": grok, "mistral": vibe, "muse": muse}
 
 
 class _Resolved(threading.local):
@@ -1624,6 +1642,9 @@ class Router:
         self.transport_targets = {}  # each infrastructure face is one source/destination conversation
         self.transport_origins = {}  # face name -> the sender name it carried, registered or not
         self.transport_sending = {}
+        self.direct_replies = {}
+        self.transport_used = {}
+        self.transport_tick = 0
         self.transport_far_absences = {}
         self.transport_servers = {}
         self.mirror_routes = {}
@@ -1980,7 +2001,10 @@ class Router:
                 return found
             scans.append(grok_scan)
         if "mistral" in self.adapters:
-            scans.append(lambda tn, tt: _core_module("adapters.vibe").VibeAdapter().discover_peers())
+            def vibe_scan(tn, tt) -> list:
+                found = _core_module("adapters.vibe").VibeAdapter().discover_peers()
+                return [p for p in found if not _host_session_ended("mistral", p["target"])]
+            scans.append(vibe_scan)
         if "muse" in self.adapters:
             scans.append(lambda tn, tt: _core_module("adapters.muse").discover_peers())
         for scan in scans:
@@ -2232,15 +2256,28 @@ class Router:
                 continue
             self.log("adopted", name)
 
-    async def _retire(self, name):
+    async def _retire(self, name) -> None:
         """Drop a discovered peer: stop its face, remove its registry files and endpoint."""
         if name in self.faces:
             await self._stop_face(name)
+        else:
+            self._remove_faceless_registration(name)
         self.peers.pop(name, None)
         self.locks.pop(name, None)
         self.outbox.pop(name, None)
         self.discovered.discard(name)
         self.log("retired", name)
+
+    def _remove_faceless_registration(self, name) -> None:
+        """Remove this generation's registry row and key for a retired peer whose face is already gone."""
+        peer = self.peers.get(name)
+        if not peer or peer.get("vendor") != "mistral" or not self.owner_start:
+            return
+        try:
+            Registration(name, self.endpoint_of(name), self.sessions_dir, vendor="mistral", peer=peer,
+                         owner_start=self.owner_start).remove()
+        except OSError as exc:
+            self.log("RETIRE-REGISTRY-REMOVE-FAILED", name, exc)
 
     async def _scan_discovered(self) -> None:
         _install_file_counter()
@@ -2634,6 +2671,8 @@ class Router:
         return candidates, self.roster_rows(sender, snapshot=self._external_session_snapshot(rows))[0], route
 
     def _codex_seat_face(self, session_id) -> dict:
+        """The one live router-owned Codex face whose registered native target is `session_id`, as the
+        registration fields a roster row must match; `{"ok": False}` when draining, when none or several own it."""
         if self.draining or not self.owner_start or not _contract().canonical_session_uuid(session_id):
             return {"ok": False}
         owned = []
@@ -2866,10 +2905,17 @@ class Router:
                 return {"ok": False, "error": STALE_CODEX_ERROR}
             vendor = self.peers[peer]["vendor"]
             deliver_only = sender in self.peers and vendor == "agy"
+            hold_final = vendor == "codex" and not stale
+            on_reply = self._log_final_answer_dropped(peer, sender) if hold_final else None
+
             reply = await self.turn(peer, wrap_inbound(sender, text, reply_to, vendor=vendor), deliver_only=deliver_only,
-                                    source_name=sender, **({"daemon_address": True} if stale else {}))
+                                    source_name=sender, **({"daemon_address": True} if stale else {}),
+                                    **({"on_reply": on_reply} if hold_final else {}))
             if vendor in NATIVE_DISCOVERY_VENDORS:
                 return _native_receipt(peer, reply)
+            if isinstance(reply, dict) and reply.get("injected") is True:
+                return {"ok": True, "injected": True, "msg_id": reply.get("msg_id"),
+                        **({"steered": True} if reply.get("steered") is True else {})}
             if isinstance(reply, dict) and reply.get("user_message_chunk") is True:
                 return {"ok": True, "user_message_chunk": True, "session_id": reply.get("session_id"),
                         "msg_id": reply.get("msg_id")}
@@ -2881,6 +2927,9 @@ class Router:
                 return {"ok": True, "held": True, **self.codex_pending(peer)}
             if not_delivered(reply):
                 return {"ok": False, "error": str(reply).strip()}
+            if vendor == "codex":
+                self.log("FINAL-ANSWER-NOT-FORWARDED", peer, "->", sender)
+                return {"ok": True, "written": True}
             return {"ok": True, "reply": _contract().label(peer, reply)}
         if op == "rotate":
             peer = req.get("peer")
@@ -3054,8 +3103,97 @@ class Router:
         inflight = box.get("inflight")
         msgs = (inflight["msgs"] if inflight else []) + box.get("held", [])
         oldest = min((m["received"] for m in msgs), default=None)
-        return {"pending": len(msgs), "oldest_age_s": round(time.time() - oldest, 1) if oldest else 0.0,
-                "failed": list(box.get("failed", []))}
+        out = {"pending": len(msgs), "oldest_age_s": round(time.time() - oldest, 1) if oldest else 0.0,
+               "failed": list(box.get("failed", []))}
+        if box.get("outcomes"):
+            out["outcomes"] = dict(box["outcomes"])
+        bounds = [m["deliver_by"] for m in box.get("held", []) if "deliver_by" in m]
+        if bounds:
+            by = max(bounds)
+            out["deliver_by"] = by
+            out["deliver_when"] = (f"at the start of {peer}'s next turn, by "
+                                   f"{time.strftime('%H:%M:%S', time.localtime(by))}")
+        return out
+
+    async def _steer_msg(self, peer, p, msg) -> bool:
+        """Append `msg` to the peer's running Codex turn; True when it landed (STEERED logged), never raises.
+
+        Skipped for a TUI-held thread and when no steer adapter is wired."""
+        steer = self.adapters.get("codex_steer")
+        if steer is None or p.get("tui"):
+            return False
+        try:
+            turn_id = await steer(p, self._coalesce([msg]))
+        except Exception as e:
+            self.log("STEER-FAILED", peer, msg["id"], type(e).__name__, e)
+            return False
+        if not turn_id:
+            return False
+        self.log("STEERED", peer, msg["id"], f"turn={turn_id}", f"latency_s={time.time() - msg['received']:.1f}")
+        return True
+
+    def _schedule_bound_check(self, peer, msg) -> None:
+        task = asyncio.get_running_loop().create_task(self._bound_check(peer, msg))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def _bound_check(self, peer, msg) -> None:
+        """At `msg`'s deliver_by, if it is still held, retry steer once; on refusal log HOLD-OVERDUE and keep it held.
+
+        deliver_by is advisory once the inflight item has echoed: the held message then waits for the next
+        _on_echo flush instead of a further bound check.
+
+        invariant: the message leaves box["held"] before the steer await and returns only on a refusal, so a
+        concurrent _on_echo -> _flush_held can never coalesce a message that was also steered."""
+        try:
+            await asyncio.wait_for(msg["flushed"].wait(), max(0.0, msg["deliver_by"] - time.time()))
+            return
+        except asyncio.TimeoutError:
+            pass
+        box = self.outbox.get(peer)
+        if box is None or msg not in box["held"]:
+            return
+        box["held"].remove(msg)
+        steered = False
+        try:
+            steered = await self._steer_msg(peer, box["p"], msg)
+        finally:
+            if not steered:
+                box["held"].append(msg)
+                box["held"].sort(key=lambda m: m["received"])
+        if steered:
+            return
+        age = time.time() - msg["received"]
+        self.log("HOLD-OVERDUE", peer, msg["id"], f"age_s={age:.1f}", f"bound_s={HOLD_BOUND_S}",
+                 f"pending={self.codex_pending(peer)['pending']}")
+        stuck = box["inflight"]
+        if stuck is not None and not stuck["echoed"]:
+            if time.time() - stuck["received"] < INFLIGHT_AGE_BOUND_S:
+                msg["deliver_by"] = stuck["received"] + INFLIGHT_AGE_BOUND_S
+                self._schedule_bound_check(peer, msg)
+                return
+            self._age_out(peer, box, stuck)
+        self._flush_held(peer)
+
+    def _age_out(self, peer, box, item) -> None:
+        """Drop an unechoed inflight `item` older than the bound: its messages fail with AGED_OUTCOME, the peer unwedges."""
+        ids = [m["id"] for m in item["msgs"]]
+        self.log("INFLIGHT-AGED", peer, ",".join(ids), f"age_s={time.time() - item['received']:.1f}",
+                 f"bound_s={INFLIGHT_AGE_BOUND_S}", f"outcome={AGED_OUTCOME}")
+        box["failed"] = (box["failed"] + ids)[-20:]
+        box["outcomes"] = {**box.get("outcomes", {}), **{i: AGED_OUTCOME for i in ids}}
+        box["outcomes"] = dict(list(box["outcomes"].items())[-20:])
+        if box["inflight"] is item:
+            box["inflight"] = None
+
+    async def _age_watch(self, peer, item) -> None:
+        """A flushed item that never echoes is aged out at its bound; held messages behind it flush or age in turn."""
+        await asyncio.sleep(max(0.0, item["received"] + INFLIGHT_AGE_BOUND_S - time.time()))
+        box = self.outbox.get(peer)
+        if box is None or item["echoed"] or box["inflight"] is not item:
+            return
+        self._age_out(peer, box, item)
+        self._flush_held(peer)
 
     def _coalesce(self, msgs) -> str:
         """One queue item from held messages, oldest first, each headed with its sender and send time."""
@@ -3072,6 +3210,8 @@ class Router:
         if box is None or item["echoed"]:
             return
         item["echoed"] = True
+        if item.get("signal") is not None:
+            item["signal"].set()
         now = time.time()
         for m in item["msgs"]:
             self.log("INJECTED", peer, m["id"], time.strftime("echo=%H:%M:%S", time.localtime(now)),
@@ -3086,11 +3226,16 @@ class Router:
         if box is None or box["inflight"] is not None or not box["held"]:
             return
         msgs, box["held"] = box["held"], []
-        item = {"msgs": msgs, "text": self._coalesce(msgs), "echoed": False}
+        for m in msgs:
+            if "flushed" in m:
+                m["flushed"].set()
+        now = time.time()
+        item = {"msgs": msgs, "text": self._coalesce(msgs), "echoed": False, "started": now, "received": now}
         box["inflight"] = item
-        task = asyncio.get_running_loop().create_task(self._flush_task(peer, item))
-        self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
+        for coro in (self._flush_task(peer, item), self._age_watch(peer, item)):
+            task = asyncio.get_running_loop().create_task(coro)
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
 
     async def _flush_task(self, peer, item) -> None:
         ids = ",".join(m["id"] for m in item["msgs"])
@@ -3102,7 +3247,7 @@ class Router:
         self.log("HARVESTED", peer, ids, str(reply).strip()[:200])  # held senders get no routed reply
 
     async def _run_codex_item(self, peer, item, on_queued=None) -> str:
-        """Run `item` through the Codex adapter; a stranded item is enqueued once more, a second miss is recorded.
+        """Run `item` through the Codex adapter and return its reply.
 
         When the adapter returns without the echo having been seen (socket turn, exec fallback, no
         rollout), inflight is cleared and the held messages flush so the peer never wedges."""
@@ -3110,31 +3255,27 @@ class Router:
         p = {**box["p"], "on_queued": on_queued, "on_echoed": lambda: self._on_echo(peer, item)}
         try:
             reply = await self.adapters["codex"](p, item["text"])
-            if reply == STRANDED_REPLY and not item["echoed"]:
-                self.log("STRANDED", peer, ",".join(m["id"] for m in item["msgs"]), "re-enqueue")
-                reply = await self.adapters["codex"](p, item["text"])
-                if reply == STRANDED_REPLY and not item["echoed"]:
-                    ids = [m["id"] for m in item["msgs"]]
-                    self.log("STRAND-FAILED", peer, ",".join(ids))
-                    box["failed"] = (box["failed"] + ids)[-20:]
-                    return "delivery failed: queued item stranded twice and was not delivered"
             return reply
         finally:
             if box["inflight"] is item:
                 box["inflight"] = None
                 self._flush_held(peer)
 
-    async def turn(self, peer, text, addressed=None, deliver_only=False, source_name=None, *, daemon_address=False) -> str:
+    async def turn(self, peer, text, addressed=None, deliver_only=False, source_name=None, *, daemon_address=False,
+                   on_reply=None) -> str:
         """One adapter turn for `peer` under its lock; a failure becomes the reply text.
 
         `addressed`, when given, collects the names the peer sent to by its own addressed send
         during this turn, so the caller can skip the harvested reply for those. A Codex peer with an
-        unechoed item in its queue holds the message instead and returns HELD_REPLY.
+        unechoed item in its queue holds the message instead and returns HELD_REPLY. With `on_reply`
+        (an async callable taking the reply), an idle Codex peer returns {"injected"|"queued": True,
+        "msg_id", "detached": True} at the echo or the enqueue and `on_reply` receives the reply later.
         """
         p = self.peers[peer]
         lock = self.locks[peer]
         await lock.acquire()
         held = True
+        keep_addressed = False
 
         def release():
             # The lock orders enqueues, not replies: a queued Codex message must not wait on an earlier turn's reply.
@@ -3177,24 +3318,84 @@ class Router:
                     box = self.outbox.setdefault(peer, {"inflight": None, "held": [], "failed": [], "p": p})
                     box["p"] = p
                     if box["inflight"] is not None:
+                        if await self._steer_msg(peer, p, msg):
+                            return {"injected": True, "steered": True, "msg_id": msg_id}
+                        msg["deliver_by"] = msg["received"] + INFLIGHT_AGE_BOUND_S
+                        msg["flushed"] = asyncio.Event()
                         box["held"].append(msg)
-                        self.log("HELD", peer, msg_id, f"pending={self.codex_pending(peer)['pending']}")
+                        self.log("HELD", peer, msg_id, f"pending={self.codex_pending(peer)['pending']}",
+                                 time.strftime("deliver_by=%H:%M:%S", time.localtime(msg["deliver_by"])))
+                        self._schedule_bound_check(peer, msg)
                         return HELD_REPLY
-                    item = {"msgs": [msg], "text": text, "echoed": False}
+                    item = {"msgs": [msg], "text": text, "echoed": False, "started": time.time(),
+                            "received": msg["received"]}
                     box["inflight"] = item
-                    return await self._run_codex_item(peer, item, on_queued=release)
+                    if on_reply is None:
+                        return await self._run_codex_item(peer, item, on_queued=release)
+                    reply = await self._run_detached(peer, item, release, on_reply, addressed)
+                    keep_addressed = isinstance(reply, dict) and reply.get("detached") is True
+                    return reply
                 return await self.adapters[p["vendor"]](p, text)
             except Exception as e:
                 self.log("TURN-FAILED", peer, type(e).__name__, e)
                 return f"delivery failed: {e}"
         finally:
             release()
-            if addressed is not None:
-                open_turns = [t for t in self.addressed.get(peer, []) if t is not addressed]
-                if open_turns:
-                    self.addressed[peer] = open_turns
-                else:
-                    self.addressed.pop(peer, None)
+            if addressed is not None and not keep_addressed:
+                self._close_addressed(peer, addressed)
+
+    def _close_addressed(self, peer, addressed) -> None:
+        open_turns = [t for t in self.addressed.get(peer, []) if t is not addressed]
+        if open_turns:
+            self.addressed[peer] = open_turns
+        else:
+            self.addressed.pop(peer, None)
+
+    async def _run_detached(self, peer, item, release, on_reply, addressed) -> "str | dict":
+        """Return an ack dict (detached=True) at the first echo or enqueue of `item`, else the reply as an inline turn does.
+
+        invariant: after a detached return the task alone closes the caller's `addressed` entry."""
+        signal = item["signal"] = asyncio.Event()
+        state = {"detached": False}
+
+        def queued() -> None:
+            item["queued"] = True
+            release()
+            signal.set()
+
+        async def run() -> "str | None":
+            try:
+                reply = await self._run_codex_item(peer, item, on_queued=queued)
+            except Exception as e:
+                self.log("TURN-FAILED", peer, type(e).__name__, e)
+                reply = f"delivery failed: {e}"
+            finally:
+                signal.set()
+            if not state["detached"]:
+                return reply
+            try:
+                await on_reply(reply)
+            except Exception as e:
+                self.log("TURN-FAILED", peer, type(e).__name__, e)
+            finally:
+                if addressed is not None:
+                    self._close_addressed(peer, addressed)
+
+        task = asyncio.get_running_loop().create_task(run())
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        try:
+            await signal.wait()
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        if task.done():
+            return task.result()
+        state["detached"] = True
+        msg_id = item["msgs"][0]["id"]
+        kind = "injected" if item["echoed"] else "queued"
+        self.log("DETACHED", peer, msg_id, kind)
+        return {kind: True, "msg_id": msg_id, "detached": True}
 
     def thread_held(self, thread_id):
         """True while a process holds the Codex writer lock of `thread_id`, so a TUI owns the thread.
@@ -3366,6 +3567,7 @@ class Router:
             if isinstance(self.transport_origins.get(name), dict):
                 _unlink(str(Path(self.state_dir) / "transport-origins" / (name + ".json")))
             self.transport_origins.pop(name, None)
+            self.transport_used.pop(name, None)
 
     def _observe_far_inventory(self, remote, generation, inventory):
         box = _contract().box_id(remote)
@@ -3433,7 +3635,12 @@ class Router:
                         self._release_transport(name, forget=False)
                         self.log("TRANSPORT-RESTORE-FAILED", name, exc)
 
+    def _transport_touch(self, name):
+        self.transport_tick += 1
+        self.transport_used[name] = self.transport_tick
+
     def _transport_started(self, name):
+        self._transport_touch(name)
         self.transport_sending[name] = self.transport_sending.get(name, 0) + 1
 
     def _transport_done(self, name):
@@ -3441,11 +3648,18 @@ class Router:
         if not self.transport_sending[name]:
             del self.transport_sending[name]
 
-    def _release_unreplyable_transport(self):
-        for name, source in self.transport_sources.items():
-            if source is None and not self.transport_sending.get(name):
-                self._release_transport(name, forget=True)
-                return
+    def _reclaim_transport_listener(self):
+        idle = [(source is not None, self.transport_used.get(name, 0), name)
+                for name, source in self.transport_sources.items() if not self.transport_sending.get(name)]
+        if idle:
+            name = min(idle)[2]
+            self._release_transport(name, forget=self.transport_sources[name] is None)
+
+    def _reclaim_transport_origin(self):
+        idle = [(self.transport_used.get(name, 0), name) for name in self.transport_origins
+                if name not in self.transport_sources and not self.transport_sending.get(name)]
+        if idle:
+            self._release_transport(min(idle)[1], forget=True)
 
     def _transport_binding(self, source, destination, rows):
         return {"source": source, "destination": destination,
@@ -3474,11 +3688,14 @@ class Router:
             binding = self._transport_binding(source, destination, self._session_rows())
             existing = self._existing_transport(binding)
             if existing is not None:
+                self._transport_touch(existing)
                 return existing
             name = self._transport_name(binding)
             new = name not in self.transport_origins
             if len(self.transport_sources) >= MAX_TRANSPORT_LISTENERS:
-                self._release_unreplyable_transport()
+                self._reclaim_transport_listener()
+            if new and binding["source_id"] and len(self.transport_origins) >= MAX_TRANSPORT_ORIGINS:
+                self._reclaim_transport_origin()
             if (len(self.transport_sources) >= MAX_TRANSPORT_LISTENERS or
                     (new and binding["source_id"] and len(self.transport_origins) >= MAX_TRANSPORT_ORIGINS)):
                 raise RuntimeError(f"transport capacity reached ({MAX_TRANSPORT_LISTENERS} listeners, "
@@ -3486,6 +3703,7 @@ class Router:
                                    "or send directly to the registered peer")
             self.transport_sources[name] = source if binding["source_id"] else None
             self.transport_targets[name] = destination
+            self._transport_touch(name)
             try:
                 if new and binding["source_id"]:
                     receipts = Path(self.state_dir) / "transport-origins"
@@ -3502,7 +3720,7 @@ class Router:
                 raise
         return name
 
-    async def _bind_transport_face(self, name):
+    async def _bind_transport_face(self, name) -> None:
         if self.lease is None or not self.owner_start:
             raise RuntimeError("router generation cannot open a transport route")
         endpoint = self.endpoint_of(name)
@@ -3799,6 +4017,11 @@ class Router:
                     and name not in self.dead_holders):
                 endpoint = self.endpoint_of(name)
                 self.last_resolved_row = (name, _contract().local_box())
+        if not endpoint and not self.last_refusal and isinstance(name, str) and name not in self.peers:
+            endpoint, ambiguous = self._resolve_self_name(name, self._session_rows())
+            if ambiguous:
+                self.log("RELAY-REFUSED", name, ambiguous)
+                return {"ok": False, "error": ambiguous, "recorded": True}
         if not endpoint:
             reason = self.last_refusal or "no live session"
             self.log("RELAY-REFUSED", name, reason)
@@ -3863,6 +4086,11 @@ class Router:
             if not any(_roster().listed_row(r, rows) for r in held):
                 endpoint = ""
                 self.last_refusal = "not in the live listing"
+        if not endpoint and not self.last_refusal:
+            endpoint, ambiguous = self._resolve_self_name(name, rows)
+            if ambiguous:
+                self.last_resolved_far, self.last_resolved_row = False, None
+                return {"ok": False, "error": ambiguous}
         if not endpoint:
             self.last_resolved_far, self.last_resolved_row = False, None
             if self.last_refusal:
@@ -3870,6 +4098,46 @@ class Router:
             return {"ok": False, "error": f"no session is registered under the name {name}", "miss": True}
         row = self.last_resolved_row or (name, "")
         return {"ok": True, "endpoint": endpoint, "name": row[0], "box": row[1]}
+
+    SELF_NAME_PREFIX_MIN = 8
+
+    def _resolve_self_name(self, name, rows) -> tuple:
+        """(endpoint, "") for the one live row a Codex self-reported name or unambiguous prefix addresses; ("", "") when none does.
+
+        A name whose repo component exceeds the engine's cap matches the capped registered name first; a prefix is
+        tried only when that finds nothing. Several distinct sessions answer ("", "<ambiguous error listing them>").
+        """
+        if not isinstance(name, str) or len(name) < self.SELF_NAME_PREFIX_MIN:
+            return "", ""
+        contract = _contract()
+        capped = contract.capped_codex_name(name)
+        addresses = []
+        for row in rows:
+            for addr in (*contract.mirror_addresses(row), *contract.projected_addresses(row), *_box_id_aliases(row)):
+                if isinstance(addr, str) and addr and addr not in addresses and addr not in self.peers:
+                    addresses.append(addr)
+        tiers = []
+        if capped != name:
+            tiers.append([a for a in addresses if a == capped or a.startswith(capped + ".")])
+        tiers.append([a for a in addresses if a != name
+                      and any(a.startswith(stem) and a[len(stem):len(stem) + 1] in ("-", ".") for stem in (name, capped))])
+        for tier in tiers:
+            hits = {}
+            for addr in tier:
+                endpoint = self.resolve_sender(addr, rows=rows)
+                if endpoint:
+                    resolved = self.last_resolved_row or (addr, "")
+                    hits.setdefault(resolved, (endpoint, self.last_resolved_far))
+            if len(hits) > 1:
+                return "", (f"ambiguous: {len(hits)} live sessions match {name}: "
+                            + ", ".join(sorted(f"{row[0]}" for row in hits)))
+            if hits:
+                (resolved, (endpoint, far)), = hits.items()
+                self.last_resolved_row, self.last_resolved_far = resolved, far
+                self.last_refusal = ""
+                return endpoint, ""
+        self.last_refusal, self.last_resolved_far, self.last_resolved_row = "", False, None
+        return "", ""
 
     def _refusal_suffix(self):
         return f" ({self.last_refusal})" if self.last_refusal else ""
@@ -3973,7 +4241,7 @@ class Router:
         wanted = SLOT_ROLE if receiver in SLOT_RECEIVERS else receiver
         return _contract().holds_receiver(session_name, wanted)
 
-    async def handle_transport_inbound(self, transport, frame):
+    async def handle_transport_inbound(self, transport, frame) -> None:
         """Bridge both reply directions without pretending to be either endpoint's vendor."""
         source = self.transport_sources.get(transport)
         if not source:
@@ -4018,6 +4286,9 @@ class Router:
         if not from_source and not receiver and not self._is_face_target(transport, sender, sender_endpoint):
             self.log("TRANSPORT-RECEIVER-REFUSED", transport, sender, "->", destination, "names no intended receiver")
             return
+        if self._seen_direct_reply(body, endpoint, destination):
+            self.log("TRANSPORT-REPLY-ALREADY-DELIVERED", transport, sender, "->", destination)
+            return
         receiver = receiver or destination
         held = resolved_row[0] if resolved_row else destination
         if not self._holds_receiver(held, receiver):
@@ -4035,6 +4306,24 @@ class Router:
             await self._deliver_as_peer(transport, endpoint, outgoing)
         except Exception as exc:
             self.log("TRANSPORT-RETURN-FAILED", transport, type(exc).__name__)
+
+    def _note_direct_reply(self, text, *addresses) -> None:
+        """Remember a `[reply]` text delivered straight to these addresses, so its transport copy is dropped once."""
+        text = text.strip()
+        for address in addresses:
+            self.direct_replies.pop((address, text), None)
+            self.direct_replies[(address, text)] = None
+        while len(self.direct_replies) > MAX_DIRECT_REPLIES:
+            del self.direct_replies[next(iter(self.direct_replies))]
+
+    def _seen_direct_reply(self, body, *addresses) -> bool:
+        """True (consuming the note) when `body` is a reply already delivered directly to one of `addresses`."""
+        if not body.lstrip().lower().startswith("[reply]"):
+            return False
+        hit = False
+        for address in addresses:
+            hit = self.direct_replies.pop((address, body.strip()), 0) is None or hit
+        return hit
 
     async def _deliver_as_peer(self, peer, endpoint, frame) -> None:
         """Send through the registered face so the OS client PID matches frame.from."""
@@ -4220,8 +4509,8 @@ class Router:
         if rows is None:
             rows = self._session_rows()
         for e in rows:
-            if (name not in [*_contract().mirror_addresses(e), *_contract().projected_addresses(e),
-                                                        *_box_id_aliases(e)]
+            if (not (name in [*_contract().mirror_addresses(e), *_contract().projected_addresses(e)]
+                     or (isinstance(name, str) and name.lower() in {a.lower() for a in _box_id_aliases(e)}))
                     or name in self.peers or name in self.transport_sources):
                 continue
             ep, pid = e.get("messagingSocketPath"), e.get("pid")
@@ -4368,11 +4657,18 @@ class Router:
         role = self._inbound_role(frame, rows)
         del rows
         addressed = set()
+
+        is_codex = self.peers[peer]["vendor"] == "codex"
+        on_reply = self._log_final_answer_dropped(peer, sender_name)
+
         reply = await self.turn(peer, wrap_inbound(sender_name, body, reply_to, role,
                                                    vendor=self.peers[peer]["vendor"]), addressed,
-                                source_name=sender_name)
+                                source_name=sender_name,
+                                **({"on_reply": on_reply} if is_codex else {}))
         if isinstance(reply, dict) and reply.get("queued") is True:
             self.log("PENDING-QUEUED", peer, reply.get("msg_id"))
+            return
+        if isinstance(reply, dict) and reply.get("injected") is True:
             return
         if isinstance(reply, dict) and reply.get("user_message_chunk") is True:
             self.log("CHUNK", peer, reply.get("session_id"))
@@ -4382,9 +4678,25 @@ class Router:
             return
         if reply == HELD_REPLY:
             return  # the coalesced item's reply is harvested and logged by the outbox, not routed back
-        if not sender_ep or reply_to == "":
+        if is_codex:
+            self.log("FINAL-ANSWER-NOT-FORWARDED", peer, "->", sender_name)
             return
-        if return_name in addressed:
+        await self._route_peer_reply(peer, reply, sender_ep, sender_name, return_name, reply_to, origin_id, addressed)
+
+    def _log_final_answer_dropped(self, peer, sender) -> Callable[[object], Awaitable[None]]:
+        """Return an `on_reply` callback that records a Codex final answer without forwarding it."""
+        async def on_reply(_reply) -> None:
+            self.log("FINAL-ANSWER-NOT-FORWARDED", peer, "->", sender)
+        return on_reply
+
+    async def _route_peer_reply(self, peer, reply, sender_ep, sender_name, return_name, reply_to, origin_id,
+                                addressed) -> None:
+        """Route `peer`'s turn reply back to the sender captured when the message arrived."""
+        if not sender_ep or reply_to == "":
+            if reply_to != "":
+                self.log("REPLY-NOT-DELIVERED", peer, "->", sender_name, "no sender endpoint")
+            return
+        if addressed is not None and return_name in addressed:
             self.log("DEDUP-ADDRESSED", peer, "->", sender_name)
             return
         if not str(reply or "").strip():
@@ -4444,10 +4756,12 @@ class Router:
             except Exception as e2:
                 self.log("POST-FAILED", peer, "->", sender_name, type(e2).__name__, e2)
                 return
+            sender_ep = fresh
             self.log("REPLY-RE-RESOLVED", peer, "->", sender_name)
         except Exception as e:
             self.log("POST-FAILED", peer, "->", sender_name, type(e).__name__, e)
             return
+        self._note_direct_reply(f"[reply] {peer}: {str(reply).strip()}", sender_ep, return_name)
         resp = {"ok": True, "msg_id": frame["msg_id"]}
         self.log("REPLIED", peer, "->", sender_name, resp)
 

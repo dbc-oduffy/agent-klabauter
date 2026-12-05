@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from coordinator_core.testing.home_sandbox import sandbox_home
+
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 _BIN = Path(__file__).resolve().parent.parent
@@ -358,6 +360,7 @@ def test_final_push_checks_committed_stamp_then_pins_exact_commit(round_mod, pub
 def test_no_commit_inner_cannot_bypass_outer_tree_fence(
     round_mod, publish_mod, tmp_path, monkeypatch, capfd, fault
 ):
+    sandbox_home(monkeypatch, tmp_path / "home")
     source = tmp_path / "source"
     mirror = tmp_path / "mirror"
     remote = tmp_path / "remote.git"
@@ -415,7 +418,7 @@ def test_no_commit_inner_cannot_bypass_outer_tree_fence(
     _git(mirror, "commit", "-qm", "previous mirror")
     _git(mirror, "push", "-qu", "origin", "candidate")
     previous = _git(mirror, "rev-parse", "HEAD")
-    source_key = _git(source, "rev-parse", "--show-toplevel")
+    source_key = str(Path(_git(source, "rev-parse", "--show-toplevel")))
     monkeypatch.setattr(publish_mod, "_source_ref_explicit", True)
     monkeypatch.setattr(publish_mod, "_SOURCE_REF_PINS", {source_key: shipped})
 

@@ -121,11 +121,127 @@ def test_no_providers_is_ok_and_writes_nothing(tmp_path):
     assert not _run_dir(tmp_path).exists()
 
 
-def test_json_missing_is_output_missing(tmp_path):
+def test_a_missing_found_file_is_a_found_missing_skip_with_a_thin_row_and_no_halt_marker(tmp_path, monkeypatch):
+    marks = []
+    monkeypatch.setattr(gate, "mark_halted", lambda *a, **k: marks.append(a))
     _put(tmp_path, "game-dev", basis=_basis())
     out = _run(tmp_path, [_provider()])
-    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING and out["plugin"] == "game-dev"
-    assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
+    assert out["verdict"] == "ok" and out["cause"] is None and not marks
+    assert [(s["plugin"], s["cause"]) for s in out["skipped"]] == [("game-dev", "found_missing")]
+    assert "game-dev" in out["skipped"][0]["message"]
+    assert [(r["plugin"], r["owner"]) for r in out["thin"]] == [("game-dev", "game-dev")]
+    assert ac.BELT_SKIP_FOUND_MISSING == "found_missing" and ac.BELT_SKIP_FOUND_MISSING not in ac.BELT_CAUSES
+    assert ac.BELT_SKIP_COMMISSION_UNANSWERED == "commission_unanswered"
+    assert ac.BELT_SKIP_COMMISSION_UNANSWERED not in ac.BELT_CAUSES
+    provider_dir = _run_dir(tmp_path) / "pre-planning" / "game-dev"
+    assert not (provider_dir / "research-found-material.json").exists()
+
+
+def _journal_session(tmp_path, monkeypatch, labels):
+    """A Claude session dir with one Workflow journal holding `started` events for `labels`; run-stage.json names the session."""
+    projects = tmp_path / "claude-home" / "projects"
+    wf = projects / "slug" / "sess-1" / "subagents" / "workflows" / "wf_abc"
+    wf.mkdir(parents=True)
+    events = [{"type": "started", "agentId": f"a{i}", "label": label} for i, label in enumerate(labels)]
+    (wf / "journal.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(projects.parent))
+    _run_dir(tmp_path).mkdir(parents=True, exist_ok=True)
+    (_run_dir(tmp_path) / "run-stage.json").write_text(json.dumps({"session_id": "sess-1"}))
+
+
+def test_gate_before_provider_dispatch_halts_naming_the_undispatched_provider(tmp_path, monkeypatch):
+    _journal_session(tmp_path, monkeypatch, ["pre-planning:other-plugin"])
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == ac.HALT_RESEARCH_BELT and out["plugin"] == "game-dev"
+    assert out["cause"] != ac.BELT_CAUSE_OUTPUT_MISSING
+    assert "never dispatched" in out["message"] and "pre-planning:game-dev" in out["message"]
+    assert "re-fire the pre-planning leg" in out["remedy"]
+
+
+def test_dispatched_provider_with_no_output_degrades_to_found_missing(tmp_path, monkeypatch):
+    _journal_session(tmp_path, monkeypatch, ["pre-planning:game-dev"])
+    assert _found_missing(_run(tmp_path, [_provider()]))
+
+
+def test_an_unlocatable_journal_is_not_undispatched(tmp_path, monkeypatch):
+    _journal_session(tmp_path, monkeypatch, ["pre-planning:other-plugin"])
+    (_run_dir(tmp_path) / "run-stage.json").write_text(json.dumps({"session_id": "no-such-session"}))
+    assert _found_missing(_run(tmp_path, [_provider()]))
+
+
+def test_a_missing_run_locate_helper_is_not_undispatched(tmp_path, monkeypatch):
+    from coordinator_core.usage import run_locate
+
+    _journal_session(tmp_path, monkeypatch, ["pre-planning:other-plugin"])
+    monkeypatch.delattr(run_locate, "_run_floor")
+    assert _found_missing(_run(tmp_path, [_provider()]))
+
+
+def test_a_missing_provider_directory_is_the_same_skip_and_the_merged_found_file_validates(tmp_path):
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "ok" and [s["cause"] for s in out["skipped"]] == ["found_missing"]
+    merged = (_run_dir(tmp_path) / "research-found-material.json").read_bytes()
+    doc = gate._check_found(merged, HOLO, SIZING, tmp_path)
+    assert doc["findings"] == [] and doc["thin_corpus"][0]["owner"] == "game-dev"
+    assert not (_run_dir(tmp_path) / "pre-planning" / "game-dev").exists()
+
+
+def test_a_missing_file_beside_a_good_provider_merges_and_validates(tmp_path):
+    _put(tmp_path, "game-dev", found=_found(), basis=_basis())
+    out = _run(tmp_path, [_provider(), _provider("rag", ADDON)])
+    assert out["verdict"] == "ok" and [(s["plugin"], s["cause"]) for s in out["skipped"]] == [("rag", "found_missing")]
+    merged = (_run_dir(tmp_path) / "research-found-material.json").read_bytes()
+    assert len(gate._check_found(merged, gate.MERGE_PRODUCER, SIZING, tmp_path)["thin_corpus"]) == 1
+
+
+def _open_gap(root, found=None, plugin="game-dev"):
+    gap = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),))
+    _put(root, plugin, found=found if found is not None else _found(), basis=gap)
+
+
+def _folded(out, root, plugin="game-dev"):
+    assert out["verdict"] == "ok" and out["cause"] is None, out
+    assert any(r["topic"] == f"{plugin}/G1" and r["plugin"] == plugin and "commission_unanswered" in r["note"] for r in out["thin"])
+    assert [(s["plugin"], s["cause"]) for s in out["skipped"] if s["cause"] == "commission_unanswered"] == [(plugin, "commission_unanswered")]
+    assert out["commissions"] == [] and out["gap_ids"] == []
+    merged = (_run_dir(root) / "research-found-material.json").read_bytes()
+    gate._check_found(merged, HOLO if plugin == "game-dev" else ADDON, SIZING, root)
+
+
+@pytest.mark.parametrize("answers", [False, True])
+def test_open_commissions_over_a_rag_degraded_found_file_with_a_basis_fold_to_thin_rows(tmp_path, answers):
+    _open_gap(tmp_path, {**_found(), "rag_degraded": "census_in_progress_retry"})
+    _folded(_run(tmp_path, [_provider()], answers=answers), tmp_path)
+
+
+@pytest.mark.parametrize("answers", [False, True])
+def test_open_commissions_over_an_empty_corpus_fold_to_thin_rows(tmp_path, answers):
+    _open_gap(tmp_path, _found(findings=False, thin=True))
+    _folded(_run(tmp_path, [_provider()], answers=answers), tmp_path)
+
+
+@pytest.mark.parametrize("answers", [False, True])
+def test_open_commissions_beside_a_found_missing_provider_fold_to_thin_rows(tmp_path, answers):
+    _open_gap(tmp_path)
+    out = _run(tmp_path, [_provider(), _provider("rag", ADDON)], answers=answers)
+    assert out["verdict"] == "ok", out
+    assert {s["cause"] for s in out["skipped"]} == {"found_missing", "commission_unanswered"}
+    assert any(r["topic"] == "game-dev/G1" for r in out["thin"])
+
+
+def test_a_healthy_corpus_with_open_commissions_still_replies_research_leg_or_halts_knowledge_gap(tmp_path):
+    _open_gap(tmp_path)
+    assert _run(tmp_path, [_provider()])["verdict"] == "research_leg"
+    out = _run(tmp_path, [_provider()], answers=True)
+    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
+
+
+def test_a_degraded_corpus_with_an_answered_commission_publishes_the_answer(tmp_path):
+    _open_gap(tmp_path, {**_found(), "rag_degraded": "x"})
+    _answer(tmp_path, "game-dev/G1")
+    out = _run(tmp_path, [_provider()], answers=True)
+    assert out["verdict"] == "ok" and out["answered_ids"] == ["game-dev/G1"]
+    assert not [s for s in out["skipped"] if s["cause"] == "commission_unanswered"]
 
 
 @pytest.mark.parametrize("raw", ["", "not json", "[]", json.dumps({**_found(), "extra": 1}),
@@ -171,6 +287,33 @@ def test_thin_only_json_is_accepted_and_thin_is_routed_not_halted(tmp_path):
 def test_bad_basis_is_output_malformed(tmp_path, basis):
     _put(tmp_path, "game-dev", found=_found(), basis=basis)
     assert _run(tmp_path, [_provider()])["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
+
+
+_D4_METHOD = "Not answered from research. Engine fact only: SListView<ItemType> ..."
+
+
+def test_unquoted_colon_space_method_is_read_as_the_full_text(tmp_path):
+    block = _block().replace("recommended_method: do the thing", f"recommended_method: {_D4_METHOD}")
+    _put(tmp_path, "game-dev", found=_found(), basis=_basis(blocks={"D1": block}))
+    out = _run(tmp_path, [_provider()])
+    assert out.get("cause") != ac.BELT_CAUSE_OUTPUT_MALFORMED, out
+    assert out["verdict"] == "ok"
+    sections = gate._check_basis((tmp_path / "state/warp" / RUN / "pre-planning/game-dev/corpus-basis.md").read_bytes())
+    assert _D4_METHOD in sections["sections"]["D1"][1]
+    problems: list[str] = []
+    gate._check_section("D1", "high", block, problems)
+    assert problems == []
+    quoted = gate._quote_free_text_scalars(f"recommended_method: {_D4_METHOD}")
+    assert yaml.safe_load(quoted)["recommended_method"] == _D4_METHOD
+
+
+def test_unquoted_colon_space_still_fails_when_the_block_is_otherwise_bad(tmp_path):
+    block = _block(sources=False).replace("recommended_method: do the thing", f"recommended_method: {_D4_METHOD}")
+    _put(tmp_path, "game-dev", found=_found(), basis=_basis(blocks={"D1": block}))
+    assert _run(tmp_path, [_provider()])["cause"] == ac.BELT_CAUSE_OUTPUT_MALFORMED
+    problems: list[str] = []
+    gate._check_section("D1", "high", "```yaml\ndecision: d\nsources: [unclosed\n```\n", problems)
+    assert "does not parse" in problems[0]
 
 
 def _empty_basis(verdict="SUFFICIENT", commissions="[]"):
@@ -1068,20 +1211,28 @@ def _expected(root):
     return _run_dir(root) / "pre-planning" / "game-dev" / "research-found-material.json"
 
 
-def test_output_missing_names_the_expected_absolute_path_and_a_dir_that_was_never_created(tmp_path):
+def _found_missing(out):
+    return out["verdict"] == "ok" and [(s["plugin"], s["cause"]) for s in out["skipped"]] == [("game-dev", "found_missing")]
+
+
+def _miss_message(out):
+    return out["skipped"][0]["message"]
+
+
+def test_found_missing_names_the_expected_absolute_path_and_a_dir_that_was_never_created(tmp_path):
     out = _run(tmp_path, [_provider()])
-    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING and out["plugin"] == "game-dev"
-    assert _expected(tmp_path).as_posix() in out["message"]
-    assert "does not exist" in out["message"]
+    assert _found_missing(out)
+    assert _expected(tmp_path).as_posix() in _miss_message(out)
+    assert "does not exist" in _miss_message(out)
 
 
-def test_output_missing_names_a_found_file_written_elsewhere_under_the_run_dir(tmp_path):
+def test_found_missing_names_a_found_file_written_elsewhere_under_the_run_dir(tmp_path):
     stray = _run_dir(tmp_path) / "pre-planning" / "other-plugin" / "research-found-material.json"
     stray.parent.mkdir(parents=True)
     stray.write_text("{}")
     out = _run(tmp_path, [_provider()])
-    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING
-    assert "written elsewhere" in out["message"] and stray.as_posix() in out["message"]
+    assert _found_missing(out)
+    assert "written elsewhere" in _miss_message(out) and stray.as_posix() in _miss_message(out)
 
 
 def test_the_stray_found_scan_counts_nonmatching_entries_toward_its_cap(tmp_path, monkeypatch):
@@ -1100,7 +1251,7 @@ def test_the_stray_found_scan_counts_nonmatching_entries_toward_its_cap(tmp_path
     assert gate._stray_found(run_dir, expected) == []
 
 
-def test_output_missing_ignores_the_agents_claimed_repo_root(tmp_path):
+def test_found_missing_ignores_the_agents_claimed_repo_root(tmp_path):
     agent_root = tmp_path / "agent-root"
     stray = agent_root / "state" / "warp" / RUN / "pre-planning" / "game-dev" / "research-found-material.json"
     stray.parent.mkdir(parents=True)
@@ -1108,13 +1259,13 @@ def test_output_missing_ignores_the_agents_claimed_repo_root(tmp_path):
     root = tmp_path / "gate-root"
     root.mkdir()
     out = _run(root, [_provider()], repo_root=str(agent_root))
-    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING
-    assert _expected(root).as_posix() in out["message"]
-    assert agent_root.as_posix() not in out["message"]
+    assert _found_missing(out)
+    assert _expected(root).as_posix() in _miss_message(out)
+    assert agent_root.as_posix() not in _miss_message(out)
     assert not (_expected(root)).exists()
 
 
-def test_output_missing_ignores_a_symlinked_alternate_provider_dir(tmp_path):
+def test_found_missing_ignores_a_symlinked_alternate_provider_dir(tmp_path):
     pre = _run_dir(tmp_path) / "pre-planning"
     pre.mkdir(parents=True)
     outside = tmp_path / "outside"
@@ -1125,17 +1276,17 @@ def test_output_missing_ignores_a_symlinked_alternate_provider_dir(tmp_path):
     except OSError:
         pytest.skip("directory symlinks unavailable")
     out = _run(tmp_path, [_provider()])
-    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING
-    assert "written elsewhere" not in out["message"]
+    assert _found_missing(out)
+    assert "written elsewhere" not in _miss_message(out)
 
 
-def test_output_missing_with_an_existing_dir_names_what_it_holds_or_that_it_is_empty(tmp_path):
+def test_found_missing_with_an_existing_dir_names_what_it_holds_or_that_it_is_empty(tmp_path):
     _put(tmp_path, "game-dev")
-    assert "exists and is empty" in _run(tmp_path, [_provider()])["message"]
+    assert "exists and is empty" in _miss_message(_run(tmp_path, [_provider()]))
     _put(tmp_path, "game-dev", basis=_basis())
     out = _run(tmp_path, [_provider()])
-    assert "holds no research-found-material.json" in out["message"] and "corpus-basis.md" in out["message"]
-    assert _expected(tmp_path).as_posix() in out["message"]
+    assert "holds no research-found-material.json" in _miss_message(out) and "corpus-basis.md" in _miss_message(out)
+    assert _expected(tmp_path).as_posix() in _miss_message(out)
 
 
 def test_a_present_found_file_still_passes_the_gate_with_no_diagnostic(tmp_path):
@@ -1264,18 +1415,18 @@ def test_a_resumed_run_with_no_found_file_of_its_own_carries_the_lineage_run_fil
     assert (base / "research-found-material.json").is_file() and (base / "corpus-basis.md").is_file()
 
 
-def test_a_run_with_no_lineage_found_file_still_halts_output_missing(tmp_path):
+def test_a_run_with_no_lineage_found_file_now_degrade_to_found_missing(tmp_path):
     _prior_put(tmp_path, "game-dev", found=_found(), basis=_basis())
     _link(tmp_path)
     out = _run(tmp_path, [_provider()])
-    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING and out["plugin"] == "game-dev"
+    assert _found_missing(out)
 
 
-def test_a_lineage_run_without_the_providers_file_still_halts_output_missing(tmp_path):
+def test_a_lineage_run_without_the_providers_file_now_degrade_to_found_missing(tmp_path):
     _prior_put(tmp_path, "other-plugin", found=_found())
     _link(tmp_path, resumed_from=PRIOR)
     out = _run(tmp_path, [_provider()])
-    assert out["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING
+    assert _found_missing(out)
 
 
 def test_the_runs_own_found_file_wins_over_the_lineage_one(tmp_path):
@@ -1286,8 +1437,219 @@ def test_the_runs_own_found_file_wins_over_the_lineage_one(tmp_path):
     assert out["verdict"] == "ok" and out["thin"] == []
 
 
-def test_a_lineage_cycle_terminates_and_halts_output_missing(tmp_path):
+def _sizing_link(root: Path, run: str, sizing=SIZING, mtime=None):
+    d = root / "state" / "warp" / run
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "run.json").write_text(json.dumps({"sizing_rel": sizing}))
+    if mtime is not None:
+        os.utime(d / "run.json", (mtime, mtime))
+
+
+def _put_run(root: Path, run: str, found):
+    d = root / "state" / "warp" / run / "pre-planning" / "game-dev"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "research-found-material.json").write_text(json.dumps(found))
+
+
+def test_carry_only_reuses_the_newest_same_sizing_run_found_material(tmp_path):
+    older, newer = "warp-2026-11-01-belt-cccccc", "warp-2026-11-02-belt-dddddd"
+    _sizing_link(tmp_path, RUN)
+    _sizing_link(tmp_path, older, mtime=1_000_000)
+    _sizing_link(tmp_path, newer, mtime=2_000_000)
+    _put_run(tmp_path, older, _found(findings=False, thin=True))
+    _put_run(tmp_path, newer, _found())
+    out = _run(tmp_path, [_provider()], carry_only=True)
+    assert out["verdict"] == "carried" and out["found_path"] == f"state/warp/{RUN}/research-found-material.json"
+    assert json.loads((_run_dir(tmp_path) / "research-found-material.json").read_text())["thin_corpus"] == []
+
+
+def test_carry_only_with_no_prior_found_material_replies_a_typed_gap(tmp_path):
+    _sizing_link(tmp_path, RUN)
+    _sizing_link(tmp_path, "warp-2026-11-01-belt-cccccc", sizing="state/sizings/2026-11/other.yaml")
+    _put_run(tmp_path, "warp-2026-11-01-belt-cccccc", _found())
+    out = _run(tmp_path, [_provider()], carry_only=True)
+    assert out["verdict"] == "gap" and out["cause"] == "no_prior_found_material"
+    assert not (_run_dir(tmp_path) / "research-found-material.json").exists()
+
+
+def test_carry_only_never_halts_the_run(tmp_path):
+    _sizing_link(tmp_path, RUN)
+    out = _run(tmp_path, [_provider()], carry_only=True)
+    assert out["verdict"] == "gap" and out["verdict"] != ac.HALT_RESEARCH_BELT
+
+
+def test_without_carry_only_a_same_sizing_run_file_still_feeds_the_full_gate(tmp_path):
+    _sizing_link(tmp_path, RUN)
+    _sizing_link(tmp_path, PRIOR)
+    _put_run(tmp_path, PRIOR, _found())
+    (tmp_path / "state" / "warp" / PRIOR / "pre-planning" / "game-dev" / "corpus-basis.md").write_text(_basis())
+    assert _run(tmp_path, [_provider()])["verdict"] == "ok"
+
+
+def test_a_lineage_cycle_terminates_and_degrades_to_found_missing(tmp_path):
     _link(tmp_path, resumed_from=PRIOR)
     (tmp_path / "state" / "warp" / PRIOR).mkdir(parents=True, exist_ok=True)
     (tmp_path / "state" / "warp" / PRIOR / "run.json").write_text(json.dumps({"resumed_from": RUN}))
-    assert _run(tmp_path, [_provider()])["cause"] == ac.BELT_CAUSE_OUTPUT_MISSING
+    assert _found_missing(_run(tmp_path, [_provider()]))
+
+
+def test_a_degraded_addon_with_missing_answers_and_no_band_proof_still_halts_ue_bands_unsearched(tmp_path, monkeypatch):
+    _ue_repo(monkeypatch)
+    gap = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),))
+    out = _addon_run(tmp_path, {**_found(ADDON), "rag_degraded": "x"}, basis=gap, answers=True)
+    assert (out["verdict"], out["cause"]) == (ac.HALT_RESEARCH_BELT, ac.BELT_CAUSE_UE_BANDS_UNSEARCHED)
+
+
+def _lane(monkeypatch, down):
+    from coordinator_core.ops.dispatch_emit import stage_rag_gate_op
+
+    calls = []
+    monkeypatch.setattr(stage_rag_gate_op, "_semantic_lane_down", lambda root: calls.append(root) or down)
+    return calls
+
+
+def test_a_revise_note_naming_the_commission_id_with_a_cite_answers_it(tmp_path):
+    _context(tmp_path, notes="game-dev/G1: answered, see docs/notes/answer.md for the shape")
+    _prose_gap(tmp_path)
+    row = _carried_ok(_run(tmp_path, [_provider()]))
+    assert row["via"] == "revise_notes" and row["sources"] == ["docs/notes/answer.md"]
+
+
+def test_a_revise_note_naming_only_a_longer_id_does_not_answer_the_commission(tmp_path):
+    _context(tmp_path, notes="- G10 and xG1 and G1-b are settled: https://e.com/spec")
+    _prose_gap(tmp_path)
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "research_leg" and not out.get("carried")
+
+
+def test_a_revise_note_naming_the_bare_id_with_a_url_cite_answers_it(tmp_path):
+    _context(tmp_path, notes="- G1 is settled: https://e.com/spec")
+    _prose_gap(tmp_path)
+    assert _carried_ok(_run(tmp_path, [_provider()]))["sources"] == ["https://e.com/spec"]
+
+
+def test_a_revise_note_naming_the_id_without_a_cite_clears_it_as_degraded(tmp_path):
+    _context(tmp_path, notes="game-dev/G1 is fine, proceed degraded")
+    _prose_gap(tmp_path)
+    row = _carried_ok(_run(tmp_path, [_provider()]))
+    assert row["via"] == "revise_note_degraded" and row["sources"] == []
+    assert "none held: proceeding degraded" in _sources_text(tmp_path)
+
+
+def test_a_revise_note_naming_the_bare_id_without_a_cite_clears_it(tmp_path):
+    _context(tmp_path, notes="- G1: proceed degraded")
+    _prose_gap(tmp_path)
+    assert _carried_ok(_run(tmp_path, [_provider()]))["via"] == "revise_note_degraded"
+
+
+def test_a_cite_in_another_note_entry_is_not_borrowed_by_a_commission_named_elsewhere(tmp_path):
+    _context(tmp_path, notes="game-dev/G1 is fine\n\nunrelated: see docs/notes/other.md")
+    _prose_gap(tmp_path)
+    row = _carried_ok(_run(tmp_path, [_provider()]))
+    assert row["via"] == "revise_note_degraded" and row["sources"] == []
+
+
+def test_a_revise_section_that_names_no_commission_clears_nothing(tmp_path):
+    _context(tmp_path, notes="proceed degraded, nothing else to add")
+    _prose_gap(tmp_path)
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "research_leg" and out["carried"] == []
+
+
+def test_a_note_naming_another_commission_id_does_not_answer_this_one(tmp_path):
+    _context(tmp_path, notes="game-dev/G12 and G2 settled per docs/notes/answer.md")
+    _prose_gap(tmp_path)
+    assert _run(tmp_path, [_provider()])["verdict"] == "research_leg"
+
+
+def test_a_thin_corpus_commission_on_a_degraded_lane_is_waived_and_reported(tmp_path, monkeypatch):
+    calls = _lane(monkeypatch, True)
+    basis = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"), ("G2", "D2")))
+    _put(tmp_path, "game-dev", found=_found(thin=True), basis=basis)
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "ok" and out["cause"] is None, out
+    assert sorted(w["id"] for w in out["waived"]) == ["game-dev/G1", "game-dev/G2"]
+    assert [(s["plugin"], s["cause"]) for s in out["skipped"]] == [("game-dev", "rag_degraded")]
+    assert "degraded or mid-index" in out["skipped"][0]["message"]
+    assert len(calls) == 1
+
+
+def test_a_thin_corpus_commission_on_a_healthy_lane_still_blocks(tmp_path, monkeypatch):
+    _lane(monkeypatch, False)
+    _put(tmp_path, "game-dev", found=_found(thin=True),
+         basis=_basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),)))
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "research_leg" and out["gap_ids"] == ["game-dev/G1"] and "waived" not in out
+
+
+def test_a_degraded_lane_waives_nothing_for_a_provider_with_no_thin_corpus_row(tmp_path, monkeypatch):
+    calls = _lane(monkeypatch, True)
+    _gap(tmp_path)
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "research_leg" and out["gap_ids"] == ["game-dev/G1"]
+    assert calls == []
+
+
+def test_an_unreadable_lane_health_is_not_a_waiver_and_the_thin_corpus_still_blocks(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import stage_rag_gate_op
+
+    def _boom(root):
+        raise OSError("health unreadable")
+
+    monkeypatch.setattr(stage_rag_gate_op, "_semantic_lane_down", _boom)
+    _put(tmp_path, "game-dev", found=_found(thin=True),
+         basis=_basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),)))
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "research_leg" and out["gap_ids"] == ["game-dev/G1"] and "waived" not in out
+
+
+def _health(tmp_path, monkeypatch, record=None, raw_state=None):
+    home = tmp_path / "settings-home"
+    rag = home / "project-rag"
+    rag.mkdir(parents=True)
+    (rag / "served-repos.json").write_text(json.dumps({"repos": [{"slug": "demo", "root": str(tmp_path)}]}))
+    (rag / "corpus-state.json").write_text(raw_state if raw_state is not None else json.dumps({"repos": {"demo": record}}))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+
+
+def _thin_gap(tmp_path):
+    _put(tmp_path, "game-dev", found=_found(thin=True),
+         basis=_basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),)))
+
+
+def _waived_ok(out):
+    assert out["verdict"] == "ok" and out["cause"] is None, out
+    assert out["waived"] == [{"id": "game-dev/G1", "plugin": "game-dev", "reason": "lane_degraded"}]
+
+
+@pytest.mark.parametrize("record", [
+    {"semantic_search": {"verdict": "ok", "indexed_files": 0, "eligible_files": 0}},
+    {"semantic_search": {"verdict": "indexing", "indexed_files": 0, "eligible_files": 0}},
+    {},
+])
+def test_a_mid_recount_index_waives_a_thin_corpus_commission_at_default_arguments(tmp_path, monkeypatch, record):
+    _health(tmp_path, monkeypatch, record)
+    _thin_gap(tmp_path)
+    _waived_ok(_run(tmp_path, [_provider()]))
+
+
+def test_a_health_record_the_recount_is_rewriting_waives_a_thin_corpus_commission(tmp_path, monkeypatch):
+    _health(tmp_path, monkeypatch, raw_state='{"repos": {"demo": {"corpus_hea')
+    _thin_gap(tmp_path)
+    _waived_ok(_run(tmp_path, [_provider()]))
+
+
+def test_a_healthy_index_does_not_waive_a_thin_corpus_commission(tmp_path, monkeypatch):
+    ok = {"state": "ok", "reason": "ready", "checked_at": "2999-01-01T00:00:00Z"}
+    _health(tmp_path, monkeypatch, {"corpus_health": {"semantic_served_set": ok},
+                                    "semantic_search": {"verdict": "ok", "indexed_files": 880, "eligible_files": 880}})
+    _thin_gap(tmp_path)
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "research_leg" and out["gap_ids"] == ["game-dev/G1"] and "waived" not in out
+
+
+def test_a_missing_health_record_is_still_not_a_waiver(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "no-such-home"))
+    _thin_gap(tmp_path)
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "research_leg" and "waived" not in out

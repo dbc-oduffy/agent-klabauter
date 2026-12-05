@@ -86,7 +86,31 @@ def _fail_on_live_registry_write(request: pytest.FixtureRequest, _isolate_settin
     yield from fail_on_live_registry_write_fixture(request)
 
 
-_REAL_SETTINGS_HOME = Path.home() / ".coordinator-claude-settings"  # fixed at import: a test may re-point HOME
+@pytest.fixture
+def _claim_path_never_reaches_real_origin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """Opt-in (usefixtures): fail any claim-ref git call (ls-remote/push/fetch) whose remote resolves outside tmp_path."""
+    from coordinator_core.session import fleet_memo_claim as fleet
+
+    real_run = fleet._run
+    sandbox = str(tmp_path.resolve())
+
+    def _guarded(args, repo_root, **kw):
+        if args and args[0] in ("ls-remote", "push", "fetch"):
+            name = next(a for a in args[1:] if not a.startswith("-"))
+            url = real_run(["config", "--get", f"remote.{name}.url"], repo_root).stdout.strip() or name
+            resolved = str(Path(url).resolve()) if Path(url).is_absolute() else url
+            assert resolved.startswith(sandbox), f"claim path resolved a non-fixture remote: {url}"
+        return real_run(args, repo_root, **kw)
+
+    monkeypatch.setattr(fleet, "_run", _guarded)
+
+
+def _real_settings_home_at_import() -> Path:
+    new, legacy = Path.home() / ".agent-coordinator-settings", Path.home() / ".coordinator-claude-settings"
+    return legacy if legacy.exists() and not new.exists() else new
+
+
+_REAL_SETTINGS_HOME = _real_settings_home_at_import()  # fixed at import: a test may re-point HOME
 
 
 def _live_unimatrix_pair_state():
@@ -263,18 +287,6 @@ def _reap_test_spawned_children(monkeypatch: pytest.MonkeyPatch):
     reaper.install(monkeypatch)
     yield
     reaper.reap()
-
-
-def _published_module_absent(name):
-    parts = name.split(".")
-    if any(sys.modules.get(".".join(parts[:i]), False) is None for i in range(1, len(parts) + 1)):
-        return True
-    try:
-        return importlib.util.find_spec(name) is None
-    except ModuleNotFoundError as exc:
-        if exc.name == name or name.startswith((exc.name or "") + "."):
-            return True
-        raise
 
 
 @pytest.fixture(autouse=True)

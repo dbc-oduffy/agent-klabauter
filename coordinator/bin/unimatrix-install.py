@@ -1495,7 +1495,10 @@ def _neutral_command(argv) -> str:
 
 
 def _hook_command(dest_dir, script_name, *args, interpreter=None) -> str:
-    return _neutral_command([interpreter or _console_python(), Path(dest_dir) / script_name, *args])
+    argv = [interpreter or _console_python(), Path(dest_dir) / script_name, *args]
+    if os.name == "nt" and script_name in (AGY_HOOK_SCRIPT, AGY_SESSIONSTART_SCRIPT):
+        return _quote_argv([str(value).replace("\\", "/") for value in argv])
+    return _neutral_command(argv)
 
 
 def _engine_args(engine_root) -> tuple:
@@ -1535,20 +1538,32 @@ def agy_hook_entry(dest_dir, engine_root=None, interpreter=None):
     }
 
 
-def _command_words(command):
+def _agy_legacy_quotes(words):
+    return os.name == "nt" and any(word.startswith("'") for word in words)
+
+
+def _command_words(command, *, reject_agy_legacy_quotes=False):
     """A hook command's words, quotes stripped and separators forward-slashed; None when unparseable."""
     try:
         words = shlex.split(command, posix=os.name != "nt")
     except ValueError:
         return None
+    if reject_agy_legacy_quotes and _agy_legacy_quotes(words):
+        return None
     return [w.strip("\"'").replace("\\", "/") for w in words]
 
 
 def _entry_shape(value):
-    """`value` with every `command` string reduced to its argv after the interpreter word."""
+    """Reduce runnable commands to their argv after the interpreter word."""
     if isinstance(value, dict):
-        return {k: (("argv", tuple((_command_words(v) or [v])[1:])) if k == "command" and isinstance(v, str)
-                    else _entry_shape(v)) for k, v in value.items()}
+        shape = {}
+        for key, member in value.items():
+            if key == "command" and isinstance(member, str):
+                words = _command_words(member, reject_agy_legacy_quotes=True)
+                shape[key] = ("argv", tuple(words[1:])) if words else member
+            else:
+                shape[key] = _entry_shape(member)
+        return shape
     if isinstance(value, list):
         return [_entry_shape(v) for v in value]
     return value
@@ -1560,7 +1575,7 @@ def _interpreter_dead(word) -> bool:
 
 
 def _agy_entry_current(existing, want) -> bool:
-    """True when `existing` runs the same events and argv as `want`, whatever interpreter or quoting it uses."""
+    """True when `existing` runs the same events and argv as `want` with valid quoting."""
     return _entry_shape(existing) == _entry_shape(want)
 
 
@@ -1586,6 +1601,8 @@ def _restyle_command(old, new, pinned):
         old_raw = shlex.split(old, posix=False)
         new_raw = shlex.split(new, posix=False)
     except ValueError:
+        return new
+    if _agy_legacy_quotes(old_raw):
         return new
     old_words, new_words = _command_words(old), _command_words(new)
     if old_words is not None and old_words[1:] == new_words[1:]:
@@ -1698,7 +1715,8 @@ def seed_agy_hook(hooks_path, dest_dir, engine_root=None) -> str:
     """Point our key at this install; return "created", "added", "updated" or "present".
 
     A value we wrote earlier (it carries PreToolUse or SessionStart) is replaced only when its argv
-    differs (a missing event, a script path or the engine root from an older install); a working
+    differs (a missing event, a script path or an older engine root) or Windows cannot
+    parse its quoting; a working
     entry is never re-rendered for its interpreter or quoting. A re-render keeps the existing entry's
     interpreter while that file exists (neither the `unimatrix.python` pin nor PATH moves it) and its
     quoting form; a fresh install, or a dead existing interpreter, takes the running console python.

@@ -941,6 +941,34 @@ def test_codex_structured_stage_repairs_reply_without_repeating_operation(
     assert argv[argv.index("--sandbox") + 1] == "read-only"
 
 
+def test_schema_invalid_reply_names_field_path_cap_and_length(tmp_path, monkeypatch):
+    reply = json.dumps({"review": {"rows": [{"brief_item": "x" * 400}, {"brief_item": "x" * 301}]}})
+    _stub_codex(monkeypatch, tmp_path, responses=[reply] * 4)
+    monkeypatch.setattr(workflow, "preflight_auth", lambda **kw: None)
+    monkeypatch.setattr(workflow, "resolve_codex", lambda **kw: ["/bin/codex-x"])
+    schema = {"type": "object", "properties": {"review": {"type": "object", "properties": {"rows": {
+        "type": "array", "items": {"type": "object", "properties": {
+            "brief_item": {"type": "string", "minLength": 400}}}}}}}}
+    with pytest.raises(workflow.StructuredReplyInvalid) as info:
+        workflow.run_agent(
+            "Review", {"label": "review", "phase": "review", "schema": schema},
+            repo_root=tmp_path, artifact_dir=tmp_path / "art", parent_session_id="sid",
+        )
+    message = str(info.value)
+    assert "review.rows[1].brief_item" in message
+    assert "minLength 400" in message
+    assert "actual length 301" in message
+
+
+def test_schema_diagnostic_survives_long_offending_value():
+    schema = {"type": "object", "properties": {"a": {"type": "string", "maxLength": 5}}}
+    with pytest.raises(workflow.jsonschema.ValidationError) as info:
+        workflow.jsonschema.validate({"a": "y" * 5000}, schema)
+    diagnostic = workflow._reply_diagnostic(info.value)
+    assert len(diagnostic) <= 400
+    assert diagnostic.startswith("field a violates maxLength 5 (actual length 5000)")
+
+
 def _unelevated_home(tmp_path, monkeypatch):
     home = tmp_path / 'codex-home'
     (home / 'config.toml').write_text('[windows]\nsandbox = "unelevated"\n', encoding='utf-8')
@@ -992,20 +1020,29 @@ def _family_model(tmp_path, monkeypatch, backend, events, **options):
 _AGY_RESULT = {'event': 'result', 'result': {'status': 'SUCCESS', 'response': '{"a": 2}'}}
 
 
-@pytest.mark.parametrize('init', [
-    {'event': 'init', 'conversation_id': 'c', 'init': {'cwd': '/x', 'model': 'gemini-4-argon-medium'}},
-    {'event': 'init', 'conversation_id': 'c', 'model': 'gemini-4-argon-medium'}])
-def test_agy_process_json_records_model_the_cli_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, init) -> None:
-    assert _family_model(tmp_path, monkeypatch, 'agy', [init, _AGY_RESULT], agyModel='gemini-4-argon-medium') == 'gemini-4-argon-medium'
+def _table_model(family: str) -> str:
+    """The model the live tier table resolves for `family` at its fallback tier."""
+    from coordinator_core.agent_pipe.model_tiers import FALLBACK_TIER, resolve
+    return resolve(family, FALLBACK_TIER)[1]
+
+
+@pytest.mark.parametrize('shape', ['nested', 'top-level'])
+def test_agy_process_json_records_model_the_cli_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape) -> None:
+    served = _table_model('agy')
+    init = ({'event': 'init', 'conversation_id': 'c', 'init': {'cwd': '/x', 'model': served}} if shape == 'nested'
+            else {'event': 'init', 'conversation_id': 'c', 'model': served})
+    assert _family_model(tmp_path, monkeypatch, 'agy', [init, _AGY_RESULT], agyModel=served) == served
 
 
 def test_agy_result_event_model_is_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    done = {'event': 'result', 'result': {'status': 'SUCCESS', 'response': '{"a": 2}', 'model': 'gemini-3.8-flash-low'}}
-    assert _family_model(tmp_path, monkeypatch, 'agy', [{'event': 'init', 'init': {}}, done], agyModel='gemini-3.8-flash-low') == 'gemini-3.8-flash-low'
+    served = _table_model('agy')
+    done = {'event': 'result', 'result': {'status': 'SUCCESS', 'response': '{"a": 2}', 'model': served}}
+    assert _family_model(tmp_path, monkeypatch, 'agy', [{'event': 'init', 'init': {}}, done], agyModel=served) == served
 
 
 def test_grok_process_json_records_model_the_cli_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _family_model(tmp_path, monkeypatch, 'grok', [{'text': '{"a": 1}', 'model': 'grok-build-1'}], grokModel='grok-build-1') == 'grok-build-1'
+    served = _table_model('grok')
+    assert _family_model(tmp_path, monkeypatch, 'grok', [{'text': '{"a": 1}', 'model': served}], grokModel=served) == served
 
 
 @pytest.mark.parametrize('backend,events', [
@@ -1023,7 +1060,7 @@ def test_family_blank_or_nonstring_model_stays_unknown(tmp_path: Path, monkeypat
 # Shapes recorded from real CLI runs 2026-11-10: grok --output-format json (indented envelope whose
 # only model evidence is the modelUsage key) and agy stream-json (no model; the agy --log-file does).
 _GROK_REAL = {'text': '{"a": 1}', 'stopReason': 'end_turn', 'sessionId': 's', 'usage': {'input_tokens': 5},
-              'modelUsage': {'grok-4.6-build': {'inputTokens': 5, 'modelCalls': 1}}}
+              'modelUsage': {_table_model('grok'): {'inputTokens': 5, 'modelCalls': 1}}}
 _AGY_REAL = [
     {'event': 'init', 'conversation_id': 'c', 'init': {'cwd': '/x', 'tools': ['run_command'], 'permission_mode': 'request-review'}},
     {'event': 'step_update', 'step_update': {'conversation_id': 'c', 'step_index': 2, 'state': 'DONE', 'step_type': 'agent_response'}},
@@ -1033,9 +1070,10 @@ _AGY_LOG = ('I1110 11:51:22.688106 1 printmode.go:208] Print mode: starting (pro
 
 
 def test_grok_real_envelope_modelusage_key_is_the_recorded_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    served = _table_model('grok')
     _stub_family(monkeypatch, tmp_path, stdout_text=json.dumps(_GROK_REAL, indent=2))
-    _run(tmp_path, 'grok', grokModel='grok-4.6-build')
-    assert json.loads((tmp_path / 'art' / 'process.json').read_text())['model'] == 'grok-4.6-build'
+    _run(tmp_path, 'grok', grokModel=served)
+    assert json.loads((tmp_path / 'art' / 'process.json').read_text())['model'] == served
 
 
 def test_grok_multi_model_usage_records_the_most_called(tmp_path: Path) -> None:
@@ -1062,6 +1100,23 @@ def test_agy_without_log_model_line_stays_unknown(tmp_path: Path, monkeypatch: p
     assert _family_model(tmp_path, monkeypatch, 'agy', _AGY_REAL) == 'unknown'
     (tmp_path / 'art' / 'agy.log').write_text('model=""\n', encoding='utf-8')
     assert workflow._event_provenance(tmp_path / 'art' / 'stdout.jsonl', 'agy')['model'] == 'unknown'
+
+
+@pytest.mark.parametrize("agent_type,profile", [
+    ('coordinator:op-relay', 'relay'), ('coordinator:code-reviewer', 'read'), ('coordinator:executor', 'code'), (None, 'code'),
+])
+def test_family_argv_grok_and_agy_end_with_the_profile_reduction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent_type, profile,
+) -> None:
+    from coordinator_core.agent_pipe.start_context import reduction
+    monkeypatch.setattr(workflow, 'resolve_grok', lambda: ['/bin/grok-x'])
+    argv = workflow._family_argv('grok', tmp_path, agent_type)
+    keep = list(reduction('grok', profile))
+    assert keep and argv[-len(keep):] == keep
+    monkeypatch.setattr(workflow, 'resolve_agy', lambda: ['/bin/agy-x'])
+    from coordinator_core.agent_pipe import start_context
+    monkeypatch.setitem(start_context._ARGV, ('agy', profile), ('--probe-flag',))
+    assert workflow._family_argv('agy', tmp_path, agent_type)[-1] == '--probe-flag'
 
 
 def test_family_argv_agy_delegates_to_family_stage_argv_unrestricted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

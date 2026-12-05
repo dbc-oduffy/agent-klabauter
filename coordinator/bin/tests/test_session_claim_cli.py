@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import sys
+import types
 
 import pytest
 
@@ -240,19 +241,26 @@ def test_take_over_claim_dispatches_basename_justification_and_repo_root(stub_im
     assert calls == [("some-basename", "handed off", "/some/repo")]
 
 
-def test_take_over_claim_memo_is_usage_error_and_calls_no_claims_function(monkeypatch):
-    """D2: only the ``plan`` class supports takeover. Any other class token
-    is a usage error at the CLI, never a runtime branch that reaches
-    ``claims.take_over_claim`` -- pinned by making ``_import_module`` itself
-    explode if this subcommand ever reaches it for a non-plan class."""
+def test_take_over_claim_memo_routes_to_fleet_claim_never_to_claims_module(monkeypatch):
+    """The ``memo`` class takes over through the fleet claim ref, never through ``claims.take_over_claim``;
+    the fleet module is stubbed so no real remote is touched."""
 
     def _boom():
-        raise AssertionError("take-over-claim must not import claims for a non-plan class")
+        raise AssertionError("memo takeover must not import the box-local claims module")
 
+    seen = []
+    fleet = types.SimpleNamespace(
+        take_over=lambda *a: seen.append(a) or types.SimpleNamespace(
+            admitted=True, holder_sid="s", holder_box="b", claim_sha="c", fleet_check="performed"
+        ),
+        refusal_text=lambda claim, basename: "refused",
+    )
     monkeypatch.setattr(_cli, "_import_module", _boom)
-    rc = _cli.main(["take-over-claim", "memo", "x", "--justification", "y"])
-    assert rc != 0
-    assert rc == 2  # usage error, not a claims-function refusal (rc 1)
+    monkeypatch.setattr(_cli, "_import_fleet_memo_claim", lambda: fleet)
+    monkeypatch.setattr(_cli, "_import_session_core", lambda: types.SimpleNamespace(resolve_session_id=lambda cwd=None: "sid"))
+    rc = _cli.main(["take-over-claim", "memo", "x", "--justification", "y", "/repo"])
+    assert rc == 0
+    assert seen == [("x", "/repo", "sid", "y")]
 
 
 def test_take_over_claim_no_class_token_exits_2(stub_import_module):

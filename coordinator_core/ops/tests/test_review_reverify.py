@@ -835,3 +835,114 @@ def test_red_outside_the_write_set_that_is_green_at_base_stays_a_blocker(world, 
     assert calls and calls[0][1] == [node]
     assert out["pre_existing"] == []
     assert out["unattributed"] == [node]
+
+
+def test_measure_retrying_stops_at_the_cap_on_changing_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import reverify_base_measure
+
+    n = {"i": 0}
+    sleeps: list = []
+
+    def measure(_sha, _ids, _root, _budget):
+        n["i"] += 1
+        return set(), set(), f"err{n['i']}"
+
+    monkeypatch.setattr(reverify_base_measure, "measure_ids", measure)
+    monkeypatch.setattr(rr.time, "sleep", sleeps.append)
+    out = rr._measure_retrying("a" * 40, ["x"], Path("."))
+    assert n["i"] == rr._MEASURE_MAX_RETRIES + 1 and out[2] == f"err{n['i']}"
+    assert len(sleeps) == rr._MEASURE_MAX_RETRIES and max(sleeps) <= rr._MEASURE_BACKOFF_CEILING_S
+
+
+def test_measure_retrying_identical_error_stands_after_one_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import reverify_base_measure
+
+    n = {"i": 0}
+
+    def measure(_sha, _ids, _root, _budget):
+        n["i"] += 1
+        return set(), set(), "same"
+
+    monkeypatch.setattr(reverify_base_measure, "measure_ids", measure)
+    monkeypatch.setattr(rr.time, "sleep", lambda _s: None)
+    assert rr._measure_retrying("a" * 40, ["x"], Path("."))[2] == "same" and n["i"] == 2
+
+
+def _numbered(n: int, mark: dict | None = None) -> bytes:
+    mark = mark or {}
+    return "".join(f"{mark.get(i, f'line {i}')}\n" for i in range(n)).encode()
+
+
+def test_merge_foreign_delta_over_the_line_cap_merges_disjoint_hunks() -> None:
+    n = 2500
+    own = _numbered(n)
+    post = _numbered(n, {10: "foreign edit"})
+    head = _numbered(n, {2000: "head edit"})
+    merged = rr._merge_foreign_delta(own, post, head)
+    assert merged == _numbered(n, {10: "foreign edit", 2000: "head edit"})
+
+
+def test_merge_foreign_delta_over_the_line_cap_refuses_a_collision_with_head() -> None:
+    n = 2500
+    own = _numbered(n)
+    assert rr._merge_foreign_delta(own, _numbered(n, {10: "foreign"}), _numbered(n, {10: "head"})) is None
+
+
+def _touch_world(monkeypatch: pytest.MonkeyPatch, head: bytes, own: bytes):
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+
+    monkeypatch.setattr(cov, "_head_sources", lambda _r, rels: {r: head for r in rels})
+    monkeypatch.setattr(cov, "own_hunk_overrides", lambda _r, _id, rels: {r: own for r in rels})
+
+
+def test_touched_by_own_hunks_splits_a_changed_test_from_an_untouched_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    head = b"def test_a():\n    assert 1\n\n\ndef test_b():\n    assert 1\n"
+    own = b"def test_a():\n    assert 2\n\n\ndef test_b():\n    assert 1\n"
+    _touch_world(monkeypatch, head, own)
+    nodes = ["tests/t.py::test_a", "tests/t.py::test_b"]
+    assert rr._touched_by_own_hunks(tmp_path, "run", nodes, {"tests/t.py"}) == {"tests/t.py::test_a"}
+
+
+def test_touched_by_own_hunks_counts_changed_shared_code_for_every_node(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    head = b"import os\n\n\ndef test_a():\n    assert 1\n"
+    own = b"import sys\n\n\ndef test_a():\n    assert 1\n"
+    _touch_world(monkeypatch, head, own)
+    assert rr._touched_by_own_hunks(tmp_path, "run", ["tests/t.py::test_a"], {"tests/t.py"}) == {"tests/t.py::test_a"}
+
+
+def test_touched_by_own_hunks_ignores_a_file_the_run_never_wrote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _touch_world(monkeypatch, b"", b"")
+    assert rr._touched_by_own_hunks(tmp_path, "run", ["tests/t.py::test_a"], set()) == set()
+
+
+def test_merge_foreign_delta_refuses_an_image_past_its_own_bound() -> None:
+    n = rr._FOREIGN_MERGE_LINE_CAP + 1
+    own = _numbered(n)
+    assert rr._merge_foreign_delta(own, _numbered(n, {3: "x"}), _numbered(n, {9: "h"})) is None
+
+
+def test_ruled_foreign_red_the_run_never_touched_is_adopted_as_sibling_owned(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _orig, _ = world
+    monkeypatch.setattr(rr, "_touched_by_own_hunks", lambda _r, _run, _nodes, _w: set())
+    (root / "pkg/other.py").write_text("OTHER = 2\n", encoding="utf-8")
+    node = "tests/test_plain.py::test_p"
+    out = _revert(root, [node], run_id="run-a", ruled_foreign={node: "run-b"})
+    assert out["error"] is None
+    assert out["ruled_foreign"] == {node: "run-b"}
+    assert node in out["sibling_owned"]
+    assert out["unattributed"] == []
+
+
+def test_ruled_foreign_red_the_run_touched_stays_blocking(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _orig, _ = world
+    (root / "pkg/other.py").write_text("OTHER = 2\n", encoding="utf-8")
+    node = "tests/test_plain.py::test_p"
+    monkeypatch.setattr(rr, "_touched_by_own_hunks", lambda _r, _run, nodes, _w: set(nodes))
+    out = _revert(root, [node], run_id="run-a", ruled_foreign={node: "run-b"})
+    assert out["ruled_foreign"] == {}
+    assert out["unattributed"] == [node]
+
+
+def test_defines_test_accepts_a_def_and_refuses_a_call_or_comment() -> None:
+    assert rr._defines_test(b"class T:\n    async def test_a(self):\n        pass\n", "test_a")
+    assert not rr._defines_test(b"# test_a was removed\nhelper(test_a)\ndef test_ab(): pass\n", "test_a")

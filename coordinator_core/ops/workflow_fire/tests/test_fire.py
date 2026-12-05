@@ -1108,6 +1108,48 @@ def test_fire_status_op_reports_not_landed_for_clean_exit_before_land(repo):
     assert "'staged'" in reply["outcome_basis"]
 
 
+def test_fire_status_op_resolves_run_id_without_fire_id(repo):
+    from coordinator_core.ops.workflow_fire import op
+
+    _stage_run(repo, "run-c", "staged")
+    record = _exited_record(repo, log_text=_CLEAN_ENVELOPE, run_id="run-c", repo_root=str(repo))
+    fire._write_record(fire._record_path(fire._registry_dir(str(repo)), record["fire_id"]), record)
+
+    reply = op._workflow_fire_status({"run_id": "run-c"}, repo_root=Path(repo))
+
+    assert reply["fire_id"] == record["fire_id"]
+    assert reply["run_id"] == "run-c"
+
+
+def test_fire_status_op_run_id_picks_the_newest_of_several_records(repo):
+    from coordinator_core.ops.workflow_fire import op
+
+    _stage_run(repo, "run-d", "staged")
+    ids = {}
+    for tag, started in (("1", 1_000_000.0), ("2", 3_000_000.0), ("3", 2_000_000.0)):
+        record = _exited_record(
+            repo, log_text=_CLEAN_ENVELOPE, run_id="run-d", repo_root=str(repo),
+            fire_id=tag * 32, started_at=started,
+        )
+        fire._write_record(fire._record_path(fire._registry_dir(str(repo)), record["fire_id"]), record)
+        ids[tag] = record["fire_id"]
+
+    reply = op._workflow_fire_status({"run_id": "run-d"}, repo_root=Path(repo))
+
+    assert reply["fire_id"] == ids["2"]
+
+
+def test_fire_status_op_unknown_run_id_is_not_found_and_neither_param_refuses(repo):
+    from coordinator_core.ops.workflow_fire import op
+
+    assert op._workflow_fire_status({"run_id": "no-such-run"}, repo_root=Path(repo)) == {
+        "run_id": "no-such-run",
+        "found": False,
+    }
+    with pytest.raises(ValueError, match="requires param: fire_id"):
+        op._workflow_fire_status({}, repo_root=Path(repo))
+
+
 def test_clean_exit_with_no_run_stage_is_not_landed(repo):
     record = _exited_record(repo, log_text=_CLEAN_ENVELOPE, run_id="run-b", repo_root=str(repo))
     refreshed = fire._refresh_record_state(record)

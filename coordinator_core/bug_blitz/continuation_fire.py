@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Optional
 
 from coordinator_core.ask_spool import record as spool_record
-from coordinator_core.ask_spool.drain import FIRE_ATTEMPT_CAP
 from coordinator_core.bug_blitz.continuation import CONTINUATION_FILE
 from coordinator_core.bug_blitz.contract import SCRATCH_ROOT, blitz_script_rel
 
@@ -29,6 +28,9 @@ _STUB = "coordinator:bug-blitz"
 _RECORD_FILE = CONTINUATION_FILE
 SWEEP_LOOKBACK_S = 7 * 24 * 3600
 _STAMP_FORMAT = "%Y%m%dT%H%M%SZ"
+BACKOFF_BASE_S = 60
+BACKOFF_MAX_S = 3600
+HELD_NOTICE_PERIOD_S = 6 * 3600
 
 Evaluate = Callable[..., dict]
 Start = Callable[..., dict]
@@ -65,24 +67,35 @@ def _write_marker(run_dir: Path, state: dict) -> None:
 
 
 def owed(run_dir: Path) -> bool:
-    """True when the dir holds a continuation record whose child is neither fired nor out of attempts."""
+    """True when the dir holds a continuation record whose child has not fired."""
     if not (Path(run_dir) / _RECORD_FILE).is_file():
         return False
     marker = read_marker(run_dir)
     if marker is None:
         return True
-    return not marker.get("fired") and int(marker.get("attempts") or 0) < FIRE_ATTEMPT_CAP
+    return not marker.get("fired")
+
+
+def _backoff_s(attempts: int) -> float:
+    """Seconds to wait after the `attempts`-th failed start; a duration bound, never an attempt bound."""
+    return float(min(BACKOFF_MAX_S, BACKOFF_BASE_S * 2 ** max(0, min(attempts, 16) - 1)))
 
 
 def _owed_dirs(root: Path, now: float) -> list[Path]:
-    """Run dirs under `SCRATCH_ROOT` touched within `SWEEP_LOOKBACK_S` that hold an owed record; one scandir."""
+    """Run dirs under `SCRATCH_ROOT` that hold an owed record and were touched within `SWEEP_LOOKBACK_S`.
+
+    A dir whose marker carries `fire_failed` is a known pending retry: it stays live at any age."""
     found: list[Path] = []
     try:
         with os.scandir(root / SCRATCH_ROOT) as it:
             for entry in it:
                 try:
-                    if entry.is_dir() and now - entry.stat().st_mtime <= SWEEP_LOOKBACK_S and owed(Path(entry.path)):
-                        found.append(Path(entry.path))
+                    if not entry.is_dir():
+                        continue
+                    path = Path(entry.path)
+                    recent = now - entry.stat().st_mtime <= SWEEP_LOOKBACK_S
+                    if owed(path) and (recent or (read_marker(path) or {}).get("fire_failed")):
+                        found.append(path)
                 except OSError:
                     continue
     except OSError:
@@ -220,14 +233,16 @@ def mint_and_fire(
     *,
     evaluate: Optional[Evaluate] = None,
     start: Optional[Start] = None,
+    now: Optional[float] = None,
 ) -> dict:
     """Emit and fire the child run for continuation record `rec`; `{status, child_stamp, ...}`.
 
     status `fired` (this call started it), `already` (a marker says it was started or is being),
-    `exhausted` (`FIRE_ATTEMPT_CAP` failed attempts, rows still open; `fire_failed` names the cause).
-    A failed attempt below the cap raises: the marker keeps the child stamp and the emitted script,
-    so the retry starts the same child."""
+    `held` (a start failed or its backoff deadline has not passed; `fire_failed` names the cause and
+    `retry_at` the deadline). No attempt count stops a run: a later call past `retry_at` starts the same
+    child, because the marker keeps the child stamp and the emitted script."""
     root = Path(repo_root)
+    clock = time.time() if now is None else now
     parent = str(rec["parent_stamp"])
     run_dir = _run_dir(root, parent)
     state, created = _claim_marker(run_dir, root, parent)
@@ -238,8 +253,9 @@ def mint_and_fire(
     if not state.get("child_stamp"):
         state = {**state, "child_stamp": _child_stamp(root, parent)}
     attempts = int(state.get("attempts") or 0)
-    if attempts >= FIRE_ATTEMPT_CAP:
-        return {"status": "exhausted", "child_stamp": state["child_stamp"], "fire_failed": state.get("fire_failed")}
+    retry_at = float(state.get("retry_at") or 0.0)
+    if state.get("fire_failed") and clock < retry_at:
+        return {"status": "held", "child_stamp": state["child_stamp"], "fire_failed": state["fire_failed"], "retry_at": retry_at}
     child = str(state["child_stamp"])
     state = {**state, "attempts": attempts + 1}
     _write_marker(run_dir, state)
@@ -250,13 +266,12 @@ def mint_and_fire(
             state = {**state, **emitted}
             _write_marker(run_dir, state)
         handle = _start(root, child, emitted, rec, start)
-    except Exception as exc:  # noqa: BLE001 - typed onto the marker; the retry or the exhausted notice follows
-        state = {**state, "fire_failed": _fire_cause(exc)}
+    except Exception as exc:  # noqa: BLE001 - typed onto the marker; a later call past the deadline retries
+        retry_at = clock + _backoff_s(state["attempts"])
+        state = {**state, "fire_failed": _fire_cause(exc), "retry_at": retry_at}
         _write_marker(run_dir, state)
-        if state["attempts"] >= FIRE_ATTEMPT_CAP:
-            return {"status": "exhausted", "child_stamp": child, "fire_failed": state["fire_failed"]}
-        raise
-    state = {k: v for k, v in state.items() if k not in ("fire_args", "fire_failed")}
+        return {"status": "held", "child_stamp": child, "fire_failed": state["fire_failed"], "retry_at": retry_at}
+    state = {k: v for k, v in state.items() if k not in ("fire_args", "fire_failed", "retry_at", "noticed_at")}
     state["fired"] = handle.get("fire_id") or True
     _write_marker(run_dir, state)
     return {"status": "fired", "child_stamp": child, "fired": state["fired"]}
@@ -279,25 +294,36 @@ def _parent_ended(root: Path, rec: Mapping[str, Any], run_dir: Path, now: float)
         return False
 
 
+def _notice_due(run_dir: Path, now: float) -> bool:
+    """True once per `HELD_NOTICE_PERIOD_S` per marker; stamps `noticed_at` on the marker when it is."""
+    marker = read_marker(run_dir)
+    if not marker:
+        return False
+    if now - float(marker.get("noticed_at") or 0.0) < HELD_NOTICE_PERIOD_S:
+        return False
+    _write_marker(run_dir, {**marker, "noticed_at": now})
+    return True
+
+
 def sweep(
     repo_root: Any,
     *,
     now: Optional[float] = None,
     evaluate: Optional[Evaluate] = None,
     start: Optional[Start] = None,
-    on_exhausted: Optional[Callable[[Mapping[str, Any], dict], None]] = None,
+    on_held: Optional[Callable[[Mapping[str, Any], dict], None]] = None,
     skip: Collection[str] = (),
 ) -> dict:
-    """Fire the child of every owed record whose parent run has ended; counts `{fired, failed, exhausted}`.
+    """Fire the child of every owed record whose parent run has ended; counts `{fired, failed, held}`.
 
     Bounded to run dirs under `SCRATCH_ROOT` touched within `SWEEP_LOOKBACK_S`; a parent stamp in `skip`
-    (one the caller just attempted) is left alone. A failed attempt is counted and left for the next
-    sweep; `on_exhausted(record, result)` runs once when the cap is reached. Never raises."""
+    (one the caller just attempted) is left alone. A held record is counted and retried by a later sweep
+    past its deadline; `on_held(record, result)` runs once per `HELD_NOTICE_PERIOD_S` per marker. Never raises."""
     from coordinator_core.bug_blitz.continuation import read_record
 
     root = Path(repo_root)
     clock = time.time() if now is None else now
-    counts = {"fired": 0, "failed": 0, "exhausted": 0}
+    counts = {"fired": 0, "failed": 0, "held": 0}
     for run_dir in _owed_dirs(root, clock):
         try:
             rec = read_record(run_dir)
@@ -306,16 +332,16 @@ def sweep(
             if not _parent_ended(root, rec, run_dir, clock):
                 continue
             try:
-                result = mint_and_fire(root, rec, evaluate=evaluate, start=start)
+                result = mint_and_fire(root, rec, evaluate=evaluate, start=start, now=clock)
             except Exception:  # noqa: BLE001 - the marker holds the cause; the next sweep retries
                 counts["failed"] += 1
                 continue
             if result["status"] == "fired":
                 counts["fired"] += 1
-            elif result["status"] == "exhausted":
-                counts["exhausted"] += 1
-                if on_exhausted is not None:
-                    on_exhausted(rec, result)
+            elif result["status"] == "held":
+                counts["held"] += 1
+                if on_held is not None and _notice_due(run_dir, clock):
+                    on_held(rec, result)
         except Exception:  # noqa: BLE001 - one unreadable dir never blocks the rest
             continue
     return counts

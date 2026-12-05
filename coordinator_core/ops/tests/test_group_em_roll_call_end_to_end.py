@@ -105,6 +105,7 @@ def boxes(monkeypatch, tmp_path):
         )
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(fleet.homes[ISSUER]))
     monkeypatch.setattr(gem_home, "resolve_home", fleet.gem)
+    monkeypatch.setattr(gem_home, "gem_holder", lambda: {"session_id": CALLER, "live": True})
 
     issuer_dir = box_registry._group_em_dir(fleet.homes[ISSUER])
     box_registry.register(fleet.homes[FAR], {}, directory=issuer_dir, box_id=FAR)
@@ -310,8 +311,8 @@ def test_far_reply_at_default_params_reaches_the_minting_store_with_origin_box(b
 
     with boxes.as_box(ISSUER):
         stored = json.loads(Path(out["record_path"]).read_text(encoding="utf-8"))
-    assert stored["replies"][FAR_KEY]["origin_box"] == ISSUER
-    assert stored["replies"][FAR_KEY]["forwarded_by"] == FAR
+    assert stored["replies"][FAR_KEY]["checkin"]["origin_box"] == ISSUER
+    assert stored["replies"][FAR_KEY]["checkin"]["forwarded_by"] == FAR
 
 
 def test_forwarded_reply_is_refused_for_a_non_far_key_and_an_unregistered_origin(boxes):

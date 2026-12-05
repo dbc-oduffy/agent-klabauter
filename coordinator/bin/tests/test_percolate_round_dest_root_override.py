@@ -158,8 +158,8 @@ def _drive_cmd_round(monkeypatch, repos, *, dest_root, extra=()):
 
     seen = {}
     monkeypatch.setattr(_mod, "_resolve_percolate_root", lambda root: str(repos.live))
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda t, r: str(repos.live))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda t, r: repos.live_dest)
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda t, r, *_: str(repos.live))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda t, r, *_: repos.live_dest)
     monkeypatch.setattr(_mod, "_field7_preflight", lambda *a, **k: None)
     monkeypatch.setattr(preflight, "check_source_published", lambda *a, **k: None)
 
@@ -203,8 +203,8 @@ def test_cmd_round_refusal_returns_usage_and_never_reaches_the_round(monkeypatch
     reached = []
     monkeypatch.setattr(_mod, "_cmd_round_default", lambda *a, **k: reached.append(1) or 0)
     monkeypatch.setattr(_mod, "_resolve_percolate_root", lambda root: str(repos.live))
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda t, r: str(repos.live))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda t, r: repos.live_dest)
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda t, r, *_: str(repos.live))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda t, r, *_: repos.live_dest)
     args = _mod._build_parser().parse_args(["agent-klabauter", "--dest-root", str(repos.live)])
     assert _mod._cmd_round(args) == _mod._EXIT_USAGE
     assert reached == []
@@ -333,8 +333,8 @@ def test_round_verdict_prints_live_dest_divergence_under_dest_root(
     }
     monkeypatch.setattr(_mod, "_run_step", lambda script, argv: subprocess.CompletedProcess(argv, 0, payloads[argv[0]], ""))
     monkeypatch.setattr(_mod, "_resolve_percolate_root", lambda root: str(percolate_root))
-    monkeypatch.setattr(_mod, "_branch0_gate", lambda t, r: str(source_dir))
-    monkeypatch.setattr(_mod, "_resolve_dest", lambda t, r: repos.live_dest)
+    monkeypatch.setattr(_mod, "_branch0_gate", lambda t, r, *_: str(source_dir))
+    monkeypatch.setattr(_mod, "_resolve_dest", lambda t, r, *_: repos.live_dest)
     monkeypatch.setattr(_mod, "_field7_preflight", lambda *a, **k: None)
     monkeypatch.setattr(_mod, "_resolve_central_state", lambda: None)
     monkeypatch.setattr(preflight, "check_source_published", lambda *a, **k: None)

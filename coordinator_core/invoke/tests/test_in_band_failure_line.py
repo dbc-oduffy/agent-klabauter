@@ -144,6 +144,19 @@ def test_fire_status_observed_failed_fire_exits_zero_with_matching_failed_line()
     assert "FAILED in-band: result exit_code=1" in out and "process exit 0" in out
 
 
+def test_fire_status_found_failed_fire_with_result_error_exits_zero_with_agreeing_line():
+    from coordinator_core.invoke.__main__ import _exit_code_for_response as code
+
+    for extra in ({"exit_code": 1}, {}):
+        resp = {"result": {"fire_id": "f1", "found": True, "state": "exited", "error": "boom", **extra}}
+        assert code(resp, 99, "workflow.fire_status") == 0
+        out = line(resp, "workflow.fire_status", "")
+        assert "process exit 0" in out and "process exit 1" not in out and "boom" in out
+    assert code({"result": {"found": True, "error": "boom"}}, 99, "op.x") == 1
+    assert code({"error": {"code": -32603}}, 99, "workflow.fire_status") == 1
+    assert code({"result": {"found": False, "error": "boom"}}, 99, "workflow.fire_status") == 1
+
+
 def test_fire_status_unknown_fire_is_a_lookup_failure_exiting_nonzero():
     from coordinator_core.invoke.__main__ import _exit_code_for_response as code
 

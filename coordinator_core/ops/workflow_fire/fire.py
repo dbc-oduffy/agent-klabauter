@@ -1425,6 +1425,10 @@ def fire_workflow(
         from coordinator_core.ops.dispatch_emit.failed_fire_halt import submitter_of
 
         notify_to = submitter_of(Path(resolved_cwd), run_id)
+        if notify_to:
+            from coordinator_core.ops.workflow_fire.notify import ensure_firer_binding
+
+            ensure_firer_binding(notify_to)
 
     registry_dir, fire_id, record_path, reservation = reserve_fire(
         script, resolved_cwd, script_sha256, expected=expected,

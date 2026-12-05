@@ -1034,6 +1034,29 @@ def _granted_handover(
     )
 
 
+def _fleet_memo_claim() -> ModuleType:
+    """The fleet claim module, imported on first use (it pulls the box and host registries)."""
+    from coordinator_core.session import fleet_memo_claim
+
+    return fleet_memo_claim
+
+
+def _fleet_repo_root(baton_repo_root: str, cwd: Optional[str]) -> str:
+    """The git root a memo's fleet claim ref is read from: the baton repo, else the cwd repo; "" when neither resolves."""
+    if baton_repo_root:
+        return baton_repo_root
+    from coordinator_core.ops.ceremony.git_native import _git
+
+    res = _git(["rev-parse", "--show-toplevel"], cwd=cwd or os.getcwd(), timeout=15.0)
+    return res.stdout.strip() if res.ok else ""
+
+
+def _fleet_release(held: bool, basename: str, repo_root: str, sid: str) -> None:
+    """Drop a fleet claim this call took when the box-local claim then refused."""
+    if held and repo_root:
+        _fleet_memo_claim().release(basename, repo_root, sid)
+
+
 def claim_artifact(
     class_: str,
     basename: str,
@@ -1170,6 +1193,46 @@ def claim_artifact(
     claims_dir = Path(base) / f"{class_}-claims"
     claim_dir = claims_dir / basename
 
+    fleet_held = False
+    fleet_root = ""
+    if class_ == "memo":
+        fleet_root = _fleet_repo_root(baton_repo_root, cwd)
+        if fleet_root:
+            verdict = _fleet_memo_claim().acquire(basename, fleet_root, sid)
+            if not verdict.admitted:
+                print(_fleet_memo_claim().refusal_text(verdict, basename), file=sys.stderr)
+                return False
+            if verdict.fleet_check != "performed":
+                print(
+                    f"cs_claim_memo: fleet claim check {verdict.fleet_check}; "
+                    f"admitted on the box-local claim only",
+                    file=sys.stderr,
+                )
+            fleet_held = verdict.created
+
+    try:
+        return _claim_local_section(
+            class_, basename, baton_repo_root, cwd, sid, stage, claim_dir, claims_dir,
+            fleet_held, fleet_root,
+        )
+    except BaseException:
+        _fleet_release(fleet_held, basename, fleet_root, sid)
+        raise
+
+
+def _claim_local_section(
+    class_: str,
+    basename: str,
+    baton_repo_root: str,
+    cwd: Optional[str],
+    sid: str,
+    stage: str,
+    claim_dir: Path,
+    claims_dir: Path,
+    fleet_held: bool,
+    fleet_root: str,
+) -> bool:
+    """Box-local half of ``claim_artifact``; every refusal return releases a held fleet claim."""
     try:
         # Judged, not overlooked: ``<class>-claims/`` is a claim namespace
         # under the hub, not a session dir — the session-id-named thing here
@@ -1211,6 +1274,7 @@ def claim_artifact(
             f"If {basename!r} looks like a path, pass the basename alone.",
             file=sys.stderr,
         )
+        _fleet_release(fleet_held, basename, fleet_root, sid)
         return False
     if created:
         _write_claim_meta(claim_dir, sid, stage)
@@ -1257,6 +1321,7 @@ def claim_artifact(
 
     if liveness.claim_holder_live(str(claim_dir), cwd) and not lease_expired:
         if held_sid and _granted_handover(class_, basename, baton_repo_root, cwd, held_sid):
+            _fleet_release(fleet_held, basename, fleet_root, sid)
             return False
         live_pid = ""
         recency_basis = ""
@@ -1301,6 +1366,7 @@ def claim_artifact(
             f"{takeover_clause}",
             file=sys.stderr,
         )
+        _fleet_release(fleet_held, basename, fleet_root, sid)
         return False
 
     # Holder is dead / >30-min idle, or holds an expired brief-stage lease —
@@ -1328,6 +1394,7 @@ def claim_artifact(
             f"after stale takeover",
             file=sys.stderr,
         )
+        _fleet_release(fleet_held, basename, fleet_root, sid)
         return False
     _write_claim_meta(claim_dir, sid, stage)
     _report_claim_neighbours(class_, basename, cwd)

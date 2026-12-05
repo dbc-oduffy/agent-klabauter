@@ -3,8 +3,8 @@
 apply() reads and writes one config file: the JSON-merged example-retrieval-repo entry in
 HostPlan.config_path. It never writes agy's hooks.json (wiring is DoE's). Other servers and top-level keys are preserved
 (values and order; whitespace is re-serialised). An existing example-retrieval-repo entry is never overwritten:
-equal to ours it is current, otherwise drift. The one exception is an entry holding only our address
-under `url`, a key agy does not read: it moves to `serverUrl`. A config that is unreadable or not a JSON object, or
+equal to ours, or example-retrieval-repo's own `example-retrieval-repo-mcp` stdio launcher, it is current, otherwise
+drift. The one exception is an entry holding only our address under `url`, a key agy does not read: it moves to `serverUrl`. A config that is unreadable or not a JSON object, or
 whose mcpServers is not an object, is reported malformed and left byte-identical.
 """
 from __future__ import annotations
@@ -76,6 +76,17 @@ def _atomic_write(path: Path, data: str) -> None:
         raise
 
 
+def _is_rag_stdio_launcher(entry: Any) -> bool:
+    """True for example-retrieval-repo's own stdio reconnect-shim entry: a `command` naming `example-retrieval-repo-mcp` (`.cmd` on win32), no `serverUrl`."""
+    if not isinstance(entry, dict) or "serverUrl" in entry:
+        return False
+    command = entry.get("command")
+    if not isinstance(command, str):
+        return False
+    name = command.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in ("example-retrieval-repo-mcp", "example-retrieval-repo-mcp.cmd")
+
+
 def _apply_mcp(hp: HostPlan, url: str, check: bool, notes: list[str]) -> str:
     path = hp.config_path
     doc: dict[str, Any] = {}
@@ -103,7 +114,7 @@ def _apply_mcp(hp: HostPlan, url: str, check: bool, notes: list[str]) -> str:
     existing = servers.get(MCP_SERVER_NAME)
     if existing is not None:
         got = existing.get("serverUrl") if isinstance(existing, dict) else None
-        if got == url:
+        if got == url or _is_rag_stdio_launcher(existing):
             return MCP_CURRENT
         if existing == {"url": url}:
             if check:
@@ -229,7 +240,28 @@ def _assess(rows: list[dict], tree: Path) -> list[str]:
         if not same:
             problems.append(f"loaded skill {skill} differs from the staged bytes")
             break
+    for sub in ("hooks", "agents", "rules"):
+        base = tree / sub
+        if not base.is_dir():
+            continue
+        differing = _first_differing(tree, installed, sorted(p for p in base.rglob("*") if p.is_file()))
+        if differing is not None:
+            problems.append(f"loaded {differing} differs from the staged bytes")
+            break
     return problems
+
+
+def _first_differing(tree: Path, installed: str, files: list[Path]) -> Optional[str]:
+    """Tree-relative posix path of the first staged file whose installed copy is absent or differs; None when all match."""
+    for staged in files:
+        rel = staged.relative_to(tree)
+        try:
+            same = (Path(installed) / rel).read_bytes() == staged.read_bytes()
+        except OSError:
+            same = False
+        if not same:
+            return rel.as_posix()
+    return None
 
 
 def _native_rows(binary: str, env: Mapping[str, str], runner: Callable[..., Any]) -> tuple[list[dict], Optional[str]]:

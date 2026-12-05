@@ -309,8 +309,14 @@ _DELIVERIES = {}
 RUNG_TTL_SECS = 6 * 3600
 
 
+_ROWS = {}  # invariant: claimed path -> {"conv", "state", "rows": [{"id", "line", "marker", "outcome"}]}; outcome: unemitted | emitted | skip-delivered | invalid
+
+
 def log_hook(conv, event, state=None) -> None:
-    """One `HH:MM:SS hook <event>` line in the conversation's leg log; never raises."""
+    """One `HH:MM:SS hook <event>` line in the conversation's leg log; never raises.
+
+    Spool lines: `drain <n> ids=<id>:<emitted|skip-delivered|unemitted>,... bytes=<reply bytes>`,
+    `drop <id> reason=<why>` (one per row not delivered) and `owner-refused <reason>`."""
     try:
         if isinstance(conv, str) and CONV_RE.match(conv):
             folder = state or state_dir()
@@ -348,8 +354,19 @@ def claim_spool(conv, state=None) -> list:
         record = json.loads((state / f"{conv}.json").read_bytes())
         if isinstance(record, dict) and record.get("spooled") and "agy_pid" in record:
             leg = load_sibling("unimatrix-agy-leg")
-            if (record.get("conversation") != conv or leg._liveness().agy_pending_owner_state(record) != "live"
-                    or agy_ancestor_pid() != record["agy_pid"]):
+            refusal = None
+            if record.get("conversation") != conv:
+                refusal = "conversation-mismatch"
+            elif (owner := leg._liveness().agy_pending_owner_state(record)) != "live":
+                refusal = f"owner-state={owner}"
+            elif agy_ancestor_pid() != record["agy_pid"]:
+                refusal = "agy-ancestor-mismatch"
+            if refusal:
+                try:
+                    if (state / f"{conv}.queue.jsonl").stat().st_size:
+                        log_hook(conv, f"owner-refused {refusal}", state)
+                except OSError:
+                    pass
                 return []
     except (OSError, ValueError):
         pass
@@ -398,6 +415,15 @@ def reply_hint(sender) -> str:
     return f"Reply to {sender}: run `{quoted} <your reply words>`"
 
 
+def _row_id(line) -> str:
+    """The safe `id` of one spool line, `-` when absent or unparseable."""
+    try:
+        msg_id = json.loads(line).get("id")
+    except (ValueError, AttributeError):
+        return "-"
+    return msg_id if isinstance(msg_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", msg_id) else "-"
+
+
 def spool_steps(conv, state=None) -> list:
     """`injectSteps` entries for a pending leg's queued messages, each naming the sender's reply command; claims are released after the reply is written."""
     steps = []
@@ -409,19 +435,26 @@ def spool_steps(conv, state=None) -> list:
         except OSError:
             continue
         _CLAIMS.append(path)
-        for line in lines:
+        entries = _ROWS.setdefault(path, {"conv": conv, "state": state, "rows": []})["rows"]
+        entries.extend({"id": _row_id(line), "line": line, "marker": None, "outcome": "unemitted"} for line in lines)
+        for entry in entries[-len(lines):] if lines else []:
             try:
-                row = json.loads(line)
+                row = json.loads(entry["line"])
                 text = row["text"]
             except (ValueError, KeyError, TypeError):
+                entry["outcome"] = "invalid"
                 continue
             if not isinstance(text, str) or not text.strip():
+                entry["outcome"] = "invalid"
                 continue
             marker = delivery.delivery_marker(state / f"{conv}.doorbell", row)
+            entry["marker"] = marker
             if marker is not None:
                 _DELIVERIES.setdefault(path, []).append(marker)
             if delivery.already_delivered(marker):
+                entry["outcome"] = "skip-delivered"
                 continue
+            entry["outcome"] = "emitted"
             sender = row.get("from")
             if isinstance(sender, str) and re.fullmatch(r"[A-Za-z0-9_.@-]+", sender):
                 if not text.startswith(f"[{sender}] "):
@@ -432,20 +465,91 @@ def spool_steps(conv, state=None) -> list:
     return steps
 
 
-def release_claims() -> None:
-    """Delete the claimed spool files this process emitted; a crash before this leaves them for the next hook."""
+def _unstage() -> None:
+    """Rows staged as emitted whose reply never left this process are unemitted again."""
+    for claim in _ROWS.values():
+        for entry in claim["rows"]:
+            if entry["outcome"] == "emitted":
+                entry["outcome"] = "unemitted"
+
+
+def _restore_rows(conv, state, lines) -> bool:
+    """Append `lines` back to `<conv>.queue.jsonl` under the spool lock the claim uses and re-arm the wake file; False when it could not."""
+    spool = state / f"{conv}.queue.jsonl"
+    blob = b"".join(line.rstrip(b"\r\n") + b"\n" for line in lines)
+    try:
+        if os.name == "nt":
+            with load_sibling("unimatrix-agy-leg").nt_spool_lock(str(spool)):
+                with open(spool, "ab") as f:
+                    f.write(blob)
+        else:
+            import fcntl
+            fd = os.open(spool, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                os.lseek(fd, 0, os.SEEK_END)
+                os.write(fd, blob)
+            finally:
+                os.close(fd)
+        os.close(os.open(state / f"{conv}.queue.wake", os.O_WRONLY | os.O_CREAT, 0o600))
+        return True
+    except (OSError, TimeoutError):
+        return False
+
+
+def release_claims(emitted=True, reply_bytes=0) -> None:
+    """Retire the claimed spool files this process handled; a crash before this leaves them for the next hook.
+
+    A claim is deleted only when every row in it was emitted, was already delivered, or is unparseable
+    (logged `drop <id> reason=invalid-row`). With `emitted=False` (the reply never reached stdout) or for a row
+    never emitted, the row goes back to `<conv>.queue.jsonl` and is logged `drop <id> reason=not-emitted`;
+    a claim whose rows cannot be restored is kept for the stale-claim recovery. Logs one `drain` line per claim."""
+    if not emitted:
+        _unstage()
     while _CLAIMS:
         path = _CLAIMS.pop()
-        markers = _DELIVERIES.pop(path, [])
+        meta = _ROWS.pop(path, None) or {"conv": None, "state": None, "rows": []}
+        _DELIVERIES.pop(path, None)
         delivery = load_sibling("unimatrix-agy-leg")._delivery()
+        rows, conv, state = meta["rows"], meta["conv"], meta["state"]
+        done = [e for e in rows if e["outcome"] in ("emitted", "skip-delivered", "invalid")]
+        undone = [e for e in rows if e["outcome"] == "unemitted"]
         try:
-            for marker in markers:
-                delivery.finish_delivery(marker)
+            if undone and not _restore_rows(conv, state, [e["line"] for e in undone]):
+                for e in undone:
+                    log_hook(conv, f"drop {e['id']} reason=restore-failed-claim-kept", state)
+                continue
+            markers = [e["marker"] for e in done if e["marker"] is not None]
+            for e in done:
+                if e["marker"] is not None and e["outcome"] == "emitted":
+                    delivery.finish_delivery(e["marker"])
             path.unlink()
             if markers:
                 delivery.retire_deliveries(markers[0].parent, markers)
         except OSError:
             pass
+        if conv:
+            counted = [e for e in rows if e["outcome"] != "invalid"]
+            if counted:
+                ids = ",".join(f"{e['id']}:{e['outcome']}" for e in counted)
+                log_hook(conv, f"drain {len(counted)} ids={ids} bytes={reply_bytes if emitted else 0}", state)
+            for e in rows:
+                if e["outcome"] == "invalid":
+                    log_hook(conv, f"drop {e['id']} reason=invalid-row", state)
+                elif e["outcome"] == "unemitted":
+                    log_hook(conv, f"drop {e['id']} reason=not-emitted", state)
+
+
+def _proven_child(conv) -> bool:
+    """True only when session_role evidence shows `conv` an invoke_subagent child (a parent_cascade_id); an unreadable store or any error is not proof, so an EM still receives."""
+    try:
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        from _unimatrix.session_role import classify, evidence_for
+        evidence = evidence_for("agy", {"conversationId": conv})
+        return bool(evidence.get("parent_cascade_id")) and classify("agy", evidence) == "agent"
+    except Exception:
+        return False
 
 
 def pre_invocation_reply(payload) -> dict:
@@ -454,10 +558,14 @@ def pre_invocation_reply(payload) -> dict:
     if not isinstance(conv, str) or not CONV_RE.match(conv):
         return {}
     log_hook(conv, "PreInvocation")
+    if _proven_child(conv):
+        log_hook(conv, f"child-refused {conv}")
+        return {}
     try:
         queued = spool_steps(conv)
     except Exception:
         queued = []
+        _unstage()
     reply = _advisory_reply(conv)
     if queued:
         reply = {"injectSteps": queued + reply.get("injectSteps", [])}
@@ -518,13 +626,13 @@ def _lifecycle_reply(event: str, payload, engine_root=None) -> dict:
                 if isinstance(val, str) and val.strip():
                     engine_payload["last_assistant_message"] = val
                     break
-            if payload.get("stop_hook_active") or payload.get("stopHookActive"):
+            if payload.get("continuationActive") or payload.get("stop_hook_active") or payload.get("stopHookActive"):
                 engine_payload["stop_hook_active"] = True
         verdict = handle(engine_payload, dict(os.environ))
         if not isinstance(verdict, dict) or not verdict:
             return {}
         if event == "Stop" and verdict.get("decision") == "block" and verdict.get("reason"):
-            return {"decision": "block", "reason": str(verdict["reason"])}
+            return {"decision": "continue", "reason": str(verdict["reason"])}
         nested = verdict.get("hookSpecificOutput") if isinstance(verdict.get("hookSpecificOutput"), dict) else {}
         text = nested.get("additionalContext") or verdict.get("additionalContext") or verdict.get("systemMessage") or ""
         if isinstance(text, str) and text.strip() and isinstance(conv, str) and CONV_RE.match(conv):
@@ -564,8 +672,13 @@ def _pre_invocation_main() -> int:
         lock = nullcontext()
     with lock:
         out = pre_invocation_reply(payload)
-        print(json.dumps(out), flush=True)
-        release_claims()
+        body = json.dumps(out)
+        try:
+            print(body, flush=True)
+            written = True
+        except (OSError, ValueError):
+            written = False
+        release_claims(written, len(body.encode("utf-8")))
     return 0
 
 

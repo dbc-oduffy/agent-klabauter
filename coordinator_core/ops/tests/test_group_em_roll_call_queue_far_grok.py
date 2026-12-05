@@ -76,6 +76,7 @@ def fleet(monkeypatch, tmp_path):
         )
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(homes[ISSUER]))
     monkeypatch.setattr(gem_home, "resolve_home", lambda: homes[ISSUER] / "gem")
+    monkeypatch.setattr(gem_home, "gem_holder", lambda: {"session_id": CALLER, "live": True})
 
     issuer_dir = box_registry._group_em_dir(homes[ISSUER])
     now = time.time()

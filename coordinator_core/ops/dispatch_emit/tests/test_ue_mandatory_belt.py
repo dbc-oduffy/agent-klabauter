@@ -88,12 +88,12 @@ def test_missing_mandatory_names_each_slot_without_a_provider() -> None:
 
 
 def test_readiness_needs_both_providers_and_a_subagent_stop_hook_in_the_same_package(tmp_path: Path) -> None:
-    repo = _ue_repo(tmp_path, "player-preview")
+    repo = _ue_repo(tmp_path, "ue-sample-a")
     pkg = tmp_path / "pkg"
     pkg.mkdir()
     game = _plugin(pkg, "game-dev")
     assert umb.readiness(repo, roots=[game], defs=_Defs()) == ["SubagentStop guard"]
-    sibling = _plugin(pkg, "example-game-repo", pre=False, end=False, hook=True)
+    sibling = _plugin(pkg, "sibling-plugin", pre=False, end=False, hook=True)
     assert umb.readiness(repo, roots=[game, sibling], defs=_Defs()) == []
     (tmp_path / "pkg2").mkdir()
     own = _plugin(tmp_path / "pkg2", "game-dev", hook=True)
@@ -117,7 +117,7 @@ def test_readiness_needs_both_providers_and_a_subagent_stop_hook_in_the_same_pac
 def test_a_hollow_or_dangling_subagent_stop_entry_leaves_the_guard_missing(
     tmp_path: Path, groups, script_exists: bool,
 ) -> None:
-    repo = _ue_repo(tmp_path, "player-preview")
+    repo = _ue_repo(tmp_path, "ue-sample-a")
     game = _plugin(tmp_path, "game-dev", hook=True)
     if not script_exists:
         (game / _GUARD_PATH).unlink()
@@ -132,7 +132,7 @@ def test_a_hollow_or_dangling_subagent_stop_entry_leaves_the_guard_missing(
     (f'python3 "{_GUARD_ARG}"', []),
 ])
 def test_readiness_checks_the_complete_script_path(tmp_path: Path, command, args) -> None:
-    repo = _ue_repo(tmp_path, "player-preview")
+    repo = _ue_repo(tmp_path, "ue-sample-a")
     package = tmp_path / "package with spaces"
     package.mkdir()
     game = _plugin(package, "game-dev", hook=True)
@@ -144,14 +144,14 @@ def test_readiness_checks_the_complete_script_path(tmp_path: Path, command, args
 
 
 def test_one_sound_handler_among_hollow_ones_lifts_the_guard_part(tmp_path: Path) -> None:
-    repo = _ue_repo(tmp_path, "player-preview")
+    repo = _ue_repo(tmp_path, "ue-sample-a")
     game = _plugin(tmp_path, "game-dev", hook=True)
     _write_stop_hook(game, [{"matcher": "", "hooks": []}, {"matcher": "", "hooks": [{"command": ""}, _SOUND_HANDLER]}])
     assert umb.readiness(repo, roots=[game], defs=_Defs()) == []
 
 
 def test_an_unrelated_vendors_hook_does_not_count(tmp_path: Path) -> None:
-    repo = _ue_repo(tmp_path, "player-preview")
+    repo = _ue_repo(tmp_path, "ue-sample-a")
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     game = _plugin(tmp_path / "a", "game-dev")
@@ -160,7 +160,7 @@ def test_an_unrelated_vendors_hook_does_not_count(tmp_path: Path) -> None:
 
 
 def test_readiness_names_a_missing_pre_planner_and_aligner(tmp_path: Path) -> None:
-    repo = _ue_repo(tmp_path, "player-preview")
+    repo = _ue_repo(tmp_path, "ue-sample-a")
     assert umb.readiness(repo, roots=[], defs=_Defs()) == ["pre-planner", "aligner", "SubagentStop guard"]
     gone = _plugin(tmp_path, "game-dev", agents=False, hook=True)
     assert umb.readiness(repo, roots=[gone], defs=_Defs()) == ["pre-planner", "aligner", "SubagentStop guard"]
@@ -185,10 +185,10 @@ def test_a_non_ue_repo_under_a_formerly_listed_name_is_not_blocked(tmp_path: Pat
         raise AssertionError("readiness read for a non-UE repo")
 
     monkeypatch.setattr(umb, "readiness", boom)
-    for name in ("player-preview", "fifa-code-git", "claude-unreal-holodeck"):
+    for name in ("ue-sample-a", "ue-sample-b", "ue-sample-c"):
         repo = _declared_repo(tmp_path, name, "project_type: web-app")
         assert umb.run_block_refusal(repo, roots=[], defs=_Defs()) is None
-    assert umb.run_block_refusal(tmp_path / "agent-klabauter") is None
+    assert umb.run_block_refusal(tmp_path / "engine-repo") is None
 
 
 def test_an_undeclared_repo_with_a_root_uproject_is_blocked(tmp_path: Path) -> None:
@@ -198,6 +198,6 @@ def test_an_undeclared_repo_with_a_root_uproject_is_blocked(tmp_path: Path) -> N
 
 
 def test_run_block_lifts_when_ready(tmp_path: Path) -> None:
-    repo = _ue_repo(tmp_path, "fifa-code-git")
+    repo = _ue_repo(tmp_path, "ue-sample-b")
     game = _plugin(tmp_path, "game-dev", hook=True)
     assert umb.run_block_refusal(repo, roots=[game], defs=_Defs()) is None

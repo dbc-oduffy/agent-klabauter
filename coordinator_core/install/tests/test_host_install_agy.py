@@ -41,6 +41,7 @@ def test_fresh_home_writes_entry_only(tmp_path: Path) -> None:
     r = hia.apply(tmp_path, _env(tmp_path))
     assert r.mcp == hia.MCP_WRITTEN
     assert json.loads(_cfg(tmp_path).read_text()) == {"mcpServers": {"project-rag": {"serverUrl": URL}}}
+    assert not (tmp_path / ".agent-coordinator-settings").exists()
     assert not (tmp_path / ".coordinator-claude-settings").exists()
     assert not hasattr(r, "fragment")
 
@@ -103,8 +104,25 @@ def test_matching_serverurl_with_extra_keys_is_current_and_untouched(tmp_path: P
 
 
 @pytest.mark.parametrize(
+    "command",
+    ["rag/bin/example-retrieval-repo-mcp", "rag\\bin\\example-retrieval-repo-mcp.cmd"],
+)
+@pytest.mark.parametrize("check", [False, True])
+def test_rag_stdio_launcher_is_current_and_byte_identical(tmp_path: Path, command: str, check: bool) -> None:
+    cfg = _cfg(tmp_path)
+    cfg.parent.mkdir(parents=True)
+    original = json.dumps({"mcpServers": {"project-rag": {"command": command, "args": [], "disabled": False}}}).encode()
+    cfg.write_bytes(original)
+    r = hia.apply(tmp_path, _env(tmp_path), check=check)
+    assert r.mcp == hia.MCP_CURRENT
+    assert cfg.read_bytes() == original
+
+
+@pytest.mark.parametrize(
     "entry",
     [
+        {"command": "/usr/bin/example-retrieval-repo-mcp-evil"},
+        {"command": "/x/example-retrieval-repo-mcp", "serverUrl": "http://127.0.0.1:9999/mcp"},
         {"serverUrl": "http://127.0.0.1:9999/mcp"},
         {"serverUrl": "http://127.0.0.1:9999/mcp", "disabled": False},
         {"command": "project-rag", "args": ["serve"]},
@@ -152,6 +170,7 @@ def test_check_mode_writes_nothing(tmp_path: Path) -> None:
     r = hia.apply(tmp_path, _env(tmp_path), check=True)
     assert r.mcp == hia.MCP_WOULD_WRITE
     assert not (tmp_path / ".gemini").exists()
+    assert not (tmp_path / ".agent-coordinator-settings").exists()
     assert not (tmp_path / ".coordinator-claude-settings").exists()
 
 
@@ -272,6 +291,33 @@ def test_changed_bytes_reinstall_and_changed_inventory_is_never_current(tmp_path
     (tree / "skills" / "extra").mkdir()
     (tree / "skills" / "extra" / "SKILL.md").write_text("x")
     assert hia.register_plugin(tree, tmp_path, env, check=True, runner=fake).status == hia.PLUGIN_WOULD_REGISTER
+
+
+@pytest.mark.parametrize("rel", ["hooks/hooks.json", "agents/a.md", "rules/r/x.md"])
+def test_changed_hook_agent_or_rule_bytes_are_stale_and_reinstall(tmp_path: Path, rel: str) -> None:
+    tree, env = _staged(tmp_path), _with_cli(tmp_path)
+    staged = tree / rel
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    staged.write_text("one")
+    fake = FakeAgy(tmp_path / ".gemini" / "config")
+    hia.register_plugin(tree, tmp_path, env, runner=fake)
+    assert hia.register_plugin(tree, tmp_path, env, check=True, runner=fake).status == hia.PLUGIN_CURRENT
+    staged.write_text("two")
+    assert hia.register_plugin(tree, tmp_path, env, check=True, runner=fake).status == hia.PLUGIN_WOULD_REGISTER
+    assert hia.register_plugin(tree, tmp_path, env, runner=fake).status == hia.PLUGIN_UPDATED
+    assert hia.register_plugin(tree, tmp_path, env, check=True, runner=fake).status == hia.PLUGIN_CURRENT
+
+
+def test_staged_file_missing_from_the_install_is_stale(tmp_path: Path) -> None:
+    tree = _staged(tmp_path)
+    (tree / "agents").mkdir()
+    (tree / "agents" / "a.md").write_text("a")
+    installed = tmp_path / "inst"
+    shutil.copytree(tree, installed)
+    row = {"name": "coordinator", "enabled": True, "version": "1.0.0", "path": str(installed), "skills": ["pickup", "plan"]}
+    assert hia._assess([row], tree) == []
+    (installed / "agents" / "a.md").unlink()
+    assert hia._assess([row], tree) == ["loaded agents/a.md differs from the staged bytes"]
 
 
 def test_disabled_copy_is_enabled_and_duplicates_collapse_to_one(tmp_path: Path) -> None:

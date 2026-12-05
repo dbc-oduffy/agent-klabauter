@@ -24,6 +24,26 @@ FROM_IDENTITY = "workflow.fire"
 _NON_TERMINAL = ("pending", "running")
 
 
+def ensure_firer_binding(identity: str | None) -> bool:
+    """Make the firing EM's identity routable; True when a binding exists after the call.
+
+    An identity with no live roster entry is its recorded session, registered once as a claude binding
+    (mailbox delivery to that session). An existing binding is never replaced. Never raises.
+    """
+    if not identity:
+        return False
+    try:
+        from coordinator_core.agent_pipe import roster
+        from coordinator_core.agent_pipe.contract import KIND_CLAUDE
+
+        if roster.resolve(identity) is not None:
+            return True
+        roster.bind(identity, KIND_CLAUDE, identity)
+        return True
+    except Exception:  # noqa: BLE001 - an unbindable identity stays owed and reports unroutable at send
+        return False
+
+
 def _validation_line(record: dict) -> str:
     """The run-end validation line from the record's own result or landing close; ``not held`` when absent or malformed."""
     from coordinator_core.ops.dispatch_emit import run_end_validation

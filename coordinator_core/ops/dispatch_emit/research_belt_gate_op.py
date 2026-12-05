@@ -37,11 +37,15 @@ from coordinator_core.ops.sizing_intake_contract import read_em_context_paths
 OP_NAME = "dispatch.research_belt_gate"
 VERDICT_OK = "ok"
 VERDICT_RESEARCH_LEG = "research_leg"
+VERDICT_CARRIED = "carried"
+VERDICT_GAP = "gap"
+GAP_NO_PRIOR_FOUND = "no_prior_found_material"
 ANSWERS_DIR = "pre-planning/research-leg"
 ANSWER_SCHEMA = "research-answer"
 MERGE_PRODUCER = "coordinator:research-belt-merge"
 BASIS_FILE = "corpus-basis.md"
 FOUND_FILE = "research-found-material.json"
+VIA_NOTE_DEGRADED = "revise_note_degraded"
 
 _CONFIDENCES = ("high", "med", "low")
 _VERDICTS = ("SUFFICIENT", "INSUFFICIENT")
@@ -213,6 +217,20 @@ def _sections(body: str) -> tuple[dict[str, tuple[str, str]], list[str]]:
     return out, repeated
 
 
+_TOP_SCALAR = re.compile(r"^([A-Za-z_][\w-]*):[ \t]+(?![\"'\[{|>&*!%@`#])(\S.*?)[ \t]*$")
+
+
+def _quote_free_text_scalars(block_text: str) -> str:
+    """`block_text` with each top-level plain `key: value` whose value holds ": " single-quoted."""
+    lines = []
+    for line in block_text.splitlines():
+        m = _TOP_SCALAR.match(line)
+        if m and ": " in m.group(2) and " #" not in m.group(2):
+            line = f"{m.group(1)}: '{m.group(2).replace(chr(39), chr(39) * 2)}'"
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def _check_section(did: str, confidence: str, text: str, problems: list[str]) -> None:
     m = _FENCE.search(text)
     if not m:
@@ -221,8 +239,11 @@ def _check_section(did: str, confidence: str, text: str, problems: list[str]) ->
     try:
         block = yaml.safe_load(m.group(1))
     except yaml.YAMLError as exc:
-        problems.append(f"{did}: section yaml does not parse: {exc}")
-        return
+        try:
+            block = yaml.safe_load(_quote_free_text_scalars(m.group(1)))
+        except yaml.YAMLError:
+            problems.append(f"{did}: section yaml does not parse: {exc}")
+            return
     if not isinstance(block, dict):
         problems.append(f"{did}: section yaml is not a mapping")
         return
@@ -406,12 +427,53 @@ def _missing_found_cause(base: Path, run_dir: Path, root: Path) -> str:
     return "the provider directory exists and is empty: the agent wrote nothing (an abstain, a refused write, or an early return)"
 
 
-def _unproven_bands(found: list[tuple[str, dict, bytes]], root: Path) -> Optional[dict]:
-    """A `ue_bands_unsearched` halt when `root` is a UE repo and the ue-addon provider's found doc lacks a valid band-search proof; else `None`."""
+_REFIRE_REMEDY = "re-fire the pre-planning leg so the provider is dispatched before the gate runs"
+
+
+def _provider_undispatched(run_dir: Path, plugin: str) -> bool:
+    """True only when the run's session holds Workflow journals for the run window and none has a `started` event labelled for `plugin`; any unreadable or unlocatable journal is False."""
+    from coordinator_core.usage import run_locate
+
+    try:
+        stage = json.loads((run_dir / "run-stage.json").read_text(encoding="utf-8"))
+        session_id = stage.get("session_id") if isinstance(stage, dict) else None
+        session = run_locate.session_dir_for(session_id) if isinstance(session_id, str) else None
+        if session is None:
+            return False
+        wf_root = session / "subagents" / "workflows"
+        floor = run_locate._run_floor(run_dir.name)
+        journals = [
+            Path(e.path) / "journal.jsonl" for e in scandir(wf_root)
+            if e.name.startswith("wf_") and e.is_dir() and (Path(e.path) / "journal.jsonl").is_file()
+        ]
+        journals = [j for j in journals if floor is None or run_locate._mtime(j) >= floor]
+        if not journals:
+            return False
+        label = f"{SLOT_PRE_PLANNING}:{plugin}"
+        needle = f'"{label}"'
+        for journal in journals:
+            with open(journal, encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if needle not in line or '"started"' not in line:
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(event, dict) and event.get("type") == "started" and event.get("label") == label:
+                        return False
+        return True
+    except (OSError, ValueError, RuntimeError, AttributeError):
+        return False
+
+
+def _unproven_bands(found: list[tuple[str, dict, bytes]], root: Path, providers: list[dict]) -> Optional[dict]:
+    """A `ue_bands_unsearched` halt when `root` is a UE repo and the UE researcher provider's found doc lacks a valid band-search proof; else `None`."""
     if not _ue.is_ue_repo(root):
         return None
+    researchers = _ue.addon_plugins(providers)
     for plugin, doc, _ in found:
-        if plugin == _ue.UE_ADDON_PLUGIN:
+        if plugin in researchers:
             reason = _ue.band_search_refusal(doc)
             if reason is not None:
                 return _halt(ac.BELT_CAUSE_UE_BANDS_UNSEARCHED, plugin, f"{plugin}: {reason}")
@@ -421,8 +483,57 @@ def _unproven_bands(found: list[tuple[str, dict, bytes]], root: Path) -> Optiona
 _LINEAGE_FIELDS = ("resumed_from", "adopted_from", "supersedes")
 
 
-def _lineage_runs(run_dir: Path, root: Path) -> list[str]:
-    """Earlier run ids the run continues (`run.json` resumed_from, adopted_from, supersedes), nearest first; cycle-safe and capped."""
+def _run_json(root: Path, run_id: str) -> Optional[dict]:
+    for base in ("state/warp", "scratch/warp"):
+        try:
+            data = json.loads((root / base / run_id / "run.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def _same_sizing_runs(run_dir: Path, root: Path, sizing: str, cap: int) -> list[str]:
+    """Other run ids whose `run.json` `sizing_rel` equals this run's (else `sizing`), newest first, at most `cap`."""
+    own = _run_json(root, run_dir.name) or {}
+    want = _rel(own.get("sizing_rel") or sizing, root)
+    if not want:
+        return []
+    hits: list[tuple[float, str]] = []
+    for base in ("state/warp", "scratch/warp"):
+        try:
+            with scandir(root / base) as entries:
+                names = [e.name for e in entries if e.name != run_dir.name and e.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+        for name in names:
+            if not safe_id(name):
+                continue
+            path = root / base / name / "run.json"
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                stamp = path.stat().st_mtime
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and isinstance(data.get("sizing_rel"), str) and _rel(data["sizing_rel"], root) == want:
+                hits.append((stamp, name))
+    hits.sort(reverse=True)
+    out: list[str] = []
+    for _, name in hits:
+        if name not in out:
+            out.append(name)
+    return out[:cap]
+
+
+def _lineage_runs(run_dir: Path, root: Path, sizing: str = "") -> list[str]:
+    """Earlier run ids the run continues (`run.json` resumed_from, adopted_from, supersedes), nearest first, then earlier runs on the same sizing newest first; cycle-safe and capped."""
+    lineage = _lineage_chain(run_dir, root)
+    extra = [r for r in _same_sizing_runs(run_dir, root, sizing, _lineage_cap()) if r not in lineage]
+    return lineage + extra
+
+
+def _lineage_chain(run_dir: Path, root: Path) -> list[str]:
     cap = _lineage_cap()
     seen = [run_dir.name]
     queue = [run_dir.name]
@@ -454,9 +565,9 @@ def _lineage_cap() -> int:
     return rl.CARRIED_HOP_CAP
 
 
-def _carry_lineage_found(base: Path, run_dir: Path, plugin: str, root: Path) -> Optional[bytes]:
-    """Copy the nearest lineage run's `pre-planning/<plugin>` found file (and its basis file, when present) into `base`; return the found bytes, else None."""
-    for prev in _lineage_runs(run_dir, root):
+def _carry_lineage_found(base: Path, run_dir: Path, plugin: str, root: Path, sizing: str = "") -> Optional[bytes]:
+    """Copy the nearest lineage or same-sizing run's `pre-planning/<plugin>` found file (and its basis file, when present) into `base`; return the found bytes, else None."""
+    for prev in _lineage_runs(run_dir, root, sizing):
         for top in ("state/warp", "scratch/warp"):
             src = root / top / prev / SLOT_PRE_PLANNING / plugin
             raw = _read(src / FOUND_FILE)
@@ -479,18 +590,33 @@ def _pre_planning(
     skipped: list[dict] = []
     degraded: set[str] = set()
     own_thin: set[str] = set()
+    rag_thin: set[str] = set()
     for p in providers:
         plugin = p["plugin"]
         base = run_dir / SLOT_PRE_PLANNING / plugin
         raw = _read(base / FOUND_FILE)
         if raw is None:
-            raw = _carry_lineage_found(base, run_dir, plugin, root)
+            raw = _carry_lineage_found(base, run_dir, plugin, root, sizing)
+        if raw is None and _provider_undispatched(run_dir, plugin):
+            remedy = _REFIRE_REMEDY
+            return _halt(
+                ac.BELT_CAUSE_AGENT_FAILED, plugin,
+                f"{plugin}: provider never dispatched: the run journal holds no agent-start for "
+                f"{SLOT_PRE_PLANNING}:{plugin}, so the gate ran before dispatch and {FOUND_FILE} cannot exist yet; "
+                f"remedy: {remedy}", remedy=remedy, undispatched=True)
         if raw is None:
             cause = _missing_found_cause(base, run_dir, root)
-            return _halt(
-                ac.BELT_CAUSE_OUTPUT_MISSING, plugin,
-                f"{plugin}: {FOUND_FILE} was not written under {base.relative_to(root).as_posix()}; "
-                f"expected {(base / FOUND_FILE).as_posix()}; {cause}")
+            message = (f"{plugin}: {FOUND_FILE} was not written under {base.relative_to(root).as_posix()}; "
+                       f"expected {(base / FOUND_FILE).as_posix()}; {cause}")
+            stand_in = {
+                "schema": "research-found-material", "schema_version": 1, "producer": str(p.get("agent_type") or ""),
+                "sizing": sizing, "findings": [],
+                "thin_corpus": [{"topic": "research-found-material", "owner": plugin, "note": f"found_missing: {cause}"}],
+            }
+            skipped.append({"plugin": plugin, "cause": ac.BELT_SKIP_FOUND_MISSING, "message": message})
+            degraded.add(plugin)
+            found.append((plugin, stand_in, (json.dumps(stand_in, indent=2, ensure_ascii=False) + "\n").encode("utf-8")))
+            continue
         try:
             doc = _check_found(raw, str(p.get("agent_type") or ""), sizing, root)
         except _Bad as exc:
@@ -500,6 +626,8 @@ def _pre_planning(
             "findings and thin_corpus are both empty" if owed and not doc["findings"] and not doc["thin_corpus"] else "")
         if doc["thin_corpus"]:
             own_thin.add(plugin)
+        if doc.get("rag_degraded"):
+            rag_thin.add(plugin)
         pinned = _pin_and_prune(doc, root)
         if pinned is not doc:
             doc = pinned
@@ -527,12 +655,12 @@ def _pre_planning(
     if not basis and not research and owing:
         names = ", ".join(p["plugin"] for p in owing)
         return _halt(ac.BELT_CAUSE_OUTPUT_MISSING, names, f"no provider ({names}) wrote {BASIS_FILE}; a building run owes at least one")
-    if _ue.UE_ADDON_PLUGIN in own_thin:
-        unproven = _unproven_bands(found, root)
+    if _ue.addon_plugins(providers) & own_thin:
+        unproven = _unproven_bands(found, root, providers)
         if unproven is not None:
             return unproven
-    thin = [{**row, "plugin": plugin} for plugin, doc, _ in found for row in doc["thin_corpus"]]
     findings = [{**row, "plugin": plugin} for plugin, doc, _ in found for row in doc["findings"]]
+    thin_corpus = bool(degraded or rag_thin) or not findings
     decision_ids = [_qualify(pl, d) for pl, b, _ in basis for d in b["sections"]]
     low = [_qualify(pl, d) for pl, b, _ in basis for d in b["low"]]
     commissions = [
@@ -542,25 +670,48 @@ def _pre_planning(
     ]
     shared = dict(
         decision_ids=decision_ids, low_confidence_ids=low, gap_ids=[c["id"] for c in commissions],
-        commissions=commissions, thin=thin, findings=findings, skipped=skipped,
+        commissions=commissions, thin=_thin_rows(found), findings=findings, skipped=skipped,
     )
     if research or not (low or commissions):
         return _reply(VERDICT_OK, written=_publish(run_dir, found, basis, sizing, root), **shared)
-    carried = _carried(commissions, sizing, run_dir, root)
+    leg_rows = _leg_rows(basis, commissions)
+    carried = _carried(leg_rows, sizing, run_dir, root)
     carried_ids = {c["id"] for c in carried}
-    rows = [r for r in _leg_rows(basis, commissions) if r["id"] not in carried_ids]
+    rows = [r for r in leg_rows if r["id"] not in carried_ids]
+    waived = _lane_waived(rows, own_thin, root)
+    if waived:
+        waived_ids = {r["id"] for r in waived}
+        rows = [r for r in rows if r["id"] not in waived_ids]
+        shared["skipped"] = [*skipped, *(
+            {"plugin": pl, "cause": ac.BELT_SKIP_RAG_DEGRADED, "message": (
+                f"{pl}: project_health reports the semantic lane degraded or mid-index; thin_corpus commissions "
+                f"{sorted(r['id'] for r in waived if r['plugin'] == pl)} waived, not answered")}
+            for pl in sorted({r["plugin"] for r in waived}))]
+        shared["waived"] = [{"id": r["id"], "plugin": r["plugin"], "reason": "lane_degraded"} for r in waived]
     if not rows:
         return _reply(VERDICT_OK, written=_publish(run_dir, found, basis, sizing, root, carried=carried), carried=carried, **shared)
     shared["commissions"] = rows
     shared["gap_ids"] = [r["id"] for r in rows]
     if not answers:
+        if thin_corpus:
+            found = _fold_commissions(found, rows, skipped)
+            return _reply(
+                VERDICT_OK, written=_publish(run_dir, found, basis, sizing, root, carried=carried), carried=carried,
+                **{**shared, "commissions": [], "gap_ids": [], "thin": _thin_rows(found)})
         _clear_answers(run_dir, rows)
         return _reply(VERDICT_RESEARCH_LEG, carried=carried, **shared)
     answered, missing = _read_answers(run_dir, rows)
     if missing:
-        unproven = _unproven_bands(found, root)
+        unproven = _unproven_bands(found, root, providers)
         if unproven is not None:
             return unproven
+        if thin_corpus:
+            found = _fold_commissions(found, missing, skipped)
+            written = _publish(run_dir, found, basis, sizing, root, answered, carried)
+            return _reply(
+                VERDICT_OK, written=written, answered_ids=[r["id"] for r, _ in answered],
+                answers_dir=(run_dir / ANSWERS_DIR).relative_to(root).as_posix(), carried=carried,
+                **{**shared, "commissions": [], "gap_ids": [], "thin": _thin_rows(found)})
         ids = [r["id"] for r in missing]
         text = f"the research leg left commissions unanswered: {ids}"
         return _halt(
@@ -571,6 +722,56 @@ def _pre_planning(
     return _reply(
         VERDICT_OK, written=written, answered_ids=[r["id"] for r, _ in answered], answers_dir=answers_dir,
         carried=carried, **shared)
+
+
+def _carry_only(run_dir: Path, providers: list[dict], sizing: str, root: Path) -> dict:
+    """`carried` with the published run-level `found_path` when every provider's found file (its own, else a lineage or same-sizing run's) validates; else a typed `gap`."""
+    gap = _reply(VERDICT_GAP, cause=GAP_NO_PRIOR_FOUND, message="no prior found material for this run's sizing")
+    if not providers:
+        return gap
+    found: list[tuple[str, dict, bytes]] = []
+    for p in providers:
+        plugin = p["plugin"]
+        base = run_dir / SLOT_PRE_PLANNING / plugin
+        raw = _read(base / FOUND_FILE)
+        if raw is None:
+            raw = _carry_lineage_found(base, run_dir, plugin, root, sizing)
+        if raw is None:
+            return gap
+        try:
+            doc = _check_found(raw, str(p.get("agent_type") or ""), sizing, root)
+        except _Bad as exc:
+            return _reply(VERDICT_GAP, cause=GAP_NO_PRIOR_FOUND, message=f"{plugin}: {exc}")
+        pinned = _pin_and_prune(doc, root)
+        if pinned is not doc:
+            doc = pinned
+            raw = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        found.append((plugin, doc, raw))
+    written = _publish(run_dir, found, [], sizing, root)
+    return _reply(VERDICT_CARRIED, found_path=written[0], written=written)
+
+
+def _thin_rows(found: list[tuple[str, dict, bytes]]) -> list[dict]:
+    """The providers' `thin_corpus` rows, each tagged with its `plugin`."""
+    return [{**row, "plugin": plugin} for plugin, doc, _ in found for row in doc["thin_corpus"]]
+
+
+def _fold_commissions(found: list[tuple[str, dict, bytes]], rows: list[dict], skipped: list[dict]) -> list[tuple[str, dict, bytes]]:
+    """`found` with each open commission in `rows` added as a thin row of its plugin's doc, and one `commission_unanswered` skip per plugin appended to `skipped`."""
+    folded = []
+    for plugin, doc, raw in found:
+        mine = [r for r in rows if r["plugin"] == plugin]
+        if mine:
+            doc = {**doc, "thin_corpus": [
+                *doc["thin_corpus"],
+                *({"topic": r["id"], "owner": plugin, "note": f"commission_unanswered: {r['question']}"} for r in mine)]}
+            raw = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            ids = [r["id"] for r in mine]
+            skipped.append({
+                "plugin": plugin, "cause": ac.BELT_SKIP_COMMISSION_UNANSWERED,
+                "message": f"{plugin}: the corpus is too thin to answer open commissions {ids}; carried as thin rows"})
+        folded.append((plugin, doc, raw))
+    return folded
 
 
 class _Bases(NamedTuple):
@@ -654,24 +855,40 @@ def _source_tokens(text: str) -> set[str]:
     return out
 
 
-def _run_context(sizing: str, run_dir: Path, root: Path) -> tuple[list[str], set[str]]:
-    """`(context paths of the run's sizing, source tokens of the `## Revise notes` of the run's requirements.md)`."""
+def _run_context(sizing: str, run_dir: Path, root: Path) -> tuple[list[str], set[str], str]:
+    """`(context paths of the run's sizing, source tokens of the `## Revise notes` of the run's requirements.md, that section's text)`."""
     try:
         paths = [_rel(p, root).rstrip("/") for p in read_em_context_paths(yaml.safe_load((root / sizing).read_text(encoding="utf-8")))] if sizing else []
     except (OSError, ValueError, AttributeError, TypeError, yaml.YAMLError):
         paths = []
     raw = _read(run_dir / "requirements.md")
     notes = _REVISE_NOTES.search(raw.decode("utf-8", errors="replace")) if raw else None
-    return [p for p in paths if p], _source_tokens(notes.group(1)) if notes else set()
+    text = notes.group(1) if notes else ""
+    return [p for p in paths if p], _source_tokens(text), text
+
+
+def _note_answer(notes: str, commission_id: str) -> Optional[list[str]]:
+    """The cites (URL/path tokens) of the revise-note entries that name `commission_id`, qualified or by its bare id (empty when the naming entries carry none); None when no entry names it."""
+    bare = commission_id.split("/", 1)[-1]
+    named = re.compile(
+        rf"(?<![\w/-])(?:{re.escape(commission_id)}|{re.escape(bare)})(?![\w-])")
+    cites: list[str] = []
+    hit = False
+    for entry in re.split(r"\n\s*\n|\n(?=[ \t]*(?:[-*]|\d+[.)])[ \t])", notes):
+        if named.search(entry):
+            hit = True
+            cites.extend(t for t in sorted(_source_tokens(entry)) if t not in cites)
+    return cites if hit else None
 
 
 def _carried(commissions: list[dict], sizing: str, run_dir: Path, root: Path) -> list[dict]:
     """`{id, sources, via}` per commission a building run already holds a source for: a `suggested_sources` entry that is
-    reachable, or a URL/path in the commission that is one of the run's context paths (or sits under one) or is cited in its revise notes."""
+    reachable, a URL/path in the commission that is one of the run's context paths (or sits under one) or is cited in its revise notes,
+    or a revise-note entry that names the commission id (with no cite it clears the commission as `revise_note_degraded`, no source held)."""
     if not commissions:
         return []
     bases = _search_bases()
-    ctx_paths, note_tokens = _run_context(sizing, run_dir, root)
+    ctx_paths, note_tokens, notes = _run_context(sizing, run_dir, root)
     ue = _ue.is_ue_repo(root)
     out = []
     for c in commissions:
@@ -685,7 +902,26 @@ def _carried(commissions: list[dict], sizing: str, run_dir: Path, root: Path) ->
         note = [t for t in toks if t in note_tokens]
         if ctx or note:
             out.append({"id": c["id"], "sources": ctx + [t for t in note if t not in ctx], "via": "context" if ctx else "revise_notes"})
+            continue
+        answer = _note_answer(notes, str(c["id"])) if notes else None
+        if answer:
+            out.append({"id": c["id"], "sources": answer, "via": "revise_notes"})
+        elif answer is not None:
+            out.append({"id": c["id"], "sources": [], "via": VIA_NOTE_DEGRADED})
     return out
+
+
+def _lane_waived(rows: list[dict], thin_plugins: set[str], root: Path) -> list[dict]:
+    """The `rows` whose provider raised a thin_corpus row while project_health judges the semantic lane degraded or mid-index; one health read, none when no row qualifies."""
+    cand = [r for r in rows if r.get("plugin") in thin_plugins]
+    if not cand:
+        return []
+    from coordinator_core.ops.dispatch_emit.stage_rag_gate_op import _semantic_lane_down
+
+    try:
+        return cand if _semantic_lane_down(str(root)) else []
+    except Exception:  # noqa: BLE001 - an unreadable health record is not a waiver
+        return []
 
 
 def _gaps_text(section: str) -> str:
@@ -774,7 +1010,8 @@ def _sources_section(carried: list[dict]) -> str:
     """The `## Commission sources` section: one `###` entry per carried commission id with the sources the run already holds."""
     parts = ["## Commission sources\n"]
     for row in carried:
-        parts.append(f"### {row['id']}\n\n" + "\n".join(f"- {s}" for s in row["sources"]) + "\n")
+        held = "\n".join(f"- {s}" for s in row["sources"]) or "- none held: proceeding degraded on a revise note naming this commission"
+        parts.append(f"### {row['id']}\n\n{held}\n")
     return "\n".join(parts)
 
 
@@ -895,7 +1132,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """Validate required research-belt output and record pipeline halts.
 
     Input: run_id, slot (pre-planning or end-of-run), providers, sizing, and optional research,
-    answers, writes, and tshirt. Without tshirt the sizing estimate applies. A UE run at M or
+    answers, writes, tshirt, and carry_only (pre-planning only: reuse the run's own, lineage or
+    same-sizing prior found material and reply carried with found_path, else gap with cause
+    no_prior_found_material; never halts). Without tshirt the sizing estimate applies. A UE run at M or
     above, or with unknown size, owes pre-planning and end-of-run; a known non-UE diff waives
     end-of-run. The gate resolves declared providers for mandatory slots and halts
     declaration_missing when none resolves. Other halt causes include agent_missing, agent_failed
@@ -947,6 +1186,11 @@ def _gate(params: dict, repo_root: Optional[Path] = None) -> dict:
     run whose every gap is carried replies ``ok`` as a building run; a ``refused`` reply also carries ``ok: false`` and ``error``: ``cause`` is one of `ask_contract.BELT_CAUSES` on a halt; ``thin``
     rows are routed flags and never halt, except that in a UE repo thin rows from, or a `knowledge_gap` halt over, the ue-addon provider's found doc halt `ue_bands_unsearched` unless it carries a valid `ue_bands_searched` block (a URL commission source never carries a gap there); end-of-run ``findings`` ride the ok reply for the fixer route and never halt (each finding row carries `class` (`belt_self` for a line about the research material: a missing sha pin, a non-bearing cite, a probe not run; else `diff`) and `halting`, true only for a diff-class MISS or unsourced-claim FINDING when ``writes`` is absent or touches a UE surface; header lines are not read and are counted in `headers_skipped`). A malformed report halts `output_malformed`; a mandatory report that is absent or unreadable halts `output_missing` or `agent_failed`, respectively. Writes
     only the pre-planning run-level files, and only on ok.
+
+    A provider with no found file yields a ``skipped`` row (`{plugin, cause: found_missing, message}`) and a thin row; nothing is written
+    into its directory. Open commissions over a thin corpus (a `rag_degraded` or `found_missing` provider, or no findings at all), unanswered
+    or with missing answers, become thin rows plus a ``skipped`` row (`cause: commission_unanswered`) and reply ``ok``; a healthy corpus
+    still replies ``research_leg``.
     """
     params = params if isinstance(params, dict) else {}
     # invariant: the engine hands a common_dir-scoped op the git common dir (`<repo>/.git`); run dirs live under the worktree.
@@ -983,6 +1227,8 @@ def _gate(params: dict, repo_root: Optional[Path] = None) -> dict:
         if miss is not None:
             return miss
     run_dir = root / "state" / "warp" / run_id
+    if slot == SLOT_PRE_PLANNING and params.get("carry_only") is True:
+        return _carry_only(run_dir, rows, sizing, root)
     if slot == SLOT_PRE_PLANNING:
         if not rows:
             return _reply(VERDICT_OK)

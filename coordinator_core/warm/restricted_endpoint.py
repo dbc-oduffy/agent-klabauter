@@ -240,7 +240,7 @@ def _serve_spawned(listener, control, parent, stopped, serve=None):
 
 
 @contextmanager
-def diagnostic_spawn(directory, argv, env, *, serve_submit=None):
+def diagnostic_spawn(directory, argv, env, *, serve_submit=None, before_spawn=None):
     """Host side of native exec --json. Only the spawned native parent can nominate its pipe child."""
     import subprocess
     import threading
@@ -260,6 +260,8 @@ def diagnostic_spawn(directory, argv, env, *, serve_submit=None):
                 yield child
             return
         control = stack.enter_context(_listen(directory / "spawn.sock"))
+        if before_spawn is not None:
+            before_spawn()
         with subprocess.Popen(argv, env=env, stdout=subprocess.PIPE) as child:
             stopped = threading.Event()
             thread = threading.Thread(target=_serve_spawned, args=(data, control, psutil.Process(child.pid), stopped, serve_submit))

@@ -86,3 +86,11 @@ def test_reviewer_brief_has_no_marker(tmp_path: Path, tmp_path_factory: pytest.T
     briefs = {r["id"]: (tmp_path / r["brief_path"]).read_text(encoding="utf-8") for r in reply["rows"]}
     assert MARKER + "C1 git rm" in briefs["C1"]
     assert "COORDINATOR_DISPATCH_ROW" not in briefs["S1"]
+
+
+def test_undeclared_writes_row_gets_no_marker_and_does_not_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_stage import _declared_delete_brief_clause
+    from coordinator_core.ops.dispatch_emit.spine_read import UNDECLARED
+
+    _channel_live(monkeypatch)
+    assert _declared_delete_brief_clause(RUN, "C1", UNDECLARED) == ""

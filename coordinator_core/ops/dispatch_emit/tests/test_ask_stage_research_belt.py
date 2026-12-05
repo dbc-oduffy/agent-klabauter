@@ -41,11 +41,6 @@ def test_ask_stage_checks_provider_artifacts_and_allows_retry(tmp_path, stage_be
     run = "belt-stage"
     params = {"run_id": run, "sizing_path": SIZING_REL, "writes": ["pkg/a.py"]}
     record = record_dir(tmp_path, run)
-    missing = ask_stage._handler(params, repo_root=tmp_path)
-    assert missing["research_belt"]["cause"] == "output_missing"
-    assert not (record / "manifest.json").exists()
-    assert not list(record.glob("*.spine.md"))
-
     found = record / "pre-planning" / "tools" / "research-found-material.json"
     found.parent.mkdir(parents=True)
     found.write_text(json.dumps(_found(agent="other:checker", sizing=SIZING_REL)), encoding="utf-8")
@@ -58,6 +53,18 @@ def test_ask_stage_checks_provider_artifacts_and_allows_retry(tmp_path, stage_be
     assert done["research_belt"]["verdict"] == "ok", done
     assert (record / "research-found-material.json").is_file()
     assert [r["id"] for r in reply_sidecar.read_reply(tmp_path, done["manifest_handle"])["rows"]] == ["X1"]
+
+
+def test_ask_stage_stages_a_run_whose_belt_provider_wrote_nothing(tmp_path, stage_belt):
+    run = "belt-stage"
+    assert not (record_dir(tmp_path, run) / "pre-planning").exists()
+    done = ask_stage._handler({"run_id": run, "sizing_path": SIZING_REL, "writes": ["pkg/a.py"]}, repo_root=tmp_path)
+    assert "error" not in done and "manifest_handle" in done, done
+    belt = done["research_belt"]
+    assert belt["verdict"] == "ok"
+    assert [(s["plugin"], s["cause"]) for s in belt["skipped"]] == [("tools", "found_missing")]
+    assert [r["owner"] for r in belt["thin"]] == ["tools"]
+    assert not (record_dir(tmp_path, run) / "pre-planning" / "tools").exists()
 
 
 @pytest.mark.parametrize(("writes", "floor"), [(["README.md"], "XS"), (["pkg/a.py"], "M")])

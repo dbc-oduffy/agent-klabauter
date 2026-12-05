@@ -663,6 +663,48 @@ def test_install_seeds_hooks_json_when_absent(monkeypatch, tmp_path):
     assert _fwd(ui._BIN_DIR) not in cmd.replace("\\", "/")
 
 
+@pytest.mark.skipif(os.name != "nt", reason="executes the installed Windows command line")
+@pytest.mark.parametrize("initial", ["fresh", "legacy-current", "legacy-old-root"])
+def test_windows_agy_install_repairs_legacy_command_quoting(monkeypatch, tmp_path, _engine, initial):
+    source = _stub_src(monkeypatch, tmp_path)
+    (source / ui.AGY_HOOK_SCRIPT).write_text(
+        "import json, sys; print(json.dumps(sys.argv[1:]))\n", encoding="utf-8"
+    )
+    dest = tmp_path / "installed scripts"
+    hooks = tmp_path / "hooks.json"
+    personal = b'"personal": { "command": "my-hook" }'
+    document = b"{" + personal
+    if initial != "fresh":
+        old_root = _engine if initial == "legacy-current" else _engine.with_name("previous engine")
+        with monkeypatch.context() as legacy:
+            legacy.setattr(ui, "os", _OsName("posix"))
+            if initial == "legacy-old-root":
+                legacy.setattr(ui, "_engine_args", lambda root: ("--engine-root", _fwd(root)))
+            entry = ui.agy_hook_entry(dest, old_root, sys.executable)
+        assert all("'" in command for command in _agy_commands(entry))
+        document += b", " + json.dumps({ui.AGY_HOOK_KEY: entry}).encode("utf-8")[1:-1]
+        monkeypatch.setattr(ui, "_console_python", lambda: "different-python.exe")
+    hooks.write_bytes(document + b"}\n")
+
+    args = ["--install", "--hosts", "agy"]
+    rc, out = _run(args, "2.1.316", dest, hooks)
+    assert rc == 0, out
+    command = _hook_cmd(hooks)
+    result = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert json.loads(result.stdout) == []
+    expected = "added" if initial == "fresh" else "updated"
+    assert f"agy hook {expected}" in out
+    installed = hooks.read_bytes()
+    assert json.loads(installed)["personal"] == {"command": "my-hook"}
+    commands = _agy_commands(json.loads(installed)[ui.AGY_HOOK_KEY])
+    assert all("'" not in cmd and _fwd(sys.executable) in cmd for cmd in commands)
+
+    rc, out = _run(args, "2.1.316", dest, hooks)
+    assert rc == 0 and "agy hook present" in out, out
+    assert hooks.read_bytes() == installed
+
+
 def test_install_leaves_existing_key_byte_identical(monkeypatch, tmp_path):
     _stub_src(monkeypatch, tmp_path)
     hp = tmp_path / "hooks.json"
@@ -875,7 +917,9 @@ def test_agy_seed_keeps_a_working_entry_byte_identical_when_the_process_resolves
 
 def test_agy_seed_argv_change_keeps_existing_interpreter_and_quoting_form(tmp_path, monkeypatch):
     hp = tmp_path / "hooks.json"
-    old = _double_quoted(ui.agy_hook_entry(tmp_path, "/e/old", _INTERP_A))
+    with monkeypatch.context() as legacy:
+        legacy.setattr(ui, "os", _OsName("posix"))
+        old = _double_quoted(ui.agy_hook_entry(tmp_path, "/e/old", _INTERP_A))
 
     def with_engine(node):
         if isinstance(node, dict):
@@ -1627,6 +1671,16 @@ def test_enrolled_update_uses_shared_runtime_callable(monkeypatch, tmp_path):
     assert len(seen) == 1 and seen[0][1]["consent"] is True
 
 
+def _assert_managed_skills_root(rules: str, expected: Path) -> None:
+    _, begin, rest = rules.partition(ui.DOCTRINE_BEGIN)
+    block, end, _ = rest.partition(ui.DOCTRINE_END)
+    assert begin and end
+    assert expected.is_absolute()
+    assert f"`{expected}`" in block
+    assert f"`{expected}/<name>/SKILL.md`" in block
+    assert not re.search(r"\{[A-Z_]+\}", block)
+
+
 def test_strict_codex_cli_honors_relative_plugin_root_from_later_project(runtime_box, monkeypatch):
     root, _ = runtime_box
     plugin = _engine_tree_and_plugin(monkeypatch, root.parent)
@@ -1653,8 +1707,8 @@ def test_strict_codex_cli_honors_relative_plugin_root_from_later_project(runtime
     rules = override.read_text(encoding="utf-8")
     assert "Operator override." in rules and ui._seed().DOCTRINE_BEGIN in rules
     assert not override.with_name("AGENTS.md").exists()
-    catalog = Path(re.search(r"The full skill catalog is `([^`]+)`", rules).group(1))
-    assert catalog.is_absolute() and catalog == plugin / "skills"
+    catalog = plugin / "skills"
+    _assert_managed_skills_root(rules, catalog)
     assert (catalog / "plan" / "SKILL.md").read_text(encoding="utf-8") == "on-demand plan"
     core_skill = Path.home() / ".agents" / "skills" / "one" / "SKILL.md"
     assert core_skill.read_text(encoding="utf-8") == "# one\n"
@@ -1875,13 +1929,11 @@ def test_doctrine_reinstall_is_idempotent_and_keeps_foreign_text(tmp_path):
 def test_rendered_doctrine_binds_skills_root_to_the_named_skills_tree_and_leaves_no_token(tmp_path):
     skills = tmp_path / "plugin" / "skills"
     block = ui.render_peer_doctrine(tmp_path, skills_root=skills)
-    assert f"The full skill catalog is `{skills}`" in block
-    assert f"read `{skills}/<name>/SKILL.md`" in block
-    assert not re.search(r"\{[A-Z_]+\}", block)
+    _assert_managed_skills_root(block, skills)
 
 
 def test_rendered_doctrine_defaults_skills_root_to_the_installers_skills_tree(tmp_path):
-    assert f"The full skill catalog is `{ui.SKILLS_ROOT}`" in ui.render_peer_doctrine(tmp_path)
+    _assert_managed_skills_root(ui.render_peer_doctrine(tmp_path), ui.SKILLS_ROOT)
 
 
 def test_doctrine_uninstall_removes_only_the_block(tmp_path):
@@ -3492,8 +3544,8 @@ def test_install_binds_skills_root_to_the_plugin_skills_tree_and_a_reinstall_is_
     home, rc, _ = _default_install(monkeypatch, tmp_path, argv)
     agents = home / ".codex" / "AGENTS.md"
     first = agents.read_text(encoding="utf-8")
-    assert rc == 0 and f"The full skill catalog is `{plugin / 'skills'}`" in first
-    assert not re.search(r"\{[A-Z_]+\}", first.split(ui.DOCTRINE_BEGIN, 1)[1])
+    assert rc == 0
+    _assert_managed_skills_root(first, plugin / "skills")
     assert ui.main(list(argv), version_text="2.1.316", dest_dir=tmp_path / "dest", out=io.StringIO()) == 0
     assert agents.read_text(encoding="utf-8") == first
 
@@ -7002,7 +7054,9 @@ def test_no_installed_host_command_names_an_engine_root(tmp_path):
 
 
 def test_enrolment_imports_the_engine_when_it_is_not_already_on_the_path(tmp_path):
-    root = Path(ui.__file__).resolve().parents[2]
+    import coordinator_core
+
+    root = Path(coordinator_core.__file__).resolve().parents[1]
     script = ("import importlib.util,sys;spec=importlib.util.spec_from_file_location('ui',sys.argv[1]);"
               "ui=importlib.util.module_from_spec(spec);spec.loader.exec_module(ui);"
               "before='coordinator_core' in sys.modules;ui._put_engine_on_path(sys.argv[2]);"

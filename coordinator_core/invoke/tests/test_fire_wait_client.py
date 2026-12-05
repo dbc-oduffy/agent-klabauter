@@ -223,20 +223,26 @@ def test_client_deadline_bounds_a_record_the_engine_never_times_out():
     assert len(ticks) == 4
 
 
-def test_unknown_fire_returns_at_once_with_exit_one(monkeypatch):
+@pytest.mark.parametrize("stream", [False, True])
+def test_unknown_fire_returns_at_once_with_exit_one(monkeypatch, stream):
     calls, sleeps = _install_fake_engine(monkeypatch, [_reply(None, found=False)])
 
-    stdout, stderr, code = _run({"fire_id": FIRE_ID})
+    stdout, stderr, code = _run({"fire_id": FIRE_ID}, stream=stream)
 
     assert code == 1
     assert len(calls) == 1
     assert sleeps == []
-    lookup, = (json.loads(line) for line in stderr.splitlines() if line.startswith('{"event": "stage"'))
+    if stream:
+        lookup, result = map(json.loads, stdout.splitlines())
+        assert '"event": "stage"' not in stderr
+    else:
+        lookup, = (json.loads(line) for line in stderr.splitlines() if line.startswith('{"event": "stage"'))
+        result = json.loads(stdout)
     assert (lookup["event"], lookup["lookup"], lookup["fire_id"]) == (
         "stage", "error: fire not found", FIRE_ID,
     )
     assert lookup["terminal_outcome"] is None
-    assert json.loads(stdout) == _reply(None, found=False)
+    assert result == _reply(None, found=False)
 
 
 def test_wait_rpc_error_prints_one_final_json_line(monkeypatch):

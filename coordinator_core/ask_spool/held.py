@@ -272,14 +272,21 @@ def hold(
         parsed = payload if isinstance(payload, dict) else None
         raw = json.dumps(payload, sort_keys=True).encode("utf-8")
     fields = _hold_fields(_typed(repo, blockers, now), on_blocker_dead, fire, now)
-    twin = record.pending_duplicate(repo, parsed) if parsed else None
+    issued_deadline = fire.get("issued_deadline") if fire else None
+    twin = record.pending_duplicate(repo, parsed, issued_deadline=issued_deadline) if parsed else None
     if twin:
         _hold_existing(repo, twin, fields, grant)
         return twin
     if grant is not None and fire and fire.get("principal"):
         fields["fire"] = {**fields["fire"], "token": grant(raw)}
+    tool_use_id = tool_use_id or _NONCE_PREFIX + secrets.token_hex(8)
+    if fire and "issued_deadline" in fire:
+        from coordinator_core.ops.workflow_fire import queue_grant
+
+        spool_id = record.spool_id_for(session_id, tool_use_id, raw)
+        queue_grant.bind_issued_spool(repo, spool_id, raw, fields["fire"])
     spool_id, _ = record.spool_ask(
-        repo, raw, session_id=session_id, tool_use_id=tool_use_id or _NONCE_PREFIX + secrets.token_hex(8),
+        repo, raw, session_id=session_id, tool_use_id=tool_use_id,
         reason=reason, spooled_at=now, header_extra=fields,
     )
     return spool_id

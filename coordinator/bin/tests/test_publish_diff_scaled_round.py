@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing.home_sandbox import sandbox_home
+
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 _BIN_DIR = Path(__file__).resolve().parent.parent
@@ -264,6 +266,49 @@ def test_second_warm_round_with_no_change_creates_no_commit(world):
     assert _git(world.dest, "rev-parse", "HEAD") == head
     assert len(world.published_calls()) == calls_before, "an empty-delta row stages nothing"
     assert _git(world.dest, "status", "--porcelain").strip() == ""
+
+
+def test_sync_only_warm_round_scans_pinned_prebuilt_doors_without_a_source_delta(world, monkeypatch):
+    sandbox_home(monkeypatch, world.tmp / "home")
+    rc, out = world.run()
+    assert rc == 0, out
+    calls_before = len(world.published_calls())
+    artifacts = {rel: rel.encode() for rel in publish._DOOR_ARTIFACT_RELS}
+    monkeypatch.setattr(publish, "_CLOSURE_PACKAGE_NAME", world.plugin.name)
+    monkeypatch.setattr(publish, "_read_door_prebuilt", lambda *_: artifacts)
+    monkeypatch.setattr(publish, "_engine_row_derived_writes", lambda *_: {})
+    monkeypatch.setattr(publish, "_round_engine_stamp", lambda *_: None)
+
+    def write_prebuilt(repo_root, union_root, *, warm, engine_stamp, prebuilt):
+        assert warm and prebuilt is artifacts
+        files = {}
+        for rel, payload in prebuilt.items():
+            path = union_root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(payload)
+            files[rel] = path
+        return True, files, frozenset()
+
+    seen = set()
+
+    def record_gate_scope(*args, union_scopes, **kwargs):
+        for root, (_dest, paths, cold) in union_scopes.items():
+            assert not cold
+            seen.update(path.relative_to(root).as_posix() for path in paths)
+        return True
+
+    monkeypatch.setattr(publish, "_rebuild_round_door", write_prebuilt)
+    monkeypatch.setattr(publish, "dispatch_end_of_run_private_name_gate", record_gate_scope)
+
+    rc, out = world.run(
+        "--no-commit", "--source-ref", world.src_head,
+        "--door-prebuilt", str(world.tmp / "prebuilt"), "--door-prebuilt-sha256", "a" * 64,
+    )
+
+    assert rc == 0, out
+    assert "warm: base" in out and "0 source paths" in out
+    assert world.published_calls()[calls_before:] == [("process_target", frozenset())]
+    assert seen == set(artifacts)
 
 
 def test_head_advance_on_unpublished_paths_creates_no_commit(world):

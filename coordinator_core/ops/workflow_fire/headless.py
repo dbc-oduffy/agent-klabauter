@@ -39,6 +39,15 @@ def _save_record(path: Path, record: dict) -> None:
     from coordinator_core.ops.workflow_fire.fire_owner_index import write_record
 
     def publish() -> bytes:
+        try:
+            existing = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            existing = None
+        if (isinstance(existing, dict) and existing.get('state') == 'exited'
+                and existing.get('terminal_witness') and not record.get('terminal_witness')):
+            record.clear()
+            record.update(existing)
+            return path.read_bytes()
         fire._pair_iso_twin(record)
         text = json.dumps(record, indent=2).replace('\n', os.linesep)
         return fire._publish_receipt_bytes(path, text.encode('utf-8'))
@@ -95,6 +104,9 @@ def _spawn_worker(command: list[str], *, cwd, env, stdout, popen=None, windows: 
             raise
         kwargs['creationflags'] = base
         return spawn()
+
+
+_ORIGINAL_SPAWN_WORKER = _spawn_worker
 
 
 def _pid_birth(pid: int) -> float | None:
@@ -199,7 +211,15 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
           backend: str = 'codex', concurrency_cap: int | None = fire.DEFAULT_CONCURRENCY_CAP,
           timeout_s: int = DEFAULT_TIMEOUT_S, args: dict | None = None, run_id: str | None = None,
           caller_session_id: str | None = None, expected: str | None = None,
-          private_engine: dict | None = None, refire: bool = False) -> dict:
+          private_engine: dict | None = None, refire: bool = False,
+          issued_deadline: object = None) -> dict:
+    from dataclasses import asdict
+    import math
+    from coordinator_core.ops.workflow_fire.issued_deadline import (
+        CustodiedWorker, DeadlineRefused, QualifiedFire, bind_issued_deadline,
+        current_issued_deadline, issued_run_binding, launch_issued_custodian, parse_issued_deadline,
+    )
+
     check_backend(backend)
     if concurrency_cap is not None and (type(concurrency_cap) is not int or concurrency_cap < 1):
         raise ValueError('concurrency_cap must be a positive integer')
@@ -215,6 +235,15 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
     if not script.is_absolute() and cwd is not None:
         script = Path(cwd) / script
     script = script.absolute()
+    supplied_bound = parse_issued_deadline(issued_deadline) if issued_deadline is not None else None
+    context_bound = current_issued_deadline()
+    durable_bound = issued_run_binding(cwd or str(script.parent), run_id=run_id, script_path=script)
+    present_bounds = [b for b in (supplied_bound, context_bound, durable_bound) if b is not None]
+    if any(b != present_bounds[0] for b in present_bounds[1:]):
+        raise DeadlineRefused('binding-mismatch')
+    bound = present_bounds[0] if present_bounds else None
+    if bound is not None:
+        timeout_s = max(1, min(timeout_s, int(math.ceil(bound.work_remaining_s()))))
     forward_to_host = sandboxed_spawn.caller_is_sandboxed()
     if not forward_to_host:
         try:
@@ -239,22 +268,51 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
                    'expected': digest, 'run_id': run_id, 'args': args, 'caller_session_id': caller_session_id,
                    'notify_to': notify_to, 'concurrency_cap': concurrency_cap, 'timeout_s': timeout_s,
                    'refire': refire or None}
+        if bound is not None:
+            forward['issued_deadline'] = asdict(bound)
         if private_engine is not None:
             forward['private_engine'] = private_engine
-        return sandboxed_spawn.forward_spawn_to_warm('workflow.fire', {k: v for k, v in forward.items() if v is not None or k == 'cwd'}, str(repo))
+        with bind_issued_deadline(bound):
+            return sandboxed_spawn.forward_spawn_to_warm(
+                'workflow.fire',
+                {k: v for k, v in forward.items() if v is not None or k == 'cwd'},
+                str(repo),
+            )
+    if bound is not None:
+        bound.remaining_ns()
     worker_root = Path(__file__).resolve().parents[3] if private_spec is not None else _worker_engine_root()
     registry, identifier, record_path, record = fire.reserve_fire(
         script, repo, digest, expected=expected, concurrency_cap=concurrency_cap, notify_to=notify_to,
         refire=refire,
     )
     if record.get('already_fired'):
+        if bound is not None:
+            resolved_run = run_id or record.get('run_id') or script.name.removesuffix('.workflow.mjs')
+            expected_qf = QualifiedFire(bound.allocation_id, resolved_run, digest, record['fire_id'])
+            if (record.get('issued_deadline') != asdict(bound)
+                    or record.get('qualified_fire') != asdict(expected_qf)):
+                raise DeadlineRefused('binding-mismatch')
+        elif record.get('issued_deadline') is not None:
+            raise DeadlineRefused('binding-mismatch')
         return record
     artifacts = registry / 'headless' / identifier
     record.update(engine_root=str(worker_root))
     record.update(backend=backend, executor='headless', timeout_s=timeout_s,
                   args=args or {}, run_id=run_id, caller_session_id=caller_session_id,
                   script_sha256=digest, artifact_dir=str(artifacts), journal_path=str(artifacts / 'journal.jsonl'))
-    _publish_owned_fire(record, Path(repo), identifier, run_id, caller_session_id)
+    qualified = None
+    if bound is not None:
+        resolved_run = run_id or (script.name.removesuffix('.workflow.mjs') if script.name.endswith('.workflow.mjs') else None)
+        if not resolved_run:
+            raise DeadlineRefused('invalid-fire-binding')
+        qualified = QualifiedFire(bound.allocation_id, resolved_run, digest, identifier)
+        record.update(
+            run_id=resolved_run,
+            issued_deadline=asdict(bound),
+            qualified_fire=asdict(qualified),
+            terminal_witness_path=str(artifacts / 'terminal-witness.json'),
+        )
+    _publish_owned_fire(record, Path(repo), identifier, record.get('run_id'), caller_session_id)
     child = None
     try:
         if backend == 'codex' and caller_session_id:
@@ -286,15 +344,35 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
         admission = admit_before_spawn_in_process('headless-workflow-worker', 0.5)
         if not admission.admitted:
             raise RuntimeError(f'headless Workflow worker not admitted: {admission.reason}')
-        with log.open('wb') as output:
-            child = _spawn_worker(command, cwd=repo, env=env, stdout=output)
+        if bound is not None and qualified is not None and _spawn_worker is _ORIGINAL_SPAWN_WORKER and os.name == 'posix':
+            from functools import partial
+
+            child = launch_issued_custodian(
+                qualified=qualified, deadline=bound, command=command, cwd=repo,
+                env=env, log_path=log, artifacts=artifacts, record_path=record_path,
+                spawn_fn=lambda cmd, *, cwd, env, pass_fds=(): _spawn_worker(
+                    cmd, cwd=cwd, env=env, stdout=subprocess.DEVNULL,
+                    popen=partial(subprocess.Popen, pass_fds=pass_fds),
+                ),
+            )
+            pid_birth = child.pid_birth
+        else:
+            if bound is not None:
+                bound.remaining_ns()
+            with log.open('wb') as output:
+                child = _spawn_worker(command, cwd=repo, env=env, stdout=output)
+            pid_birth = _pid_birth(child.pid)
         # Before the gate, a crash is execution-unknown. The worker itself marks
         # execution_started=True after observing the released gate, so the parent
         # never overwrites a quickly completed child's terminal record.
-        record.update(pid=child.pid, pid_birth=_pid_birth(child.pid), state='running', started_at=time.time(), log_path=str(log), command=command,
+        record.update(pid=child.pid, pid_birth=pid_birth, state='running', started_at=time.time(), log_path=str(log), command=command,
                       execution_started=None, driver_receipt_path=str(artifacts / 'process.json'))
         fire._write_record(record_path, record)
+        if bound is not None:
+            bound.remaining_ns()
         (artifacts / 'start').touch()
+        if isinstance(child, CustodiedWorker):
+            child.release_gate()
         for _ in range(fire._LIVENESS_POLL_ATTEMPTS):
             exit_code = child.poll()
             if exit_code is not None:
@@ -498,6 +576,12 @@ def _invoke_source(op: str, params: dict, repo: str, artifacts: Path, timeout: f
         if isinstance(result, dict) and isinstance(result.get('fire_args'), dict):
             result = {**result, 'fire_args': {k: v for k, v in result['fire_args'].items() if k != 'runToken'}}
         return result
+    from coordinator_core.ops.workflow_fire.issued_deadline import DeadlineRefused, current_issued_deadline
+
+    bound = current_issued_deadline()
+    mono_deadline = time.monotonic() + timeout
+    if bound is not None:
+        timeout = min(timeout, bound.remaining_s())
     request, response = artifacts / 'request.json', artifacts / 'response.json'
     request_bytes = json.dumps({'op': op, 'params': params, 'repo_root': repo}).encode("utf-8")
     request.write_bytes(request_bytes)
@@ -513,11 +597,16 @@ def _invoke_source(op: str, params: dict, repo: str, artifacts: Path, timeout: f
     if reply is not None:
         response.write_text(json.dumps(reply), encoding='utf-8')
     else:
+        cold_timeout = mono_deadline - time.monotonic()
+        if bound is not None:
+            cold_timeout = min(cold_timeout, bound.remaining_s())
+        if cold_timeout <= 0:
+            raise TimeoutError(f'{op} deadline expired before cold fallback')
         env = dict(os.environ, COORDINATOR_WARM='0')
         env['PYTHONPATH'] = str(_executor_root())
         with (artifacts / 'stdout.log').open('wb') as out, (artifacts / 'stderr.log').open('wb') as err:
             child = subprocess.run([sys.executable, '-P', '-m', 'coordinator_core.ops.workflow_fire.cold_operation', str(request), str(response)],
-                cwd=repo, env=env, stdout=out, stderr=err, check=True, timeout=timeout,
+                cwd=repo, env=env, stdout=out, stderr=err, check=True, timeout=cold_timeout,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         response_bytes = response.read_bytes()
         if observation is not None:
@@ -1195,7 +1284,8 @@ def _reverify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float,
     try:
         if run_id:
             from coordinator_core.session.record_homes import home_dir
-            if run_id != run_key or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id):
+            from coordinator_core.ops.review_prep import run_lineage
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id) or run_key not in run_lineage(root, run_id):
                 raise ValueError("review inventory belongs to a different run")
             run_dir = Path(home_dir(str(root), "warp")) / run_id
             manifest = json.loads((run_dir / "manifest.json").read_bytes())
@@ -1453,6 +1543,8 @@ def _journal_gate_commands(agent_dir: Path, request_id: str, journal) -> None:
 def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
             private_engine_factory=None) -> dict:
     from coordinator_core.codex_runner.workflow import run_agent
+    from coordinator_core.ops.workflow_fire.issued_deadline import bind_issued_deadline, parse_issued_deadline
+
     runner = agent_runner or run_agent
     record = json.loads(record_path.read_text(encoding='utf-8'))
     artifacts = Path(record['artifact_dir'])
@@ -1461,13 +1553,28 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
             guard.write(str(os.getpid()))
     except FileExistsError:
         raise RuntimeError('this workflow executor has already started; inspect its durable record')
+    bound = parse_issued_deadline(record['issued_deadline']) if record.get('issued_deadline') is not None else None
     deadline = time.monotonic() + record.get('timeout_s', DEFAULT_TIMEOUT_S)
+
+    def _remaining_work() -> float:
+        rem = deadline - time.monotonic()
+        if bound is not None:
+            rem = min(rem, bound.work_remaining_s())
+        return rem
+
     try:
         while not (artifacts / 'start').exists():
+            if bound is not None:
+                bound.remaining_ns()
             if time.monotonic() > deadline:
                 raise TimeoutError('parent did not release workflow start gate')
             time.sleep(.05)
+        if bound is not None:
+            bound.remaining_ns()
         record = json.loads(record_path.read_text(encoding='utf-8'))
+        if record.get('issued_deadline') is not None:
+            bound = parse_issued_deadline(record['issued_deadline'])
+            bound.remaining_ns()
         record['execution_started'] = True
         _save_record(record_path, record)
     except Exception as exc:
@@ -1506,12 +1613,14 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
             private.roster['terminal_contract'] = contract
             record['private_engine_resources'] = private.resource_plan()
             checkpoint()
-            remaining = deadline - time.monotonic()
+            remaining = _remaining_work()
             if remaining <= 0:
                 raise TimeoutError('workflow deadline expired before private engine startup')
             record['private_engine_ready'] = private.start(timeout_s=min(10, remaining))
             checkpoint()
             journal({'type': 'private-engine-ready', 'binding': record['private_engine_ready']})
+        if bound is not None:
+            bound.remaining_ns()
         kwargs = {'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0)} if os.name == 'nt' else {}
         args_path = artifacts / 'args.json'
         args_path.write_text(json.dumps(record.get('args', {})), encoding='utf-8')
@@ -1519,7 +1628,8 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
             process = subprocess.Popen([shutil.which('node'), str(Path(__file__).with_name('runtime.mjs')), str(script), str(args_path)],
                                        cwd=record['repo_root'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=stderr, text=True, encoding='utf-8', **kwargs)
-            timer = threading.Timer(max(.1, deadline-time.monotonic()), lambda: process.kill())
+            timer_budget = _remaining_work() if bound is not None else max(.1, deadline - time.monotonic())
+            timer = threading.Timer(max(.02, timer_budget), lambda: process.kill())
             timer.daemon = True
             timer.start()
             gate_lock = threading.Lock()
@@ -1537,6 +1647,10 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                     raise ValueError('host operation requires its bound root workflow')
 
             def respond(event) -> None:
+                with bind_issued_deadline(bound):
+                    _respond_inner(event)
+
+            def _respond_inner(event) -> None:
                 nonlocal gate_started, gate_receipt, emitted_root, staged_binding, staged_contract, observed_landing, sizing_actor
                 nonlocal refused_product
                 reply = {'id': event['id']}
@@ -1546,7 +1660,9 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                 product_request = False
                 product_refusal = None
                 try:
-                    remaining = deadline - time.monotonic()
+                    if bound is not None:
+                        bound.remaining_ns()
+                    remaining = _remaining_work()
                     if remaining <= 0:
                         raise TimeoutError('workflow deadline expired before queued agent dispatch')
                     if process.poll() is not None:
@@ -1797,6 +1913,8 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                                 _journal_gate_commands(agent_dir, request_id, journal)
                             if private is not None and spawned:
                                 private.end_worker(request_id)
+                    if bound is not None:
+                        bound.remaining_ns()
                 except Exception as exc:
                     reply['error'] = f'{type(exc).__name__}: {exc}'
                     if isinstance(getattr(exc, 'denial', None), dict):
@@ -1876,34 +1994,49 @@ def execute(record_path: Path, *, agent_runner=None, terminal_runner=_land,
                                                 {**record, **record.get('emitted_root', {})}.get('run_id'))
                 if twin_sha is None:
                     break
+                if bound is not None:
+                    bound.remaining_ns()
+                if timer:
+                    timer.cancel()
                 terminal, error = False, None
                 process = subprocess.Popen(
                     [shutil.which('node'), str(Path(__file__).with_name('runtime.mjs')),
                      staged_binding['script_path'], str(args_path), '--staged-sha', twin_sha],
                     cwd=record['repo_root'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=stderr, text=True, encoding='utf-8', **kwargs)
+                stage_budget = _remaining_work() if bound is not None else max(.1, deadline - time.monotonic())
+                timer = threading.Timer(max(.02, stage_budget), lambda: process.kill())
+                timer.daemon = True
+                timer.start()
                 pump()
+        if bound is not None:
+            bound.remaining_ns()
         record.update(result=result)
         halt_refusal = (record.get('halt_commit_outcome') or {}).get('refused')
         if halt_refusal in _HALT_CONTRACT_REFUSALS:
             raise RuntimeError(halt_refusal)
         # A wake digest may still ask the terminal handler to record halt
         # artifacts. Preserve that authored action before classifying its outcome.
-        if terminal_runner is _land and private is not None:
-            if isinstance(result, dict) and result.get('next_action'):
-                raise RuntimeError('private Workflow returned an unconsumed terminal action')
-            landing = (json.loads(Path(record['terminal_finalizer']['receipt_path']).read_text(encoding='utf-8'))['result']
-                       if record.get('terminal_finalizer') else None)
-        elif terminal_runner is _land and observed_landing is not None:
-            landing = observed_landing
-        elif terminal_runner is _land:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError('workflow deadline expired before terminal action')
-            landing = _land(result, str(script), Path(record['repo_root']),
-                artifacts=artifacts / 'terminal', timeout=remaining)
-        else:
-            landing = terminal_runner(result, str(script), Path(record['repo_root']))
+        with bind_issued_deadline(bound):
+            if terminal_runner is _land and private is not None:
+                if isinstance(result, dict) and result.get('next_action'):
+                    raise RuntimeError('private Workflow returned an unconsumed terminal action')
+                landing = (json.loads(Path(record['terminal_finalizer']['receipt_path']).read_text(encoding='utf-8'))['result']
+                           if record.get('terminal_finalizer') else None)
+            elif terminal_runner is _land and observed_landing is not None:
+                landing = observed_landing
+            elif terminal_runner is _land:
+                remaining = deadline - time.monotonic()
+                if bound is not None:
+                    remaining = min(remaining, bound.remaining_s())
+                if remaining <= 0:
+                    raise TimeoutError('workflow deadline expired before terminal action')
+                landing = _land(result, str(script), Path(record['repo_root']),
+                    artifacts=artifacts / 'terminal', timeout=remaining)
+            else:
+                landing = terminal_runner(result, str(script), Path(record['repo_root']))
+        if bound is not None:
+            bound.remaining_ns()
         record.update(landing=landing)
         failure = _result_failure(result) or _result_failure(landing, landing=True)
         if failure:

@@ -182,22 +182,18 @@ def test_a_missing_owner_still_notices_the_gem(tmp_path):
     assert len(_notices(tmp_path, GEM)) == 1
 
 
-def test_a_failing_fire_is_retried_then_the_ask_is_closed_quoting_the_failure(tmp_path):
+def test_a_failing_fire_is_retried_on_its_backoff_and_noticed_held_once_never_closed(tmp_path):
     run_id = _ask(tmp_path, age=1000)
     fire = Fire(fail=True)
     now = NOW
-    for _ in range(drain.FIRE_ATTEMPT_CAP):
+    for attempt in range(1, 6):
         result = _drain(tmp_path, fire, now=now)
-        assert result["never_launched"] == 1 and result["refired"] == 0
+        assert result["never_launched"] == 1 and result["refired"] == 0 and len(fire.calls) == attempt
+        assert _drain(tmp_path, fire, now=now + 1).get("closed", 0) == 0 and len(fire.calls) == attempt
         assert _marker(tmp_path, run_id) is None
         now += 3000
         os.utime(tmp_path / RECORD_DIR_ROOT / run_id, (now - 1000, now - 1000))
-    assert len(fire.calls) == drain.FIRE_ATTEMPT_CAP
-    result = _drain(tmp_path, fire, now=now)
-    assert result["closed"] == 1 and len(fire.calls) == drain.FIRE_ATTEMPT_CAP
-    marker = _marker(tmp_path, run_id)
-    assert marker["halted"] == drain.MINTED_NEVER_LAUNCHED and "spawn refused" in marker["reason"]
-    assert [n["action"] for n in _notices(tmp_path, OWNER)] == ["closed"]
+    assert [n["action"] for n in _notices(tmp_path, OWNER)] == ["held"]
 
 
 def test_a_fire_that_exits_before_execution_counts_as_a_failed_attempt(tmp_path):

@@ -400,7 +400,7 @@ def _diagnostic_install(environ, *, host_submit=False):
     return generation / "codex", directory
 
 
-def _spawn_codex_events(cmd, env, *, allocation=None):
+def _spawn_codex_events(cmd, env, *, allocation=None, issued_deadline=None):
     """Forward the native JSON event stream immediately and retain the first failed submit or fire."""
     install = _diagnostic_install(env, host_submit=True) if allocation else (
         _diagnostic_install(env) if sys.platform == "darwin" else None)
@@ -414,7 +414,8 @@ def _spawn_codex_events(cmd, env, *, allocation=None):
         def serve(conn, peer, parent):
             serve_submit_connection(conn, command_process=peer, native_process=parent,
                                     caller_env=identity.copy(), allocation=allocation)
-        child_context = diagnostic_spawn(install[1], cmd, env, serve_submit=serve)
+        child_context = diagnostic_spawn(install[1], cmd, env, serve_submit=serve,
+                                         before_spawn=issued_deadline.remaining_ns if issued_deadline else None)
     elif install and Path(cmd[0]).resolve() == install[0]:
         from coordinator_core.warm.restricted_endpoint import diagnostic_spawn
         child_context = diagnostic_spawn(install[1], cmd, env)
@@ -558,7 +559,7 @@ def _codex_workdir(extra: list[str], cwd: str | None) -> str:
 def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, environ=None,
            prepare_only=False, platform=None, native_executable=None, mint=uuid.uuid4,
            name=None, resume=None, cwd=None, runner=subprocess.run, open_runs=None,
-           spawn_captured=_spawn_captured, issued_submit=None) -> int:
+           spawn_captured=_spawn_captured, issued_submit=None, issued_deadline_fd=None) -> int:
     """Write the grant and run the CLI with the token env; returns an exit code.
 
     claude is not supervised: `claude --bg [-n NAME | --resume ID]` runs captured in `cwd` on both OSes and
@@ -585,6 +586,10 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
               "use --prepare-only and start the CLI from it", file=sys.stderr)
         return REFUSED
     allocation = None
+    bound = None
+    if issued_deadline_fd is not None and issued_submit is None:
+        print("headless-em-launch: refused: issued-deadline-requires-issued-submit", file=sys.stderr)
+        return REFUSED
     if issued_submit is not None:
         if (family != "codex" or platform != "darwin" or prepare_only or native_executable
                 or not cwd or extra[:1] != ["exec"] or "--json" not in extra):
@@ -600,6 +605,27 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
             print("native-host-submit-v1 is not installed", file=sys.stderr)
             return REFUSED
         native_executable = str(install[0])
+        from coordinator_core.ops.workflow_fire.issued_deadline import (
+            DeadlineRefused, approval_from_fd, request_digest, snapshot_at,
+        )
+        if not os.path.samefile(_codex_workdir(extra, cwd), cwd):
+            raise ValueError("issued submit workspace differs from the native launch workspace")
+        issue = Path(issued_submit)
+        info = issue.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
+                or issue.parent.resolve().is_relative_to(Path(cwd).resolve())):
+            raise PermissionError("issued submit requires a private host allocation")
+        authorized_params = json.loads(issue.read_bytes())
+        try:
+            approved = approval_from_fd(issued_deadline_fd) if issued_deadline_fd is not None else None
+            directory_fd = os.open(issue.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                bound = snapshot_at(directory_fd, approved=approved, request_sha256=request_digest(authorized_params))
+            finally:
+                os.close(directory_fd)
+        except DeadlineRefused as exc:
+            print(f"headless-em-launch: refused: {exc}", file=sys.stderr)
+            return REFUSED
     cli = native_executable
     if not cli and family == "codex" and platform == "darwin" and extra[:1] == ["exec"] and "--json" in extra:
         install = _diagnostic_install(environ)
@@ -643,15 +669,8 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
         return REFUSED
     if issued_submit is not None:
         from coordinator_core.ops.workflow_fire.host_submit import HostSubmit
-        if not os.path.samefile(_codex_workdir(extra, cwd), cwd):
-            raise ValueError("issued submit workspace differs from the native launch workspace")
-        issue = Path(issued_submit)
-        info = issue.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
-                or issue.parent.resolve().is_relative_to(Path(cwd).resolve())):
-            raise PermissionError("issued submit requires a private host allocation")
-        allocation = HostSubmit(authorized_params=json.loads(issue.read_bytes()), workspace=cwd,
-                                receipt_directory=issue.parent, launcher_session_id=sid)
+        allocation = HostSubmit(authorized_params=authorized_params, workspace=cwd,
+                                receipt_directory=issue.parent, launcher_session_id=sid, issued_deadline=bound)
         config = {"COORDINATOR_HOST_SUBMIT_SOCKET": str(install[1] / "submit.sock"),
                   "PATH": str(install[0].parent) + os.pathsep + environ.get("PATH", os.defpath)}
         flags = []
@@ -709,7 +728,11 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
             print(json.dumps({"refused": "agy_grant_tamper", "paths": tampered}), file=sys.stderr)
             return REFUSED
     elif allocation is not None:
-        code = _spawn_codex_events(cmd, {**environ, **child}, allocation=allocation)
+        try:
+            code = _spawn_codex_events(cmd, {**environ, **child}, allocation=allocation, issued_deadline=bound)
+        except DeadlineRefused as exc:
+            print(f"headless-em-launch: refused: {exc}", file=sys.stderr)
+            return REFUSED
     elif family == "codex" and extra and extra[0] in _CODEX_SUBCOMMANDS and "--json" in extra and spawn is _spawn:
         code = _spawn(cmd, {**environ, **child}, codex_events=True)
     else:
@@ -866,6 +889,7 @@ def main(argv=None, **kw):
     ap.add_argument("--session-id")
     ap.add_argument("--prepare-only", action="store_true")
     ap.add_argument("--issued-submit", type=Path, help="host-owned canonical params for one default-fire submit")
+    ap.add_argument("--issued-deadline-fd", type=int)
     ap.add_argument("--native-executable")
     ap.add_argument("--name")
     ap.add_argument("--resume")
@@ -873,7 +897,7 @@ def main(argv=None, **kw):
     ns = ap.parse_args(args)
     return launch(ns.family, extra, session_id=ns.session_id, prepare_only=ns.prepare_only,
                   native_executable=ns.native_executable, name=ns.name, resume=ns.resume,
-                  cwd=ns.cwd, issued_submit=ns.issued_submit, **kw)
+                  cwd=ns.cwd, issued_submit=ns.issued_submit, issued_deadline_fd=ns.issued_deadline_fd, **kw)
 
 
 if __name__ == "__main__":

@@ -376,3 +376,64 @@ def test_install_scripts_copies_the_boot(tmp_path: Path) -> None:
     dest = tmp_path / "dest"
     assert _installer.VIBE_BOOT in _installer.install_scripts(src, dest)
     assert (dest / _installer.VIBE_BOOT).read_text(encoding="utf-8") == "# boot\n"
+
+
+def _nt_shim(plugin, tmp_path, monkeypatch, files, run):
+    """Generated vibe shim with os.name simulated as nt over a settings home holding `files` in bin/."""
+    import os
+    import types
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "vibe")
+    main, ns = _load_shim(out)
+    home = tmp_path / "home"
+    (home / "bin").mkdir(parents=True)
+    for name in files:
+        (home / "bin" / name).write_text("", encoding="utf-8")
+    monkeypatch.setitem(ns, "os", types.SimpleNamespace(name="nt", environ=os.environ, path=os.path))
+    monkeypatch.setattr(ns["subprocess"], "run", run)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.setenv("COMSPEC", "C:/Windows/System32/cmd.exe")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"{}")))
+    return main, home
+
+
+class _Done:
+    returncode = 0
+
+
+def test_windows_shim_spawns_the_exe_once_when_it_is_installed(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    main, home = _nt_shim(plugin, tmp_path, monkeypatch, ["hook-run.exe", "hook-run.cmd"], lambda c, **kw: calls.append(c) or _Done())
+    assert main(["hooks.a"]) == 0
+    assert calls == [[str(home / "bin" / "hook-run.exe"), "hooks.a"]]
+
+
+def test_windows_shim_runs_the_cmd_through_comspec_when_only_the_cmd_is_installed(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    main, home = _nt_shim(plugin, tmp_path, monkeypatch, ["hook-run.cmd"], lambda c, **kw: calls.append(c) or _Done())
+    assert main(["hooks.a"]) == 0
+    assert calls == ['"C:/Windows/System32/cmd.exe" /d /s /c "%s hooks.a"' % (home / "bin" / "hook-run.cmd")]
+
+
+def test_windows_shim_falls_back_to_the_cmd_when_the_exe_is_blocked(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        if isinstance(cmd, list):
+            raise OSError(4551, "blocked by Smart App Control")
+        return _Done()
+
+    main, home = _nt_shim(plugin, tmp_path, monkeypatch, ["hook-run.exe", "hook-run.cmd"], run)
+    assert main(["hooks.a"]) == 0
+    assert len(calls) == 2 and calls[0][0].endswith("hook-run.exe") and "/d /s /c" in calls[1]
+
+
+def test_windows_shim_names_every_door_it_tried_and_exits_127_when_none_runs(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    def run(cmd, **kw):
+        raise FileNotFoundError(2, "nope")
+
+    main, _ = _nt_shim(plugin, tmp_path, monkeypatch, [], run)
+    assert main(["hooks.a"]) == 127
+    err = capfd.readouterr().err
+    assert "hook-run.exe" in err and "cmd.exe" in err and "tried" in err

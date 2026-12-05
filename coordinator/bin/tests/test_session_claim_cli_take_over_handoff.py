@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.complete
+pytestmark = [pytest.mark.complete, pytest.mark.usefixtures("_claim_path_never_reaches_real_origin")]
 
 _BIN_DIR = Path(__file__).resolve().parent.parent
 
@@ -79,13 +79,45 @@ def test_plan_still_dispatches_to_plan_verb(stub):
     assert handoff_calls == []
 
 
-@pytest.mark.parametrize("token", ["memo", "row", "artifact"])
+@pytest.mark.parametrize("token", ["row", "artifact"])
 def test_other_class_is_usage_error_and_imports_nothing(monkeypatch, token):
     def _boom():
         raise AssertionError("take-over-claim must not import claims for an unsupported class")
 
     monkeypatch.setattr(_cli, "_import_module", _boom)
     assert _cli.main(["take-over-claim", token, "x", "--justification", "y"]) == 2
+
+
+def test_memo_class_against_a_local_bare_remote_lands_its_claim_ref_only_on_the_local_bare_remote(monkeypatch, tmp_path):
+    import subprocess
+    import types
+
+    from coordinator_core.session import fleet_memo_claim as real
+
+    flags = ["-c", "user.name=t", "-c", "user.email=t@localhost"]
+
+    def git(cwd, *args):
+        subprocess.run(
+            ["git", *flags, *args], cwd=str(cwd), check=True, capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
+    bare = tmp_path / "remote.git"
+    bare.mkdir()
+    git(bare, "init", "--bare", "-q")
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    git(clone, "init", "-q")
+    git(clone, "commit", "--allow-empty", "-q", "-m", "seed")
+    git(clone, "remote", "add", "origin", str(bare))
+    monkeypatch.setattr(_cli, "_import_session_core", lambda: types.SimpleNamespace(resolve_session_id=lambda cwd=None: "sess-new"))
+    monkeypatch.setattr(_cli, "_import_fleet_memo_claim", lambda: real)
+    assert _cli.main(["take-over-claim", "memo", "x.md", "--justification", "y", str(clone)]) == 0
+    refs = subprocess.run(
+        ["git", "ls-remote", str(bare), real.ref_name("x.md")], capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout
+    assert real.ref_name("x.md") in refs
 
 
 def test_handoff_missing_justification_value_exits_2(stub):

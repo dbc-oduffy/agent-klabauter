@@ -61,7 +61,7 @@ from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV
 from coordinator_core.ops.workflow_fire.headless_agents import (AgentPolicyDenied, fill_omitted_nullable,
                                                                policy_denial, unwrap_rpc_envelope, _first_json_value, clamp_max_length)
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
-from coordinator_core._settings_home import settings_home
+from coordinator_core._settings_home import settings_home, settings_home_basename
 from coordinator_core.locked_write import LockTimeout, held_lock
 
 DEFAULT_AGENT_PEAK_GIB = 1.0
@@ -1446,7 +1446,10 @@ _WINDOWS_CALL_FORM = {
 }
 
 
-_SETTINGS_HOME_INVOKE = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke"'
+def _settings_home_invoke() -> str:
+    return f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/coordinator-invoke"'
+
+
 _OP_ID = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*")
 
 

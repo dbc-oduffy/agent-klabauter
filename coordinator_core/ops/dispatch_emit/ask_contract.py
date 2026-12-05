@@ -114,6 +114,9 @@ BELT_CAUSE_ALIGNMENT_FINDING = "alignment_finding"
 BELT_CAUSE_UE_BANDS_UNSEARCHED = "ue_bands_unsearched"
 #: A skip, not a halt cause (so not in `BELT_CAUSES`): a provider's example-retrieval-repo index was degraded, its owed basis is waived and a thin row stands in.
 BELT_SKIP_RAG_DEGRADED = "rag_degraded"
+#: Skips, not halt causes: a provider wrote no found file (a thin row stands in), and open commissions over a thin corpus became thin rows.
+BELT_SKIP_FOUND_MISSING = "found_missing"
+BELT_SKIP_COMMISSION_UNANSWERED = "commission_unanswered"
 BELT_CAUSES = (
     BELT_CAUSE_AGENT_MISSING,
     BELT_CAUSE_AGENT_FAILED,
@@ -2507,6 +2510,9 @@ class StageManifest:
     #: another run left, which no kept blob of this run may credit as its own. Serialised only when
     #: non-empty; an absent key reads as ``{}``.
     foreign_at_baseline: dict[str, str] = field(default_factory=dict)
+    #: Declared write paths dirty at baseline that belong to the submitting session (uncontested by live peers)
+    #: and were adopted out of `write_baseline` and `foreign_at_baseline`. Serialised only when non-empty.
+    session_adopted: tuple[str, ...] = ()
     #: Plan chunk ids a ledger resume holds unrun; serialised only when non-empty, an absent
     #: key (a pre-change manifest) reads as ``()``.
     held_ids: tuple[str, ...] = ()
@@ -2538,6 +2544,8 @@ class StageManifest:
             out["write_baseline"] = dict(self.write_baseline)
         if self.foreign_at_baseline:
             out["foreign_at_baseline"] = dict(self.foreign_at_baseline)
+        if self.session_adopted:
+            out["session_adopted"] = list(self.session_adopted)
         if self.wave_test_targets:
             out["wave_test_targets"] = {k: list(v) for k, v in self.wave_test_targets.items()}
         if self.memo_close:
@@ -2609,4 +2617,5 @@ class StageManifest:
             foreign_at_baseline={
                 str(k): str(v) for k, v in (data.get("foreign_at_baseline") or {}).items() if isinstance(v, str)
             },
+            session_adopted=tuple(str(i) for i in data.get("session_adopted") or ()),
         )

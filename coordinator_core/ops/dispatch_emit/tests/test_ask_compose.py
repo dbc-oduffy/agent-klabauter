@@ -249,7 +249,7 @@ def test_return_carries_the_plan_routes_terminal_commit_next_action():
 
 def test_size_phase_schema_and_prompt_require_gated_rows():
     script = _expand_body_blocks(_compose())
-    size_stage = script.split("const _scoutedFirst = await", 1)[1].split("_writes = _scouted", 1)[0]
+    size_stage = script.split("const _scoutedRaw = _keptScout ?? await", 1)[1].split("_writes = _scouted", 1)[0]
     assert '"gated"' in size_stage and '"owner_repo"' in size_stage
     assert "`gated`" in size_stage
 

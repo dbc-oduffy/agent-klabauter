@@ -210,9 +210,9 @@ def test_halt_constants_pinned_and_classed():
     assert (rag_use.HALT_PROJECT_RAG_UNUSED, rag_use.HALT_PROJECT_RAG_CADENCE,
             rag_use.HALT_PROJECT_RAG_NOT_SERVING, rag_use.HALT_UE_CORPUS_GAP) == (
         "example_retrieval_repo_unused", "example_retrieval_repo_cadence", "example_retrieval_repo_not_serving", "ue_corpus_gap")
-    for kind in (rag_use.HALT_PROJECT_RAG_UNUSED, rag_use.HALT_PROJECT_RAG_CADENCE,
-                 rag_use.HALT_PROJECT_RAG_NOT_SERVING, rag_use.HALT_UE_CORPUS_GAP):
+    for kind in (rag_use.HALT_PROJECT_RAG_UNUSED, rag_use.HALT_PROJECT_RAG_NOT_SERVING, rag_use.HALT_UE_CORPUS_GAP):
         assert not hrc.is_mechanical(kind) and hrc.is_irreversible(kind)
+    assert hrc.is_mechanical(rag_use.HALT_PROJECT_RAG_CADENCE) and not hrc.is_irreversible(rag_use.HALT_PROJECT_RAG_CADENCE)
     assert rag_use.RAG_NOT_USED == "rag_not_used"
 
 
@@ -447,3 +447,22 @@ def test_agent_usage_counts_ue_calls_by_prefix_or_engine_band():
     assert flag("mcp__project-rag__project_semantic_search", {"bands": ["project", "Engine_runtime"]}) is True
     assert flag("mcp__project-rag__project_semantic_search", {"query": "x"}) is False
     assert flag("mcp__project-rag__project_semantic_search", {"band": "project"}) is False
+
+
+def test_ue_cadence_clause_reads_roles_and_only_on_ue_tier(tmp_path, monkeypatch):
+    roles = {"ue_cadence": {"window_tool_calls": 7, "min_rag_calls": 3}}
+    monkeypatch.setattr(rag_use, "rag_tier", lambda root, **kw: "ue")
+    clause = rag_use.ue_cadence_clause(tmp_path, roles)
+    assert "7 tool calls" in clause and "at least 3 " in clause and "12" not in clause
+    for tier in ("rag", "none"):
+        monkeypatch.setattr(rag_use, "rag_tier", lambda root, _t=tier, **kw: _t)
+        assert rag_use.ue_cadence_clause(tmp_path, roles) is None
+
+
+def test_ue_cadence_clause_never_raises(tmp_path, monkeypatch):
+    def boom(root, **kw):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(rag_use, "rag_tier", boom)
+    assert rag_use.ue_cadence_clause(tmp_path, {}) is None
+    assert rag_use.ue_cadence_clause(None) is None

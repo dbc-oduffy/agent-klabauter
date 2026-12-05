@@ -29,6 +29,24 @@ REVIEW_PHASE_TITLE = "Falsifier integrity"
 REVIEWER_AGENT_TYPE = "coordinator:falsifier-integrity-reviewer"
 
 
+#: invariant: only these reply fields are folded; `contamination`, `body` and each tell's `note` are prose the caller never reads.
+CALLER_CONSUMED_FIELDS = ("verdict", "tells")
+
+
+def reviewer_return_js(report_path_js: str) -> list[str]:
+    """Execute-loop lines for reviewer reply ``_v``: the full reply is queued in ``_verdictReports`` at
+    ``report_path_js`` (the engine persists it; the read-only reviewer never writes), and the row returns
+    only the status line, the structured fields and ``Sidecar: <path>``."""
+    verdict_field, tells_field = CALLER_CONSUMED_FIELDS
+    return [
+        f"        const _rp = {report_path_js};",
+        "        _verdictReports.push({ path: _rp, text: JSON.stringify(_v) });",
+        f"        const _fired = (Array.isArray(_v.{tells_field}) ? _v.{tells_field} : [])"
+        ".filter((t) => t && t.status === 'FIRED').map((t) => String(t.tell));",
+        f"        return 'DONE: ' + r.id + ' verdict ' + _v.{verdict_field} + ' tells ' + JSON.stringify(_fired) + '\\nSidecar: ' + _rp;",
+    ]
+
+
 def reviewer_agent_model() -> str:
     """The reviewer's model from ``emit``'s agent table; imported lazily because
     ``emit`` imports this module at load."""

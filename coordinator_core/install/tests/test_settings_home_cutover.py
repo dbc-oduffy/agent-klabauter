@@ -437,14 +437,17 @@ def test_undo_without_journal_is_refused(tmp_path):
 
 
 @POSIX_ONLY
-def test_undo_leaves_a_file_edited_after_the_rewrite(tmp_path):
+def test_undo_settles_a_file_its_writer_rewrote_after_the_rewrite(tmp_path):
     ctx = make_ctx(tmp_path)
     populate(ctx)
     assert cut.apply(ctx) == cut.EXIT_OK
     (ctx.base / ".zshrc").write_text("export EDITED=1\n")
-    assert cut.undo(ctx) == cut.EXIT_STUCK
+    assert cut.undo(ctx) == cut.EXIT_OK, out(ctx)
     assert (ctx.base / ".zshrc").read_text() == "export EDITED=1\n"
-    assert "changed since the rewrite" in out(ctx)
+    assert f"settled, rewritten since by its own writer and nothing to swap back: {ctx.base / '.zshrc'}" in out(ctx)
+    journal = json.loads((ctx.journal_dir / "journal.json").read_text())
+    assert journal["status"] == "undone"
+    assert [e["path"] for e in journal["files"] if e.get("settled")] == [str(ctx.base / ".zshrc")]
 
 
 def _gipsy_codex_config(old):
@@ -1546,23 +1549,147 @@ def test_apply_reruns_undo_on_a_leftover_undo_incomplete_journal(tmp_path):
     zshrc = ctx.base / ".zshrc"
     before = zshrc.read_bytes()
     assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
-    zshrc.write_text("export EDITED=1\n")
+    zshrc.unlink()
+    zshrc.mkdir()
     assert cut.undo(ctx) == cut.EXIT_STUCK
     status = lambda: json.loads((ctx.journal_dir / "journal.json").read_text())["status"]
     assert status() == "undo-incomplete"
 
-    assert cut.apply(ctx, dry_run=True) == cut.EXIT_OK
-    assert "would re-run undo" in out(ctx)
+    ctx.out = io.StringIO()
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_REFUSED
+    assert "would refuse" in out(ctx) and f"could not restore {zshrc}" in out(ctx)
     assert status() == "undo-incomplete" and not (ctx.journal_dir / "archive").exists()
 
     assert cut.apply(ctx) == cut.EXIT_REFUSED
-    assert f"changed since the rewrite: {zshrc}" in out(ctx).split("still incomplete", 1)[1]
+    assert f"could not restore {zshrc}" in out(ctx).split("still incomplete", 1)[1]
+    assert "nothing was changed" not in out(ctx)
     assert status() == "undo-incomplete" and ctx.old.is_dir() and not ctx.new.exists()
 
+    zshrc.rmdir()
     zshrc.write_bytes(before)
+    ctx.out = io.StringIO()
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_OK
+    assert "would re-run undo" in out(ctx) and status() == "undo-incomplete"
     assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
     archived = list((ctx.journal_dir / "archive").iterdir())
     assert len(archived) == 1 and archived[0].name.endswith("-undo-incomplete")
     assert json.loads((archived[0] / "journal.json").read_text())["status"] == "undone"
     assert (archived[0] / "backups").is_dir()
     assert status() == "applied"
+
+
+class LaunchctlRun(FakeRun):
+    """A FakeRun that tracks which launchd labels are loaded; `refuse` labels never bootstrap."""
+
+    def __init__(self, loaded, refuse=()):
+        super().__init__()
+        self.loaded = set(loaded)
+        self.refuse = set(refuse)
+
+    def __call__(self, argv, env=None, timeout=30, input=None):
+        if argv[0] == "launchctl" and argv[1] in ("bootout", "bootstrap", "print"):
+            label = argv[-1].rsplit("/", 1)[-1] if argv[1] != "bootstrap" else json_label(argv[-1])
+            self.calls.append(list(argv))
+            if argv[1] == "bootout":
+                self.loaded.discard(label)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[1] == "bootstrap":
+                ok = label not in self.refuse
+                if ok:
+                    self.loaded.add(label)
+                return subprocess.CompletedProcess(argv, 0 if ok else 5, "", "")
+            return subprocess.CompletedProcess(argv, 0 if label in self.loaded else 113, "", "")
+        return super().__call__(argv, env=env, timeout=timeout, input=input)
+
+
+def json_label(plist_path):
+    return plistlib.loads(Path(plist_path).read_bytes())["Label"]
+
+
+OWNED_LABELS = {"com.unimatrix.autolink", "com.project-rag.daemon"}
+
+
+def _launchctl_ctx(tmp_path, refuse=("com.other.agent",)):
+    run = LaunchctlRun(OWNED_LABELS | {"com.other.agent"}, refuse)
+    ctx = make_ctx(tmp_path, run=run, hooks=_hooks(sleep=lambda s: None))
+    populate(ctx)
+    (ctx.base / "Library" / "LaunchAgents" / "com.other.agent.plist").write_bytes(plistlib.dumps({
+        "Label": "com.other.agent", "ProgramArguments": ["/bin/sh", f"{ctx.old}/other.sh"],
+    }))
+    procs = [(5001, 1, _owned_argv(ctx))]
+    live = {5001}
+    ctx.hooks.update(
+        processes=lambda c: [
+            {"pid": pid, "ppid": pp, "text": a, "argv": a, "argv_exact": True, "started": 1.0, "env_readable": True}
+            for pid, pp, a in procs if pid in live and c.old.exists()
+        ],
+        alive=lambda c, pids: [p for p in pids if p in live],
+        signal=lambda c, pid, name: live.discard(pid),
+    )
+    return ctx, run
+
+
+def test_a_dry_run_over_a_malformed_leftover_journal_refuses_without_crashing(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    jpath = ctx.journal_dir / "journal.json"
+    journal = json.loads(jpath.read_text())
+    journal["status"] = "undo-incomplete"
+    del journal["files"]
+    jpath.write_text(json.dumps(journal))
+    ctx.out = io.StringIO()
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_REFUSED
+    assert "would refuse" in out(ctx) and "could not read the leftover journal" in out(ctx)
+
+
+@POSIX_ONLY
+def test_a_refused_leftover_journal_apply_leaves_every_service_loaded(tmp_path):
+    ctx, run = _launchctl_ctx(tmp_path, refuse=())
+    zshrc = ctx.base / ".zshrc"
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    run.refuse = {"com.other.agent"}
+    zshrc.unlink()
+    zshrc.mkdir()
+    assert cut.undo(ctx) == cut.EXIT_STUCK
+    run.loaded.clear()
+    ctx.out = io.StringIO()
+    assert cut.apply(ctx) == cut.EXIT_REFUSED
+    assert OWNED_LABELS <= run.loaded, out(ctx)
+    assert "nothing was changed" not in out(ctx)
+    assert "com.other.agent" in out(ctx)
+
+
+@POSIX_ONLY
+def test_a_leftover_journal_with_a_live_rewritten_file_settles_and_apply_proceeds(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    zshrc = ctx.base / ".zshrc"
+    zshrc.write_text("export WRITER=1\n")
+    journal = json.loads((ctx.journal_dir / "journal.json").read_text())
+    journal["status"] = "undo-incomplete"
+    journal["errors"] = ["left as is, changed since the rewrite"]
+    (ctx.journal_dir / "journal.json").write_text(json.dumps(journal))
+    ctx.out = io.StringIO()
+    assert cut.apply(ctx, dry_run=True) == cut.EXIT_OK, out(ctx)
+    ctx.out = io.StringIO()
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    archived = list((ctx.journal_dir / "archive").iterdir())
+    assert json.loads((archived[0] / "journal.json").read_text())["status"] == "undone"
+    assert ctx.new.is_dir() and not ctx.old.exists()
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize("refusal", ["neither", "both", "preflight"])
+def test_every_early_refusal_leaves_each_launchd_label_loaded(tmp_path, refusal):
+    run = LaunchctlRun(OWNED_LABELS)
+    hooks = _hooks(preflight=lambda c: (refusal != "preflight", "no"))
+    ctx = make_ctx(tmp_path, run=run, hooks=hooks)
+    if refusal != "neither":
+        populate(ctx)
+    if refusal == "both":
+        ctx.new.mkdir()
+        (ctx.new / "x").write_text("x")
+    assert cut.apply(ctx) == cut.EXIT_REFUSED
+    assert run.loaded == OWNED_LABELS, out(ctx)

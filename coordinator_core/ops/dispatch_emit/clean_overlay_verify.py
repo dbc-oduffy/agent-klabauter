@@ -3557,9 +3557,59 @@ def _peer_trimmed_overrides(root: Path, run_id: str, heads: Mapping[str, Optiona
         except Exception as exc:  # noqa: BLE001 -- an unreadable side keeps worktree bytes
             print(f"[clean-export] advisory: peer hunks of {rel} not excluded ({type(exc).__name__}: {exc})", file=sys.stderr)
             continue
+        if trimmed is None:
+            trimmed = _recorded_delta_bytes(root, run_id, rel, heads[rel] or b"")
         if trimmed is not None:
             out[rel] = trimmed
     return out
+
+
+def _delta_blocks_in_worktree(root: Path, path: str, head: bytes, delta: bytes, tree: bytes) -> bool:
+    """True when every block of `delta` against `head` appears whole among the blocks of `tree` against `head`
+    (check-in form): the recorded delta is not stale against the current HEAD."""
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
+    from coordinator_core.ops.dispatch_emit.kept_work import checkin_form
+
+    lifted, delta_form = checkin_form(root, path, tree), checkin_form(root, path, delta)
+    if lifted is None or delta_form is None:
+        return False
+    h = head.splitlines(keepends=True)
+
+    def blocks(other: bytes) -> set:
+        lines = other.splitlines(keepends=True)
+        return {(tuple(h[i1:i2]), tuple(lines[j1:j2])) for _t, i1, i2, j1, j2 in ohc.split_opcodes(h, lines)}
+
+    own = blocks(delta_form)
+    return bool(own) and own <= blocks(lifted)
+
+
+def _recorded_delta_bytes(root: Path, run_id: str, path: str, head: bytes) -> Optional[bytes]:
+    """The bytes of the blob the run chain's `withheld-own-delta.json` records for `path` (HEAD plus only the run's
+    own change; the run's own record wins over a `resumed_from` predecessor's); None when no record names it, the
+    blob is unreadable, or a block of it is absent from the worktree bytes (stale against `head`). The
+    fallback for a peer-shared path whose blocks cannot be split. Never raises."""
+    try:
+        from coordinator_core.git.git_dir import resolve_git_common_dir
+        from coordinator_core.git.git_objects import read_object
+        from coordinator_core.ops.dispatch_emit.hunk_provenance import recorded_own_delta
+        from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
+
+        chain = [run_id, *(r for r in _resumed_chain(root, run_id) if safe_id(r))]
+        blob = next((b for b in (recorded_own_delta(root, name).get(path) for name in chain) if b), None)
+        if not blob:
+            return None
+        obj = read_object(resolve_git_common_dir(root), blob)
+        if obj is None or obj[0] != "blob":
+            print(f"[clean-export] advisory: recorded own delta blob of {path} unreadable; worktree bytes kept", file=sys.stderr)
+            return None
+        if not _delta_blocks_in_worktree(root, path, head, obj[1], (root / path).read_bytes()):
+            print(f"[clean-export] advisory: recorded own delta of {path} is stale against HEAD; worktree bytes kept", file=sys.stderr)
+            return None
+        print(f"[clean-export] advisory: {path} peer hunks cannot be split; verified as HEAD plus the run's recorded own delta", file=sys.stderr)
+        return obj[1]
+    except Exception as exc:  # noqa: BLE001 -- an unreadable record keeps the worktree bytes
+        print(f"[clean-export] advisory: recorded own delta of {path} not read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
 
 
 def _same_kept_as_peer(root: Path, run_id: str, path: str) -> Optional[bytes]:

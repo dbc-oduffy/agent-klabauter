@@ -249,3 +249,13 @@ def test_piped_stdout_survives_a_cp1252_default(tmp_path):
     assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
     assert b"UnicodeEncodeError" not in result.stderr
     assert "\u25b1" in result.stdout.decode("utf-8", "strict")
+
+
+def test_gauge_counts_current_usage_tokens_not_a_percentage_of_the_whole_window(tmp_path):
+    payload = json.loads(_payload("sl-gauge"))
+    payload["context_window"] = {
+        "total_input_tokens": 298654, "context_window_size": 1000000, "used_percentage": 75,
+        "current_usage": {"input_tokens": 4, "output_tokens": 364,
+                          "cache_creation_input_tokens": 530, "cache_read_input_tokens": 298120}}
+    line = _run(json.dumps(payload).encode("utf-8"), tmp_path).stdout.decode("utf-8")
+    assert "30%" in line  # 298654 / (1000000 - 13000); the percentage route reads 76%

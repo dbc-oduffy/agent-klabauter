@@ -221,8 +221,12 @@ def submit_ask(
         from coordinator_core.hooks.submit_engine_ask import evaluate as hook_evaluate
 
         evaluate = hook_evaluate
+    from coordinator_core.ops.workflow_fire.issued_deadline import DeadlineRefused
+
     try:
         envelope = evaluate(payload)
+    except DeadlineRefused as exc:
+        return _refused(exc.code, f"Issued submit deadline refused ({exc.code}).")
     except Exception as exc:
         lock_dir = _denied_lock_dir(exc)
         if lock_dir:

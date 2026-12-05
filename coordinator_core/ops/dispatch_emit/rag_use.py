@@ -434,6 +434,27 @@ def load_gated_roles(plugin_root: str | Path | None = None, session_id: Optional
             "source": "file"}
 
 
+def ue_cadence_clause(repo_root: str | Path, roles: Optional[dict] = None) -> Optional[str]:
+    """The sentence telling a gated agent the example-retrieval-repo cadence it is judged on, or None.
+
+    Returned only when `rag_tier(repo_root) == "ue"`; the window and minimum come from
+    `roles["ue_cadence"]` (else `load_gated_roles()`), never a literal. Never raises.
+    """
+    try:
+        if repo_root is None or rag_tier(repo_root) != TIER_UE:
+            return None
+        cad = (roles if roles is not None else load_gated_roles()).get("ue_cadence") or _UE_CADENCE_FALLBACK
+        window, minimum = _as_int(cad.get("window_tool_calls")), _as_int(cad.get("min_rag_calls"))
+        if window <= 0 or minimum <= 0:
+            return None
+        return (
+            f"Cadence: make at least {minimum} example-retrieval-repo call(s) in every window of {window} tool calls, "
+            f"counted from your first tool call; a longer gap halts the run."
+        )
+    except Exception:  # noqa: BLE001 -- a brief clause never turns a bug into an emit failure
+        return None
+
+
 def is_gated(agent_type: Any, roles: dict) -> bool:
     """True when `agent_type` matches a gated pattern and no exempt pattern (exempt wins)."""
     t = str(agent_type or "").strip().lower()

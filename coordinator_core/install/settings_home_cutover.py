@@ -915,6 +915,7 @@ def _quiesce(ctx: Ctx, journal: dict, holders: list, services: tuple = ()) -> No
 
 def _unquiesce(ctx: Ctx, journal: dict, restoring: bool = False) -> None:
     """Boot journaled agents back in; owned services start from their rewritten definitions, or from the restored ones when `restoring`."""
+    failed: list = []
     for a in journal.get("agents", []):
         if not a.get("booted_out") or a.get("owned"):
             continue
@@ -923,15 +924,20 @@ def _unquiesce(ctx: Ctx, journal: dict, restoring: bool = False) -> None:
             if not (r and r.returncode == 0):
                 loaded = _spawn(ctx, ["launchctl", "print", f"{_domain(ctx)}/{a['label']}"])
                 if not (loaded and loaded.returncode == 0):
-                    raise CutoverError(f"could not boot {a['label']} back in")
+                    failed.append(f"could not boot {a['label']} back in")
         elif a["kind"] == "systemd":
             r = _spawn(ctx, ["systemctl", "--user", "start", a["unit"]])
             if not (r and r.returncode == 0):
-                raise CutoverError(f"could not start {a['unit']}")
-    if restoring:
-        owned_service_lifecycle.undo_owned_start(ctx, journal)
-    else:
-        owned_service_lifecycle.start_owned(ctx, journal)
+                failed.append(f"could not start {a['unit']}")
+    try:
+        if restoring:
+            owned_service_lifecycle.undo_owned_start(ctx, journal)
+        else:
+            owned_service_lifecycle.start_owned(ctx, journal)
+    except Exception as exc:
+        failed.append(str(exc))
+    if failed:
+        raise CutoverError("; ".join(failed))
 
 
 def _rename(ctx: Ctx, journal: dict) -> None:
@@ -1192,13 +1198,22 @@ def _settle_leftover_journal(ctx: Ctx, dry_run: bool) -> bool:
     if not leftover or leftover.get("status") != "undo-incomplete":
         return True
     if dry_run:
+        try:
+            blockers = [r["error"] for r in _classify_undo_files(ctx, leftover, _live_path) if r["action"] == "error"]
+        except Exception as exc:
+            blockers = [f"could not read the leftover journal's file list: {exc!r}"]
+        if blockers:
+            ctx.say("would refuse: re-running undo on the leftover undo-incomplete journal would still leave it incomplete")
+            for line in blockers:
+                ctx.say(f"  {line}")
+            return False
         ctx.say("would re-run undo on the leftover undo-incomplete journal, then archive it, before applying")
         return True
     ctx.say("a leftover undo-incomplete journal is present; re-running undo on it")
     if undo(ctx) != EXIT_OK:
-        left = (_load_journal(ctx) or {}).get("errors") or []
-        ctx.say("refused: the leftover undo-incomplete journal is still incomplete; nothing was changed by apply")
-        for line in left:
+        refreshed = _load_journal(ctx) or leftover
+        ctx.say("refused: the leftover undo-incomplete journal is still incomplete; apply stopped before changing anything further")
+        for line in refreshed.get("errors") or []:
             ctx.say(f"  {line}")
         return False
     try:
@@ -1305,6 +1320,61 @@ def _restore_projects(ctx: Ctx, journal: dict, errors: list) -> None:
             errors.append(f"could not restore project folder {dest}: {exc}")
 
 
+def _classify_undo_files(ctx: Ctx, journal: dict, resolve: Any = lambda ctx, p: p) -> list:
+    """Read-only rows (restore, shipped, swap, settle, error) for each journaled file; `undo` and the dry run share it."""
+    rows: list = []
+    changed: list = []
+    for entry in journal["files"]:
+        if entry.get("sha_after") is None:
+            continue
+        p = resolve(ctx, Path(entry["path"]))
+        try:
+            data = p.read_bytes()
+            cur = _sha(data)
+            if cur == entry["sha_after"]:
+                backup = (ctx.journal_dir / "backups" / entry["backup"]).read_bytes()
+                rows.append({"action": "restore", "entry": entry, "path": p, "data": backup})
+            elif cur != entry["sha_before"]:
+                changed.append((entry, p, data))
+        except OSError as exc:
+            rows.append({"action": "error", "entry": entry, "path": p, "error": f"could not restore {p}: {exc}"})
+    shipped = _shipped_blobs(ctx, {p: data for _e, p, data in changed}) if changed else set()
+    for entry, p, data in changed:
+        if p in shipped:
+            rows.append({"action": "shipped", "entry": entry, "path": p})
+            continue
+        try:
+            swapped = _swap_back(entry["fkind"], data)
+        except Exception as exc:
+            rows.append({"action": "error", "entry": entry, "path": p, "error": f"could not restore {p}: {exc}"})
+            continue
+        if swapped == data:
+            rows.append({"action": "settle", "entry": entry, "path": p})
+        else:
+            rows.append({"action": "swap", "entry": entry, "path": p, "data": swapped})
+    return rows
+
+
+def _undo_files(ctx: Ctx, journal: dict, errors: list) -> None:
+    for row in _classify_undo_files(ctx, journal):
+        p, entry, action = row["path"], row["entry"], row["action"]
+        if action == "error":
+            errors.append(row["error"])
+        elif action == "shipped":
+            ctx.say(f"left as is, shipped source reinstalled since the rewrite: {p}")
+        elif action == "settle":
+            entry["settled"] = "rewritten since by its own writer; no new-home reference to swap back"
+            ctx.say(f"settled, rewritten since by its own writer and nothing to swap back: {p}")
+        else:
+            try:
+                _write_file(p, row["data"], ctx.platform)
+            except Exception as exc:
+                errors.append(f"could not restore {p}: {exc}")
+                continue
+            if action == "swap":
+                ctx.say(f"swapped {SETTINGS_DIR_NAME} back to {SOURCE_DIR_NAME} in a file changed since the rewrite: {p}")
+
+
 def undo(ctx: Ctx, dry_run: bool = False) -> int:
     journal = _load_journal(ctx)
     if not journal:
@@ -1324,7 +1394,10 @@ def undo(ctx: Ctx, dry_run: bool = False) -> int:
             _spawn(ctx, ["launchctl", "bootout", f"{_domain(ctx)}/{a['label']}"])
         elif a.get("booted_out") and a["kind"] == "systemd":
             _spawn(ctx, ["systemctl", "--user", "stop", a["unit"]])
-    owned_service_lifecycle.undo_owned_stop(ctx, journal)
+    try:
+        owned_service_lifecycle.undo_owned_stop(ctx, journal)
+    except Exception as exc:
+        errors.append(f"could not stop owned services: {exc}")
     try:
         if journal.get("renamed") and ctx.new.exists() and (ctx.old.exists() or os.path.islink(ctx.old)):
             if os.path.islink(ctx.old) or not _has_content(ctx.old):
@@ -1342,35 +1415,11 @@ def undo(ctx: Ctx, dry_run: bool = False) -> int:
     except OSError as exc:
         errors.append(f"rename back failed: {exc}")
     _restore_projects(ctx, journal, errors)
-    changed: list = []
-    for entry in journal["files"]:
-        if entry.get("sha_after") is None:
-            continue
-        p = Path(entry["path"])
-        try:
-            data = p.read_bytes()
-            cur = _sha(data)
-            if cur == entry["sha_after"]:
-                _write_file(p, (ctx.journal_dir / "backups" / entry["backup"]).read_bytes(), ctx.platform)
-            elif cur != entry["sha_before"]:
-                changed.append((entry, p, data))
-        except OSError as exc:
-            errors.append(f"could not restore {p}: {exc}")
-    shipped = _shipped_blobs(ctx, {p: data for _e, p, data in changed}) if changed else set()
-    for entry, p, data in changed:
-        if p in shipped:
-            ctx.say(f"left as is, shipped source reinstalled since the rewrite: {p}")
-            continue
-        try:
-            swapped = _swap_back(entry["fkind"], data)
-            if swapped == data:
-                errors.append(f"left as is, changed since the rewrite: {p}")
-                continue
-            _write_file(p, swapped, ctx.platform)
-            ctx.say(f"swapped {SETTINGS_DIR_NAME} back to {SOURCE_DIR_NAME} in a file changed since the rewrite: {p}")
-        except Exception as exc:
-            errors.append(f"could not restore {p}: {exc}")
-    _restore_values(ctx, journal, errors)
+    try:
+        _undo_files(ctx, journal, errors)
+        _restore_values(ctx, journal, errors)
+    except Exception as exc:
+        errors.append(f"undo step failed: {exc}")
     try:
         _unquiesce(ctx, journal, restoring=True)
     except Exception as exc:

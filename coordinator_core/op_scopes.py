@@ -658,6 +658,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "groupem.roll_call":                      "none",
     "groupem.roll_call_reply":                "none",
     "groupem.roll_call_status":               "none",
+    "groupem.roll_call_document":             "none",
+    "groupem.roll_call_start":                "none",
     "groupem.standing":                       "none",
     "groupem.box_hold":                       "none",
     "groupem.goal_board_refresh":             "none",

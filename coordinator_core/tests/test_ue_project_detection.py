@@ -53,21 +53,21 @@ def test_unreal_engine_type_and_subtype(tmp_path: Path) -> None:
 
 
 _UE_SHAPES = {
-    "example-game-repo": {"coordinator.local.md": "---\nproject_type: unreal-engine\n---\n"},
+    "declared-unreal-engine": {"coordinator.local.md": "---\nproject_type: unreal-engine\n---\n"},
     "declared-unreal": {"coordinator.local.md": "---\nproject_type: unreal\n---\n"},
     "game-dev-subtype-no-uproject": {
         "coordinator.local.md": "---\nproject_type: game-dev\nproject_subtypes: [unreal]\n---\n"},
-    "fifa-code-git": {"coordinator.local.md": "---\nproject_type: game-dev\nproject_subtypes: [unreal]\n---\n",
-                      "ProjectAragorn.uproject": "{}"},
-    "root-uproject-no-config": {"PlayerPreview.uproject": "{}"},
+    "ue-sample-b": {"coordinator.local.md": "---\nproject_type: game-dev\nproject_subtypes: [unreal]\n---\n",
+                      "SampleB.uproject": "{}"},
+    "root-uproject-no-config": {"SampleA.uproject": "{}"},
     "dot-claude-declares-general-with-root-uproject-is-undeclared": {
         ".claude/coordinator.local.md": "---\nproject_type: general\n---\n", "G.uproject": "{}"},
     "root-uproject-beside-a-local-md-declaring-nothing": {"coordinator.local.md": "---\nowner: me\n---\n",
                                                           "G.uproject": "{}"},
 }
 _OTHER_SHAPES = {
-    "project-rag": {"pyproject.toml": ""},
-    "example-stats-repo": {"coordinator.local.md": "---\nproject_type: web-dev+data-science\n---\n"},
+    "python-tool-sample": {"pyproject.toml": ""},
+    "web-data-sample": {"coordinator.local.md": "---\nproject_type: web-dev+data-science\n---\n"},
     "declared-general-with-root-uproject": {"coordinator.local.md": "---\nproject_type: general\n---\n",
                                             "G.uproject": "{}"},
     "declared-game-dev-without-unreal-with-root-uproject": {
@@ -79,7 +79,7 @@ _OTHER_SHAPES = {
     "nested-uplugin": {"Plugins/P/P.uplugin": "{}"},
     "uproject-one-level-down": {"Game/G.uproject": "{}"},
     "fixture-uproject": {"tests/fixtures/x/F.uproject": "{}"},
-    "unreal-named-folders": {"Plugins/example-game-repo/x.py": "", "Source/a.cpp": ""},
+    "unreal-named-folders": {"Plugins/SamplePlugin/x.py": "", "Source/a.cpp": ""},
 }
 
 
@@ -106,7 +106,7 @@ def _answers(root: Path, monkeypatch) -> dict:
     spec = importlib.util.spec_from_file_location("ue_review_signal_shapes", lib)
     signal = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(signal)
-    box = {"mcp_names": ["project-rag", "example-retrieval-repo-ue-addon", "holodeck-control"], "plugin_roots": [],
+    box = {"mcp_names": ["project-rag", "example-retrieval-repo-ue-addon"], "plugin_roots": [],
            "settings": root / "no-settings"}
     return {
         "is_ue_repo": is_ue_repo(root),
@@ -137,7 +137,7 @@ def test_evidence_names_the_declaring_file_else_the_root_uproject(tmp_path: Path
     assert ue_evidence(tmp_path) == ""
     (tmp_path / "B.uproject").write_text("{}", encoding="utf-8")
     assert ue_evidence(tmp_path) == "B.uproject"
-    _shape(tmp_path, _UE_SHAPES["example-game-repo"])
+    _shape(tmp_path, _UE_SHAPES["declared-unreal-engine"])
     assert ue_evidence(tmp_path) == "coordinator.local.md"
 
 

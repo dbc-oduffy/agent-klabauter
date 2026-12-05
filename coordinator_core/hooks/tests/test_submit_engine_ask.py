@@ -2120,6 +2120,20 @@ def test_a_refire_recomposes_when_the_prompt_check_fails_or_stalls(tmp_path: Pat
     assert spawned == [_STORED_RUN]
 
 
+def test_a_refire_recomposes_a_stored_script_over_the_runner_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import emit
+
+    root = _repo(tmp_path)
+    _halted_with_stored_script(root, prompts_present={"gate.md", "halt-commit.md"})
+    stored = root / f"scratch/warp/{_STORED_RUN}.workflow.mjs"
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", stored.stat().st_size - 1)
+    spawned: list = []
+    monkeypatch.setattr(mod, "_spawn_recompose", lambda r, run_id: spawned.append(run_id) or True)
+    env = mod.evaluate(_payload(root, {"sizing": _STORED_SIZING}))
+    assert Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"]) != stored
+    assert spawned == [_STORED_RUN]
+
+
 def _direct_start_root(tmp_path: Path, monkeypatch, body: str):
     from coordinator_core.ops.dispatch_emit import minted_run
 

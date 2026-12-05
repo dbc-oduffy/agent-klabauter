@@ -3972,6 +3972,125 @@ def _run_probe_publish_provenance(agent_klabauter_root: Path | None) -> _ProbeRe
 # Probe 10: per-invoke resolution/dispatch latency budget (Windows-portability)
 # ---------------------------------------------------------------------------
 
+_DOOR_PROVENANCE_PROBE = "agent-klabauter.door.provenance"
+_DOOR_REBUILD_REMEDIATION = "Run python3 scripts/setup.py from the engine root to rebuild the installed door"
+
+
+def _door_prebuilt_leg_applies() -> bool:
+    """True on Windows, where the committed prebuilt door.exe is what gets installed."""
+    return sys.platform == "win32"
+
+
+def _run_probe_door_provenance(agent_klabauter_root: Path | None) -> _ProbeResult:
+    """Probe agent-klabauter.door.provenance — REQUIRED=False (degraded, never a hard FAIL).
+
+    Delegates to `door_install.verify_installed_provenance` on
+    `<settings-home>/bin` (stale, mismatch, absent -> DEGRADED; ok -> PASS;
+    no-door, unrecorded, unverifiable -> INFO), then reports any
+    `*.provenance.json` in that directory the installer did not write.
+    Read-only: never deletes an orphan. Never hashes bin entries.
+    """
+    probe_id = _DOOR_PROVENANCE_PROBE
+    try:
+        if agent_klabauter_root is None:
+            return _ProbeResult(
+                probe=probe_id,
+                status=_INFO,
+                detail="Cannot check door provenance — COORDINATOR_ENGINE_ROOT unresolved; skipping.",
+                remediation="Resolve COORDINATOR_ENGINE_ROOT first (see agent-klabauter.root.resolve probe).",
+                required=False,
+                skipped=True,
+            )
+        _ensure_core_importable(agent_klabauter_root)
+        from coordinator_core.install import door_install  # type: ignore[import]
+
+        bin_dir = _resolve_settings_home() / "bin"
+        verdict = door_install.verify_installed_provenance(bin_dir)
+
+        expected = {door_install.installed_provenance_path(bin_dir).name}
+        if door_install.windowless_image_path(bin_dir).exists():
+            expected.add(door_install.WINDOWLESS_IMAGE_NAME + ".provenance.json")
+        orphans = (
+            sorted(p.name for p in bin_dir.glob("*.provenance.json") if p.name not in expected)
+            if bin_dir.is_dir()
+            else []
+        )
+        data = {"bin_dir": str(bin_dir), "verdict": verdict.status, "orphans": orphans}
+
+        if _door_prebuilt_leg_applies():
+            try:
+                drifted = door_install.committed_prebuilt_source_drift()
+            except door_install.DoorInstallError as exc:
+                return _ProbeResult(
+                    probe=probe_id,
+                    status=_DEGRADED,
+                    detail=f"committed prebuilt door currency unverifiable — {exc}",
+                    remediation=_DOOR_REBUILD_REMEDIATION,
+                    required=False,
+                    data={**data, "prebuilt_error": str(exc)},
+                )
+            if drifted:
+                return _ProbeResult(
+                    probe=probe_id,
+                    status=_DEGRADED,
+                    detail="committed prebuilt door.exe was built from older door sources than this tree ships: "
+                    + ", ".join(drifted)
+                    + (f"; installed door provenance {verdict.status}" if verdict.status not in ("ok", "no-door") else "")
+                    + (f"; orphan sidecar(s): {', '.join(orphans)}" if orphans else ""),
+                    remediation="Rebuild and commit door.exe with python coordinator_core/warm/door/build.py "
+                    "on a Windows box, publish, then run python3 scripts/setup.py",
+                    required=False,
+                    data={**data, "prebuilt_drift": drifted},
+                )
+
+        if verdict.status in ("stale", "mismatch", "absent"):
+            return _ProbeResult(
+                probe=probe_id,
+                status=_DEGRADED,
+                detail=f"installed door provenance {verdict.status} — {verdict.detail}"
+                + (f"; orphan sidecar(s): {', '.join(orphans)}" if orphans else ""),
+                remediation=_DOOR_REBUILD_REMEDIATION,
+                required=False,
+                data=data,
+            )
+        if orphans:
+            names = ", ".join(repr(str(bin_dir / name)) for name in orphans)
+            return _ProbeResult(
+                probe=probe_id,
+                status=_DEGRADED,
+                detail=f"orphan door provenance sidecar(s) in {str(bin_dir)!r}: {names}",
+                remediation=f"Delete {names}; it describes no installed binary",
+                required=False,
+                data=data,
+            )
+        if verdict.status == "ok":
+            return _ProbeResult(
+                probe=probe_id,
+                status=_PASS,
+                detail=f"installed door provenance ok — {verdict.detail}",
+                remediation="—",
+                required=False,
+                data=data,
+            )
+        return _ProbeResult(
+            probe=probe_id,
+            status=_INFO,
+            detail=f"installed door provenance {verdict.status} — {verdict.detail}",
+            remediation="None at install time; the door's currency could not be checked on this box.",
+            required=False,
+            data=data,
+        )
+    except Exception as exc:
+        return _ProbeResult(
+            probe=probe_id,
+            status=_DEGRADED,
+            detail=f"door provenance unknown — unexpected error: {type(exc).__name__}: {exc}",
+            remediation="Re-run the probe after investigating the error.",
+            required=False,
+            data={"unexpected_error": True},
+        )
+
+
 
 # CLAUDE.md's brightline ("Process time and spawn count, never wall clock", "One
 # bar: 500ms") is the gate this probe grades against — process time (user+kernel CPU
@@ -6035,6 +6154,7 @@ def run_probes(
     _add(_CONTENT_ROOT_STALE_PROBE, _run_probe_content_root_stale, agent_klabauter_root)
     _add(_PUBLISH_MIRROR_CLEAN_PROBE, _run_probe_publish_mirror_clean, agent_klabauter_root)
     _add(_PUBLISH_PROVENANCE_PROBE, _run_probe_publish_provenance, agent_klabauter_root)
+    _add(_DOOR_PROVENANCE_PROBE, _run_probe_door_provenance, agent_klabauter_root)
     _add(_ENGINE_TARGET_ROLLOUT_PROBE, _run_probe_engine_target_rollout)
     _add(_INVOKE_LATENCY_PROBE, _run_probe_invoke_latency, agent_klabauter_root)
     _add(_EXECNET_GATEWAY_PROBE, _run_probe_orphaned_execnet_gateways)

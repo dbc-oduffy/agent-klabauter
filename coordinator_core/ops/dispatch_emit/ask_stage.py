@@ -34,6 +34,7 @@ from coordinator_core.ops.dispatch_emit import (
     ask_stage_receipt,
     design_route,
     engine_identity,
+    family_availability,
     reply_sidecar,
     stage_family,
     stage_family_binding,
@@ -90,7 +91,7 @@ from coordinator_core.ops.dispatch_emit import write_baseline as _write_baseline
 from coordinator_core.bounded_io import IoIndeterminate
 from coordinator_core.ops.dispatch_emit import halted_run
 from coordinator_core.ops.dispatch_emit.halted_run import halted_run_base
-from coordinator_core.ops.dispatch_emit.fanout_cost import FanoutCost, Unit, propose_groups
+from coordinator_core.ops.dispatch_emit.fanout_cost import ASK_BRIEF_BASE_BYTES, ASK_UNITS_PER_AGENT, FanoutCost, Unit, propose_groups
 from coordinator_core.ops.dispatch_emit.engine_owned_rows import engine_owner_rows
 from coordinator_core.ops.dispatch_emit.falsifier_integrity_phase import (
     REVIEWER_AGENT_TYPE,
@@ -179,6 +180,9 @@ _PARAMS = (
     Field("claim_register_rows", "bool"),
     Field("pivot_resume", "bool"),
     Field("kept_rows", "str_list"),
+    Field("ledger_resume", "bool"),
+    Field("retired_rows", "str_list"),
+    Field("prime_review", "dict"),
     Field("materialise_wave", "str"),
     Field("research_belt_answers", "bool"),
 )
@@ -678,6 +682,11 @@ def _refire_notes(root: Path, run_id: str, prior: str) -> list[dict]:
         return []
 
 
+def _declared_writes(row) -> list:
+    """The row's declared writes; `[]` while they are the UNDECLARED sentinel (no paths yet)."""
+    return row.writes if isinstance(row.writes, (list, tuple)) else []
+
+
 def _note_names_row(notes: Sequence[dict], row_id: str, writes: object) -> bool:
     """True when a live note names the row by id or names one of its writes."""
     token = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(row_id) + r"(?![A-Za-z0-9_])")
@@ -1108,6 +1117,8 @@ def _declared_delete_brief_clause(run_id: str, row_id: str, writes: Sequence[str
 
     if not guard._DECLARED_DELETE_CHANNEL_LIVE:
         return ""
+    if not isinstance(writes, (list, tuple)):
+        return ""
     if all(str(w).replace("\\", "/").startswith("scratch/") for w in writes):
         return ""
     return _declared_delete_license.brief_clause(run_id, row_id)
@@ -1203,25 +1214,48 @@ def _route_source(
     return "overlay" if (raw_by_id.get(row_id) or {}).get("agent_type") else "default"
 
 
-def _report_interpreter_pin_defect(root: Path, report: dict) -> None:
+def _report_interpreter_pin_defect(root: Path, report: dict, target_roots: Iterable[str] = ()) -> None:
     """Advisory: a declared `targeted_test_python` that does not resolve on this host is added to `report`
-    as `interpreter_pin_defect` (defect text plus remedy) and a `warnings` entry. The stage proceeds
-    (recoverable work is never denied); key resolution only, no process. Never raises."""
+    as `interpreter_pin_defect` (defect text plus remedy) and a `warnings` entry. Each distinct target repo
+    root in `target_roots` (other than `root`) is resolved too; its defect lands under `interpreter_pin_defects`
+    (root -> text) and a `warnings` entry naming that root. The stage proceeds (recoverable work is never
+    denied); key resolution only, no process. Never raises."""
     from coordinator_core.ops.dispatch_emit import interpreter_pin
 
-    try:
-        pin = interpreter_pin.resolve_targeted_test_python(root)
-    except Exception:  # noqa: BLE001 -- a preflight advisory must not fail the stage
-        return
-    if not pin.defect:
-        return
-    text = f"{pin.defect}; {interpreter_pin.REMEDY}"
-    report["interpreter_pin_defect"] = text
-    report["warnings"] = [
-        *report.get("warnings", ()),
-        f"{interpreter_pin.DEFECT_PREFIX} targeted_test_python `{pin.command}`: {text}; "
-        "clean-overlay verify cannot run under it",
-    ]
+    def _defect(repo: str) -> Optional[tuple[str, str]]:
+        try:
+            pin = interpreter_pin.resolve_targeted_test_python(repo)
+        except Exception:  # noqa: BLE001 -- a preflight advisory must not fail the stage
+            return None
+        if not pin.defect:
+            return None
+        return pin.command or "", f"{pin.defect}; {interpreter_pin.remedy_for(repo)}"
+
+    own = _defect(str(root))
+    if own:
+        command, text = own
+        report["interpreter_pin_defect"] = text
+        report["warnings"] = [
+            *report.get("warnings", ()),
+            f"{interpreter_pin.DEFECT_PREFIX} targeted_test_python `{command}`: {text}; "
+            "clean-overlay verify cannot run under it",
+        ]
+    seen = {os.path.normcase(os.path.abspath(str(root)))}
+    for target in target_roots:
+        key = os.path.normcase(os.path.abspath(str(target))) if target else ""
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        hit = _defect(str(target))
+        if not hit:
+            continue
+        command, text = hit
+        report["interpreter_pin_defects"] = {**report.get("interpreter_pin_defects", {}), str(target): text}
+        report["warnings"] = [
+            *report.get("warnings", ()),
+            f"{interpreter_pin.DEFECT_PREFIX} target repo {target} targeted_test_python `{command}`: {text}; "
+            "clean-overlay verify there cannot run under it",
+        ]
 
 
 def _family_routing_report(sizing_family: str, row_families: Mapping[str, str]) -> dict:
@@ -1268,13 +1302,18 @@ def _group_rows(
 ) -> tuple[list[ManifestRow], tuple[tuple[str, ...], ...]]:
     """Rows with `group` set where small same-wave rows share one agent, and every agent's member
     ids in proposal order (solo rows included). Reviewer and `needs_slot` rows get a unique key so
-    they stay solo; a one-member group leaves `group` empty. Row order is unchanged."""
+    they stay solo; a one-member group leaves `group` empty. Row order is unchanged.
+
+    Every ask brief carries the same fixed prompt, so a row's size is its distance past the smallest
+    brief plus `ASK_BRIEF_BASE_BYTES`; the raw size (~15.9k) would put every row past the group caps."""
+    floor = min(sizes.values(), default=0)
+    sizes = {k: v - floor + ASK_BRIEF_BASE_BYTES for k, v in sizes.items()}
     units = []
     for r in rows:
         solo = r.agent_type == REVIEWER_AGENT_TYPE or r.family or (raw_by_id.get(r.id) or {}).get("needs_slot") is True
         key = f"solo:{r.id}" if solo else f"{r.wave}|{','.join(sorted(r.deps))}|{r.agent_type}|{r.model}|{r.effort or ''}"
         units.append(Unit(r.id, key, sizes.get(r.id, 0)))
-    groups = propose_groups(sorted(units, key=lambda u: u.key))
+    groups = propose_groups(sorted(units, key=lambda u: u.key), per_agent=ASK_UNITS_PER_AGENT)
     wave_of: dict[str, int] = {}
     for r in rows:
         wave_of.setdefault(r.id, r.wave)
@@ -1526,6 +1565,42 @@ class StageWaiting(AskStageError):
     def __init__(self, message: str, wait: dict) -> None:
         super().__init__(message)
         self.wait = wait
+
+
+class JointLandStarted(AskStageError):
+    """A refire of a `co_tenant_cycle` halt started (or found) the cycle's joint landing instead of staging a
+    re-run: `receipt` is `joint_land_receipt.start`'s reply and `applied` names the landing; `_run_ask_stage`
+    replies with them."""
+
+    def __init__(self, message: str, receipt: dict, applied: list) -> None:
+        super().__init__(message)
+        self.receipt = receipt
+        self.applied = applied
+
+
+def _co_tenant_cycle_landing(root: Path, run_id: str, prior: str) -> Optional[dict]:
+    """The refire-binding site's co_tenant_cycle branch: when the bound halted run `prior` halted
+    `co_tenant_cycle` and `co_tenant_cycle.cycle_through` closes from one of the runs it needs, start the cycle's
+    joint landing and return `{receipt, applied}`; None for any other halt or when no cycle closes."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_cycle, joint_land_receipt
+    from coordinator_core.ops.dispatch_emit.halt_refire import refire_applied
+
+    if not prior:
+        return None
+    try:
+        marker = halted_run.read_strict(record_dir(root, prior))
+    except (ValueError, OSError):
+        return None
+    if not marker or marker.get("status") != halted_run.STATUS_HALTED or marker.get("halted") != co_tenant_cycle.CAUSE_CYCLE:
+        return None
+    cycle = next(
+        (cyc for owner in co_tenant_cycle.needs(root, prior) if (cyc := co_tenant_cycle.cycle_through(root, prior, owner))),
+        None,
+    )
+    if cycle is None:
+        return None
+    receipt = joint_land_receipt.start(root, cycle)
+    return {"receipt": receipt, "applied": refire_applied(prior, co_tenant_cycle.CAUSE_CYCLE, None)}
 
 
 def release_remedy(run_ids: Sequence[str]) -> str:
@@ -1858,6 +1933,52 @@ def _record_shared_kept_drift(record: Path, run_id: str, shared: Mapping[str, st
 CLAIM_LOCK_WAIT_SECS = 0.08  # inside the 500ms budget; expiry replies PLAN-LOCK-BUSY
 
 
+def _void_ledger_retired(
+    root: Path, run_id: str, plan_path: Path, retired_rows: Sequence[str], *, restore_run: str | None,
+) -> tuple[tuple[str, ...], bool]:
+    """Void each open unlanded plan row a ledger replan named in `retired_rows` (disposition `voided`, detail
+    naming `run_id`) and return `(the retired ids, whether the plan was rewritten)`. A voided row is a no-op;
+    an id the spine lacks is only reported; an unparseable spine retires nothing (the stage's own parse refuses it). A landed, coded or otherwise closed id refuses before any write."""
+    ids = tuple(dict.fromkeys(str(i) for i in retired_rows))
+    try:
+        parse = _parse_plan(root, plan_path, plan_path.read_text(encoding="utf-8"), restore_run=restore_run, resume=True)
+    except (InvalidChangeKindError, SpineReadError):
+        return (), False
+    plan_posix = _rel(root, plan_path)
+    snap = resume_snapshot.read(root, run_id, plan_posix)
+    barred = snap.not_to_run if snap is not None else frozenset()
+    landed = {e.get("id") for e in parse.exclusions if e.get("reason") == "checkpoint-landed"}
+    refused: list[str] = []
+    to_void: list[str] = []
+    for rid in ids:
+        raw = parse.raw_by_id.get(rid)
+        if raw is None:
+            continue
+        disposition = str(raw.get("disposition") or "open")
+        if disposition == "voided":
+            continue
+        if rid in barred or rid in landed or disposition != "open":
+            refused.append(rid)
+        else:
+            to_void.append(rid)
+    if refused:
+        raise AskStageError(f"ledger replan retired landed, coded or closed row(s): {sorted(refused)}")
+    if not to_void:
+        return ids, False
+    from coordinator_core.ops import plan_tasks_mutate
+
+    reason = f"superseded by ledger replan of {run_id}"
+    reply = plan_tasks_mutate._resolve(
+        plan_posix,
+        [{"id": rid, "disposition": "voided", "reason": reason, "actor": "ask.stage"} for rid in to_void],
+        root,
+        root,
+    )
+    if reply.get("exit_code") != 0:
+        raise AskStageError(f"ledger replan could not void {to_void}: {reply.get('error')}")
+    return ids, True
+
+
 def _claim_register_rows(root: Path, plan_path: Path) -> None:
     """Claim into `plan_path`'s `register_claims.rows` every row of the register it names that they omit.
     A plan with no readable claims or register is left as it is."""
@@ -1931,9 +2052,9 @@ def _settle_unclaimed_register_rows(
     run_sizing_rel: Optional[str], run_sizing: Optional[Mapping],
 ) -> list[str]:
     """Claim into the plan every register row it omits, re-checking after each claim; raise
-    AskStageError REGISTER-ROWS-UNCLAIMED only once MAX_IN_RUN_REMEDY_ATTEMPTS claims left a row omitted.
+    AskStageError REGISTER-ROWS-UNCLAIMED only when a claim left a row omitted.
     Returns the ids it claimed: a claim is frontmatter only, so no plan row serves them yet."""
-    from coordinator_core.ops.dispatch_emit.halt_remedy_class import MAX_IN_RUN_REMEDY_ATTEMPTS, remedy_or_halt
+    from coordinator_core.ops.dispatch_emit.halt_remedy_class import remedy_or_halt
 
     _, missing = _missing_register_rows(fm_text, run_sizing_rel, run_sizing)
     if not missing:
@@ -1953,7 +2074,7 @@ def _settle_unclaimed_register_rows(
         REGISTER_ROWS_UNCLAIMED_REFUSAL, claim,
         lambda _f: AskStageError(
             f"{REGISTER_ROWS_UNCLAIMED_REFUSAL}: {plan_posix} omits register row(s) "
-            f"{', '.join(missing)} in register_claims.rows after {MAX_IN_RUN_REMEDY_ATTEMPTS} in-run claims. "
+            f"{', '.join(missing)} in register_claims.rows after the in-run claim; refire once the plan names each row. "
             f"{'; '.join(_f)}"
         ),
     )
@@ -1997,6 +2118,8 @@ def stage(
     claim_register_rows: bool = False,
     pivot_resume: bool = False,
     kept_rows: Optional[Sequence[str]] = None,
+    retired_rows: Optional[Sequence[str]] = None,
+    prime_review: Optional[Mapping] = None,
     classify_receiver: Optional[Callable[[str, bool], object]] = None,
     plan_parse: Optional["_PlanParse"] = None,
     family_report: Optional[dict] = None,
@@ -2018,8 +2141,12 @@ def stage(
     spine no longer holds, so it lands in `retired_resume_rows`; a requested id still present stays staged.
     With `kept_rows` (the leg's kept ids, `[]` for none) it also requests the snapshot's open unlanded
     rows and retires each one outside `kept_rows`, whether or not the spine still holds it.
+    `retired_rows` (a ledger replan's superseded rows) are voided in the plan (`disposition: voided`, detail
+    naming this run) before the plan is read, never staged even when `only_rows` names them, and reported in
+    `retired_resume_rows`; a landed, coded or closed id refuses before any write. `prime_review` is recorded
+    in the manifest payload.
     `plan_parse` is the handler's one parse of an unmodified full plan; it is ignored under
-    `claim_register_rows`, which rewrites the plan first.
+    `claim_register_rows` or a void, which rewrite the plan first.
     """
     for _memo in (_resolved_root, _resolved_dir, _rel_dir):
         _memo.cache_clear()
@@ -2050,6 +2177,12 @@ def stage(
     from coordinator_core.ops.dispatch_emit.halt_tree_evict import EVICTED_FILE, restore_own_delta
 
     prior = _refire_prior(record, None)
+    landing = _co_tenant_cycle_landing(root, run_id, prior)
+    if landing is not None:
+        raise JointLandStarted(
+            f"co_tenant_cycle halt of run {prior}: joint landing {landing['receipt'].get('status')}",
+            landing["receipt"], landing["applied"],
+        )
     restore_run = run_id if (record / EVICTED_FILE).is_file() else prior
     if restore_run:
         restored = restore_own_delta(root, record_dir(root, restore_run), restore_run)
@@ -2088,7 +2221,15 @@ def stage(
             raise AskStageError(f"plan not found under the repo: {plan_rel!r}")
     if claim_register_rows and plan_rel:
         _claim_register_rows(root, plan_path)
-    shared = plan_parse if (plan_rel and not claim_register_rows) else None
+    ledger_retired: tuple[str, ...] = ()
+    voided_plan = False
+    if retired_rows and plan_rel:
+        ledger_retired, voided_plan = _void_ledger_retired(
+            root, run_id, plan_path, retired_rows, restore_run=restore_run or None,
+        )
+        if only_rows is not None:
+            only_rows = [i for i in only_rows if i not in ledger_retired]
+    shared = plan_parse if (plan_rel and not claim_register_rows and not voided_plan) else None
     plan_text = shared.plan_text if shared is not None else plan_path.read_text(encoding="utf-8")
     if not sizing_rel:
         run_sizing_rel = _run_sizing_rel(commit_sizing_rel, plan_text)
@@ -2147,6 +2288,8 @@ def stage(
             rows, exclusions, retired_resume, dropped_landed, resume_snap = full_rows, full_exclusions, (), [], None
         else:
             resume_dropped = _resume_dropped_lines(full_rows, full_exclusions, rows, exclusions, resume_snap)
+    if ledger_retired:
+        retired_resume = tuple(sorted({*retired_resume, *ledger_retired}))
     ran_premises: dict[str, str] = {}
     if only_rows is not None:
         rows, ran_premises = _settle_ran_premises(rows, raw_by_id, root, plan_posix, run_id)
@@ -2343,6 +2486,7 @@ def stage(
             raise
         raise AskStageError(f"sizing {run_sizing_rel or ''}: {exc}") from exc
     family_notes: list[str] = []
+    unavailable_families: set[str] = set()
     family_inherited: dict[str, str] = {}
     if sizing_family == "claude" and binding is None:
         named, named_source, structured = _unnamed_family(root, run_sizing, ask_text, relayed_text, raw_by_id, refire_prior)
@@ -2389,7 +2533,7 @@ def stage(
         return isinstance(r.writes, list) and (takeover_run or _adopts_stranded(raw_by_id.get(r.id)))
 
     live_held_by_path = live_run_writes.live_held(
-        root, session_id, (w for wave in waves for r in wave if _filters_held(r) for w in r.writes)
+        root, session_id, (w for wave in waves for r in wave if _filters_held(r) for w in _declared_writes(r))
     )
     with leg("briefs"):
         for wave_no, wave in enumerate(waves):
@@ -2419,6 +2563,15 @@ def stage(
                     bound = binding.roles.get(row.stage_role)
                     if bound is not None and bound != stage_family.FALLBACK:
                         agent_type, role_family = stage_family.RUNNER_AGENT, bound
+                if agent_type == stage_family.RUNNER_AGENT and (row_family or role_family) != "claude":
+                    held = row_family if row_family != "claude" else role_family
+                    if held and family_availability.is_unavailable(held):
+                        agent_type, row_family, role_family = _row_agent_type(row), "claude", ""
+                        unavailable_families.add(held)
+                        family_notes.append(
+                            f"row {row.id}: family {held!r} is marked unavailable ({family_availability.MARKER_NAME}); "
+                            "staged as claude"
+                        )
                 if row.agent_model and agent_type in _AGENT_MODELS:
                     row = row._replace(agent_model=None)  # a pinned type takes its pin; the override is dropped
                 _model_opt(agent_type, row.agent_model)  # raises on bad model grammar of an unpinned override
@@ -2469,7 +2622,7 @@ def stage(
                     scratch_clause = scratch_delete.brief_clause(run_id, row.id, row.writes)
                     if scratch_clause:
                         text = text.rstrip() + "\n\n" + scratch_clause + "\n"
-                    delete_clause = _declared_delete_brief_clause(run_id, row.id, row.writes)
+                    delete_clause = _declared_delete_brief_clause(run_id, row.id, _declared_writes(row))
                     if delete_clause:
                         text = text.rstrip() + "\n\n" + delete_clause + "\n"
                     if prior:
@@ -2563,16 +2716,25 @@ def stage(
         if unchanged:
             raise AskStageError(unchanged)
 
-    unbound = _unbound_family_refusal(run_sizing_rel, sizing_family, row_families, bool(family_inherited))
+    report_family = "claude" if sizing_family in unavailable_families else sizing_family
+    unbound = _unbound_family_refusal(run_sizing_rel, report_family, row_families, bool(family_inherited))
     if unbound:
         raise AskStageError(unbound)
     if family_report is not None:
-        family_report.update(_family_routing_report(sizing_family, row_families))
+        family_report.update(_family_routing_report(report_family, row_families))
         if family_inherited:
             family_report["family_inherited"] = family_inherited
         if family_notes:
             family_report["warnings"] = [*family_notes, *family_report.get("warnings", ())]
-        _report_interpreter_pin_defect(root, family_report)
+        _report_interpreter_pin_defect(
+            root,
+            family_report,
+            [
+                r["owner_root"]
+                for r in _engine_rows(root, plan_path, raw_by_id, gated, run_sizing, sibling_roots)
+                if r.get("owner_root")
+            ],
+        )
     manifest_rows, row_groups = _group_rows(manifest_rows, brief_sizes, raw_by_id)
     owed, draft_rows = _memo_draft_steps(root, run_dir, owed, raw_by_id, intent, manifest_rows, classify_receiver)
     manifest_rows.extend(draft_rows)
@@ -2648,7 +2810,7 @@ def stage(
             root,
             run_id,
             live_run_writes.without_withheld(
-                live_run_writes.file_claims(root, [*declared, *docs, *(w for r in draft_rows for w in r.writes)]),
+                live_run_writes.file_claims(root, [*declared, *docs, *(w for r in draft_rows for w in _declared_writes(r))]),
                 withheld,
             ),
         )
@@ -2731,6 +2893,14 @@ def stage(
     with leg("baseline"):
         write_baseline = _stage_write_baseline(root, manifest_rows, record, run_sizing_rel, preimages=preimages)
         foreign_at_baseline = _stage_foreign_at_baseline(root, record, write_baseline)
+        session_adopted: list[str] = []
+        if session_id and foreign_at_baseline and not _stage_inherits_baseline(root, record):
+            from coordinator_core.ops.dispatch_emit import session_adopt
+
+            session_adopted = session_adopt.session_owned(root, session_id, foreign_at_baseline)
+            if session_adopted:
+                write_baseline = {p: v for p, v in write_baseline.items() if p not in session_adopted}
+                foreign_at_baseline = {p: v for p, v in foreign_at_baseline.items() if p not in session_adopted}
     manifest = StageManifest(
         run_dir=_rel(root, run_dir),
         rows=tuple(manifest_rows),
@@ -2754,6 +2924,7 @@ def stage(
         dropped_writes=(*({"path": p, "sentence": s} for p, s in excluded.items()), *write_conflicts),
         write_baseline=write_baseline,
         foreign_at_baseline=foreign_at_baseline,
+        session_adopted=tuple(session_adopted),
         slot_withheld=tuple(slot_withheld_rows(raw_by_id)),
         memo_close=memo_close if not manifest_rows else (),
         held_ids=held_ids,
@@ -2770,6 +2941,8 @@ def stage(
     write_entry_baseline = {p: _write_baseline.fingerprint(root, p) for p in write_baseline}
     with leg("manifest"):
         payload = manifest_payload(root, manifest, run_id, write_entry_baseline=write_entry_baseline)
+        if prime_review:
+            payload["prime_review"] = dict(prime_review)
         reply_sidecar.write_reply(root, record / "manifest.json", payload)
     from coordinator_core.ops.dispatch_emit import stage_dirt_snapshot
 
@@ -2913,7 +3086,7 @@ def _park_on_predecessor_runs(
             plans[pred] = plan
     if not waits:
         return None
-    writes = [*doc_writes(run_id, sizing), *(w for r in rows for w in r.writes)]
+    writes = [*doc_writes(run_id, sizing), *(w for r in rows for w in _declared_writes(r))]
     record = _renew_park(
         root, run_id, [{"kind": "run_landed", "ref": pred} for pred in sorted(waits)], writes,
         stage_wait.read(root, run_id),
@@ -3256,7 +3429,7 @@ def _baselined_write_paths(root: Path, rows: Sequence[ManifestRow]) -> list[str]
     for r in rows:
         if r.adopts_stranded:
             continue
-        for w in r.writes:
+        for w in _declared_writes(r):
             if any(ch in w for ch in "*?[") or w.endswith("/") or os.path.isdir(os.path.join(root_s, w)):
                 continue
             paths.append(w)
@@ -3329,6 +3502,22 @@ def _stage_write_baseline(
     return {p: prior[p] if p in prior else fresh[p] for p in wanted if p in prior or p in fresh}
 
 
+def _baseline_inherit_source(root: Path, record: Optional[Path]) -> Optional[Path]:
+    """The record a refire or takeover inherits its recorded marker from (None: a first stage)."""
+    from coordinator_core.ops.dispatch_emit import resume_gate
+
+    source = _baseline_source(root, record)
+    inherit_from = source if source is not None and halted_run_base(source) else None
+    if inherit_from is None and record is not None and resume_gate.takeover_recorded(record):
+        inherit_from = record
+    return inherit_from
+
+
+def _stage_inherits_baseline(root: Path, record: Optional[Path]) -> bool:
+    """True when this stage keeps a refire's or takeover's recorded baseline answer."""
+    return _baseline_inherit_source(root, record) is not None
+
+
 def _stage_foreign_at_baseline(root: Path, record: Optional[Path], write_baseline: Mapping) -> dict:
     """The dirty-at-baseline marker (`write_baseline.foreign_at_baseline`) for this stage. A first stage
     derives it from the baseline it just captured; a refire (`_baseline_source` finds the chain's first
@@ -3336,12 +3525,7 @@ def _stage_foreign_at_baseline(root: Path, record: Optional[Path], write_baselin
     chain wrote (`write_baseline.without_carried`), so one run's own earlier dirt is never re-labelled
     foreign, including when no predecessor holds a halted base; a peer's dirt the chain never wrote stays
     foreign."""
-    from coordinator_core.ops.dispatch_emit import resume_gate
-
-    source = _baseline_source(root, record)
-    inherit_from = source if source is not None and halted_run_base(source) else None
-    if inherit_from is None and record is not None and resume_gate.takeover_recorded(record):
-        inherit_from = record
+    inherit_from = _baseline_inherit_source(root, record)
     if inherit_from is not None:
         inherited = (_recorded_manifest(inherit_from) or {}).get("foreign_at_baseline")
         if isinstance(inherited, Mapping):
@@ -3974,6 +4158,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             return {ask_stage_receipt.STAGE_IN_FLIGHT_KEY: ask_stage_receipt.in_flight(prior_dir, digest) or {}}
     stamp = None
     family_report: dict = {}
+    ledger_retired = params.get("retired_rows") if params.get("ledger_resume") is True else None
     try:
         with leg("research_belt"):
             belt = _pre_stage_research_belt(root, params, plan_parse) if prior_dir is not None else None
@@ -3997,8 +4182,13 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             claim_register_rows=bool(params.get("claim_register_rows")),
             pivot_resume=bool(params.get("pivot_resume")),
             kept_rows=params["kept_rows"] if params.get("kept_rows") is not None else None,
+            retired_rows=ledger_retired or None,
+            prime_review=params.get("prime_review") if ledger_retired else None,
+            ledger_resume=bool(ledger_retired),
             plan_parse=plan_parse,
         )
+        if ledger_retired:
+            spine_sha = _spine_sha(root, params.get("plan_path") or None)
         if params.get("plan_path"):
             with leg("stamp"):
                 stamp = stamp_plan_executing(root, params["plan_path"])
@@ -4021,6 +4211,9 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             },
             "remedy": f"A blocker with old last activity known dead: {release_remedy(wait['blockers'])}.",
         }
+    except JointLandStarted as exc:
+        _end_refused_run(root, run_id)
+        return {"joint_land": exc.receipt, "applied": exc.applied, "plan_path": params.get("plan_path") or None}
     except (AskStageError, SizingFireRefused, reply_sidecar.ReplySidecarError) as exc:
         if not getattr(exc, "owed_em_ids", None):  # an owed handback continues the run: its token and claim stay
             _end_refused_run(root, run_id)

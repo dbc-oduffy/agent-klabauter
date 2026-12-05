@@ -1,0 +1,131 @@
+"""unimatrix-send.py types a listed off-box route it cannot reach: STATE `unreachable` and a typed send miss naming a relay route."""
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+_spec = importlib.util.spec_from_file_location("unimatrix_send_unreachable", Path(__file__).resolve().parents[1] / "unimatrix-send.py")
+us = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(us)
+
+FAR = "claude-unreal-holode-codex-gipsy-4.gipsy"
+MISS = {"ok": False, "miss": True, "error": f"no session is registered under the name {FAR}", "peers": []}
+
+
+class _Router:
+    ROUTER_ENDPOINT_SEED = "x"
+
+    def __init__(self, listing, send_reply=None) -> None:
+        self.listing, self.send_reply, self.reqs = listing, send_reply, []
+
+    def endpoint_path(self, seed, d=None) -> str:
+        return "ctl"
+
+    def request_line(self, ctl, req):
+        self.reqs.append(req)
+        return self.listing if req.get("op") == "list" else self.send_reply
+
+
+def _listing(*agents, peers=()):
+    return {"ok": True, "peers": list(peers), "reachable": [a["name"] for a in agents], "agents": list(agents)}
+
+
+FAR_ROW = {"name": FAR, "box": "gipsy", "vendor": "claude", "this_box": False}
+LOCAL_ROW = {"name": "mac-claude", "box": "mac", "vendor": "claude", "this_box": True}
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for key, sub in (("CLAUDE_CONFIG_DIR", "claude"), ("VIBE_HOME", "vibe"), ("COORDINATOR_SETTINGS_HOME", "settings"),
+                     ("XDG_DATA_HOME", "xdg")):
+        monkeypatch.setenv(key, str(tmp_path / "host" / sub))
+    monkeypatch.delenv("COORDINATOR_PARENT_SESSION_ID", raising=False)
+    monkeypatch.setattr(us, "_session_entries", lambda: [])
+    real = us._sibling
+    contract = real("unimatrix-peer-contract.py", "unimatrix_peer_contract_unreach")
+    monkeypatch.setattr(contract, "local_box", lambda: "mac")
+    monkeypatch.setattr(us, "_sibling", lambda f, m: contract if f == "unimatrix-peer-contract.py" else real(f, m))
+    monkeypatch.setattr(us, "own_target", lambda: "me")
+    monkeypatch.setattr(us, "own_session_name", lambda: "me")
+
+
+def _gem(monkeypatch, state, cands):
+    monkeypatch.setattr(us._core_module("gem_holder"), "resolve", lambda rows, **kw: {"state": state, "candidates": cands})
+
+
+def _send(monkeypatch, router):
+    monkeypatch.setattr(us, "_router", lambda: router)
+    return us.main(["--to", FAR, "hi"])
+
+
+def test_list_marks_an_unregistered_off_box_row_unreachable(monkeypatch, capsys):
+    monkeypatch.setattr(us, "_router", lambda: _Router(_listing(FAR_ROW, LOCAL_ROW)))
+    assert us.main(["--list"]) == 0
+    rows = {ln.split("\t")[0]: ln.split("\t") for ln in capsys.readouterr().out.split("\n") if "\t" in ln}
+    assert rows[FAR][4] == "unreachable"
+    assert rows["mac-claude"][4] != "unreachable"
+
+
+def test_list_keeps_a_registered_off_box_peer_ready(monkeypatch, capsys):
+    row = {**FAR_ROW, "vendor": "codex"}
+    monkeypatch.setattr(us, "_router", lambda: _Router(_listing(row, peers=[FAR])))
+    assert us.main(["--list"]) == 0
+    rows = {ln.split("\t")[0]: ln.split("\t") for ln in capsys.readouterr().out.split("\n") if "\t" in ln}
+    assert rows[FAR][4] == "ready"
+
+
+def test_off_box_miss_is_typed_and_names_the_single_live_gem(monkeypatch, capsys):
+    _gem(monkeypatch, "live", [{"name": "group-em-1", "box": "mac", "address": "group-em-1.mac", "evidence": "record"}])
+    assert _send(monkeypatch, _Router(_listing(FAR_ROW), MISS)) == 1
+    first = capsys.readouterr().err.splitlines()[0]
+    assert first.startswith(f"unreachable: {FAR}:")
+    assert "relay route: unimatrix-send.py --to group-em-1.mac" in first
+
+
+def test_off_box_miss_names_gem_flag_when_no_single_live_holder(monkeypatch, capsys):
+    _gem(monkeypatch, "vacant", [])
+    assert _send(monkeypatch, _Router(_listing(FAR_ROW), MISS)) == 1
+    first = capsys.readouterr().err.splitlines()[0]
+    assert first.startswith(f"unreachable: {FAR}:")
+    assert "relay route: unimatrix-send.py --gem" in first
+
+
+def test_on_box_miss_keeps_the_undelivered_text(monkeypatch, capsys):
+    _gem(monkeypatch, "vacant", [])
+    miss = {**MISS, "error": "no session is registered under the name mac-claude"}
+    monkeypatch.setattr(us, "_router", lambda: _Router(_listing(LOCAL_ROW), miss))
+    assert us.main(["--to", "mac-claude", "hi"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("undelivered: mac-claude:") and "unreachable:" not in err
+
+
+def test_miss_on_a_name_the_list_does_not_carry_keeps_the_undelivered_text(monkeypatch, capsys):
+    _gem(monkeypatch, "vacant", [])
+    assert _send(monkeypatch, _Router(_listing(LOCAL_ROW), MISS)) == 1
+    err = capsys.readouterr().err
+    assert err.startswith(f"undelivered: {FAR}:") and "unreachable:" not in err
+
+
+def test_list_keeps_a_far_mistral_row_session_not_unreachable(monkeypatch, capsys):
+    row = {**FAR_ROW, "vendor": "mistral"}
+    monkeypatch.setattr(us, "_router", lambda: _Router(_listing(row)))
+    assert us.main(["--list"]) == 0
+    rows = {ln.split("\t")[0]: ln.split("\t") for ln in capsys.readouterr().out.split("\n") if "\t" in ln}
+    assert rows[FAR][4] == "session"
+
+
+def test_list_keeps_stale_and_mirror_only_far_rows_off_unreachable(monkeypatch, capsys):
+    stale = {**FAR_ROW, "name": "far-stale", "stale": True}
+    mirror = {**FAR_ROW, "name": "far-mirror", "mirror_only": True}
+    monkeypatch.setattr(us, "_router", lambda: _Router(_listing(stale, mirror)))
+    assert us.main(["--list"]) == 0
+    rows = {ln.split("\t")[0]: ln.split("\t") for ln in capsys.readouterr().out.split("\n") if "\t" in ln}
+    assert rows["far-stale"][4] == "stale" and rows["far-mirror"][4] == "mirror-only"
+
+
+def test_typed_off_box_miss_emits_no_parent_notice(monkeypatch, capsys):
+    monkeypatch.setenv("COORDINATOR_PARENT_SESSION_ID", "parent-1")
+    _gem(monkeypatch, "vacant", [])
+    assert _send(monkeypatch, _Router(_listing(FAR_ROW), MISS)) == 1
+    err = capsys.readouterr().err
+    assert err.startswith(f"unreachable: {FAR}:") and "next: coordinator-invoke" not in err

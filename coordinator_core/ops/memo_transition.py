@@ -186,6 +186,7 @@ from coordinator_core.ops.memo.surface_advisory import surface_advisory
 from coordinator_core.memo_corpus import memo_corpus_root
 from coordinator_core.ops.ceremony import git_native
 from coordinator_core.ops.fleet._memo_summary import _SUMMARY_MAX_CHARS
+from coordinator_core.session import fleet_memo_claim
 from coordinator_core.session import scope as session_scope
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.wire_paths import rel_id
@@ -317,6 +318,19 @@ def _untracked_refusal(memo_path: Path, git_root: Path) -> dict | None:
         f"memo.transition: {pathspec} is not tracked at HEAD; nothing was written. "
         f"`git add` and commit it, then retry."
     )
+
+
+def _fleet_release(reply: dict, memo_path: Path, git_root: Path, holder_sid: str | None) -> dict:
+    """Best-effort release of the fleet claim ref after a landed transition; the outcome rides in ``fleet_release``."""
+    if reply.get("exit_code") != 0 or not holder_sid or not holder_sid.strip():
+        return reply
+    try:
+        released = fleet_memo_claim.release(memo_path.name, git_root, holder_sid.strip())
+    except Exception as exc:
+        reply["fleet_release"] = f"not released ({type(exc).__name__}: {exc})"
+        return reply
+    reply["fleet_release"] = "released" if released else "not released (ref absent, unreachable, or held by another session)"
+    return reply
 
 
 def _attach_surface_advisory(reply: dict, params: dict | None, content: str, git_root: Path) -> dict:
@@ -774,6 +788,25 @@ def _claim(memo: str, session_id: str, at: str, cwd: str | None = None) -> dict:
     _at = at.strip()
     _noop_result: list[dict | None] = [None]
 
+    fleet = fleet_memo_claim.acquire(memo_path.name, git_root, _sid)
+    if not fleet.admitted:
+        return _err(fleet_memo_claim.refusal_text(fleet, memo_path.name))
+    fleet_note = "" if fleet.fleet_check == "performed" else f" (fleet_check: {fleet.fleet_check})"
+
+    def _noted(reply: dict) -> dict:
+        if fleet_note and reply.get("exit_code") == 0 and "message" in reply:
+            reply["message"] += fleet_note
+            reply["fleet_check"] = fleet.fleet_check
+        return reply
+
+    def _refuse_after_acquire(message: str) -> dict:
+        if fleet.created:
+            try:
+                fleet_memo_claim.release(memo_path.name, git_root, _sid)
+            except Exception as exc:
+                message += f" (fleet claim ref not rolled back: {type(exc).__name__}: {exc})"
+        return _err(message)
+
     def _mutate(old_text: str) -> str:
         split = split_frontmatter(old_text)
         if split is None:
@@ -820,15 +853,15 @@ def _claim(memo: str, session_id: str, at: str, cwd: str | None = None) -> dict:
     try:
         new_text = locked_rmw(memo_path, _mutate, repo_root=git_root)
     except MutateAbort as exc:
-        return _err(str(exc.args[0]) if exc.args else "claim: unknown mutation error")
+        return _refuse_after_acquire(str(exc.args[0]) if exc.args else "claim: unknown mutation error")
     except LockTimeout as exc:
-        return _err(str(exc))
+        return _refuse_after_acquire(str(exc))
     except FileNotFoundError:
         # Memo deleted between is_file() check and lock
         # acquisition (TOCTOU window); locked_rmw raises FileNotFoundError. Without this
         # clause it escapes through asyncio.to_thread to the IPC dispatcher → -32603
         # INTERNAL_ERROR with no exit_code field (AC6/AC10 contract violation).
-        return _err(f"memo not found: {memo_path}")
+        return _refuse_after_acquire(f"memo not found: {memo_path}")
 
     if _noop_result[0] is not None:
         resumed_reply = _resume_probe_and_commit(
@@ -838,12 +871,12 @@ def _claim(memo: str, session_id: str, at: str, cwd: str | None = None) -> dict:
             attributed_session_id=_sid,
         )
         if resumed_reply is not None:
-            return resumed_reply
-        return _noop_result[0]
+            return _noted(resumed_reply)
+        return _noted(_noop_result[0])
 
     written_split = split_frontmatter(new_text)
     if written_split is None or _count_status_keys(written_split.fm_text) != 1:
-        return _err(
+        return _refuse_after_acquire(
             f"INTERNAL ERROR — post-write status key count ≠ 1. Inspect {memo} immediately."
         )
 
@@ -851,9 +884,9 @@ def _claim(memo: str, session_id: str, at: str, cwd: str | None = None) -> dict:
         memo_path, git_root, "claim", new_text, attributed_session_id=_sid,
     )
     if commit_error is not None:
-        return _err(commit_error)
+        return _refuse_after_acquire(commit_error)
 
-    return _ok(True, f"claimed {memo} (picked_up_by {_sid})", commit_sha=commit_sha)
+    return _noted(_ok(True, f"claimed {memo} (picked_up_by {_sid})", commit_sha=commit_sha))
 
 
 def _validate_action_disposition(params: dict, verb: str = "action") -> dict | None:
@@ -1278,6 +1311,7 @@ def _validate_superseded_by_exists(git_root: Path, superseded_by: str) -> dict |
 
 
 def _action(memo: str, params: dict, cwd: str | None = None) -> dict:
+    _holder: list[str | None] = [None]
     distill_fate = params.get("distill_fate")
     in_repo_capture = params.get("in_repo_capture")
 
@@ -1332,6 +1366,7 @@ def _action(memo: str, params: dict, cwd: str | None = None) -> dict:
         # is idempotent; a DIFFERENT pointer fails loud via the same
         # already-actioned-with-a-different-disposition raise (no
         # --correct-realization escape — that flag is decision-shape only).
+        _holder[0] = read_fm_field_unquoted(split.fm_text, "picked_up_by")
         if params.get("supersede_note"):
             if status not in ("actioned", "superseded"):
                 raise MutateAbort(
@@ -1434,12 +1469,16 @@ def _action(memo: str, params: dict, cwd: str | None = None) -> dict:
     if commit_error is not None:
         return _attach_surface_advisory(_err(commit_error), params, new_text, git_root)
 
-    return _attach_surface_advisory(
-        _ok(True, f"actioned {memo}", commit_sha=commit_sha), params, new_text, git_root
+    return _fleet_release(
+        _attach_surface_advisory(
+            _ok(True, f"actioned {memo}", commit_sha=commit_sha), params, new_text, git_root
+        ),
+        memo_path, git_root, _holder[0],
     )
 
 
 def _release(memo: str, cwd: str | None = None) -> dict:
+    _holder: list[str | None] = [None]
     try:
         memo_path, git_root = _containment_check(memo, cwd)
     except ValueError as exc:
@@ -1469,6 +1508,7 @@ def _release(memo: str, cwd: str | None = None) -> dict:
 
         status = read_fm_field(split.fm_text, "status")
 
+        _holder[0] = read_fm_field_unquoted(split.fm_text, "picked_up_by")
         if status == "open":
             _noop_result[0] = _ok(False, f"{memo} already open — no-op")
             return old_text
@@ -1523,7 +1563,10 @@ def _release(memo: str, cwd: str | None = None) -> dict:
     if commit_error is not None:
         return _err(commit_error)
 
-    return _ok(True, f"released {memo} (status reset to open, claim cleared)", commit_sha=commit_sha)
+    return _fleet_release(
+        _ok(True, f"released {memo} (status reset to open, claim cleared)", commit_sha=commit_sha),
+        memo_path, git_root, _holder[0],
+    )
 
 
 def _lift(memo: str, cwd: str | None = None) -> dict:
@@ -1608,6 +1651,7 @@ def _lift(memo: str, cwd: str | None = None) -> dict:
 
 
 def _close(memo: str, at: str, cwd: str | None = None) -> dict:
+    _holder: list[str | None] = [None]
     try:
         memo_path, git_root = _containment_check(memo, cwd)
     except ValueError as exc:
@@ -1641,6 +1685,7 @@ def _close(memo: str, at: str, cwd: str | None = None) -> dict:
 
         status = read_fm_field(split.fm_text, "status")
 
+        _holder[0] = read_fm_field_unquoted(split.fm_text, "picked_up_by")
         if status == "closed":
             _noop_result[0] = _ok(False, f"{memo} already closed — no-op")
             return old_text
@@ -1715,7 +1760,9 @@ def _close(memo: str, at: str, cwd: str | None = None) -> dict:
     if commit_error is not None:
         return _err(commit_error)
 
-    return _ok(True, f"closed {memo}", commit_sha=commit_sha)
+    return _fleet_release(
+        _ok(True, f"closed {memo}", commit_sha=commit_sha), memo_path, git_root, _holder[0]
+    )
 
 
 def _resolve(memo: str, session_id: str, at: str, params: dict, cwd: str | None = None) -> dict:
@@ -1877,9 +1924,12 @@ def _resolve(memo: str, session_id: str, at: str, params: dict, cwd: str | None 
     if commit_error is not None:
         return _attach_surface_advisory(_err(commit_error), params, new_text, git_root)
 
-    return _attach_surface_advisory(
-        _ok(True, f"resolved {memo} (picked_up_by {_sid})", commit_sha=commit_sha),
-        params, new_text, git_root,
+    return _fleet_release(
+        _attach_surface_advisory(
+            _ok(True, f"resolved {memo} (picked_up_by {_sid})", commit_sha=commit_sha),
+            params, new_text, git_root,
+        ),
+        memo_path, git_root, _sid,
     )
 
 

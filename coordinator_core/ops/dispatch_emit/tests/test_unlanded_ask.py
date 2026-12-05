@@ -522,6 +522,85 @@ def test_one_group_em_send_carries_every_new_line(repo, gem, ended) -> None:
     assert len(gem) == 1 and len(gem[0].splitlines()) == 3
 
 
+def _archive_sizing(repo: Path, text: str) -> None:
+    archived = repo / "archive" / "sizings" / "2026-11" / Path(SIZING).name
+    archived.parent.mkdir(parents=True)
+    archived.write_text(text, encoding="utf-8")
+    (repo / SIZING).unlink()
+
+
+def test_a_halted_run_whose_sizing_is_only_archived_is_refired_not_resubmitted(repo, gem, ended) -> None:
+    now = _now()
+    _archive_sizing(repo, f"status: routed\nplan: \"{PLAN}\"\n")
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "ledger-check"})
+
+    acts = unlanded_ask.tick(repo, now)
+
+    assert [(a["action"], a["run_id"]) for a in acts] == [("refire", run)] and _refires(repo) == [run]
+    ((_, body),) = _entries(repo)
+    assert body["tool_input"]["args"]["sizing"] == f"archive/sizings/2026-11/{Path(SIZING).name}"
+    assert not any("re-submit" in text for text in gem)
+
+
+def test_a_halted_run_whose_sizing_is_archived_shipped_closes_naming_the_sha_not_resubmitted(repo, gem, ended) -> None:
+    now = _now()
+    sha = "215e4e4766356c9d9f751f9a872293e90e6b77f5"
+    _archive_sizing(repo, f"status: shipped  # landed at {sha}\n")
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "ledger-check"})
+
+    acts = unlanded_ask.tick(repo, now)
+
+    assert [(a["action"], a["cause"]) for a in acts] == [("message", "shipped")] and _refires(repo) == []
+    assert any(sha in text for text in gem) and not any("re-submit" in text for text in gem)
+    assert unlanded_ask.tick(repo, now + 120) == []
+
+
+def test_an_archived_shipped_sizing_with_no_recorded_sha_still_closes_and_says_so(repo, gem, ended) -> None:
+    now = _now()
+    _archive_sizing(repo, "status: shipped\n")
+    _run(repo, f"ask-{_stamp(now - 7200)}", now=now, stage="halted", marker={"status": "halted", "halted": "ledger-check"})
+
+    acts = unlanded_ask.tick(repo, now)
+
+    assert [(a["action"], a["cause"]) for a in acts] == [("message", "shipped")] and _refires(repo) == []
+    assert any("no shipping sha recorded" in text for text in gem)
+
+
+def test_an_archived_shipped_sizing_names_the_sha_off_the_sizing_shipped_trailer(repo, gem, ended) -> None:
+    import shutil
+    import subprocess
+
+    now = _now()
+    shutil.rmtree(repo / ".git")
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    shipped = "3c806161788c82cbc4614e9ff149297dac46b754"
+    body = f"close: 1 path\n\nSizing-Shipped: {SIZING} {shipped}\n"
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", body], check=True)
+    _archive_sizing(repo, "status: shipped\n")
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "ledger-check"})
+
+    acts = unlanded_ask.tick(repo, now)
+
+    assert [(a["action"], a["cause"]) for a in acts] == [("message", "shipped")] and _refires(repo) == []
+    assert any(shipped in text and "closed" in text for text in gem) and not any("re-submit" in text for text in gem)
+
+
+def test_a_sizing_in_neither_place_still_names_no_readable_sizing(repo, gem, ended) -> None:
+    now = _now()
+    (repo / SIZING).unlink()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "ledger-check"})
+
+    acts = unlanded_ask.tick(repo, now)
+
+    assert [a["action"] for a in acts] == ["message"] and _refires(repo) == []
+    assert "re-submit" in gem[0]
+
+
 def test_a_run_with_no_sizing_is_messaged_never_skipped(repo, gem, ended) -> None:
     now = _now()
     run = f"ask-{_stamp(now - 7200)}"

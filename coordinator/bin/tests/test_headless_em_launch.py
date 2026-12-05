@@ -998,7 +998,8 @@ def test_issued_submit_uses_separate_native_generation(home, tmp_path, monkeypat
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     calls = []
-    def capture(argv, env, *, allocation):
+    def capture(argv, env, *, allocation, issued_deadline):
+        assert issued_deadline is None
         calls.append((argv, allocation.workspace))
         return 0
     monkeypatch.setattr(hel, "_spawn_codex_events", capture)

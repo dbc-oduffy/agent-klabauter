@@ -139,6 +139,7 @@ from typing import Any, Optional
 
 from coordinator_core import dag
 from coordinator_core import lifecycle as lifecycle_mod
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.artifact_basename import md_fallback_candidates
 from coordinator_core.claim_state import handoff_claim_dir, resolve_claim_state
 from coordinator_core.machine_resolver import registry_get
@@ -1030,20 +1031,46 @@ def gates_claim(abs_artifact_path: Path, repo_root: Path, class_: str, basename:
     a stale `status: claimed`/`claimed_by` mirror with no live ledger entry
     must read `holder: None` here, matching HEAD, not the mirrored sid."""
     claims_dir = _claim_ledger_dir(repo_root, class_, basename)
-    if not claims_dir.is_dir():
-        return {"fetch_state": "not_performed", "holder": None}
     holder_sid = None
-    sid_file = claims_dir / "session_id"
-    if sid_file.is_file():
-        try:
-            holder_sid = sid_file.read_text(encoding="utf-8").strip() or None
-        except OSError:
+    if claims_dir.is_dir():
+        sid_file = claims_dir / "session_id"
+        if sid_file.is_file():
+            try:
+                holder_sid = sid_file.read_text(encoding="utf-8").strip() or None
+            except OSError:
+                holder_sid = None
+        if not _claim_holder_live(claims_dir, str(repo_root), holder_sid):
             holder_sid = None
-    holder_live = _claim_holder_live(claims_dir, str(repo_root), holder_sid)
-    return {
-        "fetch_state": "not_performed",
-        "holder": holder_sid if holder_live else None,
-    }
+    local = {"fetch_state": "not_performed", "holder": holder_sid}
+    if class_ != CLAIM_CLASS_MEMO:
+        return local
+    return _fleet_claim_arm(local, repo_root, basename)
+
+
+def _fleet_claim_arm(local: dict[str, Any], repo_root: Path, basename: str) -> dict[str, Any]:
+    """Memo `gates.claim` fleet arm: read the shared-remote claim ref once and never write it. `fetch_state` is `performed`
+    or `unavailable`; the fleet holder fills `holder` only when the local ledger has no live one and it is
+    not this session; `holder_box` and `claim_sha` name it."""
+    from coordinator_core.session import fleet_memo_claim as _fleet
+
+    out = dict(local)
+    try:
+        state, reason, fleet_holder = _fleet.peek_holder(basename, repo_root)
+    except Exception as exc:  # noqa: BLE001 - a read-only gate never raises into the brief
+        out["fetch_state"] = "unavailable"
+        out["fetch_reason"] = f"{type(exc).__name__}: {exc}"
+        return out
+    out["fetch_state"] = state
+    if state != "performed":
+        out["fetch_reason"] = reason
+        return out
+    if fleet_holder is None:
+        return out
+    out["holder_box"] = fleet_holder.holder_box
+    out["claim_sha"] = fleet_holder.claim_sha
+    if out["holder"] is None and fleet_holder.holder_sid not in _claims.core.session_env_candidates():
+        out["holder"] = fleet_holder.holder_sid
+    return out
 
 
 def _explicitly_scoped_session_id() -> str:
@@ -3755,7 +3782,7 @@ def _render_reply_closure(
     status_display = status if status else "unknown"
     inbound_basename = Path(memo_path).name
     cli_hint = (
-        'the cross-repo-memo CLI ("${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}'
+        f'the cross-repo-memo CLI ("${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}'
         '/bin/cross-repo-memo") — never hand-write a memo file into the receiver\'s tree, which '
         "silently bypasses the summary cap and frontmatter shape every engine path enforces."
     )

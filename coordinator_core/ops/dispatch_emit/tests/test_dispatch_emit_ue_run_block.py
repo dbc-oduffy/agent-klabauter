@@ -21,7 +21,7 @@ def _repo(tmp_path: Path, name: str, *, ue: bool = False) -> Path:
     return repo
 
 
-@pytest.mark.parametrize("name", ["player-preview", "some-arbitrary-folder"])
+@pytest.mark.parametrize("name", ["ue-sample-a", "some-arbitrary-folder"])
 def test_a_ue_repo_is_refused_naming_the_missing_parts_while_readiness_is_false(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
@@ -33,7 +33,7 @@ def test_a_ue_repo_is_refused_naming_the_missing_parts_while_readiness_is_false(
 def test_a_ue_repo_is_not_refused_once_readiness_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ue_mandatory_belt, "readiness", lambda *_a, **_k: [])
     try:
-        out = op._dispatch_emit(_params(_repo(tmp_path, "player-preview", ue=True), tmp_path), None)
+        out = op._dispatch_emit(_params(_repo(tmp_path, "ue-sample-a", ue=True), tmp_path), None)
     except Exception as exc:
         out = {"error": str(exc)}
     assert "blocked for" not in str(out.get("error", ""))
@@ -43,10 +43,10 @@ def test_a_call_from_a_non_ue_checkout_targeting_a_ue_repo_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(ue_mandatory_belt, "readiness", lambda *_a, **_k: ["aligner"])
-    engine = _repo(tmp_path, "agent-klabauter")
-    target = _repo(tmp_path, "fifa-code-git", ue=True)
+    engine = _repo(tmp_path, "engine-repo")
+    target = _repo(tmp_path, "ue-sample-b", ue=True)
     out = op._dispatch_emit(_params(target, tmp_path), engine)
-    assert "blocked for fifa-code-git" in out["error"]
+    assert "blocked for ue-sample-b" in out["error"]
 
 
 def test_a_non_ue_repo_under_a_formerly_listed_name_is_unaffected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -55,7 +55,7 @@ def test_a_non_ue_repo_under_a_formerly_listed_name_is_unaffected(tmp_path: Path
 
     monkeypatch.setattr(ue_mandatory_belt, "readiness", boom)
     try:
-        out = op._dispatch_emit(_params(_repo(tmp_path, "claude-unreal-holodeck"), tmp_path), None)
+        out = op._dispatch_emit(_params(_repo(tmp_path, "ue-sample-c"), tmp_path), None)
     except Exception as exc:
         out = {"error": str(exc)}
     assert "blocked for" not in str(out.get("error", ""))

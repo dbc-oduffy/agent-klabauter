@@ -425,6 +425,78 @@ def flag_text(argv: list[str], flag: str) -> "str | None":
     return argv[i] if i < len(argv) and not argv[i].startswith("--") else None
 
 
+def measure_chain_hop(repo_root: str | None = None) -> dict:
+    """Production m_plus chain-hop child (known sizing, `staged_out` sink, `launcher_child`, `chain_hop`, `in_run_commit`) composed with the plugin's real blitz texts, then bound.
+
+    Reports `pre_bind_bytes`, `bound_bytes` (`len(bind_script_literals(script).encode("utf-8"))`, the figure
+    `op._emit_script_file` checks against the cap), the staged sink size, `components` largest first
+    (`ask_stage_budget.stage_bytes` of the bound script plus its inline literal runs) and the top 15 runs.
+    The cap is lifted during compose so an over-cap child is measured, not refused."""
+    import yaml
+
+    from coordinator_core.benchmarks.ask_script_bytes_probe import _template_runs, inline_literal_runs
+    from coordinator_core.ops.dispatch_emit import ask_stage_budget as asb
+    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import bind_script_literals
+    from coordinator_core.temp_layout import managed_temp_dir
+    from pathlib import Path
+
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
+
+    plugin_root = resolve_caller_context().plugin_root
+    plan_blitz = ask_plan_blitz.load_plan_blitz_text(plugin_root)
+    roadmap_blitz = ask_roadmap.load_roadmap_blitz_text(plugin_root)
+    fragment, schemas = _load_review_inputs("plan")
+    sizing_rel = record_homes.home_rel("sizings") + "/probe-chain-hop.yaml"
+    doc = {"estimate": {"tshirt": "M"}, "route": "plan", "status": "routed", "intent": "chain-hop probe"}
+    from coordinator_core import machine_resolver
+    from coordinator_core.bash_guards._heavy_admission_contract import KEY_VITEST_MAX_WORKERS
+
+    patched = machine_resolver.registry_get
+    with managed_temp_dir("compose-size-probe-") as tmp:
+        sizing = Path(tmp) / sizing_rel
+        sizing.parent.mkdir(parents=True)
+        sizing.write_text(yaml.safe_dump(doc), encoding="utf-8", newline="\n")
+        sink: dict = {}
+        with (
+            mock.patch.object(prompt_fragments, "HOIST_ENABLED", True),
+            mock.patch.dict("os.environ", {"CLAUDE_PLUGIN_ROOT": plugin_root or ""}),
+            mock.patch.object(
+                machine_resolver, "registry_get", lambda key: 4 if key == KEY_VITEST_MAX_WORKERS else patched(key)
+            ),
+            mock.patch.object(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9),
+        ):
+            arm = ask_compose._known_arm(Path(tmp).as_posix(), sizing_rel)
+            script = ask_compose.compose_ask_script(
+                repo_root=Path(tmp).as_posix(), prompt=None, sizing_rel=sizing_rel, run_id="probe-chain-1",
+                session_id=None, script_path="scratch/warp/probe.mjs", plan_blitz_text=plan_blitz,
+                roadmap_blitz_text=roadmap_blitz, staged_out=sink, launcher_child=True, chain_hop=True,
+                in_run_commit=True, review_roster_fragment=fragment, review_stage_schemas=schemas,
+                run_base_sha="a" * 40,
+            )
+    bound = bind_script_literals(script)
+    size = lambda s: len(s.encode("utf-8"))
+    wrapped = asb.stage_texts(plan_blitz_text=plan_blitz, roadmap_text=roadmap_blitz)
+    stages = asb.stage_bytes(bound, wrapped)
+    runs = inline_literal_runs(bound, wrapped, top=10**9)
+    parts = {f"stage:{k}": "x" * v for k, v in stages.items() if k != "core" and v}
+    parts["inline_literal_runs"] = "x" * sum(int(r["bytes"]) for r in runs)
+    parts["core_other"] = "x" * max(0, stages["core"] - size(parts["inline_literal_runs"]))
+    cap = emit._WORKFLOW_SCRIPT_BYTE_CAP
+    return {
+        "arm": arm,
+        "cap": cap,
+        "ceiling": ASK_SCRIPT_CEILING_BYTES,
+        "pre_bind_bytes": size(script),
+        "bound_bytes": size(bound),
+        "over_cap": size(bound) > cap,
+        "sink_files": len(sink),
+        "sink_bytes": sum(size(v) for v in sink.values()),
+        "components": component_sizes(parts),
+        "top_inline_literal_runs": runs[:15],
+        "template_literals": _template_runs(bound),
+    }
+
+
 def main() -> int:
     from pathlib import Path
 
@@ -437,6 +509,9 @@ def main() -> int:
             return 2
         prior = flag_text(argv[i:], "--resumed-from")
         print(json.dumps(measure_sizing_refire(argv[i + 1], argv[i + 2], prior)))
+        return 0
+    if "--chain-hop" in argv:
+        print(json.dumps(measure_chain_hop(root)))
         return 0
     if "--roadmap-fanout" in sys.argv[1:]:
         print(json.dumps(measure_roadmap_fanout(root)))

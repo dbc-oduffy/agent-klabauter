@@ -204,6 +204,7 @@ convention as archive-stamp-cli)."""
 import os
 import sys
 from pathlib import Path
+from types import ModuleType
 
 _TRANSPORT_FAIL = 3
 _NOT_LIVE = 1
@@ -502,7 +503,7 @@ _SUBCOMMANDS = (
     "subcommands: claim-artifact <class> | release-artifact <class> | "
     "release-or-relinquish <class> | clear-claim-if-dead <class> | "
     "release-artifact-bulk (--all | --stdin | <path>...) | "
-    "claim-plan | take-over-claim plan|handoff | is-session-live | "
+    "claim-plan | take-over-claim plan|handoff|memo | is-session-live | "
     "follow-handoff-claim <sid> <old> <new> [cwd] | "
     "list-stale-claim-handoffs | list-claims-by-session | who-claims-path\n"
     "  <class>: handoff | memo | plan (basename-keyed claim records), row "
@@ -515,12 +516,14 @@ _SUBCOMMANDS = (
     "  release-or-relinquish <class> <basename> [baton_repo_root]: releases "
     "like release-artifact, and additionally writes a DR-205 relinquishment "
     "marker for a plan claim this process's own identity still recognises.\n"
-    "  take-over-claim plan|handoff <basename> --justification <text> "
-    "[baton_repo_root]: DR-205's fail-loud takeover verb. 'plan' and "
-    "'handoff' are the ONLY valid class tokens here (D2) -- any other value "
-    "is a usage error, not a runtime refusal, and calls no claims function. "
-    "'handoff' grants only over relinquishment evidence or a positive dead "
-    "verdict (host-gone, harness-registry-superseded)."
+    "  take-over-claim plan|handoff|memo <basename> --justification <text> "
+    "[baton_repo_root]: DR-205's fail-loud takeover verb. 'plan', "
+    "'handoff' and 'memo' are the ONLY valid class tokens here (D2) -- any "
+    "other value is a usage error, not a runtime refusal, and calls no claims "
+    "function. 'handoff' grants only over relinquishment evidence or a "
+    "positive dead verdict (host-gone, harness-registry-superseded). 'memo' "
+    "swaps the fleet claim ref only on a host-gone witness, on the holder's "
+    "own box."
 )
 
 _HELP_FLAGS = ("--help", "-h", "help")
@@ -671,6 +674,62 @@ def _call_claim_bool(subcmd: str, fn, *args) -> int:
         print(f"session-claim-cli: {subcmd}: {exc}", file=sys.stderr)
         return 1
     return _bool_to_exit(result)
+
+
+def _import_fleet_memo_claim() -> ModuleType:
+    return _dispatch_import("coordinator_core.session.fleet_memo_claim")
+
+
+def _import_session_core() -> ModuleType:
+    return _dispatch_import("coordinator_core.session.core")
+
+
+def _take_over_memo(basename: str, justification: str, baton_repo_root: str) -> int:
+    """take-over-claim memo: exit 0 on a granted takeover, 1 on a refusal
+    (named holder, box and route on stderr), ``_TRANSPORT_FAIL`` when the
+    engine cannot be imported."""
+    if not justification.strip():
+        print(
+            "session-claim-cli: take-over-claim: memo takeover requires a "
+            "non-empty --justification",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        fleet = _import_fleet_memo_claim()
+        core_mod = _import_session_core()
+    except _cc_invoke().StaleEngineImportError as exc:
+        print(f"session-claim-cli: {exc}", file=sys.stderr)
+        return _TRANSPORT_FAIL
+    except RuntimeError as exc:
+        print(f"session-claim-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        return _TRANSPORT_FAIL
+    except ImportError as exc:
+        print(
+            f"session-claim-cli: coordinator_core.session.fleet_memo_claim not importable: {exc}",
+            file=sys.stderr,
+        )
+        return _TRANSPORT_FAIL
+    repo_root = baton_repo_root or os.getcwd()
+    sid = core_mod.resolve_session_id(repo_root)
+    if not sid:
+        print(
+            "session-claim-cli: take-over-claim: session id unresolvable — "
+            "run: export CLAUDE_SESSION_ID=<harness-id>",
+            file=sys.stderr,
+        )
+        return 1
+    claim = fleet.take_over(basename, repo_root, sid, justification)
+    if claim.admitted:
+        print(
+            f"session-claim-cli: take-over-claim memo {basename}: granted "
+            f"holder={claim.holder_sid} box={claim.holder_box} "
+            f"claim_sha={claim.claim_sha} fleet_check={claim.fleet_check}",
+            file=sys.stderr,
+        )
+        return 0
+    print(f"session-claim-cli: take-over-claim: {fleet.refusal_text(claim, basename)}", file=sys.stderr)
+    return 1
 
 
 def main(argv: list[str]) -> int:
@@ -871,16 +930,16 @@ def _dispatch(argv: list[str]) -> int:
 
     if subcmd == "take-over-claim":
         _usage_line = (
-            "session-claim-cli take-over-claim plan|handoff <basename> "
+            "session-claim-cli take-over-claim plan|handoff|memo <basename> "
             "--justification <text> [baton_repo_root]"
         )
         if not rest:
             return _usage(_usage_line)
         class_token = rest[0]
-        if class_token not in ("plan", "handoff"):
+        if class_token not in ("plan", "handoff", "memo"):
             print(
-                f"session-claim-cli: take-over-claim: only the 'plan' and "
-                f"'handoff' classes support takeover (D2) — {class_token!r} "
+                f"session-claim-cli: take-over-claim: only the 'plan', "
+                f"'handoff' and 'memo' classes support takeover (D2) — {class_token!r} "
                 f"is not valid here",
                 file=sys.stderr,
             )
@@ -918,6 +977,9 @@ def _dispatch(argv: list[str]) -> int:
         baton_repo_root = positionals[1] if len(positionals) > 1 else ""
         if justification is None:
             justification = ""
+
+        if class_token == "memo":
+            return _take_over_memo(basename, justification, baton_repo_root)
 
         try:
             mod = _import_module()

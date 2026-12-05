@@ -122,32 +122,65 @@ def _end(ps: Any, procs: list, ended: set) -> list:
     return list(alive)
 
 
+def _custody_artifacts(record_path: Path, record: dict) -> Optional[Path]:
+    artifact_dir = record.get("artifact_dir")
+    if isinstance(artifact_dir, str) and artifact_dir:
+        candidate = Path(artifact_dir)
+        if (candidate / "custody-owner.json").is_file() or record.get("qualified_fire"):
+            return candidate
+    fire_id = record.get("fire_id") or record_path.stem
+    candidate = record_path.parent / "headless" / str(fire_id)
+    if (candidate / "custody-owner.json").is_file():
+        return candidate
+    return None
+
+
 def stop_fire(record_path: Path, record: dict, ps: Any = None) -> dict:
     """Stop one fire. `{"stopped": [pids], "survivors": [pids], "skipped": reason|None}`."""
+    custody_dir = _custody_artifacts(record_path, record) if ps is None else None
     if ps is None:
         import psutil as ps
     pid, birth = record.get("pid"), record.get("pid_birth")
     out: dict = {"stopped": [], "survivors": [], "skipped": None}
+
+    def _finish_with_custody() -> dict:
+        if custody_dir is not None:
+            from dataclasses import asdict
+            from coordinator_core.ops.workflow_fire.issued_deadline import reconcile_issued_fire
+
+            witness = reconcile_issued_fire(custody_dir, record_path)
+            if witness is not None:
+                out["terminal_witness"] = {
+                    "fire": asdict(witness.fire),
+                    "outcome": witness.outcome,
+                    "evidence": witness.evidence,
+                }
+                if witness.verified:
+                    out["skipped"] = None
+                elif not out["survivors"]:
+                    out["survivors"].append(-1)
+        return out
+
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
         out["skipped"] = "record names no driver pid"
-        return out
+        return _finish_with_custody()
     try:
         driver = ps.Process(pid)
         argv = list(driver.cmdline())
         created = driver.create_time()
     except ps.NoSuchProcess:
         out["skipped"] = "driver not running"
-        return out
+        return _finish_with_custody()
     except ps.AccessDenied:
         out["survivors"].append(pid)
         out["skipped"] = "driver identity unreadable"
-        return out
+        return _finish_with_custody()
     if not _is_fire_driver(argv, record_path):
         out["skipped"] = "pid is not this fire's driver (argv mismatch)"
-        return out
+        return _finish_with_custody()
     if not isinstance(birth, (int, float)) or abs(created - birth) > BIRTH_TOLERANCE_S:
         out["skipped"] = "pid is not this fire's driver (creation time mismatch)"
-        return out
+        return _finish_with_custody()
     seen: set = set()
     refused: set = set()
     ended: set = set()
@@ -174,7 +207,7 @@ def stop_fire(record_path: Path, record: dict, ps: Any = None) -> dict:
     out["survivors"] = sorted(p for p, b in births.items() if _alive(ps, p, b))
     out["stopped"] = sorted(p for p in ended if p not in out["survivors"])
     out["refused"] = sorted(refused)
-    return out
+    return _finish_with_custody()
 
 
 def stop_run_fires(repo_root: Path, run_id: str, ps: Any = None) -> dict:

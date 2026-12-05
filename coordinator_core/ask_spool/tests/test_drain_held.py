@@ -846,9 +846,10 @@ def test_a_retrying_entry_whose_token_outlived_its_ttl_mints_afresh(tmp_path, ga
 
 def test_a_queued_entry_is_never_withdrawn_unfireable_except_for_a_run_another_session_drives():
     base = {"queued": True, "attempts": 500, "spooled_at": 1.0, "last_error": "TimeoutError: x"}
-    assert drain._is_unfireable({**base, "queued": False}) is True
+    assert drain._is_unfireable({**base, "queued": False}) is False
     assert drain._is_unfireable(base) is False
     assert drain._is_unfireable({**base, "last_error": "the run is driven by session abc"}) is True
+    assert drain._is_unfireable({**base, "queued": False, "last_error": drain._CROSS_REPO_REFUSAL}) is True
 
 
 def test_a_failed_mint_of_a_queued_entry_retries_on_the_backoff_and_notices_the_g_em(tmp_path, gate, monkeypatch):

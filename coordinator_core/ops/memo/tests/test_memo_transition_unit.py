@@ -529,7 +529,9 @@ class TestNormalizeOversizeSummaryUnit:
             "summary: |\n"
             "  Some very long text that goes here and keeps going on and on and on and on\n"
             "  across two lines and more content padding padding padding padding padding\n"
-            "  to push it comfortably past the one hundred twenty character cap for sure\n"
+            "  to push it comfortably past the character cap for sure with more filler\n"
+            "  words appended here so the decoded length exceeds the two hundred forty\n"
+            "  character summary cap by a clear margin and truncation must engage ok\n"
             "decision: accepted\n"
         )
         result = _normalize_oversize_summary(fm_text, "/tmp/does-not-matter.md")
@@ -549,7 +551,9 @@ class TestNormalizeOversizeSummaryUnit:
             "summary: >\n"
             "  Some very long text that goes here and keeps going on and on and on and on\n"
             "  across two lines and more content padding padding padding padding padding\n"
-            "  to push it comfortably past the one hundred twenty character cap for sure\n"
+            "  to push it comfortably past the character cap for sure with more filler\n"
+            "  words appended here so the decoded length exceeds the two hundred forty\n"
+            "  character summary cap by a clear margin and truncation must engage ok\n"
             "status: open\n"
         )
         result = _normalize_oversize_summary(fm_text, "/tmp/does-not-matter.md")
@@ -565,7 +569,9 @@ class TestNormalizeOversizeSummaryUnit:
             "summary: |\n"
             "  Some very long text that goes here and keeps going on and on and on and on\n"
             "  across two lines and more content padding padding padding padding padding\n"
-            "  to push it comfortably past the one hundred twenty character cap for sure\n"
+            "  to push it comfortably past the character cap for sure with more filler\n"
+            "  words appended here so the decoded length exceeds the two hundred forty\n"
+            "  character summary cap by a clear margin and truncation must engage ok\n"
             "status: open\n"
         )
         _normalize_oversize_summary(fm_text, "/some/memo/path.md")
@@ -2214,3 +2220,102 @@ created: 2026-06-01
         expected_resolved = str((repo / rel).resolve())
         assert expected_resolved in result["error"]
         assert rel not in result["error"] or expected_resolved in result["error"]
+
+
+# ---------------------------------------------------------------------------
+# Fleet-wide claim gate (shared-remote claim ref)
+# ---------------------------------------------------------------------------
+
+class TestFleetClaimGate:
+    """memo.transition claim is exclusive across two clones of one remote."""
+
+    _OPEN = TestResolve._OPEN_FIXTURE
+    _REL = "cross-repo/inbox/memo.md"
+
+    def _run(self, cwd: Path, *args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(cwd), *args], check=True, capture_output=True,
+            env={**__import__("os").environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                 "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"},
+            **no_console_creationflags(),
+        )
+
+    def _stamp_home(self, home: Path, box_id: str) -> Path:
+        d = home / "state" / "group-em"
+        d.mkdir(parents=True)
+        (d / "box.json").write_text('{"schema_version": 1, "box_id": "%s"}' % box_id, encoding="utf-8")
+        return home
+
+    @pytest.fixture
+    def two_clones(self, tmp_path):
+        remote = tmp_path / "remote.git"
+        self._run(tmp_path, "init", "--bare", "-b", "main", str(remote))
+        seed = tmp_path / "seed"
+        self._run(tmp_path, "clone", str(remote), str(seed))
+        memo = seed / self._REL
+        memo.parent.mkdir(parents=True)
+        memo.write_text(self._OPEN, encoding="utf-8")
+        self._run(seed, "add", self._REL)
+        self._run(seed, "commit", "-m", "seed")
+        self._run(seed, "push", "origin", "HEAD:main")
+        out = {}
+        for name in ("a", "b"):
+            self._run(tmp_path, "clone", str(remote), str(tmp_path / name))
+            out[name] = (tmp_path / name, self._stamp_home(tmp_path / f"home-{name}", f"box-{name}"))
+        return out
+
+    def test_second_clone_claim_refused_naming_holder_box_and_sha(self, two_clones, monkeypatch):
+        (a, home_a), (b, home_b) = two_clones["a"], two_clones["b"]
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home_a))
+        first = _claim(self._REL, "sid-A", "2026-12-04T00:00:00Z", str(a))
+        assert first["exit_code"] == 0 and first["applied"] is True
+
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home_b))
+        second = _claim(self._REL, "sid-B", "2026-12-04T00:00:56Z", str(b))
+        assert second["exit_code"] == 1
+        assert second["applied"] is False
+        assert "holder=sid-A" in second["error"]
+        assert "box=box-a" in second["error"]
+        assert "claim_sha=" in second["error"]
+        assert "wait for release" in second["error"]
+        assert "take-over-claim memo" in second["error"]
+        assert "status: open" in (b / self._REL).read_text(encoding="utf-8")
+
+    def test_release_frees_the_fleet_claim_for_the_other_clone(self, two_clones, monkeypatch):
+        (a, home_a), (b, home_b) = two_clones["a"], two_clones["b"]
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home_a))
+        assert _claim(self._REL, "sid-A", "2026-12-04T00:00:00Z", str(a))["exit_code"] == 0
+        released = _release(self._REL, str(a))
+        assert released["exit_code"] == 0
+        assert released["fleet_release"] == "released"
+
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home_b))
+        assert _claim(self._REL, "sid-B", "2026-12-04T00:01:00Z", str(b))["exit_code"] == 0
+
+    def test_close_frees_the_fleet_claim_for_the_other_clone(self, two_clones, monkeypatch):
+        (a, home_a), (b, home_b) = two_clones["a"], two_clones["b"]
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home_a))
+        assert _claim(self._REL, "sid-A", "2026-12-04T00:00:00Z", str(a))["exit_code"] == 0
+        memo = a / self._REL
+        text = memo.read_text(encoding="utf-8")
+        assert "picked_up_by: sid-A" in text or "picked_up_by: 'sid-A'" in text
+        memo.write_text(
+            text.replace("status: in_progress", "status: actioned").replace(
+                "---\n", "---\ndecision: accepted\n", 1
+            ),
+            encoding="utf-8",
+        )
+        self._run(a, "commit", "-am", "actioned")
+        closed = _close(self._REL, "2026-12-04T00:00:30Z", str(a))
+        assert closed["exit_code"] == 0
+        assert closed["fleet_release"] == "released"
+
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home_b))
+        assert _claim(self._REL, "sid-B", "2026-12-04T00:01:00Z", str(b))["exit_code"] == 0
+
+    def test_unreachable_remote_admits_and_says_so(self, tmp_path, monkeypatch):
+        repo, _memo = _init_repo_with_memo(tmp_path, self._OPEN)
+        result = _claim(self._REL, "sid-A", "2026-12-04T00:00:00Z", str(repo))
+        assert result["exit_code"] == 0
+        assert result["fleet_check"].startswith("unavailable")
+        assert "fleet_check: unavailable" in result["message"]

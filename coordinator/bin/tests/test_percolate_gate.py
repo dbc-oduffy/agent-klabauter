@@ -1190,3 +1190,28 @@ def test_inverse_drift_fails_loud_when_paths_resolve_against_nothing(
 
     assert code == 1
     assert "--source-dir" in err
+
+
+def test_branch0_gate_and_list_targets_read_rows_at_source_ref(tmp_path):
+    percolate_root, source_dir = _make_percolate_root(tmp_path, "agent-x")
+    portable = percolate_root / "setup" / "publish-targets.portable"
+    git = ["git", "-C", str(percolate_root), "-c", "user.name=t", "-c", "user.email=t@t.test"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "setup/publish-targets.portable"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "rows"], check=True)
+    portable.write_text(portable.read_text(encoding="utf-8").replace("agent-x|", "claude-x|"), encoding="utf-8")
+
+    rc, out = _run_cli(["branch0-gate", "agent-x", "--percolate-root", str(percolate_root)])
+    assert rc == 1 and "MISSING_TARGET_ENTRY" in out
+
+    rc, out = _run_cli(
+        ["branch0-gate", "agent-x", "--percolate-root", str(percolate_root), "--source-ref", "HEAD"]
+    )
+    assert rc == 0, out
+    assert out.strip() == f"CONFIGURED:{source_dir}"
+
+    rc, out = _run_cli(
+        ["list-targets", "--percolate-root", str(percolate_root), "--target", "agent-x", "--source-ref", "HEAD"]
+    )
+    assert rc == 0, out
+    assert out.strip().endswith("agent-x")
