@@ -7,14 +7,14 @@ from coordinator_core.ops.workflow_fire import headless
 MEASURED = "a" * 40
 
 
-def _run(tmp_path, monkeypatch, measured, *, head=MEASURED, pinned=None):
+def _run(tmp_path, monkeypatch, measured, *, head=MEASURED, pinned=None, exit_code=1):
     run_dir = tmp_path / "state/warp/r1"
-    run_dir.mkdir(parents=True)
+    run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "manifest.json").write_text(json.dumps({"test_targets": ["tests/test_a.py"]}), encoding="utf-8")
 
     def fake(repo, output, artifacts, targets, base, timeout, baseline_output=None, **_pin):
         output.write_text(json.dumps(measured), encoding="utf-8")
-        return 1, dict(measured)
+        return exit_code, dict(measured)
 
     monkeypatch.setattr(headless, "_run_pinned_test_leg", fake)
     monkeypatch.setattr(headless, "_record_measured_rev", lambda *_a, **_k: (pinned, None))
@@ -76,3 +76,44 @@ def test_pinned_leg_that_did_not_verify_the_candidate_is_an_error(tmp_path, monk
     measured = {"status": "pass", "tests_run": 1, "tests_failed": 0, "own_tree": {"at": "c" * 40, "overlaid": []}}
     result, _saved = _run(tmp_path, monkeypatch, measured, pinned=MEASURED)
     assert result["status"] == "error"
+
+
+def test_verify_clears_failing_when_all_failing_are_pre_existing(tmp_path, monkeypatch):
+    measured = {
+        "status": "fail",
+        "status_after": "fail",
+        "tests_run": 36,
+        "tests_failed": 1,
+        "failing": ["tests/test_a.py::test_pre"],
+        "failing_detail": [{"node_id": "tests/test_a.py::test_pre", "message": "pre-existing"}],
+        "pre_existing": ["tests/test_a.py::test_pre"],
+    }
+    result, saved = _run(tmp_path, monkeypatch, measured, exit_code=0)
+    assert result["status"] == "pass"
+    assert result["tests_failed"] == 0
+    assert "failing" not in result and "failing_detail" not in result
+    assert saved["status"] == "pass" and saved["status_after"] == "pass"
+    assert saved["tests_failed"] == 0
+    assert saved["failing"] == [] and saved["failing_detail"] == []
+    assert saved["pre_existing"] == ["tests/test_a.py::test_pre"]
+
+
+def test_verify_retains_failing_when_new_red_accompanies_pre_existing(tmp_path, monkeypatch):
+    measured = {
+        "status": "fail",
+        "status_after": "fail",
+        "tests_run": 36,
+        "tests_failed": 2,
+        "failing": ["tests/test_a.py::test_pre", "tests/test_a.py::test_new"],
+        "failing_detail": [
+            {"node_id": "tests/test_a.py::test_pre", "message": "pre-existing"},
+            {"node_id": "tests/test_a.py::test_new", "message": "new red"},
+        ],
+        "pre_existing": ["tests/test_a.py::test_pre"],
+    }
+    result, saved = _run(tmp_path, monkeypatch, measured, exit_code=0)
+    assert result["status"] == "fail"
+    assert result["tests_failed"] == 2
+    assert result["failing"] == ["tests/test_a.py::test_pre", "tests/test_a.py::test_new"]
+    assert saved["status"] == "fail" and saved["tests_failed"] == 2
+

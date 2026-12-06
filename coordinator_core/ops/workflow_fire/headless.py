@@ -1159,6 +1159,11 @@ def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *
     if measured_sha and (measured.get("own_tree") or {}).get("at") != measured_sha:
         measured.update(status="error", summary="test runner did not verify the measured revision")
         _save(output, measured)
+    elif not exit_code and measured.get("tests_run") and measured.get("status") == "fail":
+        pre = set(measured.get("pre_existing") or ())
+        if measured.get("failing") and all(f in pre for f in measured["failing"]):
+            measured.update(status="pass", status_after="pass", tests_failed=0, failing=[], failing_detail=[])
+            _save(output, measured)
     fields = ("status", "tests_run", "tests_failed", "baseline", "baseline_method", "build_clean",
               "skipped", "summary", "importer_overrun", "tripwires_not_run", "zero_run_cause",
               "measured_at", "head_sha")
