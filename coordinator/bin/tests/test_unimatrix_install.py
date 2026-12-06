@@ -1831,6 +1831,7 @@ def _home(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_APP_DATA_DIR", raising=False)
     monkeypatch.setattr(ui, "trust_codex_hook", lambda p, **kw: (True, "x"))
     return home
 

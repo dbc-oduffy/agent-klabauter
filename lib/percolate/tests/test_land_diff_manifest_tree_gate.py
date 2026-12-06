@@ -88,3 +88,19 @@ def test_non_committing_call_is_not_gated(tmp_path):
         root, _writes(), [], "m", commit=False, hold=_stale_hold(root), expected_tree=_expected()
     )
     assert out.commit_sha is None
+
+
+def test_eol_crlf_write_lands_against_its_clean_filtered_blob(tmp_path):
+    root = _dest(tmp_path)
+    (root / ".gitattributes").write_bytes(b"*.cmd text eol=crlf\n")
+    _git(root, "add", ".gitattributes")
+    _git(root, "commit", "-q", "-m", "attrs")
+    crlf = b"@echo off\r\nexit /b 0\r\n"
+    lf_sha = diff_commit._blob_sha(crlf.replace(b"\r\n", b"\n"))
+
+    out = land_diff(
+        root, [DestWrite("x.cmd", crlf, 0o100644)], [], "m", commit=True, expected_tree={"x.cmd": lf_sha}
+    )
+
+    assert out.commit_sha is not None
+    assert _git(root, "rev-parse", "HEAD:x.cmd").strip() == lf_sha

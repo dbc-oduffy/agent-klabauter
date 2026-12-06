@@ -2,6 +2,7 @@
 
 import json
 
+from coordinator_core.ops.requirement_register import JudgeEvidence
 from coordinator_core.ops.review_mint.execute_review import COVERAGE_KEY, criterion_judge_brief, criterion_judge_parts
 from coordinator_core.ops.review_mint.tests.test_execute_review import _STAGE_SCHEMAS, _judge_review
 from coordinator_core.verify_coverage.contract import VERDICTS
@@ -11,17 +12,25 @@ _BASE = dict(plan_path="docs/plans/example.md", run_base_sha="a" * 40)
 
 
 def test_default_prompt_names_the_ask_files_the_whole_tree_search_and_the_coverage_report():
-    parts = criterion_judge_parts(_judge_review(), stage_schemas=_SCHEMAS, **_BASE)
+    parts = criterion_judge_parts(
+        _judge_review(),
+        stage_schemas=_SCHEMAS,
+        evidence=JudgeEvidence(uncovered_turns=[(5, "unrelated session chatter")]),
+        **_BASE,
+    )
     assert parts is not None
     for needle in (
+        "pm-intent.md",
+        "relayed-ask.md",
         "requirements.md",
-        "baton.pm_turns",
         "Search the whole tree",
         "SCOPE_SMALLER_THAN_REQUIREMENT",
         "REQUIREMENT_SCOPE_UNDECLARED",
         "coverage_report: none handed in",
     ):
         assert needle in parts.prompt, needle
+    assert "baton.pm_turns" not in parts.prompt
+    assert "PM turns no register row covers:" not in parts.prompt
 
 
 def test_a_handed_in_coverage_report_is_inlined_verbatim():

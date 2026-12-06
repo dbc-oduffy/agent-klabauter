@@ -22,6 +22,7 @@ def _clean(monkeypatch):
     monkeypatch.setattr(op, "_refresh_slots", threading.BoundedSemaphore(op.MAX_CONCURRENT_REFRESHES))
     monkeypatch.setattr(op, "_active_sessions", set())
     monkeypatch.setattr(op, "_pending_refreshes", [])
+    monkeypatch.setattr(op, "_progress_slots", threading.BoundedSemaphore(1))
     monkeypatch.setattr(hook, "record_result", lambda *a, **k: None)
     yield
     assert _wait(lambda: not op._active_sessions and not op._pending_refreshes)
@@ -131,6 +132,52 @@ def test_failed_request_does_not_strand_the_rest_of_the_session_queue(monkeypatc
     op.refresh(_req("Stop", sid))
     op.refresh(_req("SubagentStop", sid))
     assert _wait(lambda: len(seen) == 2)
+
+
+PROGRESS_BUDGET_S = 1.0
+
+
+def test_progress_title_is_not_delayed_by_four_cold_lifecycle_refreshes_and_terminal_title_survives(monkeypatch):
+    cold = [f"00000000-0000-0000-0000-00000000004{i}" for i in range(4)]
+    progress_sid = "00000000-0000-0000-0000-000000000049"
+    titles = {}
+    set_at = {}
+    cold_started = threading.Barrier(5, timeout=5)
+    release_cold = threading.Event()
+
+    def handle(payload, event):
+        sid = payload["session_id"]
+        if event == "WorkflowProgress":
+            titles[sid] = "completed"
+            set_at[sid] = time.monotonic()
+            return {"updated": True}
+        captured = titles.get(sid, "running")
+        if sid in cold:
+            cold_started.wait()
+            assert release_cold.wait(10)
+        titles[sid] = captured
+        return {"updated": True}
+
+    monkeypatch.setattr(hook, "handle", handle)
+    for sid in cold:
+        assert op.refresh(_req("Stop", sid)) == {"accepted": True}
+    cold_started.wait()
+    assert op.refresh(_req("Stop", progress_sid)) == {"accepted": True, "skipped": "busy"}
+
+    emitted = time.monotonic()
+    ack = op.refresh(_req("WorkflowProgress", progress_sid))
+    ack_elapsed = time.monotonic() - emitted
+    assert ack == {"accepted": True}
+    assert _wait(lambda: progress_sid in set_at)
+    assert set_at[progress_sid] - emitted < PROGRESS_BUDGET_S
+    assert ack_elapsed < PROGRESS_BUDGET_S
+
+    assert op.refresh(_req("WorkflowProgress", cold[0])) == {"accepted": True, "queued": True}
+    release_cold.set()
+    assert _wait(lambda: not op._active_sessions and not op._pending_refreshes)
+    assert titles[progress_sid] == "completed"
+    assert titles[cold[0]] == "completed"
+    assert all(titles[sid] == "running" for sid in cold[1:])
 
 
 def test_refresh_without_session_id_is_refused():

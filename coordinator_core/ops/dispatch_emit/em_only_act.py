@@ -268,6 +268,21 @@ _EM_RUN_HALF = re.compile(
 )
 # Bare wording that names an EM run only when the clause also carries the command to run.
 _EM_RUN_BARE = re.compile(r"\bslot (?:run|leg)\b", re.IGNORECASE)
+_QUOTED_PROSE = re.compile(r'"[^"\n]*"|(?<!\w)\'[^\'\n]*\'(?!\w)')
+_CLAUSE_SPLIT = re.compile(r"(?<=[.;])\s+|\n+")
+
+
+def _mask_quoted_prose(text: str) -> str:
+    """Replace non-backticked double- and single-quoted prose spans with equal-length spaces."""
+    out: list[str] = []
+    pos = 0
+    for match in _INLINE.finditer(text):
+        seg = text[pos : match.start()]
+        out.append(_QUOTED_PROSE.sub(lambda m: " " * len(m.group(0)), seg))
+        out.append(match.group(0))
+        pos = match.end()
+    out.append(_QUOTED_PROSE.sub(lambda m: " " * len(m.group(0)), text[pos:]))
+    return "".join(out)
 
 
 def em_run_acceptance_half(raw: Dict[str, Any]) -> Optional[str]:
@@ -282,10 +297,19 @@ def em_run_acceptance_half(raw: Dict[str, Any]) -> Optional[str]:
     acceptance = raw.get("acceptance")
     if not isinstance(acceptance, str) or not acceptance.strip():
         return None
-    for clause in re.split(r"(?<=[.;])\s+|\n+", acceptance):
-        span = _INLINE.search(clause)
-        if _EM_RUN_HALF.search(clause) or (span and _EM_RUN_BARE.search(clause)):
-            return (span.group(1) if span else clause).strip().rstrip(".;") or None
+    masked = _mask_quoted_prose(acceptance)
+    bounds: list[tuple[int, int]] = []
+    pos = 0
+    for sep in _CLAUSE_SPLIT.finditer(masked):
+        bounds.append((pos, sep.start()))
+        pos = sep.end()
+    bounds.append((pos, len(masked)))
+    for start, end in bounds:
+        masked_clause = masked[start:end]
+        orig_clause = acceptance[start:end]
+        span = _INLINE.search(orig_clause)
+        if _EM_RUN_HALF.search(masked_clause) or (span and _EM_RUN_BARE.search(masked_clause)):
+            return (span.group(1) if span else orig_clause).strip().rstrip(".;") or None
     if raw.get("needs_slot") is True:
         span = _INLINE.search(acceptance)
         if span:

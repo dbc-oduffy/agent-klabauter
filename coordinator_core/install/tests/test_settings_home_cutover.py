@@ -258,6 +258,16 @@ def test_binary_plist_is_rewritten_and_stays_binary():
 
 
 @POSIX_ONLY
+def test_apply_leaves_a_compiled_bin_door_byte_exact(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    door = b"\xcf\xfa\xed\xfe\0\0" + f"{ctx.new.name}\0{OLD_NAME}\0".encode() + b"\0" * 16
+    (ctx.old / "bin" / "hook-run").write_bytes(door)
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    assert (ctx.new / "bin" / "hook-run").read_bytes() == door
+
+
+@POSIX_ONLY
 def test_apply_end_to_end(tmp_path):
     run = FakeRun()
     ctx = make_ctx(tmp_path, run=run)

@@ -182,7 +182,6 @@ from coordinator_core.git.repo_root import git_dir, show_toplevel
 from coordinator_core.git.run import LOCAL_PLUMBING_BUDGET_SECS, run_git
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.claude_home_census import DEFAULT_MAX_AGE_HOURS as _CENSUS_DEFAULT_MAX_AGE_HOURS
-from coordinator_core.ops.claude_home_census import DEFAULT_MAX_MB as _CENSUS_DEFAULT_MAX_MB
 from coordinator_core.session.declared_writes import declare_write
 from coordinator_core.session.machinery_paths import ledgers_dir
 from coordinator_core.session.record_homes import home_dir

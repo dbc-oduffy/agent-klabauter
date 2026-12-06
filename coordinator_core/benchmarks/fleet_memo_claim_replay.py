@@ -124,7 +124,7 @@ def _installed(name: str) -> Path:
 def _box_env(box: dict, session_id: str) -> dict:
     env = dict(os.environ)
     env["COORDINATOR_SETTINGS_HOME"] = str(box["home"])
-    env["CLAUDE_SESSION_ID"] = session_id
+    env["COORDINATOR_SESSION_ID"] = session_id
     env["COORDINATOR_ENGINE_ROOT"] = str(_ENGINE_ROOT)
     env["COORDINATOR_WARM"] = "0"
     env.pop("CLAUDE_HOME", None)

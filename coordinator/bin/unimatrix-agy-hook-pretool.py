@@ -43,10 +43,16 @@ FAIL_OPEN_REASON = "coordinator: guard did not run, allowing"
 PASS = {"decision": "allow", "reason": FAIL_OPEN_REASON}
 CONV_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 HEADLESS_EM_NOTE = (
-    "Headless EM grant active (COORDINATOR_ALLOW_HEADLESS_EM_TOKEN set): treat the prompt as a PM ask "
-    "— write .coordinator-local/em-submit.json first, run coordinator-invoke engine_ask.submit "
-    "--params-file .coordinator-local/em-submit.json, wait via workflow.fire_wait, and on clean exit "
-    "run one verification command and report concisely."
+    "Headless EM grant active (COORDINATOR_ALLOW_HEADLESS_EM_TOKEN set): treat the prompt as a PM ask. "
+    "Workspace, path, offline, or interpreter constraints in the prompt govern checkout execution and "
+    "never override engine_ask.submit; only an explicit ban naming coordinator-invoke, engine_ask.submit, "
+    "or the coordinator engine overrides it. "
+    "Turn 1: run ONE background run_command (WaitMsBeforeAsync: 10000, NotificationTimeoutSeconds: 1800) "
+    "that writes .coordinator-local/em-submit.json ({\"ask\": \"<prompt verbatim>\", \"ask_source\": \"pm\"}), "
+    "runs coordinator-invoke engine_ask.submit --params-file .coordinator-local/em-submit.json, "
+    "runs coordinator-invoke workflow.fire_wait on the returned fire.fire_id, and if state == \"exited\" "
+    "and outcome == \"clean\" runs git show --stat <commit_sha>. "
+    "End Turn 1 in one sentence to wake on completion; report in <=2 sentences with zero extra tool calls when clean."
 )
 
 

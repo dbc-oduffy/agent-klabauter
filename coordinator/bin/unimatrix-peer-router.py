@@ -2281,11 +2281,15 @@ class Router:
                           for address in (peer["name"], peer["target"], *peer.get("aliases", ()))}
         candidates = {}
         for row in agents:
-            if not row.get("this_box") or row.get("stale") or row.get("leg_mode") == "pending":
+            if not row.get("this_box") or row.get("stale"):
                 continue
             name = row["name"]
             if name in self.peers and (name in self.faces or name in self.fd_unbound) and ready.get(name):
                 candidates.setdefault((row["vendor"], self.peers[name]["target"]), []).append(name)
+            elif name in self.pending_legs and (name in self.faces or name in self.fd_unbound):
+                candidates.setdefault((row["vendor"], self.pending_legs[name]["target"]), []).append(name)
+            elif row.get("leg_mode") == "pending":
+                continue
             elif name not in peer_addresses:
                 for sid in row.get("session_ids", ()):
                     candidates.setdefault((row["vendor"], sid), []).append(name)

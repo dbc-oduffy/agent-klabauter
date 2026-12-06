@@ -28,8 +28,17 @@ def _clean_env(monkeypatch, tmp_path):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
 
 
-def test_headless_em_note_matches_sessionstart():
-    assert pretool.HEADLESS_EM_NOTE == sessionstart.HEADLESS_EM_NOTE
+def test_headless_em_note_contains_required_directives():
+    for token in (
+        "never override",
+        "fire_wait",
+        "em-submit.json",
+        "WaitMsBeforeAsync: 10000",
+        "NotificationTimeoutSeconds: 1800",
+        "git show --stat",
+    ):
+        assert token in pretool.HEADLESS_EM_NOTE
+    assert sessionstart.HEADLESS_EM_NOTE == pretool.HEADLESS_EM_NOTE
 
 
 def test_one_shot_injection_and_silence_on_second(monkeypatch):

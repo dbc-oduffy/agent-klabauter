@@ -152,9 +152,44 @@ def to_model(payload: dict, *, name: Any = _UNSET, run: Any = _UNSET, extras: tu
                        extras=extras)
 
 
+def render_line(status: StatusModel, columns: int | None = None, reserve: int = 0) -> str:
+    """The shared styled status line for conformance and single-line renders."""
+    return render(status, family="agy", columns=columns, reserve=reserve, styled=True)
+
+
+def _fit_segments(segments: tuple[str, ...], columns: int) -> str:
+    from coordinator_core.tui_status.fields import _columns
+
+    kept: list[str] = []
+    for seg in segments:
+        if not seg:
+            continue
+        cand = " · ".join((*kept, seg)) if kept else seg
+        if not kept or _columns(cand) <= columns:
+            kept.append(seg)
+    return " · ".join(kept)[:columns] if kept and _columns(kept[0]) > columns else " · ".join(kept)
+
+
 def line(payload: dict) -> str:
-    """The status line for one agy statusLine payload."""
-    return render(to_model(payload), family="agy", columns=terminal_columns())
+    """The status block for one agy statusLine payload, consolidating onto two lines when wide."""
+    from coordinator_core.tui_status.fields import _columns, format_line
+    from coordinator_core.tui_status.model import IDLE_TOKEN as _IDLE
+
+    status = to_model(payload)
+    columns = terminal_columns()
+    full = render(status, family="agy", columns=None)
+    if columns is None or _columns(full) <= columns:
+        return render(status, family="agy", columns=columns)
+    meta = tuple(part for part in (status.model, status.effort, *status.extras) if part)
+    if status.name and meta and columns >= 40:
+        top = _fit_segments((status.name, *meta), columns)
+        bottom_middle = (_IDLE,) if status.run is None else ()
+        bottom = format_line(
+            None, status.context_pct, status.usd, status.partial, bottom_middle,
+            basis=status.context_basis, run=status.run, columns=columns, run_slot=True,
+        )
+        return f"{top}\n{bottom}"
+    return render(status, family="agy", columns=columns)
 
 
 def reference_model() -> StatusModel:

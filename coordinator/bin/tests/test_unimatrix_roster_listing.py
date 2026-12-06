@@ -114,6 +114,31 @@ def test_a_live_claude_row_is_listed_once_beside_other_rows(roster) -> None:
     assert [r["name"] for r in rows if roster.listed_row(r, rows)] == ["group-em-54", "example-retrieval-repo.machine-b"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="argv witness is read from a posix child")
+def test_registration_on_a_reused_pid_is_unlisted_and_the_real_session_pid_stays_listed(roster, tmp_path) -> None:
+    import subprocess
+    import sys
+    sock = tmp_path / "cc.sock"
+    sock.write_text("")
+    base = {"vendor": "claude", "sessionId": "0b0b0b0b-1111-4222-8333-444444444444",
+            "messagingSocketPath": str(sock), "startedAt": now_ms()}
+    reused = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    real = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "claude"])
+    try:
+        time.sleep(0.3)
+        ghost = {**base, "name": "agent-klabauter-a5", "pid": reused.pid}
+        live = {**base, "name": "agent-klabauter-a6", "pid": real.pid}
+        assert not roster.listed_row(ghost, [ghost])
+        assert roster.listed_row(live, [live])
+        os.unlink(sock)
+        assert not roster.listed_row(live, [live])
+    finally:
+        reused.kill()
+        real.kill()
+        reused.wait()
+        real.wait()
+
+
 def agy_face(roster, tmp_path: Path, monkeypatch, **leg_fields) -> dict:
     """A router-owned agy face whose peers.json row and leg record sit under the settings home."""
     monkeypatch.setenv("AGY_BRAIN_DIR", str(tmp_path / "agy" / "brain"))

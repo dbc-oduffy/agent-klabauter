@@ -1975,6 +1975,28 @@ def _record_is_relayed(target: Path) -> bool:
     return isinstance(em, dict) and "relayed" in (em.get("provenance"), em.get("ask_source"))
 
 
+def _record_is_settled_or_relayed(target: Path) -> bool:
+    """True when the sizing at `target` is relayed, already carries a register/plan/resolution,
+    or has moved past `draft`, so a refire or re-write never harvests unquoted session turns."""
+    import yaml
+
+    try:
+        doc = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+    except Exception:  # noqa: BLE001 -- unreadable record: the write path refuses it with its own error
+        return False
+    if not isinstance(doc, dict):
+        return False
+    em = doc.get("em_analysis")
+    if isinstance(em, dict) and "relayed" in (em.get("provenance"), em.get("ask_source")):
+        return True
+    if doc.get("status") not in (None, "draft"):
+        return True
+    if any(k in doc for k in ("requirement_register", "pm_resolution")):
+        return True
+    plan = doc.get("plan")
+    return isinstance(plan, str) and bool(plan.strip())
+
+
 def _relayed_text_given(relayed_ask_text: Optional[str]) -> bool:
     """True when the call carries a non-blank relayed ask text."""
     return relayed_ask_text is not None and bool(relayed_ask_text.strip())
@@ -2281,6 +2303,7 @@ def _write_back(
     embed_verbatims: bool = True,
     relayed_ask_text: Optional[str] = None,
     acceptance_rows: Optional[list[dict[str, Any]]] = None,
+    warp_run: Optional[str] = None,
 ) -> dict[str, Any]:
     """Apply a `route()` decision to an existing `state/sizings/` sizing under
     `locked_rmw`, schema-validated before the write.
@@ -2343,7 +2366,12 @@ def _write_back(
     elif verbatim_turns is None:
         # Bound by content: the turns the intent quotes, whatever their age, then recent ones.
         pm_verbatims = bound_window(decision.get("intent"), cwd=str(root))
-        if pm_verbatims and (_relayed_text_given(relayed_ask_text) or _record_is_relayed(target)):
+        if pm_verbatims and (
+            warp_run is not None
+            or _relayed_text_given(relayed_ask_text)
+            or _record_is_relayed(target)
+            or _record_is_settled_or_relayed(target)
+        ):
             pm_verbatims = _keep_quoted_turns(pm_verbatims, decision.get("intent"), str(root))
     else:
         from coordinator_core.ops.baton_pm_turns import read_turns
@@ -4156,6 +4184,7 @@ def main(argv: list[str]) -> int:
                 embed_verbatims=not no_verbatims,
                 relayed_ask_text=relayed_ask_text,
                 acceptance_rows=acceptance_rows,
+                warp_run=warp_run,
             )
         except SizingAssembleError as exc:
             print(f"{prog}: --write refused: {exc}", file=sys.stderr)

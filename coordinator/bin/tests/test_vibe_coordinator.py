@@ -452,10 +452,10 @@ def test_registration_and_active_lock_resolve_when_vibe_is_a_grandchild_of_the_s
         monkeypatch.setattr(sbl, "_registry", lambda: Registry)
         sbl._lines.clear()
         sbl._matched.clear()
-        assert sbl.line_for_pid("mistral", shim_pid, render=lambda sid: f"shown-{sid}") == "shown-sid-1"
+        assert sbl.line_for_pid("mistral", shim_pid, render=lambda sid: f"shown-{sid}") == f"shown-sid-1{sbl._box_suffix({})}"
         sbl._lines.clear()
         sbl._matched.clear()
-        assert sbl.line_for_pid("mistral", 2**30, render=lambda sid: "x") == "unknown · unknown · unknown"
+        assert sbl.line_for_pid("mistral", 2**30, render=lambda sid: "x") == "vibe · starting"
     finally:
         for pid in (grandchild, child.pid):
             try:

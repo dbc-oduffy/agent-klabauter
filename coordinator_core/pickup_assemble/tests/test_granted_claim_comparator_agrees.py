@@ -65,9 +65,20 @@ def test_handover_before_alignment_is_a_mismatch(tmp_path):
     assert (report.ledger_holder, report.mirror_holder) == (PRIOR, SELF)
 
 
-def test_granted_handover_moves_ledger_so_comparator_agrees(tmp_path, capsys):
+@pytest.mark.parametrize(
+    "grant_over",
+    [
+        {},
+        {"verdict": "granted-with-warning"},
+        {"holder_live": False},
+        {"verdict": "granted-with-warning", "holder_live": False},
+    ],
+)
+def test_granted_handover_moves_ledger_so_comparator_agrees(tmp_path, capsys, grant_over):
     repo, handoff, claim_dir = _repo(tmp_path, SELF)
-    assert apply_mod._hand_over_ledger_claim(repo, "handoff", BASENAME, "state/handoffs/h1.md", _grant())
+    assert apply_mod._hand_over_ledger_claim(
+        repo, "handoff", BASENAME, "state/handoffs/h1.md", _grant(**grant_over)
+    )
     report = _compare(repo, handoff)
     assert report.verdict == "agree"
     assert report.ledger_holder == report.mirror_holder == SELF
@@ -78,9 +89,19 @@ def test_granted_handover_moves_ledger_so_comparator_agrees(tmp_path, capsys):
     assert "holder-mismatch" not in capsys.readouterr().err
 
 
-def test_real_divergence_still_reports(tmp_path, capsys):
+@pytest.mark.parametrize(
+    "grant_over",
+    [
+        {},
+        {"verdict": "granted-with-warning"},
+        {"holder_live": False},
+    ],
+)
+def test_real_divergence_still_reports(tmp_path, capsys, grant_over):
     repo, handoff, claim_dir = _repo(tmp_path, "01aaaaaa-third-session")
-    assert not apply_mod._hand_over_ledger_claim(repo, "handoff", BASENAME, "state/handoffs/h1.md", _grant())
+    assert not apply_mod._hand_over_ledger_claim(
+        repo, "handoff", BASENAME, "state/handoffs/h1.md", _grant(**grant_over)
+    )
     assert (claim_dir / "session_id").read_text(encoding="utf-8").strip() == PRIOR
     apply_mod._report_claim_comparison(repo, "state/handoffs/h1.md")
     assert "verdict=holder-mismatch" in capsys.readouterr().err
@@ -90,13 +111,13 @@ def test_real_divergence_still_reports(tmp_path, capsys):
     "grant",
     [
         {"verdict": "denied"},
-        {"verdict": "granted-with-warning"},
         {"held_by_self": True},
-        {"holder_live": False},
         {"holder": "01bbbbbb-other"},
+        {"holder": ""},
+        {"holder": None},
     ],
 )
-def test_only_a_live_handover_grant_moves_the_ledger(tmp_path, grant):
+def test_non_handover_or_denied_grant_does_not_move_the_ledger(tmp_path, grant):
     repo, handoff, claim_dir = _repo(tmp_path, SELF)
     assert not apply_mod._hand_over_ledger_claim(
         repo, "handoff", BASENAME, "state/handoffs/h1.md", _grant(**grant)

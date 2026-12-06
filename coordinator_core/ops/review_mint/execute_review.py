@@ -2895,9 +2895,6 @@ def _tier1_clause(evidence: Optional[JudgeEvidence]) -> str:
         out.append(f"ruling by the {source.upper()} on row {row_id}:\n{quote}")
     for label, quote in evidence.pm_words:
         out.append(f"PM words ({label}):\n{quote}")
-    if evidence.uncovered_turns:
-        out.append("PM turns no register row covers:")
-        out.extend(f"turn {turn}: {head}" for turn, head in evidence.uncovered_turns)
     return "\n".join(out)
 
 
@@ -2917,7 +2914,7 @@ COVERAGE_SCHEMA = {
 
 PM_WORDS_SEARCH = (
     "PM words: read the run's recorded ask (`state/warp/<run>/pm-intent.md`, `relayed-ask.md` and "
-    "`requirements.md`, each in full) and `baton.pm_turns` before ruling, whatever slice or refire you judge: "
+    "`requirements.md`, each in full) before ruling, whatever slice or refire you judge: "
     "rule against every pm_turn the ask cites, unparaphrased, never a slice's lever text. Search the whole tree, not the plan's lever register, for a site those words cover "
     "that the instrument's roots or match rule miss. A site missed is `not_met`, reason "
     "SCOPE_SMALLER_THAN_REQUIREMENT; no declared requirement_scope is REQUIREMENT_SCOPE_UNDECLARED; an "

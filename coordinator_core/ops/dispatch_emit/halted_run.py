@@ -1698,6 +1698,24 @@ HALT_FIRE_ENDED = "fire_ended"
 _MAX_FIRE_RECORDS = 64
 
 
+def fire_record_matches_run(record: object, run_id: str) -> bool:
+    """True when a fire record targets `run_id` directly, via `emitted_root`, or by workflow script basename."""
+    if not isinstance(record, dict) or not run_id:
+        return False
+    if record.get("run_id") == run_id:
+        return True
+    emitted = record.get("emitted_root")
+    if isinstance(emitted, dict) and emitted.get("run_id") == run_id:
+        return True
+    want_name = f"{run_id}.workflow.mjs"
+    for container in (record, emitted):
+        if isinstance(container, dict):
+            sp = container.get("script_path")
+            if isinstance(sp, str) and sp and sp.replace("\\", "/").rsplit("/", 1)[-1] == want_name:
+                return True
+    return False
+
+
 def fire_live(repo_root: Path, run_id: str) -> bool:
     """True when a headless fire record naming `run_id` is pending or running with a live driver pid.
 
@@ -1720,7 +1738,7 @@ def fire_live(repo_root: Path, run_id: str) -> bool:
             record = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(record, dict) or record.get("run_id") != run_id:
+        if not fire_record_matches_run(record, run_id):
             continue
         if record.get("state") not in ("pending", "running"):
             continue

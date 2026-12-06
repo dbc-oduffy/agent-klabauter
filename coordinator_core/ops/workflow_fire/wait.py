@@ -115,7 +115,13 @@ def _headless_view(record: dict) -> dict | None:
     from coordinator_core.ops.workflow_fire.session_runs import _project_fire
 
     run_id, fire_id, root = record.get("run_id"), record.get("fire_id"), record.get("repo_root")
-    if record.get("executor") != "headless" or not safe_id(run_id) or not safe_id(fire_id):
+    if (
+        record.get("executor") != "headless"
+        or not isinstance(run_id, str)
+        or not safe_id(run_id)
+        or not isinstance(fire_id, str)
+        or not safe_id(fire_id)
+    ):
         return None
     if not isinstance(root, str) or not Path(root).is_absolute():
         return None

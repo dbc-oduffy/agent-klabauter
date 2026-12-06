@@ -267,23 +267,24 @@ _HARDENED_LEDGER_RESOLVER_PREFIX = "attributable_session_id"
 def _hand_over_ledger_claim(
     root: Path, class_: str, basename: str, artifact_path_value: str, claim_grant: dict[str, Any]
 ) -> bool:
-    """Move the ledger claim of a granted lineage handover onto this session.
+    """Move the ledger claim of a granted handover onto this session.
 
     A handover grant leaves the predecessor's claim dir in place (d1 is
     `already_satisfied` while any holder exists) while d2 stamps this
     session into the frontmatter mirror, so ledger and mirror name different
-    holders. Acts only when the grant is a live-holder handover, the ledger
-    still names that holder, and the mirror already names this session; any
-    other divergence is left for the comparator to report. Rewrites the claim
+    holders. Acts when the grant is `granted` or `granted-with-warning`
+    (live or dead prior holder), not `held_by_self`, the ledger still names
+    that holder, and the mirror already names this session; any other
+    divergence is left for the comparator to report. Rewrites the claim
     files in place (the claim-stamped marker survives) and records the
     resolver source. Best-effort: returns False on any failure."""
     if class_ != "handoff":
         return False
     try:
+        verdict = claim_grant.get("verdict")
         if (
-            claim_grant.get("verdict") != "granted"
+            verdict not in apply_base.GRANTED_VERDICTS
             or claim_grant.get("held_by_self")
-            or not claim_grant.get("holder_live")
         ):
             return False
         prior = claim_grant.get("holder")
@@ -302,7 +303,7 @@ def _hand_over_ledger_claim(
             CLAIM_STAGE_APPLY,
             takeover={
                 "taken_from_session_id": prior,
-                "takeover_evidence": "lineage-handover (claim_grant granted)",
+                "takeover_evidence": f"lineage-handover (claim_grant {verdict})",
                 "justification": "pickup handover: predecessor's claim moved to the picking-up session",
             },
         )

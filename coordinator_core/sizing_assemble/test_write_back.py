@@ -535,3 +535,62 @@ def test_a_plan_edged_sizing_refuses_an_xs_resize_and_other_sizes_still_write(re
     plain = _sizing(repo)
     sizing_assemble.write_back(repo, str(plain), _decision("XS"))
     assert _load(plain)["estimate"]["tshirt"] == "XS"
+
+
+def test_warp_run_and_settled_sizing_never_harvest_unquoted_session_turns(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    import coordinator_core.ops.baton_pm_turns as pm_turns
+    from coordinator_core.session import fleet_mode as fleet_mode_module
+    from coordinator_core.session import mode_resolution as mode_resolution_module
+    from coordinator_core.session_baton import store
+
+    monkeypatch.setattr(fleet_mode_module, "read_fleet_mode", lambda: {})
+    monkeypatch.setattr(mode_resolution_module, "read_fleet_mode", lambda: {})
+    sdir = session_dir_for(repo / ".git", "sid-iso")
+    sdir.mkdir(parents=True)
+    monkeypatch.setattr(store, "baton_dir", lambda s, cwd=None: sdir.parent / s)
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", "sid-iso")
+    quoted = "fix the sizing isolation bug in the control plane"
+    pm_turns.append_turn(quoted, session_id="sid-iso")
+    pm_turns.append_turn("unrelated live chat turn about another task", session_id="sid-iso")
+
+    path = _sizing(repo)
+    monkeypatch.chdir(repo)
+    rc = sizing_assemble.main([
+        "--tshirt", "M", "--intent", "Paraphrased summary of the work",
+        "--premise-provenance", "read", "--premise-evidence", "tests/x.py:3",
+        "--write", _rel(repo), "--warp-run", "warp-iso-1", "--no-plan-hand-off",
+    ])
+    capsys.readouterr()
+    assert rc == sizing_assemble.EXIT_OK
+    assert "pm_verbatims" not in _load(path)
+
+    settled = _sizing(repo, _DRAFT.replace("status: draft", "status: routed"))
+    sizing_assemble.write_back(repo, _rel(repo), _decision("M"))
+    assert "pm_verbatims" not in _load(settled)
+
+    quoted_path = repo / "state" / "sizings" / "2026-10-02-quoted.yaml"
+    quoted_path.write_text(_DRAFT, encoding="utf-8")
+    rc = sizing_assemble.main([
+        "--tshirt", "M", "--intent", quoted,
+        "--premise-provenance", "read", "--premise-evidence", "tests/x.py:3",
+        "--write", quoted_path.relative_to(repo).as_posix(),
+        "--warp-run", "warp-iso-2", "--no-plan-hand-off",
+    ])
+    capsys.readouterr()
+    assert rc == sizing_assemble.EXIT_OK
+    assert [e["turn"] for e in _load(quoted_path)["pm_verbatims"]] == [0]
+
+    explicit_path = repo / "state" / "sizings" / "2026-10-02-explicit.yaml"
+    explicit_path.write_text(_DRAFT, encoding="utf-8")
+    rc = sizing_assemble.main([
+        "--tshirt", "M", "--intent", "Paraphrased summary",
+        "--premise-provenance", "read", "--premise-evidence", "tests/x.py:3",
+        "--verbatim-turns", "0-0",
+        "--write", explicit_path.relative_to(repo).as_posix(),
+        "--warp-run", "warp-iso-3", "--no-plan-hand-off",
+    ])
+    capsys.readouterr()
+    assert rc == sizing_assemble.EXIT_OK
+    assert [e["turn"] for e in _load(explicit_path)["pm_verbatims"]] == [0]

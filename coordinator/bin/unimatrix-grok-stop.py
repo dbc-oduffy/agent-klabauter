@@ -26,7 +26,8 @@ def _boot() -> "types.ModuleType":
 def decide(payload, home=None) -> "dict | None":
     """Block reason for a completed main-session turn, else None."""
     grok = _boot()
-    coordinator_worker, grok_home, take_shown = grok.coordinator_worker, grok.grok_home, grok.take_shown
+    coordinator_worker, grok_home, take_shown_for_process = (
+        grok.coordinator_worker, grok.grok_home, grok.take_shown_for_process)
     if not isinstance(payload, dict) or coordinator_worker():
         return None
     if payload.get("subagentType") or payload.get("subagent_type"):
@@ -36,7 +37,7 @@ def decide(payload, home=None) -> "dict | None":
     session_id = os.environ.get("GROK_SESSION_ID") or payload.get("session_id") or payload.get("sessionId")
     if not isinstance(session_id, str) or not session_id:
         return None
-    text = take_shown(home or grok_home(), session_id)
+    text = take_shown_for_process(home or grok_home(), session_id)
     if not text:
         return None
     return {"decision": "block", "reason": text}

@@ -11,6 +11,8 @@ WF_ID = "abcdef01-2345-4678-89ab-cdef01234567"
 
 
 def peers(tmp_path, monkeypatch, rows) -> None:
+    import os
+
     path = tmp_path / "peers.json"
     path.write_text(json.dumps({"peers": rows}), encoding="utf-8")
     (tmp_path / "router").mkdir()
@@ -18,6 +20,7 @@ def peers(tmp_path, monkeypatch, rows) -> None:
     (tmp_path / "router" / "footer-routes.json").write_text(json.dumps(routes), encoding="utf-8")
     monkeypatch.setattr(fields, "peers_path", lambda: path)
     monkeypatch.setattr(external_registry, "lookup", lambda sid: None)
+    monkeypatch.setattr(agy, "terminal_columns", lambda: int(os.environ["COLUMNS"]) if os.environ.get("COLUMNS") else None)
 
 
 def test_name_by_session_or_conversation_id_cost_from_cost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -219,3 +222,14 @@ def test_to_model_carries_native_facts_and_reference_round_trips(tmp_path: Path,
     assert status == StatusModel(name=None, context_pct=25.0, context_basis="compaction", usd=0.5,
                                  model="gemini", effort="low")
     assert agy.reference_model() == REFERENCE
+
+
+def test_wide_named_payload_consolidates_onto_two_lines_when_single_line_overflows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    name = "agy-agent-klabauter-fa1523c15d-on-machine-b"
+    peers(tmp_path, monkeypatch, [{"vendor": "agy", "target": "c1", "name": name}])
+    monkeypatch.setenv("COLUMNS", "120")
+    shown = agy.line(PROBE)
+    lines = shown.splitlines()
+    assert len(lines) == 2
+    assert lines[0] == f"{name} · Gemini 3.8 Flash (Medium) · medium"
+    assert lines[1] == "▱▱▱▱▱ 2% win · ~$0.01+ [coverage incomplete] · wf idle"

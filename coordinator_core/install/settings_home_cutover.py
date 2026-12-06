@@ -505,6 +505,9 @@ def _scan_files(ctx: Ctx, root: Path) -> list:
         data = _read_small(path)
         if data is None:
             continue
+        if kind in ("text", "git-tree") and b"\0" in data:
+            # trap: the compiled door under bin/ names both homes; rewriting a signed binary breaks its signature and macOS kills it.
+            continue
         n = _count_refs("text" if kind == "git-tree" else kind, data)
         if n and kind == "git-tree":
             holders.append(Holder(

@@ -124,7 +124,7 @@ def fire_records_for_run(repo_root: Path, run_id: str) -> list:
         records.sort(reverse=True)
         for _, rec_path, sig in records[:MAX_FIRE_RECORDS]:
             record = _fire_record(rec_path, sig)
-            if record is not None and record.get("run_id") == run_id:
+            if halted_run.fire_record_matches_run(record, run_id):
                 found.append((Path(rec_path), record))
     except OSError:
         return []
@@ -346,7 +346,7 @@ def fire_in_flight(repo_root: Path, run_id: str, cutoff: float) -> bool:
             record = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(record, dict) or record.get("run_id") != run_id:
+        if not halted_run.fire_record_matches_run(record, run_id):
             continue
         if record.get("state") == "pending" or (record.get("state") == "running" and _pid_alive(record.get("pid"))):
             return True

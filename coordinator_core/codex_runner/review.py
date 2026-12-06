@@ -60,7 +60,7 @@ _LIMIT_MARKERS = (
     "credits_depleted",
 )
 
-_ENV_ALLOW = ("PATH", "HOME", "USERPROFILE", "CODEX_HOME", "LANG")
+_ENV_ALLOW = ("PATH", "HOME", "USERPROFILE", "CODEX_HOME", "LANG", "COORDINATOR_SETTINGS_HOME", "COORDINATOR_WARM_RUNTIME_BASE")
 # A Windows child missing SystemDrive/windir expands %SystemDrive% relative to its cwd and writes junk there.
 # USERPROFILE rides in the base allowlist. Shared by the agy and grok spawn envs.
 _ENV_ALLOW_WINDOWS = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "COMSPEC")

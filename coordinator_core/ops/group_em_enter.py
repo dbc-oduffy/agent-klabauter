@@ -220,6 +220,8 @@ def _refusal(result: dict[str, Any], caller_session_id: str, message: str) -> di
     result["nomination"] = None
     result["refusal"] = group_em_human_entry.REFUSAL
     result["exit_code"] = EXIT_NOT_HUMAN_ENTERED
+    result["reason"] = message
+    result["message"] = message
     result["standing"] = {
         "claimed": False,
         "message": message,

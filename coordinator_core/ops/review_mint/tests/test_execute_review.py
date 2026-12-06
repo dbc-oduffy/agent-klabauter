@@ -617,17 +617,21 @@ def test_judge_prompt_asks_for_the_boolean_comparison():
 
 
 def test_judge_prompt_inlines_every_handed_pm_verbatim_unparaphrased_and_names_the_recorded_ask_files():
+    from coordinator_core.ops.requirement_register import JudgeEvidence
     from coordinator_core.ops.review_mint.execute_review import compose_criterion_judge
 
     words = [("R1", "pfft, I outrank the APM.  we publish."), ("R7", "more halts and refires are fine; a false pass is not")]
     call = compose_criterion_judge(
         _judge_review(), stage_schemas={**_STAGE_SCHEMAS, "judge-result": {"type": "object"}},
         plan_path="docs/plans/example.md", run_base_sha="a" * 40, falsifier=None, pm_verbatims=words,
+        evidence=JudgeEvidence(uncovered_turns=[(12, "unrelated turn chatter")]),
     )
     for label, text in words:
         assert f"PM verbatim ({label}):\\n{text}" in call
-    for recorded in ("pm-intent.md", "relayed-ask.md", "requirements.md", "baton.pm_turns"):
+    for recorded in ("pm-intent.md", "relayed-ask.md", "requirements.md"):
         assert recorded in call
+    assert "baton.pm_turns" not in call
+    assert "PM turns no register row covers:" not in call
 
 
 def test_judge_prompt_without_handed_verbatims_carries_no_verbatim_block():

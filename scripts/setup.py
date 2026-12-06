@@ -3595,7 +3595,7 @@ def verify_coordinator_core_importable(agent_klabauter_root_resolved: Path, engi
 _PIN_RELAUNCH_ENV = "AGENT_KLABAUTER_SETUP_UNDER_PIN"
 
 
-def _relaunch_under_provisioned_pin(argv: list[str]) -> int | None:
+def _relaunch_under_provisioned_pin(argv: list[str], *, target_script: Path | None = None) -> int | None:
     """Re-run setup under the example-retrieval-repo pinned interpreter when it differs from
     `sys.executable`; returns the child's exit code, or None to continue here."""
     if os.environ.get(_PIN_RELAUNCH_ENV):
@@ -3610,6 +3610,15 @@ def _relaunch_under_provisioned_pin(argv: list[str]) -> int | None:
         return None
     if not pin or os.path.realpath(pin) == os.path.realpath(sys.executable):
         return None
+    target = (target_script or Path(__file__)).resolve()
+    forward_argv = list(argv)
+    if "--skip-fleet-test-env" in forward_argv:
+        try:
+            supports_skip = "--skip-fleet-test-env" in target.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            supports_skip = False
+        if not supports_skip:
+            forward_argv = [a for a in forward_argv if a != "--skip-fleet-test-env"]
     print(f"Relaunching setup under the example-retrieval-repo pin: {pin}")
     env = dict(os.environ, **{_PIN_RELAUNCH_ENV: "1"})
     # The child is the real setup run: its PASS/FAIL output must reach the operator,
@@ -3617,7 +3626,7 @@ def _relaunch_under_provisioned_pin(argv: list[str]) -> int | None:
     from coordinator_core.win_portability import no_console_passthrough_kwargs
 
     return subprocess.run(
-        [pin, str(Path(__file__).resolve()), *argv],
+        [pin, str(target), *forward_argv],
         env=env,
         **no_console_passthrough_kwargs(),
     ).returncode

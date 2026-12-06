@@ -279,7 +279,7 @@ def _muse_launch_args(extra: list[str], environ) -> list[str]:
         from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, MUSE_EM_EFFORT, resolve
     except Exception:
         MUSE_EM_EFFORT = LAUNCH_TIERS = resolve = None
-    flags: list[str] = ["exec"]
+    flags: list[str] = [] if (extra and extra[0] == "exec") else ["exec"]
     if not any(a == "--contributor-mode" or a.startswith("--contributor-mode=") for a in extra):
         flags += ["--contributor-mode", "off"]
     if resolve is None:
@@ -739,7 +739,7 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
             shaped = place_installed_pwsh({"PATH": inherited}, environ, windows=True)["PATH"]
             if shaped != inherited:
                 child["PATH"] = shaped
-    if family == "agy":
+    if family in ("agy", "muse"):
         base = {k: v for k, v in environ.items() if k.upper() != "PATH"}
         if "PATH" in child:
             base["PATH"] = child["PATH"]

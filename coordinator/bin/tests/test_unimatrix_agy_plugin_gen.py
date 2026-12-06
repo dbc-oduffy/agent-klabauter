@@ -534,6 +534,7 @@ def test_no_pretooluse_command_bypasses_the_agy_adapter(plugin, tmp_path: Path, 
     assert len(handlers) == 2 and all(c.startswith(f"{exe} ") and "agy-hook-run.py" in c for c in handlers)
     assert not any("guard-recursive-grep" in c or "preuse-write-dispatch.py" in c for c in handlers)
     assert len([u for u in report["unmapped"] if u["kind"] == "hook-command"]) == 2
+    assert any("args handler" in u["reason"] and "dropped" in u["reason"] for u in report["unmapped"])
     assert data["session-start"]["SessionStart"][0]["command"].endswith("guard-recursive-grep-repo-root.py")
 
 
@@ -788,6 +789,12 @@ def test_agy_launcher_interpreter_is_the_one_the_os_resolves(monkeypatch: pytest
     monkeypatch.setattr(gen.os, "name", os_name)
     cmd = gen._agy_hook_command(f"COORDINATOR_DOOR_STDIN_MODE=hook {_DOOR} hooks.a", tmp_path)
     assert cmd.startswith(exe + " ")
+    door = {"command": "python3", "args": ["-c", "l", "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/door_launch.py", "hooks.a",
+                                           "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/_hook_boot.py"]}
+    script = {"command": "python3", "args": ["-c", "l", "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/g.py",
+                                             "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/_hook_boot.py"]}
+    assert gen._agy_door_launch_command(door, tmp_path, "Stop").startswith(exe + " ")
+    assert gen._agy_script_command(script, tmp_path, "Stop").startswith(exe + " ")
 
 
 @pytest.mark.parametrize("builder", ["_agy_hook_command", "_vibe_hook_command"])
@@ -980,3 +987,261 @@ def test_windows_shim_names_every_door_it_tried_and_exits_127_when_none_runs(plu
     assert main(["hooks.a"]) == 127
     err = capfd.readouterr().err
     assert "hook-run.exe" in err and "cmd.exe" in err and "tried" in err
+
+
+_SCRIPTS = "${CLAUDE_PLUGIN_ROOT}/hooks/scripts"
+_BOOT = f"{_SCRIPTS}/_hook_boot.py"
+_EVENTS = ("PreToolUse", "PostToolUse", "SessionStart", "Stop")
+
+
+def _door_handler(*ops, flags=()) -> dict:
+    return {"type": "command", "command": "python3", "timeout": 5,
+            "args": ["-c", _LOADER, f"{_SCRIPTS}/door_launch.py", *flags, *ops, _BOOT]}
+
+
+def _script_handler(name) -> dict:
+    return {"type": "command", "command": "python3", "timeout": 5, "args": ["-c", _LOADER, f"{_SCRIPTS}/{name}", _BOOT]}
+
+
+def _args_hooks(plugin) -> dict:
+    hooks = {"hooks": {
+        "PreToolUse": [
+            {"matcher": "Bash", "hooks": [_door_handler("hooks.preuse_bash_dispatch"), _script_handler("guard-a.py")]},
+            {"matcher": "Write|Edit", "hooks": [_door_handler("hooks.preuse_write_dispatch")]}],
+        "PostToolUse": [{"matcher": "Bash", "hooks": [_door_handler("hooks.post_check", flags=("--quiet", "--pass-2"))]}],
+        "SessionStart": [{"hooks": [_script_handler("assert-em-role.py"), _script_handler("session-ctx.py")]}],
+        "Stop": [{"hooks": [_script_handler("stop-guard.py")]}],
+    }}
+    (plugin / "hooks" / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
+    return hooks
+
+
+def _event_commands(out) -> dict:
+    named = json.loads((out / "hooks.json").read_text(encoding="utf-8"))
+    found = {}
+    for body in named.values():
+        for event, entries in body.items():
+            found[event] = [h["command"] for e in entries for h in (e["hooks"] if "hooks" in e else [e])]
+    return found
+
+
+def test_python_args_handlers_of_all_four_events_route_through_the_shim(plugin, tmp_path: Path) -> None:
+    _args_hooks(plugin)
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "agy")
+    found = _event_commands(out)
+    assert set(found) == set(_EVENTS)
+    assert {e: len(c) for e, c in found.items()} == {"PreToolUse": 3, "PostToolUse": 1, "SessionStart": 2, "Stop": 1}
+    for event, commands in found.items():
+        for c in commands:
+            assert "hooks/agy-hook-run.py" in c and f"--event {event}" in c, c
+            assert "door_launch" not in c and "_hook_boot" not in c and " -c " not in c and "${" not in c, c
+    assert (out / "hooks" / "agy-hook-run.py").is_file()
+    assert "--host-guard" in found["PreToolUse"][0] and "--host-guard" not in found["PreToolUse"][1]
+    assert found["PreToolUse"][1].endswith(f"--script {out.resolve().as_posix()}/hooks/scripts/guard-a.py")
+    assert found["PostToolUse"][0].endswith("--quiet --pass-2 hooks.post_check")
+    assert [c.rsplit("/", 1)[-1] for c in found["SessionStart"]] == ["assert-em-role.py", "session-ctx.py"]
+    assert not [u for u in report["unmapped"] if u["kind"] == "hook-command"]
+
+
+def test_an_args_handler_neither_launcher_matches_is_reported_and_never_folded(plugin, tmp_path: Path) -> None:
+    odd = {"type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/scripts/odd.py"]}
+    hooks = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [_door_handler("hooks.a"), odd]}],
+                       "Stop": [{"hooks": [odd]}]}}
+    (plugin / "hooks" / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "agy")
+    found = _event_commands(out)
+    assert len(found["PreToolUse"]) == 1 and "Stop" not in found
+    text = (out / "hooks.json").read_text(encoding="utf-8")
+    assert "odd.py" not in text and '"args"' not in text
+    drops = [u for u in report["unmapped"] if u["kind"] == "hook-command" and "odd.py" in u["reason"]]
+    assert sorted(u["reason"].split(":")[0] for u in drops) == ["PreToolUse", "Stop"]
+
+
+def test_generate_bytes_are_identical_under_nt_and_posix(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+    _args_hooks(plugin)
+    monkeypatch.setattr(gen, "_agy_python", lambda: "python3")
+    trees = []
+    for name in ("nt", "posix"):
+        monkeypatch.setattr(gen, "os", types.SimpleNamespace(**{**vars(os), "name": name}))
+        out = tmp_path / "out"
+        gen.generate(plugin, out, "agy")
+        trees.append(_tree(out))
+    assert trees[0] == trees[1]
+    assert "hooks.json" in trees[0] and "hooks/agy-hook-run.py" in trees[0]
+
+
+def test_hooks_json_holds_no_home_path_literal(plugin, tmp_path: Path) -> None:
+    _args_hooks(plugin)
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "agy")
+    text = (out / "hooks.json").read_text(encoding="utf-8")
+    body = text.replace(out.resolve().as_posix(), "<OUT>")
+    for literal in (Path.home().as_posix(), str(Path.home())):
+        assert literal not in body, literal
+    assert not re.search(r"(?i)\b[a-z]:[/\\]+users\b|/users/|/home/", body)
+
+
+_EM = "11111111-1111-4111-8111-111111111111"
+_SUB = "22222222-2222-4222-8222-222222222222"
+
+
+@pytest.fixture
+def agy_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A settings home vendoring `_unimatrix` and an agy conversation store: _EM is a top-level session, _SUB a child."""
+    import sqlite3
+    home = tmp_path / "home"
+    shutil.copytree(_BIN / "_unimatrix", home / "unimatrix" / "_unimatrix", ignore=shutil.ignore_patterns("__pycache__"))
+    convs = tmp_path / "convs"
+    convs.mkdir()
+    for conv, blob in ((_EM, b"plain"), (_SUB, b"x parent_cascade_id y")):
+        con = sqlite3.connect(str(convs / f"{conv}.db"))
+        con.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
+        con.execute("INSERT INTO gen_metadata VALUES (0, ?)", (blob,))
+        con.commit()
+        con.close()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.setenv("UNIMATRIX_AGY_CONVERSATIONS_DIR", str(convs))
+    for var in ("COORDINATOR_PARENT_SESSION_ID", "COORDINATOR_AGENT_WORKER", "COORDINATOR_AGENT_ROLE", "ANTIGRAVITY_CONVERSATION_ID"):
+        monkeypatch.delenv(var, raising=False)
+    saved_path, saved_mods = list(sys.path), {k: v for k, v in sys.modules.items() if k.split(".")[0] == "_unimatrix"}
+    for k in saved_mods:
+        del sys.modules[k]
+    yield home
+    sys.path[:] = saved_path
+    for k in [k for k in sys.modules if k.split(".")[0] == "_unimatrix"]:
+        del sys.modules[k]
+    sys.modules.update(saved_mods)
+
+
+def _shim_main(plugin, tmp_path):
+    _door_hooks(plugin, [f"COORDINATOR_DOOR_STDIN_MODE=hook {_DOOR} hooks.a"])
+    gen.generate(plugin, tmp_path / "out", "agy")
+    return _load_shim(tmp_path / "out")[0]
+
+
+def _script(tmp_path, name, body) -> Path:
+    path = tmp_path / "scripts" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("import json, os, sys\nraw = sys.stdin.read()\n"
+                    f"open({str(tmp_path / (name + '.seen'))!r}, 'w').write(json.dumps({{'stdin': json.loads(raw), 'cwd': os.getcwd()}}))\n"
+                    + body, encoding="utf-8")
+    return path
+
+
+def _event_run(main, monkeypatch, capfd, argv, event):
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(event).encode("utf-8"))))
+    rc = main(argv)
+    cap = capfd.readouterr()
+    return rc, cap.out, cap.err
+
+
+def _seen(tmp_path, name):
+    seen = tmp_path / (name + ".seen")
+    return json.loads(seen.read_text(encoding="utf-8")) if seen.exists() else None
+
+
+def test_em_only_sessionstart_script_injects_for_an_em_and_is_skipped_for_a_subagent(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], agy_home: Path) -> None:
+    main = _shim_main(plugin, tmp_path)
+    script = _script(tmp_path, "assert-em-role.py", "sys.stdout.write('You are the EM. Dispatch, do not code.')\n")
+    work = tmp_path / "work"
+    work.mkdir()
+    argv = ["--event", "SessionStart", "--script", str(script)]
+    rc, out, _ = _event_run(main, monkeypatch, capfd, argv, {"conversationId": _EM, "workspacePaths": [str(work)]})
+    assert rc == 0
+    assert json.loads(out) == {"injectSteps": [{"systemMessage": {"systemMessage": "You are the EM. Dispatch, do not code."}}]}
+    seen = _seen(tmp_path, "assert-em-role.py")
+    assert seen["stdin"]["session_id"] == _EM and seen["stdin"]["hook_event_name"] == "SessionStart"
+    assert seen["stdin"]["cwd"] == str(work) and os.path.realpath(seen["cwd"]) == os.path.realpath(work)
+    (tmp_path / "assert-em-role.py.seen").unlink()
+    rc, out, _ = _event_run(main, monkeypatch, capfd, argv, {"conversationId": _SUB, "workspacePaths": [str(work)]})
+    assert rc == 0 and json.loads(out) == {} and "You are the EM" not in out
+    assert _seen(tmp_path, "assert-em-role.py") is None
+
+
+def test_a_non_em_only_sessionstart_script_still_runs_for_a_subagent(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], agy_home: Path) -> None:
+    main = _shim_main(plugin, tmp_path)
+    script = _script(tmp_path, "session-ctx.py",
+                     "sys.stdout.write(json.dumps({'hookSpecificOutput': {'additionalContext': 'ctx'}, 'systemMessage': 'sys'}))\n")
+    rc, out, _ = _event_run(main, monkeypatch, capfd, ["--event", "SessionStart", "--script", str(script)],
+                            {"conversationId": _SUB, "workspacePaths": [str(tmp_path)]})
+    assert rc == 0
+    assert json.loads(out) == {"injectSteps": [{"systemMessage": {"systemMessage": "ctx\n\nsys"}}]}
+    assert _seen(tmp_path, "session-ctx.py") is not None
+
+
+def test_em_only_script_is_skipped_loudly_when_the_session_cannot_be_classified(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], agy_home: Path) -> None:
+    main = _shim_main(plugin, tmp_path)
+    shutil.rmtree(agy_home / "unimatrix" / "_unimatrix")
+    monkeypatch.setitem(sys.modules, "_unimatrix", None)
+    script = _script(tmp_path, "assert-em-role.py", "sys.stdout.write('You are the EM.')\n")
+    rc, out, err = _event_run(main, monkeypatch, capfd, ["--event", "SessionStart", "--script", str(script)],
+                              {"conversationId": _EM, "workspacePaths": [str(tmp_path)]})
+    assert rc == 0 and json.loads(out) == {} and "assert-em-role.py" in err and "cannot classify" in err
+    assert _seen(tmp_path, "assert-em-role.py") is None
+
+
+def test_sessionstart_script_with_no_output_injects_nothing(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], agy_home: Path) -> None:
+    main = _shim_main(plugin, tmp_path)
+    script = _script(tmp_path, "session-ctx.py", "")
+    rc, out, _ = _event_run(main, monkeypatch, capfd, ["--event", "SessionStart", "--script", str(script)],
+                            {"conversationId": _EM, "workspacePaths": [str(tmp_path)]})
+    assert rc == 0 and json.loads(out) == {}
+
+
+_BLOCK = "sys.stdout.write(json.dumps({'decision': 'block', 'reason': 'finish the checklist'}))\n"
+
+
+def test_stop_block_becomes_continue_and_an_active_continuation_ends_it(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], agy_home: Path) -> None:
+    main = _shim_main(plugin, tmp_path)
+    script = _script(tmp_path, "stop-guard.py", _BLOCK)
+    argv = ["--event", "Stop", "--script", str(script)]
+    base = {"conversationId": _EM, "workspacePaths": [str(tmp_path)]}
+    rc, out, _ = _event_run(main, monkeypatch, capfd, argv, base)
+    assert rc == 0 and json.loads(out) == {"decision": "continue", "reason": "finish the checklist"}
+    assert _seen(tmp_path, "stop-guard.py")["stdin"]["hook_event_name"] == "Stop"
+    rc, out, _ = _event_run(main, monkeypatch, capfd, argv, {**base, "continuationActive": True})
+    assert rc == 0 and json.loads(out) == {}
+    assert _seen(tmp_path, "stop-guard.py")["stdin"]["stop_hook_active"] is True
+    quiet = _script(tmp_path, "stop-quiet.py", "")
+    rc, out, _ = _event_run(main, monkeypatch, capfd, ["--event", "Stop", "--script", str(quiet)], base)
+    assert rc == 0 and json.loads(out) == {}
+
+
+def test_stop_script_exit_2_blocks_with_its_stderr_reason(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], agy_home: Path) -> None:
+    main = _shim_main(plugin, tmp_path)
+    script = _script(tmp_path, "stop-guard.py", "sys.stderr.write('unpushed work'); sys.exit(2)\n")
+    rc, out, _ = _event_run(main, monkeypatch, capfd, ["--event", "Stop", "--script", str(script)],
+                            {"conversationId": _EM, "workspacePaths": [str(tmp_path)]})
+    assert rc == 0 and json.loads(out) == {"decision": "continue", "reason": "unpushed work"}
+
+
+def test_posttooluse_script_reply_is_empty_json_with_advisory_on_stderr(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], agy_home: Path) -> None:
+    main = _shim_main(plugin, tmp_path)
+    script = _script(tmp_path, "post-check.py", "sys.stdout.write(json.dumps({'hookSpecificOutput': {'additionalContext': 'heads up'}}))\n")
+    event = {"conversationId": _EM, "workspacePaths": [str(tmp_path)],
+             "toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}, "toolResult": {"exitCode": 0}}
+    rc, out, err = _event_run(main, monkeypatch, capfd, ["--event", "PostToolUse", "--script", str(script)], event)
+    assert rc == 0 and json.loads(out) == {} and "heads up" in err
+    seen = _seen(tmp_path, "post-check.py")["stdin"]
+    assert seen["hook_event_name"] == "PostToolUse" and seen["tool_name"] == "Bash" and seen["tool_response"] == {"exitCode": 0}
+
+
+def test_event_stdout_is_valid_json_even_when_the_script_fails_with_prose(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], agy_home: Path) -> None:
+    main = _shim_main(plugin, tmp_path)
+    script = _script(tmp_path, "stop-guard.py", "sys.stdout.write('Traceback: boom'); sys.exit(1)\n")
+    rc, out, _ = _event_run(main, monkeypatch, capfd, ["--event", "Stop", "--script", str(script)],
+                            {"conversationId": _EM, "workspacePaths": [str(tmp_path)]})
+    assert rc == 1 and json.loads(out) == {}
+
+
+def test_pretooluse_script_keeps_an_explicit_agy_decision(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], agy_home: Path) -> None:
+    main = _shim_main(plugin, tmp_path)
+    script = _script(tmp_path, "guard-a.py", "sys.stderr.write('no rm'); sys.exit(2)\n")
+    event = {"conversationId": _EM, "workspacePaths": [str(tmp_path)],
+             "toolCall": {"name": "run_command", "args": {"CommandLine": "rm -rf x"}}}
+    rc, out, _ = _event_run(main, monkeypatch, capfd, ["--event", "PreToolUse", "--script", str(script)], event)
+    assert rc == 0 and json.loads(out) == {"decision": "deny", "reason": "no rm"}
+    assert _seen(tmp_path, "guard-a.py")["stdin"]["tool_input"] == {"command": "rm -rf x"}

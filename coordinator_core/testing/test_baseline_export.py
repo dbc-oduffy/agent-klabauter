@@ -610,3 +610,72 @@ def test_export_env_lets_a_child_import_coordinator_core_from_an_export_without_
     )
     assert out.returncode == 0, out.stderr
     assert Path(out.stdout.strip()) == ENGINE_ROOT
+
+
+def _dead_pid():
+    import psutil
+
+    pid = 4_000_000
+    while psutil.pid_exists(pid):
+        pid += 1
+    return pid
+
+
+def _plant_next_index_locks(repo, pid):
+    named = repo / ".git" / f"next-index-{pid}.lock.lock"
+    base = repo / ".git" / f"next-index-{pid}.lock"
+    named.write_text("")
+    base.write_text("")
+    return named, base
+
+
+def _lock_error_on_first_checkout(monkeypatch, named):
+    real = be._git_checked
+    state = {"n": 0}
+
+    def flaky(args, cwd, what):
+        if args[0] == "checkout":
+            state["n"] += 1
+            if state["n"] == 1:
+                raise be.ExportError(f"{what} failed: fatal: Unable to create '{named}': File exists.")
+        return real(args, cwd, what)
+
+    monkeypatch.setattr(be, "_git_checked", flaky)
+    return state
+
+
+def test_clone_tree_reclaims_a_dead_pid_next_index_lock_and_retries_once(repo, tmp_path, monkeypatch):
+    named, base = _plant_next_index_locks(repo, _dead_pid())
+    state = _lock_error_on_first_checkout(monkeypatch, named)
+    root = tmp_path / "out"
+    root.mkdir()
+    be.clone_tree(str(repo), _git(repo, "rev-parse", "HEAD"), root)
+    assert state["n"] == 2
+    assert not named.exists() and not base.exists()
+    assert (root / "a.txt").read_text() == "two\n"
+
+
+def test_clone_tree_leaves_a_live_pid_next_index_lock_and_names_the_holder(repo, tmp_path, monkeypatch):
+    named, base = _plant_next_index_locks(repo, os.getpid())
+    _lock_error_on_first_checkout(monkeypatch, named)
+    root = tmp_path / "out"
+    root.mkdir()
+    with pytest.raises(be.ExportError, match=f"live pid {os.getpid()}"):
+        be.clone_tree(str(repo), _git(repo, "rev-parse", "HEAD"), root)
+    assert named.exists() and base.exists()
+
+
+def test_a_checkout_error_naming_no_next_index_lock_reclaims_nothing(tmp_path):
+    other = tmp_path / "index.lock"
+    other.write_text("")
+    assert be._reclaim_dead_next_index_lock(f"fatal: Unable to create '{other}': File exists.") is False
+    assert other.exists()
+
+
+def test_clone_tree_ignores_an_inherited_git_index_file_into_the_live_repo(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_INDEX_FILE", str(repo / ".git" / "next-index-1.lock"))
+    root = tmp_path / "out"
+    root.mkdir()
+    be.clone_tree(str(repo), _git(repo, "rev-parse", "HEAD"), root)
+    assert (root / "a.txt").read_text() == "two\n"
+    assert not (repo / ".git" / "next-index-1.lock").exists()

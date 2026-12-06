@@ -1405,16 +1405,69 @@ def _toml_mcp_servers(path: Path) -> list[tuple[str, dict]]:
     return out
 
 
+def _author_plugin_dir_box() -> bool:
+    """True when this box delivers coordinator from a DoE/content_root checkout rather than a marketplace plugin."""
+    return (
+        doctrine_root() is not None
+        or doe_tree_from_evidence() is not None
+        or _manifest_bearing_content_root() is not None
+    )
+
+
+def _legacy_coordinator_claude_registrations() -> list[str]:
+    """Legacy `coordinator@coordinator-claude` registrations present on a `--plugin-dir` author box."""
+    if not _author_plugin_dir_box():
+        return []
+    found: list[str] = []
+    settings_path = claude_dir() / "settings.json"
+    settings = _read_json(settings_path)
+    enabled = settings.get("enabledPlugins")
+    if isinstance(enabled, dict) and _LEGACY_PLUGIN_KEY in enabled:
+        found.append(f"{settings_path}: enabledPlugins.{_LEGACY_PLUGIN_KEY}")
+    installed_path = claude_dir() / "plugins" / "installed_plugins.json"
+    installed = _read_json(installed_path)
+    plugins = installed.get("plugins") if isinstance(installed.get("plugins"), dict) else installed
+    if isinstance(plugins, dict) and _LEGACY_PLUGIN_KEY in plugins:
+        found.append(f"{installed_path}: {_LEGACY_PLUGIN_KEY}")
+    return found
+
+
+def retire_legacy_coordinator_claude() -> list[str]:
+    """Remove legacy `coordinator@coordinator-claude` registrations on a `--plugin-dir` author box."""
+    if not _author_plugin_dir_box():
+        return []
+    retired: list[str] = []
+    settings_path = claude_dir() / "settings.json"
+    settings = _read_json_strict(settings_path)
+    if isinstance(settings, dict):
+        enabled = settings.get("enabledPlugins")
+        if isinstance(enabled, dict) and _LEGACY_PLUGIN_KEY in enabled:
+            del enabled[_LEGACY_PLUGIN_KEY]
+            _write_json(settings_path, settings)
+            retired.append(f"{settings_path}: retired {_LEGACY_PLUGIN_KEY}")
+    installed_path = claude_dir() / "plugins" / "installed_plugins.json"
+    installed = _read_json_strict(installed_path)
+    if isinstance(installed, dict):
+        container = installed.get("plugins") if isinstance(installed.get("plugins"), dict) else installed
+        if _LEGACY_PLUGIN_KEY in container:
+            del container[_LEGACY_PLUGIN_KEY]
+            _write_json(installed_path, installed)
+            retired.append(f"{installed_path}: retired {_LEGACY_PLUGIN_KEY}")
+    return retired
+
+
 def registry_hygiene_report() -> dict:
     """Read-only view of what `step_registry_hygiene` acts on."""
     return {"absent_paths": registry_absent_paths(), "dangling_rag_mcp": dangling_rag_mcp(),
-            "authoring_tree": _authoring_tree_exists()}
+            "authoring_tree": _authoring_tree_exists(),
+            "legacy_coordinator_claude": _legacy_coordinator_claude_registrations()}
 
 
 def step_registry_hygiene(ctx: Ctx) -> StepResult:
     absent = registry_absent_paths()
     pruned = prune_absent_repos()
     pointers = rewrite_content_root_pointers()
+    retired = retire_legacy_coordinator_claude()
     rag = dangling_rag_mcp()
     notes = []
     if absent:
@@ -1423,6 +1476,8 @@ def step_registry_hygiene(ctx: Ctx) -> StepResult:
         notes.append("pruned repos: " + ", ".join(pruned))
     if pointers:
         notes.append("rewrote content-root pointers: " + ", ".join(pointers))
+    if retired:
+        notes.append("retired legacy plugin registrations: " + "; ".join(retired))
     if rag:
         notes.append("dangling example-retrieval-repo MCP: " + "; ".join(rag))
     if absent and not _authoring_tree_exists():
@@ -1430,7 +1485,7 @@ def step_registry_hygiene(ctx: Ctx) -> StepResult:
     follow_up = "remove or repair the dangling example-retrieval-repo MCP registration" if rag else ""
     if not notes:
         return StepResult(INHERITED, "registry paths and example-retrieval-repo MCP registration resolve")
-    return StepResult(RAN if pruned or pointers else INHERITED, "; ".join(notes), follow_up)
+    return StepResult(RAN if pruned or pointers or retired else INHERITED, "; ".join(notes), follow_up)
 
 
 def step_claude_md_seed(ctx: Ctx) -> StepResult:
@@ -1839,7 +1894,11 @@ def check_manifest_drift(manifest: dict | None = None, steps: tuple[Step, ...] =
 # --------------------------------------------------------------------------- plan / execute
 
 
+DEFAULT_MARKETPLACE = "agent-coordinator"
+LEGACY_MARKETPLACE = "coordinator-claude"
 _PLUGIN_KEY = "coordinator@"
+_LEGACY_PLUGIN_KEY = f"{_PLUGIN_KEY}{LEGACY_MARKETPLACE}"
+_UNKNOWN_FLAG_RE = re.compile(r"unrecognized arguments|unknown option|unknown flag")
 # 60s base + fleet_test_env.FLEET_COLLECT_TOTAL_BUDGET_S (mirrored literally: this module does
 # not import coordinator_core); drift is pinned by test_engine_check_timeout_covers_fleet_collect_budget.
 _ENGINE_CHECK_TIMEOUT = 60 + 240
@@ -1885,7 +1944,9 @@ def _installed_coordinator() -> tuple[bool, str | None, str | None]:
         if not (isinstance(key, str) and key.startswith(_PLUGIN_KEY)):
             continue
         present = True
-        market = key.split("@", 1)[1]
+        k_market = key.split("@", 1)[1]
+        if market is None or (market == LEGACY_MARKETPLACE and k_market != LEGACY_MARKETPLACE):
+            market = k_market
         for e in entries if isinstance(entries, list) else []:
             if not (isinstance(e, dict) and _entry_applies(e, cwd)):
                 continue
@@ -2007,20 +2068,21 @@ def _plan_progress(line: str) -> None:
 def _engine_check(*, plan: bool = False) -> tuple[bool, str]:
     """Bounded, fail-safe `setup.py --check` against the located engine.
 
-    `plan=True` is the `--plan` probe: streams each check line to stderr as it prints, skips the
-    fleet test-env collection walk (the apply-time engine_check step runs it), and carries the base
-    timeout only."""
+    Both `--plan` and apply-time checks pass `--skip-fleet-test-env` (retrying without it if an
+    older engine rejects the flag); `plan=True` also streams each check line to stderr."""
     script, why = _engine_setup_script()
     if script is None:
         return False, why
     if plan:
         rc, out = run_streaming(_py(str(script), "--check", "--skip-fleet-test-env"),
                                 _plan_progress, _PLAN_ENGINE_CHECK_TIMEOUT)
-        if rc != 0 and re.search(r"unrecognized arguments|unknown option|unknown flag", out):
+        if rc != 0 and _UNKNOWN_FLAG_RE.search(out):
             rc, out = run_streaming(_py(str(script), "--check"),
                                     _plan_progress, _PLAN_ENGINE_CHECK_TIMEOUT)
     else:
-        rc, out = run(_py(str(script), "--check"), timeout=_ENGINE_CHECK_TIMEOUT)
+        rc, out = run(_py(str(script), "--check", "--skip-fleet-test-env"), timeout=_ENGINE_CHECK_TIMEOUT)
+        if rc != 0 and _UNKNOWN_FLAG_RE.search(out):
+            rc, out = run(_py(str(script), "--check"), timeout=_ENGINE_CHECK_TIMEOUT)
     if rc == 0:
         return True, "engine check passed"
     failed = failing_checks(out)
@@ -2075,7 +2137,7 @@ def _plugin_drift(market: str | None) -> tuple[list[str], list[str]]:
             if on_disk.get("name") == "coordinator" and disk_v and str(disk_v) != rec:
                 drift.append(f"install record says {rec or 'no version'} but {ip} is {disk_v}")
     stale: list[str] = []
-    cache = claude_dir() / "plugins" / "cache" / (market or "coordinator-claude") / "coordinator"
+    cache = claude_dir() / "plugins" / "cache" / (market or DEFAULT_MARKETPLACE) / "coordinator"
     if cache.is_dir():
         stale = sorted(d.name for d in cache.iterdir() if d.is_dir() and d.name not in recorded)
     return drift, stale
@@ -2105,18 +2167,21 @@ def detect_track(*, plan: bool = False) -> dict:
     stale: list[str] = []
     doctrine = doctrine_root()
     doe_box = doe_tree_from_evidence() is not None
-    if not present and doctrine is not None:
+    author_box = doctrine is not None or doe_box or _manifest_bearing_content_root() is not None
+    legacy_regs = _legacy_coordinator_claude_registrations() if author_box else []
+    legacy_only = bool(present and market == LEGACY_MARKETPLACE and author_box)
+    if (not present or legacy_only) and doctrine is not None:
         ok, detail = engine_check()
         track = "update" if ok else "repair"
         reason = (f"DoE box: doctrine provisioned at {doctrine} (no plugin registry entry); "
                   + ("already current" if ok else detail))
         steps = ["engine_setup", "engine_check", *configure]
-    elif not present:
+    elif not present or legacy_only:
         track, reason, steps = "fresh", "no coordinator plugin installed", ["plugin_install", *configure]
         if doe_box:
             reason += "; DoE box: coordinator is delivered by the DoE checkout, so no plugin is registered by design"
     else:
-        refresh_note = _refresh_marketplace(market or "coordinator-claude")
+        refresh_note = _refresh_marketplace(market or DEFAULT_MARKETPLACE)
         want = _published_version(market)
         drift, stale = _plugin_drift(market)
         update_steps = ["plugin_update", "engine_setup", "engine_check", *configure]
@@ -2140,6 +2205,8 @@ def detect_track(*, plan: bool = False) -> dict:
             reason += f"; stale plugin cache dirs: {', '.join(stale)}"
         if refresh_note:
             reason += f"; {refresh_note}"
+    if legacy_regs:
+        reason += f"; legacy {_LEGACY_PLUGIN_KEY} registration pending retirement"
     return {"track": track, "track_reason": reason, "track_steps": steps,
             "doe_box": doe_box, "plugin_drift": drift, "stale_plugin_cache": stale}
 
@@ -2148,16 +2215,16 @@ def step_plugin_install(ctx: Ctx) -> StepResult:
     if doe_tree_from_evidence():
         return StepResult(INHERITED, "DoE box: the DoE checkout delivers coordinator, no plugin to install")
     return StepResult(SKIPPED, "plugin install is a harness action this script cannot perform",
-                      "run: /plugin marketplace add dbc-oduffy/coordinator-claude, then /plugin install coordinator@coordinator-claude, then restart and re-run the install")
+                      f"run: /plugin marketplace add dbc-example-operator/{DEFAULT_MARKETPLACE}, then /plugin install coordinator@{DEFAULT_MARKETPLACE}, then restart and re-run the install")
 
 
 def step_plugin_update(ctx: Ctx) -> StepResult:
     claude = _find_claude()
     if not claude:
         return _fail("load", "claude CLI not found on PATH or at a known install location",
-                     "run: /plugin update coordinator@coordinator-claude")
+                     f"run: /plugin update coordinator@{DEFAULT_MARKETPLACE}")
     _, _, market = _installed_coordinator()
-    market = market or "coordinator-claude"
+    market = market or DEFAULT_MARKETPLACE
     rc, out = run([claude, "plugin", "update", f"coordinator@{market}"], timeout=300)
     if rc == 0:
         if mismatch := _verify_plugin_update(market):
@@ -2165,7 +2232,7 @@ def step_plugin_update(ctx: Ctx) -> StepResult:
                          f"run: claude plugin marketplace update {market}, then claude plugin update coordinator@{market}")
         ctx.restart_needed = True
         return StepResult(RAN, out[-300:] or "updated")
-    return _fail_run("load", rc, out[-300:] or "updated", "run: /plugin update coordinator@coordinator-claude")
+    return _fail_run("load", rc, out[-300:] or "updated", f"run: /plugin update coordinator@{market}")
 
 
 def step_engine_setup(ctx: Ctx) -> StepResult:
@@ -2188,9 +2255,9 @@ def step_engine_check(ctx: Ctx) -> StepResult:
 # Who runs each track step. A human step names the exact command the agent hands over; the agent
 # never runs that step itself.
 TRACK_STEP_RUNNERS = {
-    "plugin_install": {"runner": "human", "handover": "/plugin marketplace add dbc-oduffy/coordinator-claude, then /plugin install coordinator@coordinator-claude"},
+    "plugin_install": {"runner": "human", "handover": f"/plugin marketplace add dbc-example-operator/{DEFAULT_MARKETPLACE}, then /plugin install coordinator@{DEFAULT_MARKETPLACE}"},
     "plugin_update": {"runner": "agent", "handover": None},
-    "grok_plugin_install": {"runner": "human", "handover": "grok plugin install <coordinator-claude clone> --trust"},
+    "grok_plugin_install": {"runner": "human", "handover": f"grok plugin install <{DEFAULT_MARKETPLACE} clone> --trust"},
     "engine_setup": {"runner": "agent", "handover": None},
     "engine_check": {"runner": "agent", "handover": None},
 }

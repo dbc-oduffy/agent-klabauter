@@ -291,7 +291,7 @@ def agent_row(entry, local_box_name) -> dict:
     """Roster row {name, box, vendor, this_box} from one session entry.
 
     leg_mode: carried only when the entry stamps `pending` (a spool-only agy face).
-    leg_served: carried with a pending leg_mode when the entry stamps it true (the leg's PreToolUse hook is running)."""
+    leg_served: carried with a pending leg_mode when the entry stamps it true (the leg runs its PreInvocation or PreToolUse hook)."""
     sid = str(entry.get("sessionId") or "")
     vendor = entry.get(VENDOR_FIELD) or entry.get("vendor") or ("peer" if sid.startswith("peer-") else "claude")
     box = entry.get(BOX_FIELD) or entry.get("box") or local_box_name

@@ -168,17 +168,20 @@ def _isolate_codex_home(
         src, dst = real / name, home / name
         try:
             if src.is_file() and (not dst.is_file() or src.stat().st_mtime > dst.stat().st_mtime):
-                part = home / f"{name}.{os.getpid()}.part"
-                if name == "config.toml":
-                    part.write_text(
-                        rekey_hook_trust(src.read_text(encoding="utf-8"), real / "hooks.json", home / "hooks.json"),
-                        encoding="utf-8",
-                        newline="",
-                    )
-                    shutil.copystat(src, part)
-                else:
-                    shutil.copy2(src, part)
-                os.replace(part, dst)
+                part = home / f"{name}.{os.getpid()}.{uuid.uuid4().hex}.part"
+                try:
+                    if name == "config.toml":
+                        part.write_text(
+                            rekey_hook_trust(src.read_text(encoding="utf-8"), real / "hooks.json", home / "hooks.json"),
+                            encoding="utf-8",
+                            newline="",
+                        )
+                        shutil.copystat(src, part)
+                    else:
+                        shutil.copy2(src, part)
+                    os.replace(part, dst)
+                finally:
+                    part.unlink(missing_ok=True)
         except (OSError, UnicodeError):
             continue
     # Trap: a home seeded before re-keying existed keeps a config copy no older than the real one, so the

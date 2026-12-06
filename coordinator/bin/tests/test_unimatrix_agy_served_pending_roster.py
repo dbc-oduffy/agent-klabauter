@@ -64,9 +64,14 @@ def _list_states(monkeypatch, capsys, names):
 
 def test_list_prints_live_for_a_hook_active_pending_leg_and_pending_for_a_quiet_twin(home, monkeypatch, capsys):
     _leg(home, CONV_SERVED, NAME_SERVED, log_lines=("hook PreInvocation", "hook PreToolUse"))
-    _leg(home, CONV_QUIET, NAME_QUIET, log_lines=("hook PreInvocation",))
+    _leg(home, CONV_QUIET, NAME_QUIET, log_lines=("drain 1 ids=x",))
     states = _list_states(monkeypatch, capsys, [NAME_SERVED, NAME_QUIET])
     assert states == {NAME_SERVED: "live", NAME_QUIET: "pending"}
+
+
+def test_list_prints_live_for_a_pending_leg_that_has_only_run_pre_invocation(home, monkeypatch, capsys):
+    _leg(home, CONV_SERVED, NAME_SERVED, log_lines=("hook PreInvocation",))
+    assert _list_states(monkeypatch, capsys, [NAME_SERVED]) == {NAME_SERVED: "live"}
 
 
 def test_list_keeps_pending_when_the_hook_line_exists_but_the_owner_is_dead(home, monkeypatch, capsys):

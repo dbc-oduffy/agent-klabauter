@@ -69,6 +69,26 @@ def _worktree_blob_sha(path: Path) -> Optional[str]:
         return None
 
 
+def _committed_blob_sha(root: Path, rel: str) -> Tuple[str, ...]:
+    """Blob shas `commit_paths` may store for the worktree entry at `rel`.
+
+    trap: an `eol=crlf` path holds smudged CRLF on disk while check-in stores LF; hashing the
+    raw bytes refuses every such path. The commit's own check-in form is the answer; a shape it
+    refuses in process falls back to git, so raw and CRLF->LF both stand."""
+    path = root / rel
+    if path.is_symlink():
+        got = _worktree_blob_sha(path)
+        return (got,) if got else ()
+    try:
+        data = path.read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
+        return ()
+    try:
+        return (_blob_sha(_gcommit._checkin_bytes(root, rel, data)),)
+    except _gcommit.FilterUnsupported:
+        return _worktree_shas(path)
+
+
 def refuse_removals_with_live_source(source_root: Path, removals: Sequence[str], row: str) -> None:
     """Refuse a row's removals when any one's source path still exists.
 
@@ -382,9 +402,9 @@ def land_diff(
                     want = expected_tree.get(rel)
                     if want is None:
                         continue
-                    got = _worktree_blob_sha(root / rel)
-                    if got != want:
-                        bad.append(f"{rel}: expected {want}, worktree {got or 'absent'}")
+                    got = _committed_blob_sha(root, rel)
+                    if want not in got:
+                        bad.append(f"{rel}: expected {want}, worktree {'/'.join(got) or 'absent'}")
                 if bad:
                     raise ManifestTreeMismatchError(
                         "diff_commit: worktree differs from the expected tree; nothing committed:\n"

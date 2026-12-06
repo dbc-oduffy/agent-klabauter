@@ -220,11 +220,64 @@ def export_env(root: PurePath | str, base: dict[str, str] | None = None, *, shar
     return env
 
 
-def _git_popen(args: list[str], cwd: str | os.PathLike[str], **kw):
+def _git_popen(args: list[str], cwd: str | os.PathLike[str], **kw) -> contextlib.AbstractContextManager:
     """The only door to git, a `run_git_stream` context manager; tests count spawns here."""
     from coordinator_core.git.run import run_git_stream
 
+    if "env" not in kw:
+        kw["env"] = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECT_ENV}
     return run_git_stream(args, cwd=os.fspath(cwd), **kw)
+
+
+#: trap: a partial commit's git parent exports GIT_INDEX_FILE=.git/next-index-<pid>.lock; inherited, it
+#: points an export's checkout at the live repo's lock file.
+_GIT_REDIRECT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+
+_NEXT_INDEX_LOCK_RE = re.compile(r"Unable to create '([^']*next-index-(\d+)\.lock(?:\.lock)?)'")
+
+
+class _LockHeldError(ExportError):
+    """A next-index lock's owner is alive; no fetch or retry can help."""
+
+
+def _reclaim_dead_next_index_lock(message: str) -> bool:
+    """Remove the `next-index-<pid>.lock[.lock]` git's error `message` names when its pid is dead.
+
+    True when a lock was removed (retry is worthwhile); False when the message names none.
+    A live owner raises ExportError naming the holder pid; the lock is left in place.
+    """
+    m = _NEXT_INDEX_LOCK_RE.search(message)
+    if not m:
+        return False
+    named, pid = Path(m.group(1)), int(m.group(2))
+    import psutil
+
+    if psutil.pid_exists(pid):
+        raise _LockHeldError(f"{message}; next-index lock {named} is held by live pid {pid}")
+    victims = [named]
+    if named.name.endswith(".lock.lock"):
+        victims.append(named.with_name(named.name[: -len(".lock")]))
+    removed = False
+    for victim in victims:
+        try:
+            victim.unlink()
+            removed = True
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise ExportError(f"{message}; cannot remove dead-pid lock {victim}: {exc}") from exc
+    return removed
+
+
+def _checkout_detached(root: Path, sha40: str) -> None:
+    """`git checkout --detach sha40` in `root`; one retry after reclaiming a dead-pid next-index lock."""
+    what = f"checkout of {sha40}"
+    try:
+        _git_checked(["checkout", "-q", "--detach", sha40], root, what)
+    except ExportError as exc:
+        if not _reclaim_dead_next_index_lock(str(exc)):
+            raise
+        _git_checked(["checkout", "-q", "--detach", sha40], root, what)
 
 
 def resolve(sha: str, cwd: str | os.PathLike[str]) -> tuple[str, str]:
@@ -299,7 +352,9 @@ def clone_tree(toplevel: str, sha40: str, root: Path) -> None:
     except OSError as exc:
         raise ExportError(f"cannot write sparse-checkout for {root}: {exc}") from exc
     try:
-        _git_checked(["checkout", "-q", "--detach", sha40], root, f"checkout of {sha40}")
+        _checkout_detached(root, sha40)
+    except _LockHeldError:
+        raise
     except ExportError as first:
         try:
             _git_checked(
@@ -307,7 +362,7 @@ def clone_tree(toplevel: str, sha40: str, root: Path) -> None:
             )
         except ExportError as fetch_failure:
             raise ExportError(f"{first}; {fetch_failure}") from fetch_failure
-        _git_checked(["checkout", "-q", "--detach", sha40], root, f"checkout of {sha40}")
+        _checkout_detached(root, sha40)
     try:
         with open(git_dir / "config", "a", encoding="utf-8", newline="\n") as cfg:
             cfg.write("[core]\n\tsparseCheckout = false\n")

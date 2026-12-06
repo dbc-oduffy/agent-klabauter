@@ -156,6 +156,7 @@ _PARAMS = (
     Field("bind_plan", "str"),
     Field("stop_after", "str"),
     Field("base_ref", "str"),
+    Field("exit_criterion", "str"),
     Field("from", "str"),
     Field("origin", "str"),
     Field("turn", "dict"),
@@ -2516,6 +2517,7 @@ def revise(
     widened: Sequence = (), accept_partial: Sequence = (), ledger_verdict: Optional[dict] = None,
     base_ref: Optional[str] = None, order_rows: Optional[Sequence] = None,
     origin: Optional[str] = None, turn: Optional[Mapping] = None, unwiden: Sequence = (),
+    exit_criterion: Optional[str] = None,
 ) -> tuple[Ledger, Path, Optional[str]]:
     """Append the EM's revision (and/or set the flag) on an emitted run: a register row when the
     run's sizing is bound, else a queued revision `bind` folds in. `origin="pm"` with a cited `turn`
@@ -2608,7 +2610,7 @@ def revise(
             text or out_of_scope or all_of_pm_ask is not None or withhold_paths or credit_chunks or build_only
             or stop_after or retract_note is not None or claim or owned_red or pre_existing or add_paths
             or retract_row is not None or widened or accept_partial or ledger_verdict or base_ref
-            or order_rows is not None or origin is not None
+            or order_rows is not None or origin is not None or exit_criterion is not None
         ):
             raise LedgerRefused("unwiden combines with note only: add_paths and widened write before it can refuse")
     named = [str(i) for i in out_of_scope]
@@ -2690,15 +2692,20 @@ def revise(
         raise LedgerRefused(f"stop_after takes only {STOP_AFTER_PLAN!r}, got {stop_after!r}")
     if base_ref is not None and (not isinstance(base_ref, str) or not base_ref.strip() or base_ref != base_ref.strip() or any(c.isspace() for c in base_ref)):
         raise LedgerRefused(f"base_ref must be a non-blank string without whitespace, got {base_ref!r}")
+    ec_text: Optional[str] = None
+    if exit_criterion is not None:
+        if not isinstance(exit_criterion, str) or not exit_criterion.strip():
+            raise LedgerRefused(f"exit_criterion must be a non-blank string, got {exit_criterion!r}")
+        ec_text = exit_criterion.strip()
     if (
         not text and all_of_pm_ask is None and not has_note and not withheld_entries and not credit_entries
         and not accept_entries and not red_entries and not pre_entries and not build_only and stop_after is None and retraction is None and not add_paths
         and not widened and row_retraction is None and not ledger_verdict and base_ref is None and order_entries is None
-        and not unwiden_entries
+        and not unwiden_entries and ec_text is None
     ):
         raise LedgerRefused(
             "workflow.revise needs a non-empty verbatim, note, all_of_pm_ask, withhold_paths, "
-            "accept_partial, credit_chunks, order_rows, retract_note, retract_row, unwiden, build_only, stop_after, base_ref, ledger_verdict, or a combination"
+            "accept_partial, credit_chunks, order_rows, retract_note, retract_row, unwiden, build_only, stop_after, base_ref, exit_criterion, ledger_verdict, or a combination"
         )
     if named and not text:
         raise LedgerRefused("out_of_scope needs a non-empty verbatim: the ruling carries its words")
@@ -2728,6 +2735,7 @@ def revise(
         named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
         or stop_after or retraction is not None or row_retraction is not None or claim or accept_entries
         or add_paths or widened or ledger_verdict or base_ref or order_entries is not None or unwiden_entries
+        or ec_text is not None
     )
     if (
         (text or has_note) and str(run_id).startswith("ask-")
@@ -2781,11 +2789,12 @@ def revise(
             if (
                 named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
                 or stop_after or retraction is not None or claim or accept_entries or base_ref or order_entries is not None
+                or ec_text is not None
             ):
                 raise LedgerRefused(
                     f"{run_id!r} is a research pipeline run: it takes only a verbatim or note revision, "
                     "not out_of_scope, all_of_pm_ask, withhold_paths, credit_chunks, order_rows, build_only, stop_after, base_ref, "
-                    "retract_note or claim"
+                    "exit_criterion, retract_note or claim"
                 )
             try:
                 emitted_text = script.read_text(encoding="utf-8")
@@ -2828,11 +2837,12 @@ def revise(
             if (
                 named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
                 or stop_after or retraction is not None or claim or accept_entries or base_ref or order_entries is not None
+                or ec_text is not None
             ):
                 raise LedgerRefused(
                     f"{run_id!r} is a bug-blitz run: it takes only a verbatim or note revision, "
                     "not out_of_scope, all_of_pm_ask, withhold_paths, credit_chunks, order_rows, build_only, stop_after, base_ref, "
-                    "retract_note or claim"
+                    "exit_criterion, retract_note or claim"
                 )
             try:
                 blitz_text = blitz_script.read_text(encoding="utf-8")
@@ -2862,7 +2872,7 @@ def revise(
         if (
             named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
             or stop_after or retraction is not None or row_retraction is not None or accept_entries or base_ref
-            or order_entries is not None
+            or order_entries is not None or ec_text is not None
         ):
             raise LedgerRefused(
                 f"no ledger-bearing run {run_id!r} under {RECORD_DIR_ROOT}: emit it first "
@@ -2966,6 +2976,11 @@ def revise(
         raise LedgerRefused(
             "build_only needs a run bound to a sizing: close the research with research.close and `sizing`"
         )
+    if ec_text is not None:
+        if not isinstance(run.get("sizing_rel"), str) or not run["sizing_rel"].strip():
+            raise LedgerRefused("exit_criterion needs a run bound to a sizing")
+        if not _sizing_path(root, run["sizing_rel"]).is_file():
+            raise LedgerRefused(f"exit_criterion needs a readable bound sizing at {run['sizing_rel']}")
     if build_only:
         from coordinator_core.ops._research_sizing import ResearchSizingRefused, drop_research_block
 
@@ -2997,6 +3012,8 @@ def revise(
 
         write_base_ref_marker(dir_, base_ref, sender)
         declare_write(dir_ / BASE_REF_FILE)
+    if ec_text is not None:
+        _revise_exit_criterion(root, run["sizing_rel"], ec_text, outcome)
     if has_note:
         from coordinator_core.atomic_append import append_line
 
@@ -3074,6 +3091,83 @@ def revise(
     if ledger is not None:
         declare_write(dir_ / LEDGER_VIEW_FILE)
     return ledger or Ledger((), bool(run.get("all_of_pm_ask"))), dir_, added
+
+
+def _revise_exit_criterion(root: Path, sizing_rel: str, text: str, outcome: Optional[dict]) -> None:
+    """Update `exit_criterion.statement` on `sizing_rel` (preserving existing dict fields or
+    creating `{statement, accepted: None}`) and, when a bound plan under `docs/plans` carries
+    `prime_exit_criterion`, update its `statement` as well."""
+    import yaml
+
+    from coordinator_core.frontmatter.primitives import rebuild, split_frontmatter, write_fm_nested_field
+    from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
+
+    def _block(mapping: Mapping) -> str:
+        dumped = yaml.safe_dump(
+            dict(mapping), default_flow_style=False, sort_keys=False, allow_unicode=True, width=100000
+        )
+        return "".join(f"  {line}\n" for line in dumped.rstrip("\n").split("\n"))
+
+    sizing_path = _sizing_path(root, sizing_rel)
+
+    def mutate_sizing(old: str) -> str:
+        crlf = "\r\n" in old
+        norm = old.replace("\r\n", "\n")
+        try:
+            doc = _yaml_safe_load(norm)
+        except yaml.YAMLError as exc:
+            raise MutateAbort(f"cannot parse {sizing_rel}: {exc}") from exc
+        if not isinstance(doc, dict):
+            raise MutateAbort(f"{sizing_rel} is not a YAML mapping")
+        existing = doc.get("exit_criterion")
+        updated = dict(existing) if isinstance(existing, Mapping) else {"accepted": None}
+        updated["statement"] = text
+        new = write_fm_nested_field(norm, "exit_criterion", _block(updated))
+        return new.replace("\n", "\r\n") if crlf else new
+
+    try:
+        locked_rmw(sizing_path, mutate_sizing, repo_root=root)
+    except (OSError, FileNotFoundError) as exc:
+        raise LedgerRefused(f"cannot read bound sizing {sizing_rel}: {exc}") from exc
+    except MutateAbort as exc:
+        raise LedgerRefused(str(exc.args[0]) if exc.args else f"cannot update {sizing_rel}") from exc
+    except LockTimeout as exc:
+        raise LedgerRefused(f"timed out waiting for lock on {sizing_rel}: {exc}") from exc
+    declare_write(sizing_path)
+
+    _, plan_path, _ = _sizing_plan(root, sizing_rel)
+    if plan_path is not None:
+        def mutate_plan(old_plan: str) -> str:
+            crlf = "\r\n" in old_plan
+            norm_plan = old_plan.replace("\r\n", "\n")
+            split = split_frontmatter(norm_plan)
+            if split is None:
+                return old_plan
+            try:
+                fm = _yaml_safe_load(split.fm_text)
+            except yaml.YAMLError:
+                return old_plan
+            if not isinstance(fm, dict):
+                return old_plan
+            pec = fm.get("prime_exit_criterion")
+            if isinstance(pec, Mapping):
+                updated_pec = {**pec, "statement": text}
+            elif isinstance(pec, str):
+                updated_pec = {"statement": text}
+            else:
+                return old_plan
+            new_fm = write_fm_nested_field(split.fm_text, "prime_exit_criterion", _block(updated_pec))
+            new_plan = rebuild(split, new_fm)
+            return new_plan.replace("\n", "\r\n") if crlf else new_plan
+
+        try:
+            locked_rmw(plan_path, mutate_plan, repo_root=root)
+            declare_write(plan_path)
+        except (OSError, LockTimeout, MutateAbort) as exc:
+            raise LedgerRefused(f"cannot update bound plan {plan_path}: {exc}") from exc
+
+    if outcome is not None:
+        outcome["exit_criterion"] = text
 
 
 def _claiming_plan(root: Path, sizing_rel: str) -> tuple[str, Path]:
@@ -4080,7 +4174,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             retract_row=params.get("retract_row"), widened=params.get("widened") or (),
             accept_partial=params.get("accept_partial") or (), ledger_verdict=params.get("ledger_verdict"),
             order_rows=params.get("order_rows"), origin=params.get("origin"), turn=params.get("turn"),
-            unwiden=params.get("unwiden") or (),
+            unwiden=params.get("unwiden") or (), exit_criterion=params.get("exit_criterion"),
         )
     except LedgerRefused as exc:
         return {"error": str(exc)}
@@ -4179,6 +4273,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         out["stop_after"] = params["stop_after"]
     if params.get("base_ref"):
         out["base_ref"] = params["base_ref"]
+    if "exit_criterion" in outcome:
+        out["exit_criterion"] = outcome["exit_criterion"]
     if params.get("widened"):
         from coordinator_core.ops.dispatch_emit import in_run_widen
 
@@ -4362,7 +4458,7 @@ def _land_on_verdict(
     return full, None
 
 
-_APPLIED_KEYS = ("widened", "footprint_widened", "unwidened", "research_dropped", "claimed", "stop_after", "base_ref", "withhold_paths", "accept_partial", "credit_chunks", "order_rows", "owned_red", "pre_existing", "retracted_note", "retracted_row", "withheld")
+_APPLIED_KEYS = ("widened", "footprint_widened", "unwidened", "research_dropped", "claimed", "stop_after", "base_ref", "exit_criterion", "withhold_paths", "accept_partial", "credit_chunks", "order_rows", "owned_red", "pre_existing", "retracted_note", "retracted_row", "withheld")
 _ORDERING_WORDS = re.compile(r"order|ahead of|before|first|priorit", re.IGNORECASE)
 _CHUNK_ID_TOKEN = re.compile(r"\b[A-Za-z]{1,3}\d{1,3}(?:-?[A-Za-z]{1,2})?\b")
 

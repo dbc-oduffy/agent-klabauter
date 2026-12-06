@@ -8,12 +8,14 @@ here reads git objects in process: zero spawns.
 
 from __future__ import annotations
 
+import functools
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, FrozenSet, Iterable, Mapping, Optional, Tuple, Union
+from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Tuple, Union
 
-from coordinator_core.git.git_dir import resolve_git_common_dir
+from coordinator_core.git.git_dir import resolve_git_common_dir, resolve_git_dir
 from coordinator_core.git.git_objects import read_object
 from coordinator_core.git.git_state import (
     _parse_tree_entries,
@@ -22,7 +24,7 @@ from coordinator_core.git.git_state import (
     parse_publish_trailers,
     read_commit,
 )
-from percolate.round_derived import EXPECTED_MANIFEST_REL, is_peer_merge_derived
+from percolate.round_derived import EXPECTED_MANIFEST_REL, blob_sha, is_peer_merge_derived
 
 TRANSFORM_RULE_PATHS: Tuple[str, ...] = (
     "setup/percolate-hooks/",
@@ -101,6 +103,235 @@ def _tree_blob_shas(common: Path, tree_sha: str) -> Optional[Dict[str, str]]:
     return out
 
 
+_AUTO_NONPRINTABLE = bytes([*range(1, 8), 11, *range(14, 27), *range(28, 32), 127])
+_LONE_CR_RE = re.compile(rb"\r(?!\n)")
+_LF_TO_CRLF_RE = re.compile(rb"(?<!\r)\n")
+_BUILTIN_MACROS: Mapping[str, Tuple[str, ...]] = {"binary": ("-diff", "-merge", "-text")}
+
+
+def _auto_looks_binary(data: bytes) -> bool:
+    if b"\x00" in data or _LONE_CR_RE.search(data):
+        return True
+    nonprintable = len(data) - len(data.translate(None, _AUTO_NONPRINTABLE))
+    if data.endswith(b"\x1a"):
+        nonprintable -= 1
+    printable = len(data) - nonprintable - data.count(b"\n") - data.count(b"\r")
+    return (printable >> 7) < nonprintable
+
+
+@functools.lru_cache(maxsize=512)
+def _compile_attr_pattern(pattern: str, anchored: bool) -> re.Pattern[str]:
+    pat = pattern.lstrip("/") if anchored else pattern
+    out: List[str] = [r"\A"]
+    i = 0
+    n = len(pat)
+    while i < n:
+        if anchored and pat[i:] == "**":
+            out.append(".*")
+            break
+        if anchored and pat[i : i + 3] == "**/":
+            out.append("(?:.*/)?")
+            i += 3
+            continue
+        if anchored and pat[i : i + 2] == "**":
+            out.append(".*")
+            i += 2
+            continue
+        ch = pat[i]
+        if ch == "*":
+            out.append("[^/]*")
+            i += 1
+        elif ch == "?":
+            out.append("[^/]")
+            i += 1
+        elif ch == "\\" and i + 1 < n:
+            out.append(re.escape(pat[i + 1]))
+            i += 2
+        elif ch == "[":
+            j = i + 1
+            if j < n and pat[j] in ("!", "^"):
+                j += 1
+            if j < n and pat[j] == "]":
+                j += 1
+            while j < n and pat[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape("["))
+                i += 1
+            else:
+                body = pat[i + 1 : j]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                out.append(f"[{body}]")
+                i = j + 1
+        else:
+            out.append(re.escape(ch))
+            i += 1
+    out.append(r"\Z")
+    try:
+        return re.compile("".join(out), re.DOTALL)
+    except re.error:
+        return re.compile(r"\A" + re.escape(pat) + r"\Z", re.DOTALL)
+
+
+def _attr_pattern_matches(pattern: str, rel_to_attrs_dir: str) -> bool:
+    if not pattern or pattern.endswith("/"):
+        return False
+    anchored = "/" in pattern
+    target = rel_to_attrs_dir if anchored else rel_to_attrs_dir.rpartition("/")[2]
+    return bool(_compile_attr_pattern(pattern, anchored).match(target))
+
+
+def _parse_attr_lines(raw: Optional[bytes]) -> Tuple[Tuple[str, Tuple[str, ...]], ...]:
+    if raw is None:
+        return ()
+    text = raw.decode("utf-8", errors="replace")
+    parsed: List[Tuple[str, Tuple[str, ...]]] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith('"'):
+            end = stripped.find('"', 1)
+            if end > 0:
+                pattern = stripped[1:end]
+                rest = stripped[end + 1 :].split()
+            else:
+                parts = stripped.split()
+                pattern, rest = parts[0], parts[1:]
+        else:
+            parts = stripped.split()
+            pattern, rest = parts[0], parts[1:]
+        if pattern.startswith(("\\#", "\\!")):
+            pattern = pattern[1:]
+        elif pattern.startswith("!") and not pattern.startswith("[attr]"):
+            continue
+        if pattern and rest:
+            parsed.append((pattern, tuple(rest)))
+    return tuple(parsed)
+
+
+class GitAttributesCheckin:
+    """In-process `.gitattributes` checkin normalization and `eol=crlf` smudge equivalence."""
+
+    def __init__(
+        self,
+        read_attr: Callable[[str], Optional[bytes]],
+        info_attributes_path: Optional[Path] = None,
+    ) -> None:
+        self._read_attr = read_attr
+        self._info_path = info_attributes_path
+        self._cache: Dict[str, Tuple[Tuple[str, Tuple[str, ...]], ...]] = {}
+        self._info_lines: Optional[Tuple[Tuple[str, Tuple[str, ...]], ...]] = None
+
+    @classmethod
+    def from_tree(
+        cls, repo_root: Path, common: Path, tree_shas: Mapping[str, str]
+    ) -> "GitAttributesCheckin":
+        """Build a resolver reading `.gitattributes` blobs from `tree_shas` plus `info/attributes`."""
+
+        def read_from_tree(attr_rel: str) -> Optional[bytes]:
+            sha = tree_shas.get(attr_rel)
+            if sha is None:
+                return None
+            obj = read_object(common, sha)
+            return obj[1] if obj is not None and obj[0] == "blob" else None
+
+        return cls(read_from_tree, resolve_git_dir(repo_root) / "info" / "attributes")
+
+    def _load(self, attr_rel: str) -> Tuple[Tuple[str, Tuple[str, ...]], ...]:
+        cached = self._cache.get(attr_rel)
+        if cached is None:
+            cached = _parse_attr_lines(self._read_attr(attr_rel))
+            self._cache[attr_rel] = cached
+        return cached
+
+    def _load_info(self) -> Tuple[Tuple[str, Tuple[str, ...]], ...]:
+        if self._info_lines is None:
+            raw: Optional[bytes] = None
+            if self._info_path is not None:
+                try:
+                    raw = self._info_path.read_bytes()
+                except OSError:
+                    raw = None
+            self._info_lines = _parse_attr_lines(raw)
+        return self._info_lines
+
+    def resolve_pin(self, rel: str) -> Tuple[str, Optional[str]]:
+        """Return `(text_state, eol)` for `rel` per gitattributes(5) shallow-to-deep + info/attributes."""
+        normalized = rel.replace("\\", "/").lstrip("/")
+        parts = normalized.split("/")
+        dir_parts = parts[:-1]
+        sources: List[Tuple[str, Tuple[Tuple[str, Tuple[str, ...]], ...]]] = []
+        for depth in range(len(dir_parts) + 1):
+            attr_rel = ".gitattributes" if depth == 0 else "/".join(dir_parts[:depth]) + "/.gitattributes"
+            lines = self._load(attr_rel)
+            if lines:
+                sources.append(("/".join(parts[depth:]), lines))
+        info_lines = self._load_info()
+        if info_lines:
+            sources.append((normalized, info_lines))
+
+        macros: Dict[str, Tuple[str, ...]] = dict(_BUILTIN_MACROS)
+        text_state = "unspecified"
+        eol: Optional[str] = None
+        for rel_to_dir, lines in sources:
+            for pattern, tokens in lines:
+                if pattern.startswith("[attr]"):
+                    macros[pattern[6:]] = tokens
+                    continue
+                if not _attr_pattern_matches(pattern, rel_to_dir):
+                    continue
+                stack = list(reversed(tokens))
+                seen_macros = set()
+                while stack:
+                    tok = stack.pop()
+                    if tok in macros and tok not in seen_macros:
+                        seen_macros.add(tok)
+                        stack.extend(reversed(macros[tok]))
+                    elif tok in ("text", "crlf"):
+                        text_state = "set"
+                    elif tok in ("-text", "-crlf"):
+                        text_state = "unset"
+                    elif tok == "text=auto":
+                        text_state = "auto"
+                    elif tok in ("!text", "!crlf"):
+                        text_state = "unspecified"
+                    elif tok in ("eol=crlf", "eol=lf"):
+                        eol = tok.split("=", 1)[1]
+                    elif tok in ("-eol", "!eol"):
+                        eol = None
+        return text_state, eol
+
+    def checkin_bytes(self, rel: str, data: bytes) -> bytes:
+        """Return `data` normalized by `.gitattributes` checkin rules (`text`, `text=auto`, `eol=*`, `-text`)."""
+        if b"\r" not in data:
+            return data
+        text_state, eol = self.resolve_pin(rel)
+        if text_state == "unset":
+            return data
+        if text_state == "set" or (text_state == "unspecified" and eol in ("lf", "crlf")):
+            return data.replace(b"\r\n", b"\n")
+        if text_state == "auto":
+            return data if _auto_looks_binary(data) else data.replace(b"\r\n", b"\n")
+        return data
+
+    def is_crlf_smudged_match(
+        self, rel: str, common: Path, tree_blob_sha: str, listed_sha: str
+    ) -> bool:
+        """True when `rel` has `eol=crlf` and smudging the LF blob at `tree_blob_sha` hashes to `listed_sha`."""
+        text_state, eol = self.resolve_pin(rel)
+        if text_state == "unset" or eol != "crlf":
+            return False
+        obj = read_object(common, tree_blob_sha)
+        if obj is None or obj[0] != "blob":
+            return False
+        raw = obj[1]
+        if text_state == "auto" and _auto_looks_binary(raw):
+            return False
+        return blob_sha(_LF_TO_CRLF_RE.sub(b"\r\n", raw)) == listed_sha
+
+
 def _base_bytes_differ(dest_repo_root: Path, tree_sha: str) -> Optional[ColdReason]:
     """`base-bytes-differ` naming the first path where the base tree disagrees with its own
     `.coordinator/expected-manifest.json`; None when they agree or the base has no manifest.
@@ -119,10 +350,19 @@ def _base_bytes_differ(dest_repo_root: Path, tree_sha: str) -> Optional[ColdReas
         listed = None
     if not isinstance(listed, dict):
         return ColdReason("base-bytes-differ", f"{EXPECTED_MANIFEST_REL} unreadable")
+    attrs = GitAttributesCheckin.from_tree(dest_repo_root, common, tree)
     for rel in sorted(set(listed) | set(tree)):
         if is_peer_merge_derived(rel):
             continue
-        if listed.get(rel) != tree.get(rel):
+        listed_sha = listed.get(rel)
+        tree_blob = tree.get(rel)
+        if listed_sha != tree_blob:
+            if (
+                listed_sha is not None
+                and tree_blob is not None
+                and attrs.is_crlf_smudged_match(rel, common, tree_blob, listed_sha)
+            ):
+                continue
             return ColdReason("base-bytes-differ", rel)
     return None
 

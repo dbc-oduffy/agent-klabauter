@@ -46,12 +46,13 @@ def test_message_status_moves_queued_to_drained_and_unknown_is_not_found(_home):
 def test_status_verb_prints_queued_then_drained_then_not_found(_home, capsys):
     mid = spool_append(SID, "hello", settings_home=_home)["msg_id"]
     assert send.main(["--status", mid]) == 0
-    assert capsys.readouterr().out.startswith("queued")
+    assert capsys.readouterr().out.startswith("enqueued (vibe; evidence ")
     drain(SID, _home)
     assert send.main(["--status", mid]) == 0
-    assert capsys.readouterr().out.startswith("drained at 20")
+    out = capsys.readouterr().out
+    assert out.startswith("consumed (vibe; evidence ") and out.strip().endswith("(drained))")
     assert send.main(["--status", "unknown-id"]) == 1
-    assert capsys.readouterr().out.strip() == "not found"
+    assert capsys.readouterr().out.strip() == "unknown"
 
 
 class _Router:
@@ -71,7 +72,7 @@ def test_status_verb_says_queued_unread_never_delivered_while_spooled(_home, cap
     mid = spool_append(SID, "hello", settings_home=_home)["msg_id"]
     assert send.main(["--status", mid]) == 0
     out = capsys.readouterr().out
-    assert out.startswith("queued, unread") and "delivered" not in out
+    assert out.startswith("enqueued (vibe") and "delivered" not in out and "consumed" not in out
 
 
 def test_vibe_send_prints_queued_unread_while_spooled_and_drained_after(_home, monkeypatch, capsys):

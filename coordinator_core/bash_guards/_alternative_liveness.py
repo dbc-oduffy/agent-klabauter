@@ -115,7 +115,6 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -178,7 +177,6 @@ from coordinator_core.bash_guards import guard_repo_setup_claude_home_refusal
 from coordinator_core.bash_guards import guard_host_subagent_bash_ban
 from coordinator_core.bash_guards import guard_host_subagent_bash_spawn_shapes
 from coordinator_core.bash_guards import p4_verb_fence
-from coordinator_core.daily_day import local_day
 from coordinator_core.guard_messages.alternative_record import (
     AdaptableOffer,
     AlternativeRecord,

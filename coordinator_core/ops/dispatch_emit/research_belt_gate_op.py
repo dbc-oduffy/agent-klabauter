@@ -217,18 +217,197 @@ def _sections(body: str) -> tuple[dict[str, tuple[str, str]], list[str]]:
     return out, repeated
 
 
-_TOP_SCALAR = re.compile(r"^([A-Za-z_][\w-]*):[ \t]+(?![\"'\[{|>&*!%@`#])(\S.*?)[ \t]*$")
+_BLOCK_SCALAR = re.compile(r"^([ \t]*(?:-[ \t]+)?[A-Za-z_][\w-]*:[ \t]+)(?![\"'\[{|>&*!%@`#])(\S.*?)[ \t]*$")
+_BLOCK_INDICATOR = re.compile(r"^([ \t]*)(?:-[ \t]+)?[A-Za-z_][\w-]*:[ \t]*[|>][+-]?\d*[ \t]*(?:#.*)?$")
+_FLOW_ENTRY_KV = re.compile(
+    r"^((?:[ \t]*#[^\n]*\r?\n)*[ \t]*(?:[\"'][^\"']*[\"']|[A-Za-z_][\w-]*)[ \t]*:[ \t]*)(.*)$",
+    re.S,
+)
+
+
+def _double_quote(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _split_flow_items(inner: str) -> list[str]:
+    """Split `inner` of `{...}` on top-level commas outside quotes, nested brackets, and `#` comments."""
+    items: list[str] = []
+    start = 0
+    depth = 0
+    quote: Optional[str] = None
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if quote == '"':
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+        elif quote == "'":
+            if ch == "'" and i + 1 < n and inner[i + 1] == "'":
+                i += 2
+                continue
+            if ch == "'":
+                quote = None
+        else:
+            if ch in ('"', "'"):
+                quote = ch
+            elif ch == "#" and (i == 0 or inner[i - 1] in " \t\n\r"):
+                while i < n and inner[i] != "\n":
+                    i += 1
+                continue
+            elif ch in "{[":
+                depth += 1
+            elif ch in "}]" and depth > 0:
+                depth -= 1
+            elif ch == "," and depth == 0:
+                items.append(inner[start:i])
+                start = i + 1
+        i += 1
+    items.append(inner[start:])
+    merged: list[str] = []
+    for item in items:
+        has_content = any(ln.strip() and not ln.lstrip().startswith("#") for ln in item.splitlines())
+        if merged and has_content and not _FLOW_ENTRY_KV.match(item):
+            merged[-1] = merged[-1] + "," + item
+        else:
+            merged.append(item)
+    return merged
+
+
+def _repair_flow_entry(entry: str) -> str:
+    m = _FLOW_ENTRY_KV.match(entry)
+    if not m:
+        return _repair_flow_mappings(entry)
+    prefix, val_part = m.group(1), m.group(2)
+    core = val_part.rstrip()
+    trail = val_part[len(core):]
+    if not core:
+        return entry
+    if core[0] in "{[":
+        return prefix + _repair_flow_mappings(core) + trail
+    if core[0] in ("'", '"') or core.startswith("#"):
+        return entry
+    if (": " in core or ":\t" in core or core.endswith(":")) and " #" not in core:
+        return prefix + _double_quote(core) + trail
+    return entry
+
+
+def _repair_flow_mappings(text: str) -> str:
+    """Double-quote unquoted scalar values with `: ` or trailing `:` inside `{...}` flow mappings."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    quote: Optional[str] = None
+    while i < n:
+        ch = text[i]
+        if quote == '"':
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i:i + 2])
+                i += 2
+                continue
+            out.append(ch)
+            if ch == '"':
+                quote = None
+            i += 1
+        elif quote == "'":
+            if ch == "'" and i + 1 < n and text[i + 1] == "'":
+                out.append("''")
+                i += 2
+                continue
+            out.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+        else:
+            if ch in ('"', "'"):
+                quote = ch
+                out.append(ch)
+                i += 1
+            elif ch == "#" and (i == 0 or text[i - 1] in " \t\n\r"):
+                nl = text.find("\n", i)
+                end = n if nl == -1 else nl + 1
+                out.append(text[i:end])
+                i = end
+            elif ch == "{":
+                depth = 1
+                j = i + 1
+                inner_quote: Optional[str] = None
+                while j < n and depth > 0:
+                    c = text[j]
+                    if inner_quote == '"':
+                        if c == "\\" and j + 1 < n:
+                            j += 2
+                            continue
+                        if c == '"':
+                            inner_quote = None
+                    elif inner_quote == "'":
+                        if c == "'" and j + 1 < n and text[j + 1] == "'":
+                            j += 2
+                            continue
+                        if c == "'":
+                            inner_quote = None
+                    else:
+                        if c in ('"', "'"):
+                            inner_quote = c
+                        elif c == "#" and (j == 0 or text[j - 1] in " \t\n\r"):
+                            while j < n and text[j] != "\n":
+                                j += 1
+                            continue
+                        elif c in "{[":
+                            depth += 1
+                        elif c in "}]":
+                            depth -= 1
+                    j += 1
+                if depth == 0:
+                    inner = text[i + 1:j - 1]
+                    repaired = ",".join(_repair_flow_entry(item) for item in _split_flow_items(inner))
+                    out.append("{" + repaired + "}")
+                    i = j
+                else:
+                    out.append(ch)
+                    i += 1
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
+
+
+def _quote_block_scalars(block_text: str) -> str:
+    """Double-quote plain block-mapping scalar values whose value holds `: ` or ends with `:`."""
+    lines: list[str] = []
+    block_indent: Optional[int] = None
+    for line in block_text.splitlines():
+        if block_indent is not None:
+            stripped = line.lstrip(" ")
+            if not stripped or len(line) - len(stripped) > block_indent:
+                lines.append(line)
+                continue
+            block_indent = None
+        ind = _BLOCK_INDICATOR.match(line)
+        if ind:
+            block_indent = len(ind.group(1))
+            lines.append(line)
+            continue
+        m = _BLOCK_SCALAR.match(line)
+        if m and (": " in m.group(2) or ":\t" in m.group(2) or m.group(2).endswith(":")) and " #" not in m.group(2):
+            line = f"{m.group(1)}{_double_quote(m.group(2))}"
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def _quote_free_text_scalars(block_text: str) -> str:
-    """`block_text` with each top-level plain `key: value` whose value holds ": " single-quoted."""
-    lines = []
-    for line in block_text.splitlines():
-        m = _TOP_SCALAR.match(line)
-        if m and ": " in m.group(2) and " #" not in m.group(2):
-            line = f"{m.group(1)}: '{m.group(2).replace(chr(39), chr(39) * 2)}'"
-        lines.append(line)
-    return "\n".join(lines)
+    """`block_text` with unquoted `: ` / trailing `:` scalar values in block and flow mappings double-quoted."""
+    return _repair_flow_mappings(_quote_block_scalars(block_text))
+
+
+def _safe_load_yaml(text: str) -> Any:
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError:
+        return yaml.safe_load(_quote_free_text_scalars(text))
 
 
 def _check_section(did: str, confidence: str, text: str, problems: list[str]) -> None:
@@ -237,13 +416,10 @@ def _check_section(did: str, confidence: str, text: str, problems: list[str]) ->
         problems.append(f"{did}: section has no fenced yaml block")
         return
     try:
-        block = yaml.safe_load(m.group(1))
+        block = _safe_load_yaml(m.group(1))
     except yaml.YAMLError as exc:
-        try:
-            block = yaml.safe_load(_quote_free_text_scalars(m.group(1)))
-        except yaml.YAMLError:
-            problems.append(f"{did}: section yaml does not parse: {exc}")
-            return
+        problems.append(f"{did}: section yaml does not parse: {exc}; re-asking the stage fixes this")
+        return
     if not isinstance(block, dict):
         problems.append(f"{did}: section yaml is not a mapping")
         return
@@ -271,9 +447,9 @@ def _check_basis(raw: bytes) -> dict:
     if not m:
         raise _Bad(f"{BASIS_FILE} does not open with a YAML front-matter block")
     try:
-        front = yaml.safe_load(m.group(1))
+        front = _safe_load_yaml(m.group(1))
     except yaml.YAMLError as exc:
-        raise _Bad(f"{BASIS_FILE} front-matter does not parse: {exc}")
+        raise _Bad(f"{BASIS_FILE} front-matter does not parse: {exc}; re-asking the stage fixes this")
     if not isinstance(front, dict):
         raise _Bad(f"{BASIS_FILE} front-matter is not a mapping")
     problems: list[str] = []
@@ -928,7 +1104,7 @@ def _gaps_text(section: str) -> str:
     """The `gaps` string of a section's fenced yaml block, or empty."""
     m = _FENCE.search(section)
     try:
-        block = yaml.safe_load(m.group(1)) if m else None
+        block = _safe_load_yaml(m.group(1)) if m else None
     except yaml.YAMLError:
         return ""
     gaps = block.get("gaps") if isinstance(block, dict) else None

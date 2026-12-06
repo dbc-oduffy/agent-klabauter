@@ -6789,9 +6789,6 @@ def _row_runner_js() -> str:
     )
 
 
-_SIZING_SKILL_SOURCE = ("skills", "sizing", "SKILL.md")
-
-
 #: Prefixes the review-wave prompt head: a symbol unused in this repo can still be called from a sibling repo.
 _CROSS_REPO_CALLER_CLAUSE = (
     "\n\nBefore deleting or removing any symbol (function, method, class, constant, even a private one) as "
@@ -6801,20 +6798,9 @@ _CROSS_REPO_CALLER_CLAUSE = (
 
 
 def _sizing_procedure_pointer() -> str:
-    """` by Reading <sizing SKILL.md> and following it`, or "" when the plugin root or the file
-    does not resolve. Agents hold no Skill tool, so the procedure is named as a file, never a skill."""
-    try:
-        from coordinator_core.warm.caller_context import resolve_caller_context
-
-        root = resolve_caller_context().plugin_root
-    except Exception:  # fail open: an unresolvable plugin root drops the pointer, never the ask
-        return ""
-    if not root:
-        return ""
-    source = Path(root).joinpath(*_SIZING_SKILL_SOURCE)
-    if not source.is_file():
-        return ""
-    return f", by Reading `{source.as_posix()}` and following it"
+    """Return ""; `scout_body` and `coordinator:sizing-scout` already carry the full sizing procedure,
+    so instructing the scout to `Read` `skills/sizing/SKILL.md` only wastes a turn and tokens."""
+    return ""
 
 
 OP_PREP_GATE = "plan.prep_gate"

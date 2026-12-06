@@ -16,6 +16,11 @@ from _unimatrix import status_bar_line as sbl  # noqa: E402
 pytest.importorskip("psutil")
 
 
+@pytest.fixture(autouse=True)
+def _plain_text(monkeypatch):
+    monkeypatch.setenv("NO_COLOR", "1")
+
+
 class FakeRegistry:
     def __init__(self, rows):
         self.rows = {r["session_id"]: r for r in rows}
@@ -259,3 +264,13 @@ def test_a_fallback_line_uses_the_providers_family_glyphs_and_an_unlisted_provid
     assert sbl._family(None, ("claude", "grok")) == "claude"
     env["registry"] = FakeRegistry([_row("s1", me, provider="elsewhere", name="x-alpha")])
     assert sbl.line_for_pid("elsewhere", me) == "x-alpha @testbox · unknown · unknown · wf idle"
+
+
+def test_the_fallback_line_carries_the_claude_ansi_design_unless_no_color(env, monkeypatch):
+    me = os.getpid()
+    env["registry"] = FakeRegistry([_row("s1", me, name="grok-alpha")])
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    assert "\x1b[" in sbl.line_for_pid("grok", me)
+    sbl._lines.clear()
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert "\x1b[" not in sbl.line_for_pid("grok", me)

@@ -47,11 +47,14 @@ def _root_with_skill(monkeypatch, tmp_path, *, with_file: bool = True) -> None:
     )
 
 
-def test_size_arm_names_the_sizing_skill_md_as_a_file_to_read(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_size_arm_omits_sizing_skill_md_read_pointer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _root_with_skill(monkeypatch, tmp_path)
     script = _compose()
     assert SKILL_INVOCATION.search(script) is None
-    assert (tmp_path / "skills" / "sizing" / "SKILL.md").as_posix() in script
+    assert (tmp_path / "skills" / "sizing" / "SKILL.md").as_posix() not in script
+    assert "SKILL.md" not in script
+    assert "by Reading" not in script
+    assert "Size this ask afresh, never reusing or editing an existing sizing. Judge first" in script
 
 
 def test_unresolved_root_drops_the_pointer_and_stays_skill_free(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
