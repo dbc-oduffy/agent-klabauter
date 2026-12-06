@@ -149,6 +149,7 @@ def test_agy_adapter_headless_argv_unchanged_by_acp_driver(monkeypatch: pytest.M
 def test_agy_family_stage_argv_is_unrestricted_and_reviewer_argv_stays_sandboxed() -> None:
     stage = agy_mod.family_stage_argv(["/bin/agy"], log_file="a.log")
     assert stage[0] == "/bin/agy" and "--dangerously-skip-permissions" in stage
+    assert "--disable-slash-commands" in stage
     assert not {"--sandbox", "--mode", "--settings"} & set(stage)
     assert stage[stage.index("--log-file") + 1] == "a.log"
     assert "--log-file" not in agy_mod.family_stage_argv(["/bin/agy"])

@@ -51,8 +51,8 @@ EXEMPT_ROLES = frozenset({
 
 _PM_DIRECT_RE = re.compile(
     r"\b(?:"
-    r"(?:use|spawn|invoke|with)\s+(?:(?:a|the)\s+)?(?:sub)?agents?"
-    r"|dispatch\s+(?:the\s+)?(?:sub)?agents?"
+    r"(?:use|spawn|invoke|with)\s+(?:(?:a|an|the)\s+)?(?:sub)?agents?"
+    r"|dispatch\s+(?:(?:a|an|the)\s+)?(?:sub)?agents?"
     r"|do\s+it\s+(?:yourself|directly|by\s+hand)"
     r"|instead\s+of\s+the\s+engine"
     r"|without\s+the\s+engine"

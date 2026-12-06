@@ -108,6 +108,21 @@ def read_codex_address(directory, target, expected_box=None):
     return owned_codex_address(row, target, expected_box)
 
 
+def auto_title_address(row) -> str:
+    """`<folder>-<4 hex of sessionId>` for a Claude row whose harness name is an auto title (a /bg job), else "".
+
+    invariant: the harness still owns `name`; this is one more address reaching the same row, never a rename."""
+    if not isinstance(row, dict) or row.get("nameSource") != "auto" or row.get("vendor") not in (None, "claude"):
+        return ""
+    if safe_alias(row.get("name")):
+        return ""
+    hexes = re.sub(r"[^0-9a-f]", "", str(row.get("sessionId") or "").lower())[:4]
+    cwd = str(row.get("cwd") or "").rstrip("\\/")
+    folder = re.sub(r"[^a-z0-9]+", "-", re.split(r"[\\/]", cwd)[-1].lower()).strip("-")[:59]
+    address = f"{folder}-{hexes}" if folder and len(hexes) == 4 else ""
+    return address if safe_alias(address) else ""
+
+
 def mirror_addresses(row):
     """Addresses carried by a mirror, including a short Machine-a hostname."""
     own = row.get("name")
@@ -131,6 +146,9 @@ def projected_addresses(row) -> list:
     """Extra pickable addresses only from a validated owned projection, including mirrors.
 
     Muse and Vibe rows project their safe aliases plus the canonical session UUID target; a bad shape projects nothing."""
+    auto = auto_title_address(row)
+    if auto:
+        return [auto]
     if isinstance(row, dict) and row.get("vendor") in NATIVE_ALIAS_VENDORS:
         aliases = row.get("aliases", [])
         if (canonical_session_uuid(row.get("target")) and isinstance(aliases, list)

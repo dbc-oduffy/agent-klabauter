@@ -2464,6 +2464,31 @@ def test_footer_snapshot_uses_the_listed_local_codex_route_with_a_native_session
     run(go())
 
 
+def test_a_bg_session_auto_title_gets_an_address_shaped_footer_name_that_reaches_it(box, monkeypatch):
+    from coordinator_core.tui_status import fields
+
+    sid = "2cb8eeb0-3e9a-4d78-8d90-f112dd9da672"
+    r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "router", endpoint_dir=box / "eps",
+                  adapters=echo_adapters())
+    monkeypatch.setattr(fields, "peers_path", lambda: box / "peers.json")
+    monkeypatch.setattr(pr._transport(), "endpoint_exists", lambda endpoint: endpoint == "bg-endpoint")
+    rows = [{"name": "Recovery project agent-klabauter handoff pickup", "nameSource": "auto", "kind": "bg",
+             "sessionId": sid, "cwd": "/Users/x/X/agent-klabauter", "pid": os.getpid(),
+             "messagingSocketPath": "bg-endpoint"}]
+    monkeypatch.setattr(r, "_session_rows", lambda *a, **k: rows)
+
+    async def go():
+        await r.start()
+        try:
+            await r._publish_footer_routes()
+            assert fields.resolve_name("claude", [sid]) == "agent-klabauter-2cb8"
+            assert r.resolve_send_target("agent-klabauter-2cb8", rows=rows)["endpoint"] == "bg-endpoint"
+        finally:
+            await r.stop()
+
+    run(go())
+
+
 def test_face_entries_carry_their_peers_vendor(box):
     async def go():
         r = make_router(box, echo_adapters())

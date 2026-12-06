@@ -291,6 +291,21 @@ def test_apply_end_to_end(tmp_path):
     assert len(run.calls) <= cut.APPLY_FIXED_SPAWNS + 2 * 2
 
 
+def test_apply_rewrites_ssh_config_identity_files(tmp_path):
+    ctx = make_ctx(tmp_path)
+    populate(ctx)
+    config = ctx.base / ".ssh" / "config"
+    config.write_text(
+        f"Host far-lan\n    IdentityFile ~/{OLD_NAME}/.secrets/ssh/unimatrix-far-lan\n"
+        f"Host other\n    IdentityFile {ctx.old}/.secrets/ssh/other\n    User {OLD_NAME}x\n"
+    )
+    assert cut.apply(ctx) == cut.EXIT_OK, out(ctx)
+    text = config.read_text()
+    assert f"~/{NEW_NAME}/.secrets/ssh/unimatrix-far-lan" in text
+    assert f"{ctx.new}/.secrets/ssh/other" in text
+    assert f"User {OLD_NAME}x" in text
+
+
 @POSIX_ONLY
 def test_apply_is_idempotent_once_moved(tmp_path):
     ctx = make_ctx(tmp_path)
@@ -1489,6 +1504,37 @@ def test_a_locally_edited_copy_of_shipped_source_stays_a_holder_and_crlf_folds(t
     (ctx.old / "unimatrix" / "crlf.py").write_bytes(shipped.replace(b"\n", b"\r\n"))
     owned = {Path(h.where).name for h in cut.scan(ctx) if h.kind == "file"}
     assert "paths.py" in owned and "crlf.py" not in owned
+
+
+@POSIX_ONLY
+def test_shipped_source_from_a_second_source_clone_is_not_a_holder(tmp_path):
+    shipped = _shipped_source()
+    engine = _engine_repo(tmp_path)
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(other), "hash-object", "-w", "--stdin"], input=shipped, check=True, capture_output=True)
+    ctx = make_ctx(tmp_path, run=_real_git_run(), hooks=_hooks(engine_clone=lambda c: [engine, other]))
+    populate(ctx)
+    (ctx.old / "unimatrix").mkdir(exist_ok=True)
+    (ctx.old / "unimatrix" / "paths.py").write_bytes(shipped)
+    (ctx.old / "unimatrix" / "local.py").write_bytes(shipped + b"# edited here\n")
+    owned = {Path(h.where).name for h in cut.scan(ctx) if h.kind == "file"}
+    assert "paths.py" not in owned and "local.py" in owned
+
+
+def test_a_file_inside_a_serve_snapshot_is_not_a_holder(tmp_path):
+    def no_clone(c):
+        raise OSError("no checkout")
+
+    ctx = make_ctx(tmp_path, hooks=_hooks(engine_clone=no_clone))
+    populate(ctx)
+    snap = ctx.old / "project-rag" / "serve" / "abc123"
+    (snap / "pkg").mkdir(parents=True)
+    (snap / "SERVE_SNAPSHOT.json").write_text('{"schema": 1}')
+    (snap / "pkg" / "reader.py").write_bytes(_shipped_source())
+    (ctx.old / "loose.py").write_bytes(_shipped_source())
+    owned = {Path(h.where).name for h in cut.scan(ctx) if h.kind == "file"}
+    assert "reader.py" not in owned and "loose.py" in owned
 
 
 @POSIX_ONLY

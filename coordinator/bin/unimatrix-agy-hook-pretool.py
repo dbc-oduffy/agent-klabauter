@@ -47,12 +47,14 @@ HEADLESS_EM_NOTE = (
     "Workspace, path, offline, or interpreter constraints in the prompt govern checkout execution and "
     "never override engine_ask.submit; only an explicit ban naming coordinator-invoke, engine_ask.submit, "
     "or the coordinator engine overrides it. "
-    "Turn 1: run ONE background run_command (WaitMsBeforeAsync: 10000, NotificationTimeoutSeconds: 1800) "
-    "that writes .coordinator-local/em-submit.json ({\"ask\": \"<prompt verbatim>\", \"ask_source\": \"pm\"}), "
-    "runs coordinator-invoke engine_ask.submit --params-file .coordinator-local/em-submit.json, "
-    "runs coordinator-invoke workflow.fire_wait on the returned fire.fire_id, and if state == \"exited\" "
-    "and outcome == \"clean\" runs git show --stat <commit_sha>. "
-    "End Turn 1 in one sentence to wake on completion; report in <=2 sentences with zero extra tool calls when clean."
+    "Do NOT write Python or shell wrapper scripts; run this exact 4-turn native sequence: "
+    "(1) write_file (Overwrite: true) <cwd>/.coordinator-local/em-submit.json with "
+    "{\"ask\": \"<prompt verbatim>\", \"ask_source\": \"pm\"} "
+    "(omit session_id, caller, and backend — COORDINATOR_ALLOW_HEADLESS_EM_TOKEN authenticates headless Agy automatically); "
+    "(2) run_command (WaitMsBeforeAsync: 10000) with ONLY coordinator-invoke engine_ask.submit --params-file .coordinator-local/em-submit.json; "
+    "(3) run_command (WaitMsBeforeAsync: 10000, NotificationTimeoutSeconds: 3600) with ONLY "
+    "coordinator-invoke workflow.fire_wait '{\"fire_id\": \"<fire_id>\"}' (end Turn 3 in one sentence if backgrounded); "
+    "(4) when state == \"exited\" and outcome == \"clean\", reply in <=2 sentences naming commit_sha and the test outcome with zero extra tool calls."
 )
 
 

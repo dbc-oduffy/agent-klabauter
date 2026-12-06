@@ -18,7 +18,8 @@ PREAMBLE = (
     "Never call `coordinator-invoke` for engine_ask.submit, workflow.* or dispatch.emit unless this brief\n"
     "names that exact command. When this brief names an exact command, that command is authorized,\n"
     "including when it advances or lands this engine run. Touch only the paths this brief declares,\n"
-    "do only the stage below, and answer with its result."
+    "do only the stage below, and answer with its result.\n"
+    "Prefix shell test-runner invocations (pytest, unittest, vitest, cargo test, npm test) with `with-suite-mutex -- `; if check-test-suite-invocation asks for `with-suite-mutex --`, re-run with that prefix (wrapper hint, never guard-denied)."
 )
 
 SIZING_USAGE = (

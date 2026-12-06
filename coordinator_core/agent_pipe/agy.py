@@ -95,7 +95,7 @@ def family_stage_argv(
     Single builder called by `workflow._family_argv` for agy family stages; `AgyAdapter` argv stay bypass-free. The prompt goes on stdin.
     """
     argv = [*prefix, "--input-format", "stream-json", "--output-format", "stream-json",
-            "-p=", "--dangerously-skip-permissions"]
+            "-p=", "--dangerously-skip-permissions", "--disable-slash-commands"]
     if model:
         argv += ["--model", str(model)]
     if effort:

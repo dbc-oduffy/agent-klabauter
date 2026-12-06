@@ -79,7 +79,7 @@ def test_agy_stage_argv_is_exactly_the_kept_flags_plus_the_table_entry(
     monkeypatch.setattr(workflow, "resolve_agy", lambda: ["/bin/agy-x"])
     agent = _PROFILE_AGENT[profile]
     kept = ["/bin/agy-x", "--input-format", "stream-json", "--output-format", "stream-json", "-p=",
-            "--dangerously-skip-permissions", "--model", "m", "--effort", "low", "--log-file", str(tmp_path / "agy.log")]
+            "--dangerously-skip-permissions", "--disable-slash-commands", "--model", "m", "--effort", "low", "--log-file", str(tmp_path / "agy.log")]
     assert workflow._family_argv("agy", tmp_path, agent, model="m", effort="low") == [
         *kept, *start_context.reduction("agy", profile)]
     monkeypatch.setitem(start_context._ARGV, ("agy", profile), ("--probe-flag", "v"))

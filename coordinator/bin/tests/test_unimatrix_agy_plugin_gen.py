@@ -100,7 +100,6 @@ def test_tiers_translated_and_unknown_model_dropped_and_reported(plugin, tmp_pat
 
 def test_agent_tools_become_agy_native_names_and_unmapped_are_dropped_and_reported(plugin, tmp_path: Path) -> None:
     claude = {"Bash", "PowerShell", "Read", "Grep", "Glob", "Edit", "ToolSearch", "mcp__project-rag__project_symbol", "TaskCreate"}
-    mcp = "call_mcp_tool, list_resources, read_resource"
     (plugin / "agents" / "b-inline.md").write_bytes(
         b"---\nname: b-inline\ntools: [Read, Bash, PowerShell, ToolSearch, mcp__project-rag__project_symbol]\n---\nbody\n")
     (plugin / "agents" / "b-csv.md").write_bytes(b"---\nname: b-csv\ntools: Read, Grep, Glob, Edit\nmodel: opus\n---\nbody\n")
@@ -110,30 +109,38 @@ def test_agent_tools_become_agy_native_names_and_unmapped_are_dropped_and_report
     report = gen.generate(plugin, out, "agy")
     t = _tree(out)
     assert b"tools: [read_file, send_message]\n" in t["agents/a-opus.md"]
-    assert f"tools: [read_file, run_command, manage_task, {mcp}, send_message]\n".encode() in t["agents/b-inline.md"]
+    assert b"tools: [read_file, run_command, manage_task, send_message]\n" in t["agents/b-inline.md"]
     assert b"tools: [read_file, edit_file, send_message]\n" in t["agents/b-csv.md"]
-    assert f"tools: [run_command, manage_task, write_file, {mcp}, send_message]\nmodel: pro\n".encode() in t["agents/b-block.md"]
+    assert b"tools: [run_command, manage_task, write_file, send_message]\nmodel: pro\n" in t["agents/b-block.md"]
     assert b"tools:" not in t["agents/b-none.md"]
     for rel, data in t.items():
         if rel.startswith("agents/"):
-            (line,) = [ln for ln in data.decode().split("\n") if ln.startswith("tools:")] or [""]
+            decoded = data.decode()
+            (line,) = [ln for ln in decoded.split("\n") if ln.startswith("tools:")] or [""]
             assert not claude & set(re.findall(r"[\w-]+", line)), rel
+            assert not {"call_mcp_tool", "list_resources", "read_resource"} & set(re.findall(r"[\w-]+", line)), rel
     reasons = {u["reason"] for u in report["unmapped"] if u["kind"] == "agent-tool"}
     assert "tool 'TaskCreate' has no agy name; dropped" in reasons
-    assert not any(f"'{t}'" in r for r in reasons for t in ("Read", "Bash", "PowerShell", "ToolSearch", "mcp__project-rag__project_symbol"))
+    assert "tool 'ToolSearch' has no agy name; dropped" in reasons
+    assert "tool 'mcp__project-rag__project_symbol' has no agy name; dropped" in reasons
+    assert not any(f"'{t}'" in r for r in reasons for t in ("Read", "Bash", "PowerShell"))
 
 
 def test_generated_agents_carry_no_ide_only_tool_and_are_subagents(plugin, tmp_path: Path) -> None:
     (plugin / "agents" / "b-glob.md").write_bytes(b"---\nname: b-glob\ntools: [Glob, Grep, WebSearch, Agent]\nmainAgent: true\n---\nbody\n")
     (plugin / "agents" / "b-notools.md").write_bytes(b"---\nname: b-notools\n---\nbody\n")
+    (plugin / "agents" / "group-em-assistant.md").write_bytes(
+        b'---\nname: group-em-assistant\ntools: ["Read", "Bash", "PowerShell", "Write", "SendMessage", "ToolSearch"]\n---\nbody\n')
     out = tmp_path / "out"
     gen.generate(plugin, out, "agy")
     agents = {k: v.decode() for k, v in _tree(out).items() if k.startswith("agents/")}
     assert len(agents) == len(list((plugin / "agents").glob("*.md")))
     for rel, text in agents.items():
         assert "find_by_name" not in text and "grep_search" not in text, rel
+        assert "call_mcp_tool" not in text and "list_resources" not in text and "read_resource" not in text, rel
         assert "\nsubagent: true\n" in text and "\nmainAgent: false\n" in text and "mainAgent: true" not in text, rel
     assert "tools: [read_file, search_web, invoke_subagent, send_message]\n" in agents["agents/b-glob.md"]
+    assert "tools: [read_file, run_command, manage_task, write_file, send_message]\n" in agents["agents/group-em-assistant.md"]
     assert "tools:" not in agents["agents/b-notools.md"]
     assert all("tools: [" not in a or "send_message" in a for a in agents.values())
 

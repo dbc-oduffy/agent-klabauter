@@ -398,7 +398,7 @@ def _file_candidates(ctx: Ctx, root: Path) -> list:
     found += [("text", b / n) for n in _RC_NAMES]
     found += [
         ("text", b / ".codex" / "hooks.json"), ("text", b / ".codex" / "config.toml"),
-        ("text", b / ".claude" / "settings.json"),
+        ("text", b / ".claude" / "settings.json"), ("text", b / ".ssh" / "config"),
     ]
     found.append(("keys", b / ".ssh" / "authorized_keys"))
     program_data = ctx.env.get("ProgramData")
@@ -459,33 +459,87 @@ def _blob_ids(data: bytes) -> list:
     return [hashlib.sha1(b"blob %d\0" % len(v) + v).hexdigest() for v in (data, data.replace(b"\r\n", b"\n"))]
 
 
+def _default_source_clones(ctx: Ctx) -> list:
+    """The engine checkout, then the published engine mirror and the DoE content root when they resolve."""
+    from coordinator_core.warm.engine_root import current_engine_clone
+
+    clones = [current_engine_clone()]
+    try:
+        from coordinator_core.engine_root import published_engine_mirror_path
+
+        published = published_engine_mirror_path()
+        if published:
+            clones.append(published)
+    except Exception:  # noqa: BLE001 -- an optional extra source; the engine checkout still answers
+        pass
+    marker = ctx.new / "machine-local" / ".coordinator-content-root"
+    try:
+        content_root = marker.read_text(encoding="utf-8").strip()
+        if content_root:
+            clones.append(content_root)
+    except OSError:
+        pass
+    return clones
+
+
+def _snapshot_shipped(path: Path) -> bool:
+    """A file inside a directory carrying SERVE_SNAPSHOT.json is a frozen, commit-pinned install of shipped source."""
+    return any((parent / "SERVE_SNAPSHOT.json").is_file() for parent in Path(path).parents)
+
+
+def _objects_dir(clone: str) -> Optional[str]:
+    """The object store of a clone, a linked worktree or a bare repo; None when there is none."""
+    root = Path(clone)
+    dot = root / ".git"
+    if dot.is_file():
+        try:
+            line = dot.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        if not line.startswith("gitdir:"):
+            return None
+        gitdir = (root / line[len("gitdir:"):].strip()).resolve()
+        common = gitdir / "commondir"
+        try:
+            gitdir = (gitdir / common.read_text(encoding="utf-8").strip()).resolve() if common.is_file() else gitdir
+        except OSError:
+            return None
+        dot = gitdir
+    elif not dot.is_dir():
+        dot = root
+    objects = dot / "objects"
+    return str(objects) if objects.is_dir() else None
+
+
 def _shipped_blobs(ctx: Ctx, files: Any) -> set:
-    """The paths among `files` (a {path: bytes} map, or paths read here) whose bytes, raw or CRLF-folded, are a git blob the
-    engine checkout holds: shipped source, never a holder. One `git cat-file --batch-check` spawn; any failure answers empty."""
+    """The paths among `files` (a {path: bytes} map, or paths read here) that are shipped source, never a holder: bytes, raw
+    or CRLF-folded, that are a git blob a source clone holds, or a file inside a serve snapshot. One `git cat-file
+    --batch-check` spawn in the engine checkout, with every other source clone's object store as an alternate; any failure
+    leaves only the snapshots."""
     if not isinstance(files, dict):
         files = {p: _read_small(Path(p)) for p in files}
     files = {p: d for p, d in files.items() if d is not None}
     if not files:
         return set()
+    shipped = {p for p in files if _snapshot_shipped(Path(p))}
+    paths = [p for p in files if p not in shipped]
+    if not paths:
+        return shipped
     try:
         fn = ctx.hooks.get("engine_clone")
-        if fn:
-            clone = fn(ctx)
-        else:
-            from coordinator_core.warm.engine_root import current_engine_clone
-
-            clone = current_engine_clone()
+        found = fn(ctx) if fn else _default_source_clones(ctx)
     except Exception as exc:
         ctx.say(f"shipped-source filter unavailable (no engine checkout: {exc}); every legacy reference counts as a holder")
-        return set()
-    paths = list(files)
+        return shipped
+    clones = list(dict.fromkeys(str(c) for c in (found if isinstance(found, (list, tuple)) else [found])))
+    alternates = [d for d in (_objects_dir(c) for c in clones[1:]) if d]
+    env = dict(os.environ, GIT_ALTERNATE_OBJECT_DIRECTORIES=os.pathsep.join(alternates)) if alternates else None
     ids = [i for p in paths for i in _blob_ids(files[p])]
-    r = _spawn(ctx, ["git", "-C", str(clone), "cat-file", "--batch-check"], timeout=60, input="\n".join(ids) + "\n")
+    r = _spawn(ctx, ["git", "-C", clones[0], "cat-file", "--batch-check"], env=env, timeout=60, input="\n".join(ids) + "\n")
     lines = r.stdout.splitlines() if r is not None and r.returncode == 0 else []
     if len(lines) != len(ids):
-        ctx.say(f"shipped-source filter unavailable (git cat-file answered {len(lines)} of {len(ids)} ids in {clone}); every legacy reference counts as a holder")
-        return set()
-    shipped = set()
+        ctx.say(f"shipped-source filter unavailable (git cat-file answered {len(lines)} of {len(ids)} ids in {clones[0]}); every legacy reference counts as a holder")
+        return shipped
     for i, p in enumerate(paths):
         if any(line.split()[1:2] == ["blob"] for line in lines[2 * i: 2 * i + 2]):
             shipped.add(p)

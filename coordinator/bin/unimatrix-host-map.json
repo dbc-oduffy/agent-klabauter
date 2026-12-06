@@ -38,11 +38,6 @@
     ],
     "manifest_path": "plugin.json",
     "max_text_bytes": 24000,
-    "mcp_tools": [
-      "call_mcp_tool",
-      "list_resources",
-      "read_resource"
-    ],
     "plugin_root_token": "${PLUGIN_ROOT}",
     "rules_path": "rules/coordinator-doctrine.md",
     "rules_trigger": "always_on",
@@ -75,11 +70,6 @@
       "PowerShell": "run_command",
       "Read": "read_file",
       "SendMessage": "send_message",
-      "ToolSearch": [
-        "call_mcp_tool",
-        "list_resources",
-        "read_resource"
-      ],
       "WebFetch": "search_web",
       "WebSearch": "search_web",
       "Workflow": "run_workflow",

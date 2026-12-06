@@ -2276,7 +2276,9 @@ class Router:
     def _footer_route_projection(self) -> dict:
         """Project exact local session IDs from one roster snapshot."""
         ready = self.peer_readiness()
-        _, agents = self.roster_rows("", ready, include_session_ids=True, local_only=True)
+        snapshot = self._external_session_snapshot()
+        auto = {e["name"]: a for e in snapshot[1] if (a := _contract().auto_title_address(e))}
+        _, agents = self.roster_rows("", ready, snapshot=snapshot, include_session_ids=True, local_only=True)
         peer_addresses = {address for peer in self.peers.values()
                           for address in (peer["name"], peer["target"], *peer.get("aliases", ()))}
         candidates = {}
@@ -2305,7 +2307,7 @@ class Router:
                     continue
                 if name not in names:
                     continue
-            routes.setdefault(vendor, {})[sid] = name
+            routes.setdefault(vendor, {})[sid] = auto.get(name, name)
         return routes
 
     async def _sync_pending_faces(self) -> None:

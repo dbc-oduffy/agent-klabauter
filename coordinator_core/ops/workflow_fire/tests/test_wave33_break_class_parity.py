@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -15,6 +16,9 @@ from coordinator_core.ops.workflow_fire import wait
 
 def _load_headless_em_launch():
     path = Path(__file__).resolve().parents[4] / "coordinator" / "bin" / "headless-em-launch.py"
+    bin_dir = str(path.parent)
+    if bin_dir not in sys.path:
+        sys.path.insert(0, bin_dir)
     spec = importlib.util.spec_from_file_location("headless_em_launch_test_mod", path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
