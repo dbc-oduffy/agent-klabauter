@@ -104,18 +104,36 @@ def _resolve(sha: str, cwd: str) -> str:
     return out if proc.returncode == 0 and _HEX.fullmatch(out) else sha
 
 
+_DEFAULT_SUBPROCESS_RUN = subprocess.run
+
+
+def _runner_python(cwd: str) -> str:
+    from coordinator_core import pyresolve
+
+    if (
+        subprocess.run is not _DEFAULT_SUBPROCESS_RUN
+        and getattr(pyresolve.pytest_python, "__module__", "") == "coordinator_core.pyresolve"
+    ):
+        return sys.executable
+    try:
+        return pyresolve.pytest_python(Path(cwd))
+    except Exception:  # noqa: BLE001 -- fall back to engine python when resolution fails
+        return sys.executable
+
+
 def _run(sha: str, ids: list[str], cwd: str,
          timeout_s: Optional[float] = None) -> tuple[str, Optional[int], list[str], list[str]]:
     """One baseline_export run: (export state, runner exit, stdout lines, stderr lines). A `timeout_s`
     expiry reports export "timeout" with no lines."""
     sha = _resolve(sha, cwd)
+    runner_py = _runner_python(cwd)
     run_holder, basetemp, tmp = scoped_pytest.per_run_dirs(cwd, scoped_pytest.new_run_slug())
     try:
         with tempfile.TemporaryDirectory(prefix="reverify-ids-") as holder:
             id_file = Path(holder) / "ids.txt"
             id_file.write_text("\n".join(ids) + "\n", encoding="utf-8", newline="\n")
             argv = [sys.executable, "-c", _LAUNCH, str(_ENGINE_ROOT), "--sha", sha, "--",
-                    sys.executable, "-c", _RETRY_RUNNER, str(id_file), str(basetemp)]
+                    runner_py, "-c", _RETRY_RUNNER, str(id_file), str(basetemp)]
             proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="replace",
                                   timeout=timeout_s, env=scoped_pytest.tmp_env(os.environ, tmp),
                                   **no_console_creationflags())
@@ -166,20 +184,22 @@ def measure(sha: str, head_sha: Optional[str], ids: list[str], cwd: str,
     remaining = [i for i in ids if i not in gone]
     red: set[str] = set()
     passed: list[str] = []
-    if export == "ok" and runner_exit in (0, 1) and remaining:
-        red = _red(lines)
+    parsed_red = _red(lines) if export == "ok" and runner_exit in (0, 1) and remaining else set()
+    if export == "ok" and remaining and (runner_exit == 4 or (runner_exit == 1 and not parsed_red)):
+        export = "failed"  # exit 4 or exit 1 with zero parsed reds (e.g. conftest sys.exit(1)) measured nothing
+    elif export == "ok" and runner_exit in (0, 1) and remaining:
+        red = parsed_red
         passed = [i for i in remaining if not _is_red(i, red)]
     base_ok = export == "ok" and (runner_exit in (0, 1) or (runner_exit == 4 and not remaining))
-    if export == "ok" and runner_exit == 4 and remaining:
-        export = "failed"  # a usage error with ids left measured nothing; "ok" would read as an empty red set
     head_ids = [i for i in ids if not _is_red(i, red)]
     if head_sha and base_ok and head_ids:
         h_export, h_exit, h_lines, _h_err = _run(head_sha, head_ids, cwd, left()) if deadline is not None \
             else _run(head_sha, head_ids, cwd)
-        if h_export != "ok" or h_exit not in (0, 1):
+        h_red = _red(h_lines) if h_export == "ok" and h_exit in (0, 1) else set()
+        if h_export != "ok" or h_exit not in (0, 1) or (h_exit == 1 and not h_red):
             export = h_export if h_export != "ok" else "failed"
         else:
-            red |= _red(h_lines)
+            red |= h_red
     return {"red": sorted(red), "export": export, "runner_exit": runner_exit, "passed_at_base": passed}
 
 

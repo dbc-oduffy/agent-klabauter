@@ -627,6 +627,7 @@ from pathlib import Path
 
 
 RESULT_KEYS = ("toolResult", "toolOutput", "toolResponse", "result", "output")
+EM_ONLY_SCRIPTS = ("assert-em-role.py", "session-start-group-em-autoenter.py")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -686,40 +687,78 @@ def guard_answer(payload, guard, host):
     return None
 
 
-def agy_event(p):
-    """The hook event of an agy tool payload: its own name, else PostToolUse when it carries a tool result."""
+def agy_event(p, event_arg=None):
+    """The hook event of an agy payload: explicit --event, else its own name, else PostToolUse when it carries a tool result."""
+    if event_arg:
+        return str(event_arg)
     name = p.get("hookEventName") or p.get("hook_event_name")
     if name:
         return str(name)
     return "PostToolUse" if any(k in p for k in RESULT_KEYS) else "PreToolUse"
 
 
-def to_claude(raw):
-    """(payload bytes for the door, True) for an agy `toolCall` event, else (raw, False)."""
+def classify_agy_session(p):
+    """'em', 'agent', or None when session_role cannot classify `p`."""
+    uni = settings_home() / "unimatrix"
+    added = False
+    if str(uni) not in sys.path:
+        sys.path.insert(0, str(uni))
+        added = True
+    try:
+        from _unimatrix import session_role
+        ev = session_role.evidence_for("agy", p, os.environ)
+        role = session_role.classify("agy", ev)
+        if role == "em":
+            return "em"
+        if session_role._is_child(ev):
+            return "agent"
+        return None
+    except Exception:
+        return None
+    finally:
+        if added and str(uni) in sys.path:
+            sys.path.remove(str(uni))
+
+
+def to_claude(raw, event_arg=None):
+    """(payload bytes for the door/script, True, parsed_dict, cwd) for an agy event, else (raw, False, None, None)."""
     try:
         p = json.loads(raw)
     except ValueError:
-        return raw, False
-    call = p.get("toolCall") if isinstance(p, dict) else None
-    if not isinstance(call, dict):
-        return raw, False
-    args = call.get("args") if isinstance(call.get("args"), dict) else {}
-    name = str(call.get("name") or "")
-    if name in ("run_command", "manage_task"):
-        name, args = "Bash", {"command": str(args.get("CommandLine") or args.get("Command") or "")}
-    elif name == "call_mcp_tool":
-        name = "mcp__%s__%s" % (args.get("ServerName") or "", args.get("ToolName") or "")
-        args = args.get("Arguments") if isinstance(args.get("Arguments"), dict) else {}
+        return raw, False, None, None
+    if not isinstance(p, dict):
+        return raw, False, None, None
+    call = p.get("toolCall") if isinstance(p.get("toolCall"), dict) else None
+    if call is None and not event_arg:
+        return raw, False, p, None
     ws = p.get("workspacePaths")
     cwd = str(ws[0]) if isinstance(ws, list) and ws else p.get("cwd") if isinstance(p.get("cwd"), str) else ""
-    out = {"hook_event_name": agy_event(p),
-           "session_id": str(p.get("conversationId") or "") or None, "cwd": cwd or None,
-           "tool_name": name, "tool_input": args}
-    return json.dumps(out).encode("utf-8"), True
+    ev = agy_event(p, event_arg)
+    out = {"hook_event_name": ev,
+           "session_id": str(p.get("conversationId") or p.get("session_id") or "") or None,
+           "cwd": cwd or None}
+    if call is not None:
+        args = call.get("args") if isinstance(call.get("args"), dict) else {}
+        name = str(call.get("name") or "")
+        if name in ("run_command", "manage_task"):
+            name, args = "Bash", {"command": str(args.get("CommandLine") or args.get("Command") or "")}
+        elif name == "call_mcp_tool":
+            name = "mcp__%s__%s" % (args.get("ServerName") or "", args.get("ToolName") or "")
+            args = args.get("Arguments") if isinstance(args.get("Arguments"), dict) else {}
+        out["tool_name"] = name
+        out["tool_input"] = args
+        if ev == "PostToolUse":
+            for k in RESULT_KEYS:
+                if k in p:
+                    out["tool_response"] = p[k]
+                    break
+    if ev == "Stop":
+        out["stop_hook_active"] = bool(p.get("continuationActive") or p.get("stop_hook_active"))
+    return json.dumps(out).encode("utf-8"), True, p, (cwd or None)
 
 
 def to_agy(rc, out, err):
-    """The agy decision object for a door answer: deny and ask carry a reason, anything else is an explicit allow."""
+    """The agy decision object for a PreToolUse answer: deny and ask carry a reason, anything else is an explicit allow."""
     try:
         v = json.loads(out) if out.strip() else {}
     except ValueError:
@@ -735,6 +774,53 @@ def to_agy(rc, out, err):
     if decision in ("ask", "force_ask"):
         return {"decision": decision, "reason": reason or "coordinator: confirm"}
     return {"decision": "allow"}
+
+
+def extract_context(out):
+    """Context/advisory text from a Claude hook stdout (JSON hookSpecificOutput/systemMessage, else stripped text)."""
+    stripped = out.strip()
+    if not stripped:
+        return ""
+    try:
+        v = json.loads(stripped)
+    except ValueError:
+        return stripped
+    if not isinstance(v, dict):
+        return ""
+    nested = v.get("hookSpecificOutput")
+    add = nested.get("additionalContext") if isinstance(nested, dict) else None
+    sys_msg = v.get("systemMessage")
+    parts = [s.strip() for s in (add, sys_msg) if isinstance(s, str) and s.strip()]
+    return "\\n\\n".join(parts)
+
+
+def to_agy_lifecycle(ev, rc, out, err, raw_event, quiet):
+    """(stdout_str, stderr_extra) for SessionStart, Stop, and PostToolUse under --event."""
+    if ev == "PostToolUse":
+        ctx = extract_context(out) if rc in (0, 2) else ""
+        extra_err = (ctx + "\\n") if (ctx and not quiet) else ""
+        return "{}", extra_err
+    if rc not in (0, 2):
+        return "{}", ""
+    if ev == "SessionStart":
+        ctx = extract_context(out)
+        if not ctx:
+            return "{}", ""
+        return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": ctx}}]}), ""
+    if ev == "Stop":
+        if isinstance(raw_event, dict) and (raw_event.get("continuationActive") or raw_event.get("stop_hook_active")):
+            return "{}", ""
+        try:
+            v = json.loads(out) if out.strip() else {}
+        except ValueError:
+            v = {}
+        v = dict(v) if isinstance(v, dict) else {}
+        decision = str(v.get("decision") or v.get("permissionDecision") or "")
+        reason = str(v.get("reason") or v.get("permissionDecisionReason") or "").strip()
+        if decision in ("block", "deny") or (rc == 2 and not decision):
+            return json.dumps({"decision": "continue", "reason": reason or err.strip() or "blocked by coordinator stop hook"}), ""
+        return "{}", ""
+    return json.dumps(to_agy(rc, out, err)), ""
 
 
 def other_server(raw, servers):
@@ -769,14 +855,15 @@ def main(argv):
     pass_2 = "--pass-2" in argv
     guard = argv[argv.index("--host-guard") + 1] if "--host-guard" in argv[:-1] else None
     host = argv[argv.index("--host") + 1] if "--host" in argv[:-1] else "agy"
+    event_arg = argv[argv.index("--event") + 1] if "--event" in argv[:-1] else None
+    script = argv[argv.index("--script") + 1] if "--script" in argv[:-1] else None
     servers = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--server"]
     skip = {"--quiet", "--pass-2"}
     drop = set()
-    if guard:
-        skip |= {"--host-guard", guard, "--host", host}
-    drop |= {i + k for i, a in enumerate(argv[:-1]) if a == "--server" for k in (0, 1)}
+    for flag in ("--host-guard", "--host", "--event", "--script", "--server"):
+        drop |= {i + k for i, a in enumerate(argv[:-1]) if a == flag for k in (0, 1)}
     rest = [a for i, a in enumerate(argv) if a not in skip and i not in drop]
-    tries = door_tries(rest)
+    tries = [[sys.executable, script]] if script else door_tries(rest)
     env = dict(os.environ, COORDINATOR_DOOR_STDIN_MODE="hook")
     try:
         payload = sys.stdin.buffer.read()
@@ -792,10 +879,25 @@ def main(argv):
         if answer is not None:
             sys.stdout.write(json.dumps(answer))
             return 0
-    payload, agy = to_claude(payload)
+    if script and Path(script).name in EM_ONLY_SCRIPTS and (event_arg or "SessionStart") == "SessionStart":
+        try:
+            raw_ev = json.loads(payload)
+        except ValueError:
+            raw_ev = {}
+        role = classify_agy_session(raw_ev if isinstance(raw_ev, dict) else {})
+        if role is None:
+            sys.stderr.write("agy-hook-run: skipping %s — cannot classify session\\n" % Path(script).name)
+            sys.stdout.write("{}")
+            return 0
+        if role != "em":
+            sys.stdout.write("{}")
+            return 0
+    payload, agy, raw_event, run_cwd = to_claude(payload, event_arg)
     extra = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if agy else {}
     if not agy:
         extra["stderr"] = subprocess.DEVNULL if quiet else None
+    if run_cwd and os.path.isdir(run_cwd):
+        extra["cwd"] = run_cwd
     failed = []
     for attempt in tries:
         try:
@@ -815,12 +917,19 @@ def main(argv):
     err = res.stderr.decode("utf-8", "replace")
     if err and not quiet:
         sys.stderr.write(err)
+    ev = json.loads(payload)["hook_event_name"]
+    if event_arg and ev != "PreToolUse":
+        body, extra_err = to_agy_lifecycle(ev, rc, out, err, raw_event, quiet)
+        if extra_err:
+            sys.stderr.write(extra_err)
+        sys.stdout.write(body)
+        return 0 if (rc == 0 or (rc == 2 and (pass_2 or ev in ("Stop", "PostToolUse", "SessionStart")))) else rc
     if rc not in (0, 2):
-        sys.stdout.write(out)
+        sys.stdout.write("{}" if event_arg else out)
         return rc
     if pass_2 and rc == 2:
         rc = 0
-    sys.stdout.write("{}" if json.loads(payload)["hook_event_name"] == "PostToolUse" else json.dumps(to_agy(rc, out, err)))
+    sys.stdout.write("{}" if ev == "PostToolUse" else json.dumps(to_agy(rc, out, err)))
     return 0
 
 
@@ -858,6 +967,45 @@ def _agy_hook_command(command, out_dir):
 
 def _quote_if_space(path):
     return f'"{path}"' if " " in path else path
+
+
+def _agy_door_launch_command(handler, out_dir, event=None):
+    """The shim launcher for one `python3 + args` door_launch.py handler on Agy, else None."""
+    args = handler.get("args")
+    if not (isinstance(args, list) and all(isinstance(a, str) for a in args)):
+        return None
+    starts = [i for i, a in enumerate(args) if a.endswith(VIBE_DOOR_SCRIPT)]
+    if not starts:
+        return None
+    door_args = args[starts[0] + 1:]
+    if door_args and door_args[-1].endswith(VIBE_BOOT_SCRIPT):
+        door_args = door_args[:-1]
+    if not door_args:
+        return None
+    flag_set = {"--quiet", "--pass-2", "--advisory"}
+    flags = [a for a in door_args if a in flag_set]
+    rest = [a for a in door_args if a not in flag_set]
+    if not rest or not all(a.startswith("hooks.") for a in rest):
+        return None
+    root = str(out_dir).replace(chr(92), "/").rstrip("/")
+    out = f"{_agy_python()} {_quote_if_space(f'{root}/{SHIM_REL}')}"
+    if event:
+        out += f" --event {event}"
+    for f in flags:
+        out += f" {f}"
+    if rest[0] == "hooks.preuse_bash_dispatch":
+        out += f" --host-guard {GUARD_REL} --host agy"
+    return out + " " + " ".join(rest)
+
+
+def _agy_script_command(handler, out_dir, event=None):
+    """The shim --script launcher for a bootstrap-style guard/dispatch handler on Agy, else None."""
+    script = _vibe_bootstrap_script(handler)
+    if script is None:
+        return None
+    root = str(out_dir).replace(chr(92), "/").rstrip("/")
+    ev = f" --event {event}" if event else ""
+    return f"{_agy_python()} {_quote_if_space(f'{root}/{SHIM_REL}')}{ev} --script {_quote_if_space(script)}"
 
 
 def _vibe_matcher(matcher, event, plan):
@@ -1111,17 +1259,28 @@ def _hooks(plan, plugin_root) -> None:
 
     shim = []
     adapted = set()
+    dropped_sentinel = object()
 
-    def clean(o) -> object:
+    def clean(o, event=None) -> object:
         if isinstance(o, dict):
-            out = {k: clean(v) for k, v in o.items() if k not in drop}
+            out = {k: clean(v, event) for k, v in o.items() if k not in drop}
             command = out.get("command")
             if isinstance(command, str):
-                folded = _fold_args(command, out.get("args"))
-                if folded:
-                    out["command"] = folded
-                    out.pop("args")
-                    return out
+                if isinstance(out.get("args"), list):
+                    neutral = _agy_door_launch_command(out, plan.out_dir, event)
+                    if neutral is None:
+                        neutral = _agy_script_command(out, plan.out_dir, event)
+                    if neutral:
+                        out["command"] = neutral
+                        out.pop("args", None)
+                        out.pop("shell", None)
+                        shim.append(True)
+                        adapted.add(neutral)
+                        return out
+                    if event in plan.cfg["hook_events"]:
+                        plan.miss("hook-command", "hooks/hooks.json",
+                                  f"{event}: args handler {out.get('args')!r} dropped; neither launcher matched")
+                    return dropped_sentinel
                 neutral = _agy_hook_command(command, plan.out_dir)
                 if neutral:
                     out["command"] = neutral
@@ -1132,11 +1291,16 @@ def _hooks(plan, plugin_root) -> None:
                     plan.miss("hook-command", "hooks/hooks.json", f"bash-only syntax in command {command[:60]!r}")
             return out
         if isinstance(o, list):
-            return [clean(v) for v in o]
+            return [v for v in (clean(x, event) for x in o) if v is not dropped_sentinel]
         # agy expands no ${PLUGIN_ROOT} in a hook arg on Windows: bake the dest dir into every string.
         return plan.rewrite(o).replace(plan.cfg["plugin_root_token"], plan.out_dir) if isinstance(o, str) else o
 
-    data = clean(data)
+    if isinstance(data, dict) and isinstance(data.get("hooks"), dict):
+        raw_hooks = data["hooks"]
+        data = {k: v for k, v in data.items() if k not in drop and k != "hooks"}
+        data["hooks"] = {ev: clean(groups, ev) for ev, groups in raw_hooks.items()}
+    else:
+        data = clean(data)
     events = data.get("hooks") if isinstance(data, dict) else None
     if isinstance(events, dict):
         for event in sorted(events):
@@ -1146,10 +1310,22 @@ def _hooks(plan, plugin_root) -> None:
                 continue
             groups = events[event] if isinstance(events[event], list) else []
             if event not in plan.cfg["tool_hook_events"]:
-                events[event] = _flatten_groups(groups, event, plan)
+                flat = _flatten_groups(groups, event, plan)
+                if not flat:
+                    del events[event]
+                else:
+                    events[event] = flat
                 continue
             if event == GATED_EVENT:
                 groups = events[event] = _adapter_only(groups, adapted, plan)
+                if not groups:
+                    del events[event]
+                    continue
+            else:
+                groups = events[event] = [
+                    g for g in groups
+                    if not (isinstance(g, dict) and "hooks" in g and isinstance(g["hooks"], list) and not g["hooks"])
+                ]
                 if not groups:
                     del events[event]
                     continue

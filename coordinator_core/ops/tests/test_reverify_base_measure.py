@@ -211,3 +211,41 @@ def test_base_measure_pytest_carries_a_per_run_basetemp_removed_after_the_run(mo
     assert Path(seen["temp"]).parent == seen["basetemp"].parent
     assert "--basetemp" in rbm._RETRY_RUNNER and "sys.argv[2]" in rbm._RETRY_RUNNER
     assert not seen["basetemp"].parent.exists()
+
+
+def test_run_uses_pytest_python_for_foreign_repo_runner(monkeypatch, tmp_path):
+    from coordinator_core import pyresolve
+
+    seen_argv: list[str] = []
+
+    def fake_run(argv, *a, **kw):
+        seen_argv[:] = list(argv)
+        return subprocess.CompletedProcess(
+            argv, 0, stdout='{"baseline_export": {"export": "ok", "runner_exit": 0}}\n', stderr=""
+        )
+
+    monkeypatch.setattr(pyresolve, "pytest_python", lambda root: "/custom/venv/bin/python3.14")
+    monkeypatch.setattr(rbm.subprocess, "run", fake_run)
+    monkeypatch.setattr(rbm, "_resolve", lambda sha, cwd: sha)
+    rbm._run("a" * 40, [GREEN], str(tmp_path))
+    sep = seen_argv.index("--")
+    assert seen_argv[0] == rbm.sys.executable
+    assert seen_argv[sep + 1] == "/custom/venv/bin/python3.14"
+
+
+def test_exit_one_without_parsed_reds_fails_closed_at_base_and_head(monkeypatch):
+    monkeypatch.setattr(rbm, "_run", lambda sha, ids, cwd: ("ok", 1, ['{"baseline_export": {"export": "ok", "runner_exit": 1}}'], ["re-run under provisioned interpreter"]))
+    base_res = rbm.measure("base", None, [RED_AT_BASE, GREEN], ".")
+    assert base_res["export"] == "failed" and base_res["passed_at_base"] == [] and base_res["red"] == []
+    red, green, err = rbm.measure_ids("base", [RED_AT_BASE, GREEN], ".")
+    assert red == set() and green == set() and err == "base export failed"
+
+    def head_conftest_exit(sha, ids, cwd):
+        if sha == "base":
+            return "ok", 0, [], []
+        return "ok", 1, [], ["conftest sys.exit(1)"]
+
+    monkeypatch.setattr(rbm, "_run", head_conftest_exit)
+    head_res = rbm.measure("base", "head", [GREEN], ".")
+    assert head_res["export"] == "failed"
+

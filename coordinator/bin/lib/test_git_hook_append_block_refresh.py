@@ -255,7 +255,7 @@ def test_block_extent_matches_markers_only_on_their_own_line() -> None:
 # hashing it would make this pass only on the box that last updated the constant.
 
 _EXPECTED_APPEND_BLOCK_CHECKSUM = (
-    "bab77263976e954f52b58b00fac9ba22594b56cf237beac2c1115ed6210a4a1d"
+    "7e9a2f494ec09a31b3c3c8d6196e94b8aa02b21d8f74ac4a9f648f056eb17ced"
 )
 
 

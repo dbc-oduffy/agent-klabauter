@@ -7707,7 +7707,6 @@ def compose_ask_script(
             "On a non-zero exit_code run no gate command and return no arm or halt. "
             "When the gate reply carries neither arm nor halt, run the same gate command once more and return "
             "that second reply in its place."
-            " Include in writes every new deliverable/summary file the ask requests (e.g. DELIVERY.md), not just code/tests."
         )
         if _declared:
             scout_closing_tail += (
@@ -7771,6 +7770,8 @@ def compose_ask_script(
             + ". Judge first; write no file except through your "
             "closing `sizing-assemble`. "
             + SCOUT_RETURN_CLAUSE
+            + " `writes` includes any deliverable/summary file requested (e.g. DELIVERY.md); "
+            "on XS, name it in `intent` & `exit_criterion` for X1. "
             + EXIT_CRITERION_RULES_CLAUSE
             + " " + RESEARCH_CLASSIFY_CLAUSE
             + " " + ACCEPTANCE_ROWS_CLAUSE

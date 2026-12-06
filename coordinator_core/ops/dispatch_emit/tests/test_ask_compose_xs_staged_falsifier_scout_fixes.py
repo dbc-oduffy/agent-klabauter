@@ -207,7 +207,7 @@ def test_judge_not_present_blank_anchor_backfilled_before_judge_rules(monkeypatc
     assert out["verify"]["judge"]["falsifier"]["output_anchor"] == expected_anchor
 
 
-def test_scout_closing_tail_reminds_writes_for_new_deliverables_without_changing_contract():
+def test_scout_paragraph_one_reminds_writes_and_xs_intent_for_deliverables_without_changing_contract():
     assert "DELIVERY.md" not in ask_contract.SCOUT_RETURN_CLAUSE
     script = compose_ask_script(
         repo_root=".",
@@ -216,4 +216,7 @@ def test_scout_closing_tail_reminds_writes_for_new_deliverables_without_changing
         run_id="check",
         session_id=None,
     )
-    assert "Include in writes every new deliverable/summary file the ask requests (e.g. DELIVERY.md), not just code/tests." in script
+    assert "deliverable/summary file requested" in script
+    assert "DELIVERY.md); on XS, name it in " in script
+    assert "for X1." in script
+    assert script.index("deliverable/summary file requested") < script.index("Your closing acts, in order")
