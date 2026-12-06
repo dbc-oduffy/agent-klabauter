@@ -161,6 +161,30 @@ def shape_agy_child(
         if app_eff_key and eff_environ[app_eff_key]:
             env["ANTIGRAVITY_APP_DATA_DIR"] = eff_environ[app_eff_key]
 
+    if not windows:
+        # invariant: pin COORDINATOR_WARM_RUNTIME_BASE before HOME moves to scratch_home so
+        # door_posix and warm.breadcrumb resolve the real ~/.cache warm socket.
+        w_key = _key(env, "COORDINATOR_WARM_RUNTIME_BASE")
+        if not (w_key and env[w_key]):
+            ew_key = _key(eff_environ, "COORDINATOR_WARM_RUNTIME_BASE")
+            if ew_key and eff_environ[ew_key]:
+                env["COORDINATOR_WARM_RUNTIME_BASE"] = eff_environ[ew_key]
+            else:
+                localappdata_set = any(
+                    (lk := _key(src, "LOCALAPPDATA")) and src[lk]
+                    for src in (env, eff_environ)
+                )
+                settings_dir = env[_key(env, "COORDINATOR_SETTINGS_HOME") or "COORDINATOR_SETTINGS_HOME"]
+                override_file = Path(settings_dir) / "machine-local" / ".coordinator-warm-runtime-base"
+                has_abs_override = False
+                try:
+                    override_val = override_file.read_text(encoding="utf-8").strip()
+                    has_abs_override = bool(override_val) and Path(override_val).is_absolute()
+                except OSError:
+                    pass
+                if not localappdata_set and not has_abs_override:
+                    env["COORDINATOR_WARM_RUNTIME_BASE"] = str(real_home / ".cache")
+
     effective_omit_mcp = (
         profile == "relay" or not (Path(repo_root) / ".project-rag").exists()
         if omit_mcp is None

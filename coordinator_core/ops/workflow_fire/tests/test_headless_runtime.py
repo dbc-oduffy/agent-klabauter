@@ -841,7 +841,11 @@ def test_headless_verify_host_overlay_unrestricted_and_restricted(tmp_path, monk
     assert len(recorded_calls) == 1
     cmd, kwargs = recorded_calls[0]
     assert cmd == [sys.executable, "-m", OVERLAY_VERIFY_MODULE, "--run-id", run_id, "--repo-root", str(tmp_path.resolve())]
-    assert kwargs["creationflags"] == no_console_creationflags()
+    expected_no_console = no_console_creationflags()
+    for k, v in expected_no_console.items():
+        assert kwargs[k] == v
+    if not expected_no_console:
+        assert "creationflags" not in kwargs
     assert kwargs["timeout"] > 0
 
     # Wrong run_id is refused
@@ -1005,3 +1009,76 @@ def test_headless_dispatch_host_land_run_unrestricted_and_refusals(tmp_path, mon
     assert staged_outcome["exit_code"] == 0, staged_outcome.get("error")
     assert len(verified_contracts) == 1
     assert _digest("tok-secret-123")  # ensure digest helper imported cleanly
+
+    # Staged workflow: retired twin after committed=False allows retest-await + retry host_land_run and records landing sha
+    retest_run = tmp_path / "retest_run"
+    retest_run.mkdir()
+    twin2 = retest_run / twin_rel
+    twin2.parent.mkdir(parents=True, exist_ok=True)
+    twin2.write_text(
+        f"export const meta = {{}};\n"
+        f"const first = await engineOp('dispatch.host_land_run', {json.dumps(land_params)});\n"
+        f"const polled = await agent('poll retest', {{ phase: 'commit', label: 'retest-await', agentType: 'coordinator:test-runner' }});\n"
+        f"const second = await engineOp('dispatch.host_land_run', {json.dumps(land_params)});\n"
+        f"return {{ first, polled, second }};\n",
+        encoding="utf-8",
+    )
+    twin2_sha = hashlib.sha256(twin2.read_bytes()).hexdigest()
+    durable_calls = []
+    call_count = {"n": 0}
+
+    def fake_invoke_retest(op, params, repo, artifacts, timeout, **kwargs):
+        if op == "dispatch.emit":
+            emitted = Path(repo) / "emitted.mjs"
+            emitted.write_text("export const meta = {};\n", encoding="utf-8")
+            sha = hashlib.sha256(emitted.read_bytes()).hexdigest()
+            emitted.with_name("emitted.mjs.emitted.json").write_text(
+                json.dumps({"path": "emitted.mjs", "sha256": sha, "session_id": "caller-1"}),
+                encoding="utf-8",
+            )
+            return {"path": "emitted.mjs", "sha256": sha, "run_id": run_id, "fire_args": {}}
+        assert op == "dispatch.land_run"
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            twin2.unlink(missing_ok=True)
+            return {"committed": False, "sha": None, "awaiting": {"awaiting": "retest"}}
+        return {"committed": True, "sha": "b" * 40}
+
+    def fake_verify_contract(repo, contract, *, allow_retired=False):
+        if not twin2.exists():
+            if allow_retired:
+                raise finalizer.StagedLeafMissing("retired")
+            raise FileNotFoundError(str(twin2))
+
+    monkeypatch.setattr(headless, "_invoke_source", fake_invoke_retest)
+    monkeypatch.setattr(finalizer, "verify_contract", fake_verify_contract)
+    monkeypatch.setattr(finalizer, "verify_durable_scope", lambda repo, contract, root: durable_calls.append((repo, root)))
+    monkeypatch.setattr(
+        headless,
+        "_host_gate",
+        lambda params, owner, op_dir, rem: (
+            {"stage_reply": {
+                "twin_path": twin_rel,
+                "twin_sha256": twin2_sha,
+                "manifest_handle": {"path": "manifest.json", "sha256": manifest_digest},
+            }},
+            "gate-digest",
+        ),
+    )
+    monkeypatch.setattr(
+        finalizer,
+        "snapshot_contract",
+        lambda repo, script: {"files": {twin_rel: twin2_sha, "manifest.json": manifest_digest}, "has_request": True},
+    )
+    retest_record, _ = _headless_record(
+        retest_run,
+        f"await engineOp('gate.host_run', {{}}); return await workflow({json.dumps({'scriptPath': str(twin2)})});",
+        run_id=run_id,
+    )
+    retest_outcome = headless.execute(
+        retest_record,
+        agent_runner=lambda prompt, options, **kw: {"status": "pass"},
+    )
+    assert retest_outcome["exit_code"] == 0, retest_outcome.get("error")
+    assert len(durable_calls) == 2
+    assert retest_outcome["landing"] == {"committed": True, "sha": "b" * 40}

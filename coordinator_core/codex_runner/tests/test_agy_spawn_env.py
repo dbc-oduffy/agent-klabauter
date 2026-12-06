@@ -401,3 +401,94 @@ def test_cleanup_deletes_scratch_home_and_preserves_real_home(tmp_path: Path) ->
     assert ase.cleanup_agy_child(
         ase.AgyHomeContext(status="skipped", scratch_home=None, real_home=real_home, reason="x")
     ) is False
+
+
+def test_posix_pins_warm_runtime_base_to_real_cache_when_unset(tmp_path: Path) -> None:
+    real_home = _seed_real_home(tmp_path, with_keychains=False)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    env: dict[str, str] = {"HOME": str(real_home)}
+    ctx = ase.shape_agy_child(env, repo_root=repo, profile="read", environ={}, platform="linux")
+
+    assert ctx.status == "shaped"
+    assert env["COORDINATOR_WARM_RUNTIME_BASE"] == str(real_home / ".cache")
+
+
+def test_posix_preserves_existing_or_environ_warm_runtime_base(tmp_path: Path) -> None:
+    real_home = _seed_real_home(tmp_path, with_keychains=False)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    env_existing: dict[str, str] = {
+        "HOME": str(real_home),
+        "COORDINATOR_WARM_RUNTIME_BASE": "/custom/env-base",
+    }
+    ase.shape_agy_child(
+        env_existing,
+        repo_root=repo,
+        profile="read",
+        environ={"COORDINATOR_WARM_RUNTIME_BASE": "/custom/environ-base"},
+        platform="darwin",
+    )
+    assert env_existing["COORDINATOR_WARM_RUNTIME_BASE"] == "/custom/env-base"
+
+    env_from_environ: dict[str, str] = {"HOME": str(real_home)}
+    ase.shape_agy_child(
+        env_from_environ,
+        repo_root=repo,
+        profile="read",
+        environ={"COORDINATOR_WARM_RUNTIME_BASE": "/custom/environ-base"},
+        platform="linux",
+    )
+    assert env_from_environ["COORDINATOR_WARM_RUNTIME_BASE"] == "/custom/environ-base"
+
+
+def test_posix_skips_pin_when_machine_local_override_is_absolute_or_localappdata_set(
+    tmp_path: Path,
+) -> None:
+    real_home = _seed_real_home(tmp_path, with_keychains=False)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    settings_dir = real_home / ".agent-coordinator-settings"
+    override_file = settings_dir / "machine-local" / ".coordinator-warm-runtime-base"
+    override_file.parent.mkdir(parents=True)
+    override_file.write_text("/opt/warm-runtime\n", encoding="utf-8")
+
+    env_override: dict[str, str] = {"HOME": str(real_home)}
+    ase.shape_agy_child(env_override, repo_root=repo, profile="read", environ={}, platform="linux")
+    assert "COORDINATOR_WARM_RUNTIME_BASE" not in env_override
+
+    override_file.write_text("relative/path\n", encoding="utf-8")
+    env_relative: dict[str, str] = {"HOME": str(real_home)}
+    ase.shape_agy_child(env_relative, repo_root=repo, profile="read", environ={}, platform="linux")
+    assert env_relative["COORDINATOR_WARM_RUNTIME_BASE"] == str(real_home / ".cache")
+
+    override_file.unlink()
+    env_localappdata: dict[str, str] = {"HOME": str(real_home)}
+    ase.shape_agy_child(
+        env_localappdata,
+        repo_root=repo,
+        profile="read",
+        environ={"LOCALAPPDATA": "/some/localappdata"},
+        platform="linux",
+    )
+    assert "COORDINATOR_WARM_RUNTIME_BASE" not in env_localappdata
+
+
+def test_windows_does_not_pin_warm_runtime_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_home = _seed_real_home(tmp_path, with_keychains=False)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    real_symlink = os.symlink
+    monkeypatch.setattr(ase, "_make_junction", lambda src, dst: real_symlink(src, dst, target_is_directory=True))
+
+    env: dict[str, str] = {"USERPROFILE": str(real_home), "HOME": str(real_home)}
+    ctx = ase.shape_agy_child(env, repo_root=repo, profile="read", environ={}, platform="win32")
+
+    assert ctx.status == "shaped"
+    assert "COORDINATOR_WARM_RUNTIME_BASE" not in env

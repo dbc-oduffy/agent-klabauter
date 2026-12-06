@@ -894,6 +894,17 @@ def _verified_halt_commit(repo: Path, params: dict, before, reply: dict) -> bool
         return False
 
 
+def _verify_staged_or_retired_commit(event, repo, staged_contract, root, refused_product) -> None:
+    """Verify the staged commit contract, or its durable root scope once a prior product attempt retired the twin."""
+    from coordinator_core.ops.workflow_fire import finalizer
+
+    allow_retired = bool(refused_product is not None and event.get('binding') == refused_product[0])
+    try:
+        finalizer.verify_contract(repo, staged_contract, allow_retired=allow_retired)
+    except finalizer.StagedLeafMissing:
+        finalizer.verify_durable_scope(Path(repo), staged_contract, root)
+
+
 def verify_halt_contract(event, repo, root, staged_binding, staged_contract, refused_product, parent_binding):
     """Return a stable refusal for a staged halt, using only protected bindings and bounded reads."""
     from coordinator_core.ops.dispatch_emit import run_token
@@ -1190,7 +1201,7 @@ def _host_overlay(params: dict, repo: str, timeout: float, *, run_id: str | None
         encoding='utf-8',
         errors='replace',
         timeout=timeout,
-        creationflags=no_console_creationflags(),
+        **no_console_creationflags(),
     )
     combined = '\n'.join(part for part in (proc.stdout, proc.stderr) if part)
     lines = [ln.strip() for ln in combined.splitlines() if ln.strip()]
@@ -1789,8 +1800,10 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                                     raise ValueError('commit worker differs from host-issued staged workflow')
                                 if staged_contract is None:
                                     raise ValueError('missing host-issued terminal contract')
-                                from coordinator_core.ops.workflow_fire import finalizer
-                                finalizer.verify_contract(record['repo_root'], staged_contract)
+                                _verify_staged_or_retired_commit(
+                                    event, record['repo_root'], staged_contract,
+                                    record.get('emitted_root') or {}, refused_product,
+                                )
                             else:
                                 check_binding(event, owner)
                             from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
@@ -1800,15 +1813,20 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                             if not chan.materialize(canonical, params):
                                 raise RuntimeError(f'failed to materialize terminal commit params at {canonical}')
                             chan.clear_refusal(str(canonical))
+                            product_request = True
                             leg_start = time.time()
                             land_result = _invoke_source('dispatch.land_run', params, record['repo_root'],
                                                          operation_dir, remaining)
                             leg_end = time.time()
                             reply['result'] = land_result
-                            if (isinstance(land_result, dict) and land_result.get('committed') is False
+                            if isinstance(land_result, dict) and land_result.get('committed') is True:
+                                observed_landing = land_result
+                                if isinstance(land_result.get('sha'), str) and land_result['sha']:
+                                    record['landing'] = land_result
+                                    checkpoint()
+                            elif (isinstance(land_result, dict) and land_result.get('committed') is False
                                     and isinstance(params.get('run_token'), str)):
                                 from coordinator_core.ops.dispatch_emit.run_token import _digest
-                                product_request = True
                                 product_refusal = (event.get('binding'), _digest(params['run_token']),
                                                    leg_start, leg_end)
                         else:
@@ -1865,7 +1883,9 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                                     raise ValueError('commit worker differs from host-issued staged workflow')
                                 if staged_contract is None:
                                     raise ValueError('missing host-issued terminal contract')
-                                finalizer.verify_contract(record['repo_root'], staged_contract)
+                                _verify_staged_or_retired_commit(
+                                    event, record['repo_root'], staged_contract, root, refused_product,
+                                )
                         agent_dir = artifacts / 'agents' / request_id
                         gate_relay = (record['backend'] == 'codex' and options.get('phase') == 'gate'
                                       and options.get('label') == 'gate')
