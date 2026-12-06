@@ -14,7 +14,7 @@ for a reader who owns either.
 `_state1_remediation_message` is the opposite disposition on the SAME probe:
 SUBJECT on axis 3 because the reader genuinely must clone and register the
 named repo to unblock. This module asserts it is UNCHANGED — still names
-Claude-klabauter — because C3's body says the fix here is "declare it
+Agent-klabauter — because C3's body says the fix here is "declare it
 subject-class in a comment and keep it", not suppress it.
 
 Run: pytest coordinator/bin/tests/test_cc_invoke_foreign_identity.py -q
@@ -98,7 +98,7 @@ class TestTheSplitAnnouncementGate:
             _mod, "_announce_engine_cli_split", lambda root: called.append(root)
         )
         monkeypatch.setattr(_mod, "_front_insert_on_path", lambda root: root)
-        monkeypatch.setattr(_mod, "_resolve_claude_klabauter_root", lambda: r"C:\a-root")
+        monkeypatch.setattr(_mod, "_resolve_agent_klabauter_root", lambda: r"C:\a-root")
         fake_report = type(
             "Report", (), {"verdict": "explicit-not-divergent", "imported_file": None, "engine_root": None}
         )()
@@ -115,14 +115,14 @@ class TestState1RemediationStaysSubjectClass:
     KEPT unchanged by C3: SUBJECT-class because a reader who cannot resolve
     the engine cannot act on a message that hides which engine to clone."""
 
-    def test_it_still_names_claude_klabauter_for_an_ordinary_state1_failure(self):
+    def test_it_still_names_agent_klabauter_for_an_ordinary_state1_failure(self):
         message = _mod._state1_remediation_message("some.op", None)
 
-        assert "claude-klabauter" in message
+        assert "agent-klabauter" in message
 
-    def test_registry_timeout_variant_also_names_claude_klabauter(self):
+    def test_registry_timeout_variant_also_names_agent_klabauter(self):
         message = _mod._state1_remediation_message(
             "some.op", None, registry_read_timed_out=True
         )
 
-        assert "claude-klabauter" in message
+        assert "agent-klabauter" in message

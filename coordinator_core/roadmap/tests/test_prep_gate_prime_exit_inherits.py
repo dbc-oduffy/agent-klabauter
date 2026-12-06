@@ -160,7 +160,7 @@ def test_foreign_repo_path_keeps_todays_verdict(tmp_path):
     plan = _write_plan(
         tmp_path,
         statement="a completely different criterion",
-        derived_from="state/sizings/2026-09-27-coordinator-claude-klabauter-restructure-to-beat-vanilla.yaml",
+        derived_from="state/sizings/2026-09-27-coordinator-agent-klabauter-restructure-to-beat-vanilla.yaml",
     )
     report = _gate(tmp_path, plan)
     assert report["classes"]["PRIME_EXIT"]["status"] == "PASS"

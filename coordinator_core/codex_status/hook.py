@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
+from dataclasses import asdict
 import json
 import os
 from pathlib import Path
@@ -12,14 +14,15 @@ import uuid
 from coordinator_core.agent_pipe import codex_app_server
 from coordinator_core.agent_pipe.codex import CodexAdapter
 from coordinator_core.session import external_registry
-from .__main__ import snapshot
+from .__main__ import cached_snapshot, snapshot
 from .collect import load, save, bind_subagent_stop
 from .model import warn
+from . import WORKFLOW_PROGRESS, session_server
 from .render import render
-from coordinator_core.group_em.atomic_record import holder_lock
+from coordinator_core.group_em.atomic_record import holder_lock, write_json_atomic
 from coordinator_core._settings_home import settings_home
 
-EVENTS = ("SessionStart", "Stop", "SubagentStop", "PostCompact")
+EVENTS = ("SessionStart", "Stop", "SubagentStop", "PostCompact", WORKFLOW_PROGRESS)
 # TRAP: a cold proxy spawn plus upgrade/initialize measures ~0.6s on Windows; a 0.2s handshake
 # never completes ("no upgrade reply") and the title silently never lands. This runs off the
 # hook's wait (warm op thread or detached child), so the bound can cover a cold spawn; the
@@ -28,19 +31,60 @@ HANDSHAKE_TIMEOUT_S = 5.0
 REQUEST_TIMEOUT_S = 2.0
 
 
+COMPASS = "\U0001F9ED"
+
+
 def status_title(value: dict) -> str:
-    return render(value)
+    line = render(value)
+    return f"{COMPASS} {line}" if value.get("group_em_holder") is True else line
 
 
-def apply_title(value: dict, cwd: str) -> dict:
+def strip_compass(name: object) -> object:
+    """The observed name without a leading compass; a name that was only the compass is None."""
+    if isinstance(name, str) and name.startswith(COMPASS):
+        return name[len(COMPASS):].strip() or None
+    return name
+
+
+def is_box_holder(sid: str) -> bool:
+    """True only when the verified, live box holder is exactly this session; any read failure is False.
+
+    invariant: reads standing, never grants it.
+    """
+    try:
+        from coordinator_core.group_em import nomination
+        holder = nomination.box_holder()
+        return (isinstance(holder, dict) and holder.get("live") is True
+                and str(uuid.UUID(str(holder.get("session_id")))) == sid)
+    except Exception:  # noqa: BLE001 -- an unreadable record degrades to no marker
+        return False
+
+
+def apply_title(value: dict, cwd: str, *, existing_server_only: bool = False) -> dict:
     """One bounded metadata transaction, only in the confirmed loaded namespace."""
     sid = value["session_id"]
     title = status_title(value)
     preserve = getattr(external_registry, "preserve_task_title", None)
     if preserve is None:
         return {"updated": False, "reason": "owned original-task preservation API is unavailable"}
-    argv = CodexAdapter().proxy_argv()
-    with codex_app_server._connect(argv, timeout=HANDSHAKE_TIMEOUT_S) as connection:
+    record = session_server.read_record(sid) or session_server.read_record(value.get("thread_id"))
+    port = None if record else session_server.read_directory_port(cwd)
+    with ExitStack() as stack:
+        connection = None
+        if port is not None:
+            try:
+                connection = stack.enter_context(codex_app_server.connect_loopback(port, timeout=0.2))
+            except codex_app_server.AppServerError:
+                pass
+        if connection is None and record and existing_server_only:
+            connection = stack.enter_context(codex_app_server.connect_unix(record["sock"], timeout=0.2))
+        if connection is None:
+            if existing_server_only:
+                return {"updated": False, "reason": "no existing Codex status endpoint"}
+            argv = CodexAdapter().proxy_argv()
+            if record:
+                argv = [*argv, "--sock", record["sock"]]
+            connection = stack.enter_context(codex_app_server._connect(argv, timeout=HANDSHAKE_TIMEOUT_S))
         deadline = time.monotonic() + REQUEST_TIMEOUT_S
         params = {"limit": 256}
         rollout_thread = value.get("thread_id")
@@ -70,13 +114,26 @@ def apply_title(value: dict, cwd: str) -> dict:
         # The identity owner performs the atomic metadata update. A status title
         # never becomes the source of truth for the task that was assigned. The registry is keyed
         # by the hook session id, never the thread id.
-        record = preserve(sid, actual.get("name"))
+        actual_name = actual.get("name")
+        if existing_server_only and isinstance(actual_name, str) and actual_name.startswith(COMPASS):
+            title = status_title({**value, "group_em_holder": is_box_holder(sid)})
+        record = preserve(sid, strip_compass(actual_name))
         if not isinstance(record, dict) or record.get("session_id") != sid or "original_task_title" not in record:
             return {"updated": False, "reason": "original task title was not durably preserved"}
         if actual.get("name") == title:
             return {"updated": False, "reason": "unchanged", "title": title}
         connection.request("thread/name/set", {"threadId": thread, "name": title}, deadline)
     return {"updated": True, "title": title}
+
+
+def current_workflow(sid: str) -> dict | None:
+    """This exact session's current-registration run, or None; a failed read never reaches the title."""
+    try:
+        from coordinator_core.tui_status.session_status import SessionStatusStore
+        status = SessionStatusStore().read(sid)
+        return asdict(status.run) if status is not None and status.run is not None else None
+    except Exception:  # noqa: BLE001 -- the workflow slot degrades to absent
+        return None
 
 
 def rollout_thread_id(transcript_path: object) -> str | None:
@@ -100,7 +157,7 @@ def rollout_thread_id(transcript_path: object) -> str | None:
 
 
 def record_result(sid: object, event: str, result: dict) -> None:
-    """Persist the last refresh outcome (reason included) so a failed title is never invisible."""
+    """Persist the latest refresh and retain workflow progress across lifecycle refreshes."""
     try:
         key = str(uuid.UUID(sid)) if isinstance(sid, str) else None
         if key is None:
@@ -110,6 +167,8 @@ def record_result(sid: object, event: str, result: dict) -> None:
         entry = {"event": event, "at": time.time(), "updated": bool(result.get("updated")),
                  "reason": result.get("reason"), "title": result.get("title")}
         (directory / f"{key}.last-refresh.json").write_text(json.dumps(entry), encoding="utf-8")
+        if event == WORKFLOW_PROGRESS:
+            write_json_atomic(directory / f"{key}.last-workflow-progress.json", entry)
     except Exception as exc:  # noqa: BLE001 -- diagnostics never fail the refresh
         print(f"codex status: refresh outcome not recorded: {type(exc).__name__}: {exc}", file=sys.stderr)
 
@@ -145,22 +204,30 @@ def _handle(payload: dict, event: str) -> dict:
                 except (OSError, ValueError, TypeError, AttributeError):
                     warn(state, "SubagentStop child ownership could not be confirmed from its transcript")
                 save(cache, state)
-        value = snapshot({"session_id": sid, "rollouts": paths})
+        progress = event == WORKFLOW_PROGRESS
+        value = cached_snapshot(sid) if progress else snapshot({"session_id": sid, "rollouts": paths})
         if ownership is not None:
             value["subagent_stop_ownership"] = ownership
+        value["workflow"] = current_workflow(sid)
+        value["text"] = render(value)
+        if not progress:
+            value["group_em_holder"] = is_box_holder(sid)
         thread_id = rollout_thread_id(payload.get("transcript_path"))
         if thread_id and thread_id != sid:
             value["thread_id"] = thread_id
         # A missing alias renders the `unregistered` label; a cwd or a guessed
         # UUID suffix is never substituted as a SendMessage identity.
-        cache = Path(value["cache_path"])
         # Cached application history cannot establish the currently displayed title.
         # apply_title reads current native metadata before deciding unchanged.
         try:
-            result = apply_title(value, cwd)
+            if progress:
+                result = apply_title(value, cwd, existing_server_only=True)
+            else:
+                result = apply_title(value, cwd)
         except Exception as exc:
             return {"updated": False, "reason": f"{type(exc).__name__}: {exc}", "snapshot": value}
-        if result.get("updated"):
+        if result.get("updated") and not progress:
+            cache = Path(value["cache_path"])
             with holder_lock(cache, timeout=0.05, poll_interval=0.005):
                 state = load(cache, sid)
                 state["last_applied_title"] = result["title"]
@@ -176,9 +243,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         payload = json.load(sys.stdin)
-        result = handle(payload, args.event)
-        if not result.get("updated") and result.get("reason") != "unchanged":
-            print(f"codex status: {result.get('reason')}", file=sys.stderr)
+        handle(payload, args.event)
     except Exception as exc:
         print(f"codex status: {type(exc).__name__}: {exc}", file=sys.stderr)
     print("{}")

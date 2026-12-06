@@ -61,6 +61,21 @@ def test_grok_is_a_host_and_its_neutral_fallback_is_empty_object() -> None:
     assert neutral_fallback("grok") == {}
 
 
+def test_muse_and_mistral_are_hosts_with_an_empty_object_neutral_fallback() -> None:
+    from coordinator_core.install.host_registry import REGISTRY
+
+    assert {"muse", "mistral"} <= set(HOSTS)
+    assert set(HOSTS) == {s.id for s in REGISTRY if s.foreign}
+    for host in ("muse", "mistral"):
+        assert neutral_fallback(host) == {}
+        neutral_fallback(host)["x"] = 1
+        assert neutral_fallback(host) == {}
+
+
+def test_claude_is_not_a_host() -> None:
+    assert "claude" not in HOSTS
+
+
 def test_host_constants_are_registry_foreign_ids() -> None:
     from coordinator_core.host_hooks.contract import HOST_AGY, HOST_CODEX
 

@@ -6,40 +6,55 @@ not establish its quality tier, and no Fable/Mythos equivalent has been verified
 """
 from __future__ import annotations
 
+import json
+import os
+import re
+from pathlib import Path
+from typing import Iterable
+
 TIERS = ("haiku", "sonnet", "opus", "fable", "mythos")
 # Canonical `grok --reasoning-effort` levels. A named stage effort is kept.
 # A workflow stage that omits effort does not receive one.
 GROK_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
-# Headless EM plans at high. A worker that executes passes medium itself.
-GROK_EM_EFFORT = "high"
+# PM: the Grok EM defaults to medium effort; a named --reasoning-effort overrides it.
+GROK_EM_EFFORT = "medium"
 GROK_EXECUTE_EFFORT = "medium"
 # Canonical `agy --effort` levels (`agy --help`: low|medium|high|xhigh|max).
 AGY_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 AGY_EM_EFFORT = "high"
+# external-constraint: `claude --help` lists --effort levels low, medium, high, xhigh, max.
+CLAUDE_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 # Canonical `vibe --thinking` levels (`vibe -h`: off|low|medium|high|xhigh|max, or a
 # level the model lists). Headless EM plans at high, matching agy and grok.
 MISTRAL_EM_EFFORT = "high"
-# external-constraint: muse 1.4.25 reasoning_effort levels; one catalogued model, so only the sonnet slot is verified.
+# PM ruling 2026-12-02: mistral-family roles all run the current zai-glm; only effort
+# differs. scout=low (haiku-equivalent), em=high, planner=reviewer=max (highest).
+# trap: zai-glm's catalog reasoning levels are exactly low/high/max — no medium — so the
+# worker/executor slot also lands on high. trap: never route to a -flash/-fast variant:
+# same family name but different strengths and a smaller context (flash-vibe-free is
+# 262144 vs 1048576), which is a different model, not an effort level.
+ZAI_GLM_REASONING_LEVELS = ("low", "high", "max")
+MISTRAL_ROLE_EFFORTS: dict[str, str] = {
+    "scout": "low", "executor": "high", "em": "high", "planner": "max", "reviewer": "max",
+}
+# Pinned fallback when no catalog is readable; never a -flash/-fast id.
+ZAI_GLM_PIN = "zai-glm-5-3"
+# external-constraint: muse 1.4.25 reasoning_effort levels; muse-wonder-1.0 is the only model verified by a run, so every routing slot holds it.
 MUSE_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
 MUSE_EM_EFFORT = "high"
 MUSE_EXECUTE_EFFORT = "medium"
-PROVIDER_TIER_MODELS: dict[str, dict[str, str | None]] = {
-    "muse": dict(zip(TIERS, (None, "muse-wonder-1.0", None, None, None))),
-    "codex": dict(zip(TIERS, ("gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", None, None))),
-    "agy": dict(zip(TIERS, ("gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", None, None))),
-    "grok": dict(zip(TIERS, ("grok-4.5", "grok-4.7-build-fast", "grok-4.7", None, None))),
-    "mistral": dict(zip(TIERS, ("deepseek-v4-1-flash-1017", "mistral-large-4", "mistral-large-4", None, None))),
-    "deepseek": dict(zip(TIERS, ("deepseek-flash", "deepseek-flash", "deepseek-v4-pro", None, None))),
-}
 
-MODEL_SOURCES = {
-    "muse": "muse 1.4.25 on this host 2026-11-28: muse-wonder-1.0 is the only catalogued model (settings model_reasoning_efforts key)",
-    "codex": "Codex native catalog IDs pinned by enrollment contract 2026-11-20: gpt-6.2-astra frontier, gpt-6.2-sol workhorse, gpt-6-luna fast",
-    "agy": "Gemini 4 catalog IDs verified 2026-11-23 on agy 1.5.15 (effort passed separately via --effort): gemini-4-carbon frontier (opus), gemini-4-neon workhorse (sonnet), gemini-4-hydrogen fast (haiku); https://antigravity.google/docs/cli/headless/",
-    "grok": "grok models on this host 2026-11-23 (default grok-4.7; also grok-4.7-build-fast, grok-4.6, grok-4.5); https://docs.x.ai/developers/models/grok-4.7",
-    "mistral": "vibe model catalog on this host 2026-11-28 serves mistral-large-4-0 (alias mistral-large-4) and deepseek-v4-1-flash-1017, not mistral-small-2603; https://docs.mistral.ai/models/mistral-large-4-0",
-    "deepseek": "https://api-docs.deepseek.com/quick_start/pricing; operational routing roles, not measured quality equivalence",
-}
+def _load_table() -> dict:
+    with (Path(__file__).with_name("model-tiers.json")).open(encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+_TABLE = _load_table()
+FALLBACK_TIER: int = _TABLE["fallback_tier"]
+LAUNCH_TIERS: dict[str, int] = dict(_TABLE["launch_tiers"])
+TIER_NUMBERS: tuple[int, ...] = tuple(sorted(int(n) for n in _TABLE["tiers"]))
+CLAUDE_ALIASES: dict[int, str] = {n: _TABLE["tiers"][str(n)]["claude"] for n in TIER_NUMBERS}
+MODEL_SOURCES: dict[str, str] = {k: v for k, v in _TABLE["sources"].items() if k != "claude"}
 
 # Accepted historical ID retained as metadata, never selected for new work: the official
 # page deprecates Medium 3.5 on 2026-10-31 and directs new integrations to Large 4.
@@ -60,45 +75,177 @@ _EXPLICIT_STANDARD = frozenset({
     ("agy", "gemini-3.8-flash"), ("agy", "gemini-3.8-flash-medium"),
     # Previous generation. Selectable, not a routing tier.
     ("grok", "grok-4.6"),
+    ("muse", "muse-wonder-1.0"),
 })
-_EXPLICIT_FRONTIER = frozenset({("codex", "gpt-6-astra"), ("agy", "gemini-4-argon"), ("agy", "gemini-4-argon-high"), ("grok", "grok-4.7")})
+_EXPLICIT_FRONTIER = frozenset({("codex", "gpt-6-astra"), ("codex", "gpt-6.2-astra"), ("agy", "gemini-4-argon"), ("agy", "gemini-4-argon-high"), ("grok", "grok-4.7")})
 
 
-def model_for_tier(provider: str, tier: str) -> str | None:
-    """Model selected for a routing role, or None when that equivalence is unverified."""
-    return PROVIDER_TIER_MODELS.get(provider, {}).get(tier)
+def effort_for_role(family: str, role: str) -> str:
+    """Thinking/effort level `family` runs for `role`. Mistral-family roles differ by
+    effort only (PM ruling 2026-12-02); other families keep their named EM effort."""
+    if family == "mistral":
+        try:
+            return MISTRAL_ROLE_EFFORTS[role]
+        except KeyError:
+            raise ValueError(f"unknown role {role!r}; known: {sorted(MISTRAL_ROLE_EFFORTS)}") from None
+    return {"grok": GROK_EM_EFFORT, "agy": AGY_EM_EFFORT, "muse": MUSE_EM_EFFORT}.get(family, MISTRAL_EM_EFFORT)
 
 
-# Each role maps once to the Claude tier it needs; every family follows through its own
-# tier slots, so a new family adds a PROVIDER_TIER_MODELS row and no role table.
-ROLE_TIERS: dict[str, str] = {"executor": "sonnet", "reviewer": "opus", "planner": "opus", "em": "opus", "scout": "haiku"}
-# Claude is the basis: its tier name is the model alias the claude CLI accepts.
-BASIS_FAMILY = "claude"
+def _zai_version(model: str) -> tuple[int, ...]:
+    m = re.fullmatch(r"zai-glm-(\d+(?:\.\d+)*)", model)
+    return tuple(int(p) for p in m.group(1).split(".")) if m else ()
+
+
+def latest_zai_glm(available: Iterable[str]) -> str:
+    """Newest published non-flash zai-glm id from `available`; ZAI_GLM_PIN when none qualify.
+
+    -flash/-fast ids are never selected (PM ruling 2026-12-02). Aliases like zai-glm-latest
+    do not parse as versions and are ignored in favour of concrete ids.
+    """
+    candidates = [m for m in available if _zai_version(m) and "flash" not in m and "fast" not in m]
+    if not candidates:
+        return ZAI_GLM_PIN
+    return max(candidates, key=_zai_version)
+
+
+def _vibe_catalog_path() -> Path:
+    """Model catalog cache under `$VIBE_HOME` (default `~/.vibe`), the same
+    location vibe-coordinator's serve check reads."""
+    home = os.environ.get("VIBE_HOME") or str(Path.home() / ".vibe")
+    return Path(home) / "model_catalog_cache.json"
+
+
+def resolve_mistral_model(catalog_path: Path | None = None) -> str:
+    """Auto-upgraded mistral-family model: newest non-flash zai-glm in the vibe model
+    catalog cache, else the pin. Reads no network."""
+    path = catalog_path or _vibe_catalog_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ZAI_GLM_PIN
+    ids: list[str] = []
+
+    def _walk(node) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "id" and isinstance(value, str):
+                    ids.append(value)
+                _walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item)
+
+    _walk(raw)
+    return latest_zai_glm(ids)
 
 
 class ModelSlotBlocked(LookupError):
     """The family has no verified model in the tier slot a role needs; never falls back."""
 
-    def __init__(self, family: str, role: str, tier: str) -> None:
+    def __init__(self, family: str, role: str, tier: str | int) -> None:
         self.family, self.role, self.tier = family, role, tier
         super().__init__(f"BLOCKED: {family} has no verified {tier} slot for role {role}")
 
 
-def model_for_role(family: str, role: str) -> str:
-    """Model `family` runs for `role`. Raises ModelSlotBlocked on an unverified (None) slot
-    and ValueError on an unknown role or family; never substitutes another tier."""
-    try:
-        tier = ROLE_TIERS[role]
-    except KeyError:
-        raise ValueError(f"unknown role {role!r}; known: {sorted(ROLE_TIERS)}") from None
-    if family == BASIS_FAMILY:
+def _coerce_tier(tier: object) -> int:
+    """Tier number the table can answer for; None, bool, non-numeric and out-of-range give FALLBACK_TIER."""
+    if isinstance(tier, bool):
+        return FALLBACK_TIER
+    if isinstance(tier, str) and tier.strip().isdecimal():
+        tier = int(tier.strip())
+    if isinstance(tier, int) and tier in TIER_NUMBERS:
         return tier
-    if family not in PROVIDER_TIER_MODELS:
-        raise ValueError(f"unknown family {family!r}; known: {sorted([BASIS_FAMILY, *PROVIDER_TIER_MODELS])}")
-    model = model_for_tier(family, tier)
-    if model is None:
-        raise ModelSlotBlocked(family, role, tier)
-    return model
+    return FALLBACK_TIER
+
+
+def resolve(family: str, tier: object) -> tuple[int, str]:
+    """(tier_used, model) for `family` at `tier`.
+
+    An absent or unknown tier becomes FALLBACK_TIER; a null cell walks down to tier 1 within
+    the family and the returned tier_used is the one actually answered. Raises ModelSlotBlocked
+    when no cell at or below the tier is populated and ValueError for an unknown family.
+    """
+    if family not in _TABLE["tiers"]["1"]:
+        raise ValueError(f"unknown family {family!r}; known: {sorted(_TABLE['tiers']['1'])}")
+    requested = _coerce_tier(tier)
+    for n in sorted((t for t in TIER_NUMBERS if t <= requested), reverse=True):
+        cell = _TABLE["tiers"][str(n)][family]
+        if cell is not None:
+            return n, cell
+    raise ModelSlotBlocked(family, "tier-table", requested)
+
+
+_FRONTMATTER_FIELD = {key: re.compile(rf"^{key}:[ \t]*(.*?)[ \t]*$", re.MULTILINE) for key in ("tier", "model")}
+_CLAUDE_ALIAS_TIERS = {alias: n for n, alias in CLAUDE_ALIASES.items()}
+
+
+def _frontmatter(text: str) -> str:
+    if not text.startswith("---"):
+        return ""
+    end = text.find("\n---", 3)
+    return text[3:end] if end != -1 else ""
+
+
+def _field_value(block: str, key: str) -> str | None:
+    match = _FRONTMATTER_FIELD[key].search(block)
+    if match is None:
+        return None
+    return match.group(1).split(" #", 1)[0].strip().strip("'\"").strip().lower()
+
+
+def tier_of_definition(text: str) -> int:
+    """Tier an agent definition names: frontmatter `tier: N`, else the claude-column inverse of
+    `model:`, else FALLBACK_TIER. A present but malformed `tier:` is FALLBACK_TIER, never an error."""
+    block = _frontmatter(text if isinstance(text, str) else "")
+    tier = _field_value(block, "tier")
+    if tier is not None:
+        return _coerce_tier(tier)
+    model = _field_value(block, "model")
+    return _CLAUDE_ALIAS_TIERS.get(model, FALLBACK_TIER) if model else FALLBACK_TIER
+
+
+_AGENT_TIERS_BY_DIR: dict[Path | None, dict[str, int]] = {}
+
+
+def agent_tiers() -> dict[str, int]:
+    """`{agent name: tier}` from the installed agent definitions' declared tier.
+
+    Built once per agents directory and cached for the process; later calls read no file. A
+    definition that cannot be read is absent. No agents directory gives an empty map.
+    """
+    from coordinator_core.hooks.block_workflow_unmodeled_agent import _agents_dir
+
+    agents_dir = _agents_dir()
+    if agents_dir not in _AGENT_TIERS_BY_DIR:
+        tiers: dict[str, int] = {}
+        for path in sorted(agents_dir.glob("*.md")) if agents_dir is not None else ():
+            try:
+                tiers[path.stem] = tier_of_definition(path.read_text(encoding="utf-8"))
+            except OSError:
+                continue
+        _AGENT_TIERS_BY_DIR[agents_dir] = tiers
+    return _AGENT_TIERS_BY_DIR[agents_dir]
+
+
+def __getattr__(name: str) -> object:
+    if name == "AGENT_TIERS":
+        return agent_tiers()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def model_for_agent(family: str, agent_type: str, definition_text: str | None = None) -> str:
+    """Model `family` runs for `agent_type`.
+
+    `agent_type` naming a LAUNCH_TIERS entry (a headless launch with no definition) uses that
+    tier; a `definition_text` sets the tier itself; otherwise the tier is the installed
+    definition's entry in AGENT_TIERS. An agent type with no installed definition, or none at
+    all, runs FALLBACK_TIER.
+    """
+    if definition_text is None and agent_type in LAUNCH_TIERS:
+        return resolve(family, LAUNCH_TIERS[agent_type])[1]
+    if definition_text is not None:
+        return resolve(family, tier_of_definition(definition_text))[1]
+    return resolve(family, agent_tiers().get(agent_type.rpartition(":")[2]))[1]
 
 
 def model_tier(provider: str, model: str) -> str:
@@ -112,10 +259,12 @@ def model_tier(provider: str, model: str) -> str:
         return "frontier"
     if key in _EXPLICIT_STANDARD:
         return "standard"
-    roles = PROVIDER_TIER_MODELS.get(key[0], {})
-    if roles.get("opus") == key[1]:
+    if key[0] == "claude" or key[0] not in _TABLE["tiers"]["1"]:
+        return "unknown"
+    opus_tier = _CLAUDE_ALIAS_TIERS["opus"]
+    if _TABLE["tiers"][str(opus_tier)][key[0]] == key[1]:
         return "frontier"
-    for role, mapped in roles.items():
-        if mapped and mapped == key[1]:
-            return "frontier" if role == "opus" else "standard"
+    for n in TIER_NUMBERS:
+        if _TABLE["tiers"][str(n)][key[0]] == key[1]:
+            return "standard"
     return "unknown"

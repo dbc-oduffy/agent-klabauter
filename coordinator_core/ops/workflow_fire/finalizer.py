@@ -22,6 +22,14 @@ class FinalizerRefused(RuntimeError):
     pass
 
 
+class StagedLeafMissing(FileNotFoundError):
+    """The executable leaf is absent under a verified ancestry."""
+
+
+class RootPinRefused(FinalizerRefused):
+    """The emitted root could not be read at its protected digest."""
+
+
 def _json(value) -> str:
     return json.dumps(value, sort_keys=True, separators=(',', ':'))
 
@@ -49,7 +57,25 @@ def _position(repo) -> dict[str, str]:
             'head': _git(repo, ['rev-parse', 'HEAD'])}
 
 
-def snapshot_contract(repo, script):
+def _marker_stat(root, path, *, allow_retired=False):
+    relative = path.relative_to(root)
+    current = root
+    for part in relative.parts:
+        if part in ('', '.', '..'):
+            raise FinalizerRefused('terminal marker path is not canonical')
+        current = current / part
+        try:
+            info = current.lstat()
+        except FileNotFoundError as exc:
+            if allow_retired and current == path and stat.S_ISDIR(_marker_stat(root, path.parent).st_mode):
+                raise StagedLeafMissing() from exc
+            raise
+        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+            raise FinalizerRefused('terminal marker path is a reparse point')
+    return info if relative.parts else root.lstat()
+
+
+def snapshot_contract(repo, script, *, allow_retired=False, root_digest=None):
     """Pin the existing emitter's marker graph before any workflow worker runs.
 
     This is not a new source of scope: paths come from CommitRequest/StageManifest.
@@ -60,19 +86,12 @@ def snapshot_contract(repo, script):
     root = Path(repo).resolve(strict=True)
     files = {}
 
-    def read(path) -> str:
+    def read(path, *, staged_script=False) -> bytes:
         path = Path(path)
         if not path.is_absolute():
             path = root / path
         relative = path.relative_to(root)
-        current = root
-        for part in relative.parts:
-            if part in ('', '.', '..'):
-                raise FinalizerRefused('terminal marker path is not canonical')
-            current = current / part
-            if current.is_symlink() or getattr(current.lstat(), 'st_file_attributes', 0) & 0x400:
-                raise FinalizerRefused('terminal marker path is a reparse point')
-        before = path.lstat()
+        before = _marker_stat(root, path, allow_retired=staged_script and allow_retired)
         limit = 2 * 1024 * 1024
         if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
             raise FinalizerRefused('terminal marker is not a bounded regular file')
@@ -85,14 +104,22 @@ def snapshot_contract(repo, script):
         if len(raw) > limit:
             raise FinalizerRefused('terminal marker exceeds its byte bound')
         files[relative.as_posix()] = hashlib.sha256(raw).hexdigest()
-        return raw.decode('utf-8')
+        return raw
 
-    text = read(script)
+    try:
+        text = read(script, staged_script=True).decode('utf-8')
+    except (FinalizerRefused, OSError, ValueError) as exc:
+        if root_digest is not None:
+            raise RootPinRefused('emitted root is unreadable') from exc
+        raise
+    script_rel = Path(script).relative_to(root).as_posix()
+    if root_digest is not None and files[script_rel] != root_digest:
+        raise RootPinRefused('emitted root digest differs from fire')
     manifest_path = parse_manifest_marker(text)
     manifest = None
     if manifest_path is not None:
-        manifest = StageManifest.from_json(json.loads(read(manifest_path)))
-        request = parse_marker(read(manifest.marker_path))
+        manifest = StageManifest.from_json(json.loads(read(manifest_path).decode('utf-8')))
+        request = parse_marker(read(manifest.marker_path).decode('utf-8'))
     else:
         request = parse_marker(text)
     issued_sizing = None
@@ -106,7 +133,7 @@ def snapshot_contract(repo, script):
             # This is the original run input, bound at staging before any product worker.
             read(sizing)
             issued_sizing = sizing
-    return {'script_path': Path(script).relative_to(root).as_posix(),
+    return {'script_path': script_rel,
             'files': files, 'issued_sizing': issued_sizing, 'declared_paths': sorted({p.replace('\\', '/')
             for chunk in (request.chunks if request else ()) for p in chunk.paths}),
             'declared_prefixes': sorted({p.replace('\\', '/')
@@ -115,7 +142,7 @@ def snapshot_contract(repo, script):
             'has_request': request is not None}
 
 
-def verify_contract(repo, contract) -> None:
+def verify_contract(repo, contract, *, allow_retired=False) -> None:
     root = Path(repo).resolve(strict=True)
     script = contract.get('script_path')
     if (not isinstance(script, str) or not script or PureWindowsPath(script).drive
@@ -123,7 +150,7 @@ def verify_contract(repo, contract) -> None:
             or any(part in ('', '.', '..') for part in script.replace('\\', '/').split('/'))):
         raise FinalizerRefused('terminal action lacks the pre-worker emitter contract')
     # Revalidate ancestry and bounds BEFORE reading any mutable workspace bytes.
-    if snapshot_contract(root, root / script) != contract:
+    if snapshot_contract(root, root / script, allow_retired=allow_retired) != contract:
         raise FinalizerRefused('engine-authored terminal script/manifest changed after fire')
 
 
@@ -239,11 +266,22 @@ def terminal_action(operation):
 def durable_landing_contract(repo, staged, root):
     """Token redemption retires the executable twin. Keep checking its original scope at the Git write."""
     verify_contract(repo, staged)
-    original = snapshot_contract(repo, Path(root['script_path']))
+    return verify_durable_scope(repo, staged, root)
+
+
+def verify_durable_scope(repo, staged, root):
+    """Verify the emitted root and compare every backing digest and declaration against the staged pin."""
+    digest = root.get('script_sha256')
+    path = root.get('script_path')
+    if (not isinstance(path, str) or not Path(path).is_absolute()
+            or not isinstance(digest, str) or len(digest) != 64
+            or any(char not in '0123456789abcdef' for char in digest)):
+        raise RootPinRefused('halt landing lacks the protected emitted root')
+    original = snapshot_contract(repo, Path(path), root_digest=digest)
     root_files = dict(original['files'])
+    root_files.pop(original['script_path'])
     staged_files = dict(staged['files'])
-    if (root_files.pop(original['script_path']) != root['script_sha256']
-            or staged_files.pop(staged['script_path'], None) is None or staged_files != root_files
+    if (staged_files.pop(staged['script_path'], None) is None or staged_files != root_files
             or any(original[key] != staged[key] for key in
                    ('has_request', 'issued_sizing', 'declared_paths', 'declared_prefixes', 'manifest_declared_paths'))):
         raise FinalizerRefused('durable root and issued staged workflow differ in landing scope')

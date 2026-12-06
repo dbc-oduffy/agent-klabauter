@@ -31,7 +31,7 @@ Public API:
 
 FIX-IN-PORT (DR-059): the bash oracle also exposed `coordinator_currency_probe`.
 That classification (current / drift(N->M) / unstamped(legacy) / inconclusive)
-is now natively implemented in claude-klabauter as
+is now natively implemented in agent-klabauter as
 `coordinator_core.ops.probe_onboarding_currency.coordinator_currency_probe`,
 already wired to callers via `bin/probe-onboarding-currency.py` (P-13). This
 port does NOT reproduce a second probe implementation — callers that need the

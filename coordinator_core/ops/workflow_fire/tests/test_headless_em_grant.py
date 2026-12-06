@@ -19,6 +19,10 @@ def test_matching_token_verifies(family):
     assert g.headless_em_grant_matches(env, "sess-1", family)
 
 
+def test_muse_and_mistral_are_headless_em_families():
+    assert {"muse", "mistral"} <= set(g.HEADLESS_EM_FAMILIES)
+
+
 def test_family_mismatch_fails():
     token = g.write_headless_em_grant("sess-1", "codex")
     assert not g.headless_em_grant_matches({g.HEADLESS_EM_TOKEN_ENV: token}, "sess-1", "grok")

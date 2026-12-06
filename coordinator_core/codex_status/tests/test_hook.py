@@ -5,10 +5,15 @@ import json
 from pathlib import Path
 
 from coordinator_core.codex_status import hook
-from coordinator_core.tui_status.fields import PARTIAL_MARK
 import pytest
 
 SID = "01a1b63c-040a-76f2-a9b9-929d9a0d0098"
+
+
+@pytest.fixture(autouse=True)
+def isolated_native_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    monkeypatch.setattr(hook, "current_workflow", lambda sid: None)
 
 
 def value():
@@ -34,7 +39,7 @@ def test_metadata_title_write_requires_loaded_namespace_and_preserved_task(tmp_p
         return {"session_id": sid, "original_task_title": title}
     monkeypatch.setattr(hook.external_registry, "preserve_task_title", preserve, raising=False)
     result = hook.apply_title(value(), str(tmp_path))
-    title = "actual-route · model not yet observed · unknown · unknown · ~$1.23"
+    title = "actual-route · unknown · unknown · ▱▱▱▱▱ – · ~$1.23"
     assert result == {"updated": True, "title": title}
     assert [call[0] for call in calls] == ["thread/loaded/list", "thread/read", "preserve", "thread/name/set"]
     assert calls[-1][1] == {"threadId": SID, "name": title}
@@ -164,14 +169,14 @@ def test_unregistered_alias_still_attempts_the_title_write_with_the_label(tmp_pa
     monkeypatch.setattr(hook, "apply_title", attempt)
     result = hook.handle({"session_id": SID, "cwd": str(tmp_path)}, "Stop")
     assert result["reason"] != "no exact registered route alias"
-    assert len(seen) == 1 and seen[0].startswith("unregistered · model not yet observed · ")
+    assert len(seen) == 1 and seen[0].startswith("unknown · unknown · ")
 
 
-def test_unregistered_and_unobserved_labels_replace_bare_unknown_in_alias_and_model_slots() -> None:
+def test_unobserved_alias_and_model_slots_read_unknown_like_every_host() -> None:
     from coordinator_core.codex_status.render import render
     bare = {"coverage": {}, "backlog_complete": True}
     slots = render(bare).split(" · ")
-    assert slots[0] == "unregistered" and slots[1] == "model not yet observed"
+    assert slots[:3] == ["unknown", "unknown", "unknown"]
     known = render({**bare, "alias": "actual-route", "model": "gpt-6.2-sol", "effort": "low"}).split(" · ")
     assert known[:3] == ["actual-route", "gpt-6.2-sol", "low"]
 
@@ -244,19 +249,19 @@ def test_gpt_62_sol_cached_input_prices_through_the_hook_with_plus_while_coverag
     value = hook.handle({"session_id": SID, "cwd": str(tmp_path), "transcript_path": str(rollout)}, "Stop")["snapshot"]
     assert value["priced_events"] == 1 and value["unpriced_events"] == 0
     assert value["usd"] == pytest.approx(0.00205)  # 500 uncached @2 + 500 cached @0.10 + 100 out @10, per 1M
-    assert hook.status_title({**value, "alias": "actual-route"}) == f"actual-route · gpt-6.2-sol · low · unknown · ~$0.00{PARTIAL_MARK}"
+    assert hook.status_title({**value, "alias": "actual-route"}) == "actual-route · gpt-6.2-sol · low · ▱▱▱▱▱ – · ~$0.00+"
     assert "$" in value["text"] and value["text"] == render(value)
     assert value["coverage"] == {"subagents": False, "workflows": False}
 
 
 def test_status_title_is_the_render_line_with_model_effort_and_gauge_slots() -> None:
-    value = {"alias": "actual-route", "model": "gpt-6.2-sol", "effort": "high", "before_compact_percent": 42.0,
+    value = {"alias": "actual-route", "model": "gpt-6.2-sol", "effort": "high", "budget_used_percent": 42.0,
              "usd": 1.5, "priced_events": 1, "backlog_complete": True, "coverage": {"subagents": True, "workflows": True}}
     title = hook.status_title(value)
     assert title == hook.render(value)
     assert title.startswith("actual-route · gpt-6.2-sol · high · ") and "42" in title and title.endswith("~$1.50")
-    assert hook.status_title({k: v for k, v in value.items() if k != "before_compact_percent"}).count("unknown") == 1
-    assert hook.status_title({**value, "alias": None}).startswith("unregistered · gpt-6.2-sol · high · ")
+    assert "▱▱▱▱▱ –" in hook.status_title({k: v for k, v in value.items() if k != "budget_used_percent"})
+    assert hook.status_title({**value, "alias": None}).startswith("unknown · gpt-6.2-sol · high · ")
 
 
 def test_previously_unpriced_gpt_62_sol_events_reprice_on_the_next_refresh(
@@ -270,12 +275,12 @@ def test_previously_unpriced_gpt_62_sol_events_reprice_on_the_next_refresh(
     monkeypatch.setattr(status_model, "estimate_usd", lambda *a, **kw: None)  # the table before the rate existed
     before = hook.handle(payload, "Stop")["snapshot"]
     assert before["priced_events"] == 0 and before["unpriced_events"] == 1
-    assert hook.status_title({**before, "alias": "actual-route"}) == "actual-route · gpt-6.2-sol · low · unknown · unknown"
+    assert hook.status_title({**before, "alias": "actual-route"}) == "actual-route · gpt-6.2-sol · low · ▱▱▱▱▱ – · unknown"
     monkeypatch.setattr(status_model, "estimate_usd", priced)
     after = hook.handle(payload, "Stop")["snapshot"]
     assert after["priced_events"] == 1 and after["unpriced_events"] == 0
     assert after["usd"] == pytest.approx(0.00205)
-    assert hook.status_title({**after, "alias": "actual-route"}) == f"actual-route · gpt-6.2-sol · low · unknown · ~$0.00{PARTIAL_MARK}"
+    assert hook.status_title({**after, "alias": "actual-route"}) == "actual-route · gpt-6.2-sol · low · ▱▱▱▱▱ – · ~$0.00+"
     assert "~$" in after["text"] and not after["text"].endswith("unknown")
 
 
@@ -326,3 +331,249 @@ def test_refresh_outcome_reason_is_persisted_never_swallowed(tmp_path: Path, mon
     hook.handle({"session_id": SID, "cwd": str(tmp_path)}, "Stop")
     logged = json.loads((tmp_path / "settings" / "state" / "codex-status" / f"{SID}.last-refresh.json").read_text())
     assert logged["reason"] == "thread is not in this loaded app-server namespace"
+
+
+def test_workflow_progress_receipt_survives_stop_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    directory = tmp_path / "state" / "codex-status"
+    outcome = {"updated": True, "title": "owner · wf run-a Review"}
+    hook.record_result(SID, hook.WORKFLOW_PROGRESS, outcome)
+    hook.record_result(SID, "Stop", {"updated": False, "reason": "unchanged"})
+
+    latest = json.loads((directory / f"{SID}.last-refresh.json").read_text(encoding="utf-8"))
+    progress = json.loads((directory / f"{SID}.last-workflow-progress.json").read_text(encoding="utf-8"))
+    assert latest["event"] == "Stop" and latest["reason"] == "unchanged"
+    assert progress["event"] == hook.WORKFLOW_PROGRESS
+    assert progress["updated"] is True and progress["title"] == outcome["title"]
+
+
+def _footer_config(tmp_path: Path, items: object) -> None:
+    home = tmp_path / "codex-home"
+    home.mkdir(exist_ok=True)
+    (home / "config.toml").write_text(f"[tui]\nstatus_line = {json.dumps(items)}\n", encoding="utf-8")
+
+
+def _handled_title(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **snap) -> str:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    base = {**value(), "model": "gpt-6.2-sol", "effort": "high", "cache_path": str(tmp_path / "cache.json"), **snap}
+    monkeypatch.setattr(hook, "snapshot", lambda p: dict(base))
+    seen = []
+    monkeypatch.setattr(hook, "apply_title", lambda v, cwd: seen.append(hook.status_title(v)) or {"updated": False, "reason": "x"})
+    hook.handle({"session_id": SID, "cwd": str(tmp_path)}, "Stop")
+    return seen[0]
+
+
+def test_failed_footer_read_never_rewrites_the_personal_config(tmp_path, monkeypatch) -> None:
+    _footer_config(tmp_path, ["thread-name", "git-branch"])
+    config = tmp_path / "codex-home" / "config.toml"
+    before = config.read_bytes()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setattr(hook, "snapshot", lambda p: {**value(), "cache_path": str(tmp_path / "c.json")})
+    monkeypatch.setattr(hook, "apply_title", lambda v, cwd: (_ for _ in ()).throw(RuntimeError("Status line failed")))
+    result = hook.handle({"session_id": SID, "cwd": str(tmp_path)}, "Stop")
+    assert result["updated"] is False and "RuntimeError" in result["reason"]
+    assert config.read_bytes() == before
+
+
+def test_current_session_workflow_is_shown_with_alias_and_coverage_mark(tmp_path, monkeypatch) -> None:
+    run = {"run_id": "ask-20261203T232242-f5e729", "stage": "review", "terminal_outcome": None, "fire_id": "f", "exit_code": None}
+    monkeypatch.setattr(hook, "current_workflow", lambda sid: run if sid == SID else None)
+    title = _handled_title(tmp_path, monkeypatch, coverage={"subagents": False, "workflows": True})
+    assert title.startswith("actual-route · gpt-6.2-sol · high · ")
+    assert title.endswith(" · ~$1.23+ · wf ask-20261203T232242-f5e729 review")
+    monkeypatch.setattr(hook, "current_workflow", lambda sid: {**run, "terminal_outcome": "failed", "exit_code": 1})
+    assert _handled_title(tmp_path, monkeypatch).endswith(" · wf ask-20261203T232242-f5e729 failed exit 1")
+    monkeypatch.setattr(hook, "current_workflow", lambda sid: None)
+    assert "wf " not in _handled_title(tmp_path, monkeypatch)
+
+
+def test_failed_workflow_read_leaves_the_title_without_a_workflow_slot(tmp_path, monkeypatch) -> None:
+    from coordinator_core.tui_status import session_status
+    monkeypatch.undo()
+    def broken(self, session_id):
+        raise RuntimeError("store unreadable")
+    monkeypatch.setattr(session_status.SessionStatusStore, "read", broken)
+    assert hook.current_workflow(SID) is None
+
+
+def test_alias_rebinds_on_the_first_event_after_registration_following_new(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    rows = []
+    from coordinator_core.codex_status import __main__ as status_main
+    monkeypatch.setattr(status_main, "registered_alias", lambda sid: rows[0] if rows else None)
+    rollout = tmp_path / "rollout.jsonl"
+    _sol_rollout(rollout, "gpt-6.2-sol")
+    seen = []
+    monkeypatch.setattr(hook, "apply_title", lambda v, cwd: seen.append(hook.status_title(v)) or {"updated": False, "reason": "x"})
+    payload = {"session_id": SID, "cwd": str(tmp_path), "transcript_path": str(rollout)}
+    hook.handle(payload, "SessionStart")
+    rows.append("coordinator-content-repo-codex-machine-a-3043")
+    hook.handle(payload, "Stop")
+    assert seen[0].startswith("unknown · ") and seen[1].startswith("coordinator-content-repo-codex-machine-a-3043 · ")
+
+
+def test_failed_title_refresh_is_silent_on_stderr_and_recorded(tmp_path, monkeypatch, capsys) -> None:
+    import io
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps({"session_id": SID, "cwd": str(tmp_path)})))
+    monkeypatch.setattr(hook, "snapshot", lambda p: {**value(), "cache_path": str(tmp_path / "c.json")})
+    monkeypatch.setattr(hook, "apply_title", lambda v, cwd: {"updated": False, "reason": "thread is not in this loaded app-server namespace"})
+    assert hook.main(["--event", "Stop"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "{}" and captured.err == ""
+    assert (tmp_path / "settings" / "state" / "codex-status" / f"{SID}.last-refresh.json").is_file()
+
+
+def _holder(monkeypatch, record):
+    from coordinator_core.group_em import nomination
+    def read(*a, **kw):
+        if isinstance(record, Exception):
+            raise record
+        return record
+    monkeypatch.setattr(nomination, "box_holder", read)
+
+
+def test_verified_live_box_holder_title_starts_with_the_compass_and_others_never(tmp_path, monkeypatch) -> None:
+    _holder(monkeypatch, {"session_id": SID, "live": True, "peer_name": "group-em-x"})
+    assert _handled_title(tmp_path, monkeypatch).startswith(f"{hook.COMPASS} actual-route · ")
+    _holder(monkeypatch, {"session_id": "11111111-2222-4333-8444-555555555555", "live": True, "peer_name": "actual-route"})
+    assert hook.COMPASS not in _handled_title(tmp_path, monkeypatch)
+    _holder(monkeypatch, {"session_id": SID, "live": False})
+    assert hook.COMPASS not in _handled_title(tmp_path, monkeypatch)
+
+
+def test_displacement_pending_and_unreadable_records_return_the_ordinary_title(tmp_path, monkeypatch) -> None:
+    _holder(monkeypatch, {"session_id": SID, "live": True})
+    assert _handled_title(tmp_path, monkeypatch).startswith(hook.COMPASS)
+    _holder(monkeypatch, None)
+    assert _handled_title(tmp_path, monkeypatch).startswith("actual-route · ")
+    _holder(monkeypatch, OSError("unreadable"))
+    assert _handled_title(tmp_path, monkeypatch).startswith("actual-route · ")
+    _holder(monkeypatch, {"session_id": "not-a-uuid", "live": True})
+    assert hook.COMPASS not in _handled_title(tmp_path, monkeypatch)
+
+
+def test_session_with_no_nomination_record_is_not_the_box_holder(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    assert hook.is_box_holder(SID) is False
+
+
+def test_preserve_never_stores_the_compass_as_the_original_task_title(tmp_path, monkeypatch) -> None:
+    calls = []
+    connection = _connection(calls, [SID], tmp_path)
+    original = connection.request
+    def request(method, params, deadline):
+        if method == "thread/read":
+            return {"thread": {"id": SID, "cwd": str(tmp_path), "name": f"{hook.COMPASS} Original assigned work"}}
+        return original(method, params, deadline)
+    connection.request = request
+    _patch_app_server(monkeypatch, connection)
+    stored = []
+    monkeypatch.setattr(hook.external_registry, "preserve_task_title",
+                        lambda sid, title: stored.append(title) or {"session_id": sid, "original_task_title": title}, raising=False)
+    result = hook.apply_title({**value(), "group_em_holder": True}, str(tmp_path))
+    assert stored == ["Original assigned work"]
+    assert result["updated"] is True and result["title"].startswith(f"{hook.COMPASS} actual-route")
+    assert hook.strip_compass(hook.COMPASS) is None
+
+
+def _argv_probe(monkeypatch, tmp_path):
+    seen: list = []
+    monkeypatch.setattr(hook.codex_app_server, "_connect",
+                        lambda argv, **kw: seen.append(list(argv)) or contextlib.nullcontext(_connection([], [SID], tmp_path)))
+    monkeypatch.setattr(hook.CodexAdapter, "proxy_argv", lambda self: ["native", "app-server", "proxy"])
+    monkeypatch.setattr(hook.external_registry, "preserve_task_title",
+                        lambda sid, title: {"session_id": sid, "original_task_title": title}, raising=False)
+    return seen
+
+
+def _live_record(tmp_path, monkeypatch, sid):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    sock = tmp_path / "s"
+    sock.write_text("")
+    monkeypatch.setattr(hook.session_server, "host_alive", lambda pid, start: True)
+    hook.session_server.write_record(sid, str(sock), 4242, "start")
+    return str(sock)
+
+
+def test_a_session_record_points_the_proxy_at_its_private_socket(tmp_path, monkeypatch) -> None:
+    seen = _argv_probe(monkeypatch, tmp_path)
+    sock = _live_record(tmp_path, monkeypatch, SID)
+    assert hook.apply_title(value(), str(tmp_path))["updated"] is True
+    assert seen == [["native", "app-server", "proxy", "--sock", sock]]
+
+
+def test_a_record_under_the_rollout_thread_id_also_selects_the_socket(tmp_path, monkeypatch) -> None:
+    seen = _argv_probe(monkeypatch, tmp_path)
+    sock = _live_record(tmp_path, monkeypatch, V7_THREAD)
+    hook.apply_title({**value(), "thread_id": V7_THREAD}, str(tmp_path))
+    assert seen == [["native", "app-server", "proxy", "--sock", sock]]
+
+
+def test_no_record_or_a_dead_host_keeps_the_default_proxy_argv(tmp_path, monkeypatch) -> None:
+    seen = _argv_probe(monkeypatch, tmp_path)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    hook.apply_title(value(), str(tmp_path))
+    _live_record(tmp_path, monkeypatch, SID)
+    monkeypatch.setattr(hook.session_server, "host_alive", lambda pid, start: False)
+    hook.apply_title(value(), str(tmp_path))
+    assert seen == [["native", "app-server", "proxy"]] * 2
+
+
+@pytest.mark.parametrize("loaded", [[SID], ["other-thread"]])
+def test_windows_title_uses_directory_daemon_and_confirms_owner(tmp_path, monkeypatch, loaded):
+    calls = []
+    connection = _connection(calls, loaded, tmp_path)
+    _patch_app_server(monkeypatch, connection)
+    monkeypatch.setattr(hook.session_server, "read_record", lambda sid: None)
+    monkeypatch.setattr(hook.session_server, "read_directory_port", lambda cwd: 32768 if cwd == str(tmp_path) else None)
+
+    def connect(port, *, timeout):
+        assert port == 32768
+        assert timeout <= 0.2
+        return contextlib.nullcontext(connection)
+
+    monkeypatch.setattr(hook.codex_app_server, "connect_loopback", connect)
+    monkeypatch.setattr(hook.CodexAdapter, "proxy_argv", lambda self: pytest.fail("unexpected proxy spawn"))
+    result = hook.apply_title(value(), str(tmp_path))
+    assert result["updated"] is (SID in loaded)
+    assert ("thread/name/set" in [method for method, _ in calls]) is (SID in loaded)
+
+
+def test_workflow_refresh_uses_existing_unix_socket_or_skips_without_a_proxy(tmp_path, monkeypatch):
+    calls = []
+    connection = _connection(calls, [SID], tmp_path)
+    _patch_app_server(monkeypatch, connection)
+    monkeypatch.setattr(hook.CodexAdapter, "proxy_argv", lambda self: pytest.fail("started a proxy"))
+    sock = "existing-socket"
+    monkeypatch.setattr(hook.session_server, "read_record", lambda sid: {"sock":sock})
+    monkeypatch.setattr(hook.session_server, "read_directory_port", lambda cwd: None)
+
+    def connect(path, *, timeout):
+        assert path == sock and timeout <= 0.2
+        return contextlib.nullcontext(connection)
+
+    monkeypatch.setattr(hook.codex_app_server, "connect_unix", connect)
+    assert hook.apply_title(value(), str(tmp_path), existing_server_only=True)["updated"]
+    monkeypatch.setattr(hook.session_server, "read_record", lambda sid: None)
+    assert hook.apply_title(value(), str(tmp_path), existing_server_only=True) == {
+        "updated": False, "reason": "no existing Codex status endpoint"
+    }
+
+
+def test_workflow_event_updates_title_from_cache_without_collecting_usage(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(hook, "cached_snapshot", lambda sid: value())
+    monkeypatch.setattr(hook, "snapshot", lambda params: pytest.fail("rescanned transcripts during workflow progress"))
+    monkeypatch.setattr(hook, "is_box_holder", lambda sid: pytest.fail("read nominations for ordinary workflow progress"))
+    monkeypatch.setattr(hook, "current_workflow", lambda sid: {"run_id":"run-a", "stage":"Review"})
+    monkeypatch.setattr(hook, "record_result", lambda *args: None)
+
+    def apply(snapshot, cwd, *, existing_server_only):
+        assert existing_server_only and cwd == str(tmp_path)
+        seen.append(hook.status_title(snapshot))
+        return {"updated": True}
+
+    monkeypatch.setattr(hook, "apply_title", apply)
+    assert hook.handle({"session_id":SID, "cwd":str(tmp_path)}, hook.WORKFLOW_PROGRESS)["updated"]
+    assert "wf run-a Review" in seen[0]

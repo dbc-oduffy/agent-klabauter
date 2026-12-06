@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import uuid
 import json
 import os
@@ -9,6 +10,7 @@ import re
 import socket
 import sys
 import threading
+import time
 from pathlib import Path
 
 from _unimatrix import proc as _proc
@@ -115,6 +117,52 @@ def _pending_record(state, target):
     return None
 
 
+PROMOTE_WAIT_SECS = 2.0
+
+
+def _owned_pending(state, target) -> dict | None:
+    try:
+        record = json.loads((state / f"{target}.json").read_bytes())
+    except (OSError, ValueError):
+        return None
+    if (isinstance(record, dict) and record.get("mode") == "pending" and record.get("conversation", target) == target
+            and type(record.get("agy_pid")) is int and record["agy_pid"] > 0):
+        return record
+    return None
+
+
+def promote_pending(target, state=None) -> str | None:
+    """None once the sidecar of `target`'s owning agy process has made its pending leg live, else the reason it did not."""
+    state = state or paths.state_dir() / "agy-legs"
+    record = _owned_pending(state, target)
+    if record is None:
+        return "not-pending"
+    try:
+        spec = importlib.util.spec_from_file_location("agy_adapter_sidecar", Path(__file__).resolve().parents[2] / "unimatrix-agy-sidecar.py")
+        sidecar = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sidecar)
+        why = sidecar.handoff_why(target, record.get("cwd"), record["agy_pid"], paths.settings_home(), _proc.pid_alive)
+    except (OSError, ImportError, AttributeError):
+        return "no-sidecar"
+    if why is not None:
+        return why
+    try:
+        live = json.loads((state / f"{target}.json").read_bytes())
+    except (OSError, ValueError):
+        return "bad-answer"
+    return None if isinstance(live, dict) and live.get("mode", "live") == "live" else "bad-answer"
+
+
+def _await_endpoint(endpoint, secs=PROMOTE_WAIT_SECS) -> bool:
+    """True once `endpoint` exists, polling at most `secs`."""
+    deadline = time.monotonic() + secs
+    while not os.path.exists(endpoint):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def _queue_for_resume(target, text, source_name, owner=None):
     if not isinstance(target, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", target):
         return NO_LEG
@@ -189,11 +237,14 @@ class AgyAdapter:
     def discover_peers(self, **kwargs) -> list[dict]:
         return []
 
-    async def deliver(self, peer: dict, text: str, leg_endpoint_fn=None, timeout=600, interval=1.0, from_=None):
+    async def deliver(self, peer: dict, text: str, leg_endpoint_fn=None, timeout=600, interval=1.0, from_=None) -> dict | str:
         target = peer["target"]
         if not isinstance(target, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", target):
             return NO_LEG
-        record = _pending_record(paths.state_dir() / "agy-legs", target)
+        state = paths.state_dir() / "agy-legs"
+        promoted = (_owned_pending(state, target) is not None
+                    and await asyncio.to_thread(promote_pending, target, state) is None)
+        record = _pending_record(state, target)
         if record is not None:
             owner = (record.get("agy_pid"), record.get("agy_proc_start"))
             result = await asyncio.to_thread(_queue_for_resume, target, text, from_, owner)
@@ -209,6 +260,8 @@ class AgyAdapter:
         ep = leg_endpoint_fn(target) if leg_endpoint_fn else peer.get("endpoint")
         if not ep:
             return await asyncio.to_thread(_queue_for_resume, target, text, from_)
+        if promoted:
+            await asyncio.to_thread(_await_endpoint, ep)
         return await agy_turn(ep, transcript_path(target), text, timeout=timeout, interval=interval,
                               conversation_id=target, source_name=from_, wait_reply=not peer.get("deliver_only"))
 

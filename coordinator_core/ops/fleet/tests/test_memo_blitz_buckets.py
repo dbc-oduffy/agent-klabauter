@@ -43,7 +43,7 @@ def _write_memo(
     inbox: Path,
     name: str,
     *,
-    sender: str = "claude-klabauter-em",
+    sender: str = "agent-klabauter-em",
     kind: str = "ask",
     status: str = "open",
     created: str = "2026-07-20",
@@ -128,7 +128,7 @@ class TestBucketing:
         inbox = tmp_path / "inbox"
         inbox.mkdir()
         for i in range(6):
-            _write_memo(inbox, f"2026-07-2{i % 8}-claude-klabauter-em-thread-{i}.md")
+            _write_memo(inbox, f"2026-07-2{i % 8}-agent-klabauter-em-thread-{i}.md")
         _write_memo(inbox, "2026-07-21-example-retrieval-repo-em-other.md", sender="example-retrieval-repo-em")
         _write_memo(
             inbox, "2026-07-22-cockpit-em-status.md", sender="cockpit-em", kind="fyi",
@@ -139,7 +139,7 @@ class TestBucketing:
         inbox = self._dominant_inbox(tmp_path)
         candidates = _build_candidates(inbox, 10, 7, TODAY)
         summary = _summary(candidates)
-        assert summary["dominant_sender"] == "claude-klabauter-em"
+        assert summary["dominant_sender"] == "agent-klabauter-em"
         assert summary["dominant_count"] == 6
         assert summary["bucket_counts"]["dominant"] == 6
         assert summary["bucket_counts"]["rest"] == 1
@@ -149,12 +149,12 @@ class TestBucketing:
         inbox = tmp_path / "inbox"
         inbox.mkdir()
         for i in range(5):
-            _write_memo(inbox, f"2026-07-2{i}-claude-klabauter-em-ask-{i}.md")
-        _write_memo(inbox, "2026-07-26-claude-klabauter-em-note.md", kind="fyi")
+            _write_memo(inbox, f"2026-07-2{i}-agent-klabauter-em-ask-{i}.md")
+        _write_memo(inbox, "2026-07-26-agent-klabauter-em-note.md", kind="fyi")
         candidates = _build_candidates(inbox, 10, 7, TODAY)
         buckets = {c["id"]: c["bucket"] for c in _by_kind(candidates, "bucket")}
-        assert buckets["2026-07-26-claude-klabauter-em-note.md"] == "fyi"
-        assert buckets["2026-07-20-claude-klabauter-em-ask-0.md"] == "dominant"
+        assert buckets["2026-07-26-agent-klabauter-em-note.md"] == "fyi"
+        assert buckets["2026-07-20-agent-klabauter-em-ask-0.md"] == "dominant"
 
     def test_no_dominant_below_min_open_floor(self, tmp_path: Path) -> None:
         inbox = tmp_path / "inbox"

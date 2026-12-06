@@ -9,7 +9,7 @@ re-confirmed sub-claims (R00's 2026-09-26 reconfirm audit, item 23a/b/c):
     23c: `coordinator-lesson-promote` prints a repo-relative outbox path,
          never an absolute host path.
 
-Spec backlink: docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md row R23.
+Spec backlink: docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md row R23.
 """
 
 from __future__ import annotations
@@ -214,7 +214,7 @@ def test_23c_lesson_promote_prints_a_repo_relative_outbox_path(tmp_path):
     (content_root / "state" / "lessons-outbox").mkdir(parents=True)
 
     env = {**os.environ, "COORDINATOR_CONTENT_ROOT": str(content_root)}
-    env.pop("REPO_DOE_CLAUDE", None)
+    env.pop("REPO_CONTENT_ROOT", None)
 
     result = subprocess.run(
         [

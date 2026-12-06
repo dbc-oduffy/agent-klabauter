@@ -52,7 +52,7 @@ class TestRelativizePathFallback:
 class TestRelativizeAbsFixturePath:
 
     def test_absolute_path_canonicalizes_to_state_relative(self) -> None:
-        value = "/Users/x/claude-klabauter/coordinator_core/ops/emit/tests/fixtures/root/state/review-trail/y.json"
+        value = "/Users/x/agent-klabauter/coordinator_core/ops/emit/tests/fixtures/root/state/review-trail/y.json"
         assert _relativize_abs_fixture_path(value) == "state/review-trail/y.json"
 
     def test_anchor_relative_path_canonicalizes_to_state_relative(self) -> None:
@@ -64,7 +64,7 @@ class TestRelativizeAbsFixturePath:
         assert _relativize_abs_fixture_path(value) == "state/foo.json"
 
     def test_windows_backslash_path_canonicalizes_to_state_relative(self) -> None:
-        value = r"C:\Users\x\claude-klabauter\coordinator_core\ops\emit\tests\fixtures\root\state\review-trail\y.json"
+        value = r"C:\Users\x\agent-klabauter\coordinator_core\ops\emit\tests\fixtures\root\state\review-trail\y.json"
         assert _relativize_abs_fixture_path(value) == "state/review-trail/y.json"
 
     def test_non_string_passes_through_unchanged(self) -> None:

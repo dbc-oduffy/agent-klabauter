@@ -42,8 +42,46 @@ def test_table_equals_doe_model_frontmatter() -> None:
     if agents_dir is None:
         pytest.skip("no coordinator-content-repo checkout (set CONTENT_ROOT_ROOT or place it beside this repo)")
     actual = {t: _doe_model(agents_dir, t) for t in emit._AGENT_MODELS}
-    drift = {t: (m, actual[t]) for t, m in emit._AGENT_MODELS.items() if actual[t] != m}
+    drift = {
+        t: (m, actual[t])
+        for t, m in emit._AGENT_MODELS.items()
+        if actual[t] in _CLAUDE_ALIASES and actual[t] != m
+    }
     assert not drift, f"engine vs DoE model drift: {drift}"
+    off_family = {m for m in actual.values() if m not in _CLAUDE_ALIASES}
+    assert off_family <= _KNOWN_OFF_FAMILY_PINS, f"new off-family DoE pin: {off_family - _KNOWN_OFF_FAMILY_PINS}"
+
+
+_CLAUDE_ALIASES = {"haiku", "sonnet", "opus"}
+_KNOWN_OFF_FAMILY_PINS = {"zai-glm-5-3", "mistral-large-4"}
+
+
+@pytest.fixture
+def claude_em(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(emit._em_family, "em_family", lambda repo_root: "claude")
+
+
+def test_non_claude_author_pin_is_overridden_for_a_claude_em(claude_em) -> None:
+    agents_dir = _doe_agents_dir()
+    if agents_dir is None:
+        pytest.skip("no coordinator-content-repo checkout (set CONTENT_ROOT_ROOT or place it beside this repo)")
+    for agent_type in emit._AGENT_MODELS:
+        assert emit.resolve_agent_model(agent_type) in _CLAUDE_ALIASES, agent_type
+
+
+def test_off_family_plugin_pin_never_reaches_a_claude_em(claude_em, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.hooks import block_unenumerated_agent_type as hook
+
+    monkeypatch.setattr(hook, "plugin_agent_model", lambda agent_type: ("zai-glm-5-3", None))
+    assert emit.resolve_agent_model("coordinator:not-in-the-table") in _CLAUDE_ALIASES
+    assert emit.resolve_agent_model("coordinator:not-in-the-table", "mistral-large-4") in _CLAUDE_ALIASES
+
+
+def test_in_family_plugin_pin_is_kept_for_a_claude_em(claude_em, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.hooks import block_unenumerated_agent_type as hook
+
+    monkeypatch.setattr(hook, "plugin_agent_model", lambda agent_type: ("haiku", None))
+    assert emit.resolve_agent_model("coordinator:not-in-the-table") == "haiku"
 
 
 @pytest.mark.parametrize("agent_type", sorted(emit._AGENT_MODELS))

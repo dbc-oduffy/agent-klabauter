@@ -13,7 +13,7 @@ import pytest
 
 RELAY = Path(__file__).resolve().parents[1] / "unimatrix-relay.py"
 PIPE_66, PIPE_A1 = "\\\\.\\pipe\\LOCAL\\cc-msg-66", "\\\\.\\pipe\\LOCAL\\cc-msg-a1"
-SID_66, SID_A1 = "sid-example-game-repo-66", "sid-claude-klabauter-a1"
+SID_66, SID_A1 = "sid-example-game-repo-66", "sid-agent-klabauter-a1"
 
 
 def _load():
@@ -38,7 +38,7 @@ def _digest(text):
 def _rows():
     return [
         (11, {"name": "example-game-workbench-repo-66", "sessionId": SID_66, "messagingSocketPath": PIPE_66}, "11.key"),
-        (22, {"name": "claude-klabauter-a1", "sessionId": SID_A1, "messagingSocketPath": PIPE_A1}, "22.key"),
+        (22, {"name": "agent-klabauter-a1", "sessionId": SID_A1, "messagingSocketPath": PIPE_A1}, "22.key"),
     ]
 
 
@@ -75,7 +75,7 @@ def test_named_send_reaches_the_named_session_and_the_receipt_names_it(box, monk
     assert row["ok"] is True and row["name"] == "example-game-workbench-repo-66" and row["session"] == SID_66
 
 
-def test_send_naming_example_game_repo_66_never_lands_on_claude_klabauter_a1_when_the_pid_is_the_other_session(box, monkeypatch):
+def test_send_naming_example_game_repo_66_never_lands_on_agent_klabauter_a1_when_the_pid_is_the_other_session(box, monkeypatch):
     sent, deliveries = box
     with pytest.raises(SystemExit) as refused:
         _send(monkeypatch, 22, PIPE_66, "example-game-workbench-repo-66", SID_66)

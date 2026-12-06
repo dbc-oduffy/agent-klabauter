@@ -1,7 +1,7 @@
 ---
 title: "Authoring constraints handed to plan-author before drafting (lever b1)"
 created: 2026-10-25
-author: claude-klabauter-7a (5b137c1a-f32c-4c7b-a9a6-d233bcea62b4)
+author: agent-klabauter-7a (5b137c1a-f32c-4c7b-a9a6-d233bcea62b4)
 status: executing
 branch: "work/machine-b/2026-10-06"
 plan_id: "pln-authoring-constraints-handed-t-874ab8"

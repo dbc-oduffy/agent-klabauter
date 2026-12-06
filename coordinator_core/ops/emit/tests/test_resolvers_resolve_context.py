@@ -9,7 +9,7 @@ import pytest
 from coordinator_core.ops.emit.resolvers import resolve_context
 
 
-_FAKE_REMOTE = "git@github.com:dbc-oduffy/claude-klabauter.git"
+_FAKE_REMOTE = "git@github.com:dbc-oduffy/agent-klabauter.git"
 _FAKE_SHA = "a" * 40
 
 

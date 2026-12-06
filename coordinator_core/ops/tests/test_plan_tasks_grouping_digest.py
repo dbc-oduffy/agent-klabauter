@@ -87,7 +87,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
         **no_console_creationflags())
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "plan-tasks-digest-test@claude-klabauter.test")
+    _git("config", "user.email", "plan-tasks-digest-test@agent-klabauter.test")
     _git("config", "user.name", "Plan Tasks Digest Test")
     _git("config", "commit.gpgsign", "false")
 

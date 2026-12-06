@@ -3,11 +3,15 @@
 ``params["joint"]`` names the cycle's run ids. The call refuses unless ``co_tenant_cycle`` confirms the ids
 form one cycle. The union is each run's halted-withheld-index entry (withheld plus declared paths) and the
 dirty files under its record dir. A path a run withholds lands as HEAD plus each run's own delta
-(``withheld-own-delta.json`` blob, 3-way applied in turn over its baseline), never a worktree or ``kept.json``
-blob; an overlapping hunk refuses before any export. One ``clean_export`` over the union runs the test leg
-over ``landing_reach.seeds_for_landing`` (a red whose failing ids all fail at HEAD is ``pre_existing``). The
-union is then staged and committed once through ``combined_landing.land_combined`` (its ``_commit_index`` and
-crediting), with a ``Joint-Land: <run_id>`` trailer per run; a run it leaves ``partial`` fails the landing.
+(``withheld-own-delta.json`` blob, else its ``withheld-prints.json`` or parked blob, 3-way applied in turn over
+its baseline or its base commit's blob), never a worktree or ``kept.json`` blob; a withheld path with no own
+blob refuses, and a ``{kind: co_tenant}`` print is the owner's path and contributes nothing. An overlapping hunk
+refuses before any export. One ``clean_export`` over the union runs the test leg over
+``landing_reach.seeds_for_landing`` (a red whose failing ids all fail at HEAD is ``pre_existing``). The union is
+then staged into a private index seeded from HEAD and committed once through ``combined_landing.land_combined``
+(its ``_commit_index`` and crediting), with a ``Joint-Land: <run_id>`` trailer per run; a run it leaves
+``partial`` fails the landing. The repo's own index keeps every peer entry; only landed paths it still held at
+the old HEAD blob move to the new one.
 
 Trap: the test leg exports the worktree bytes of every union path; a composed path is committed as HEAD plus
 the runs' own deltas, so a foreign hunk riding in the worktree is tested but not committed.
@@ -16,12 +20,14 @@ the runs' own deltas, so a foreign hunk riding in the worktree is tested but not
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Optional
 
-from coordinator_core.git.run import GitResult
 from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops.dispatch_emit.combined_landing import _git
 
 JOINT_TRAILER = "Joint-Land"
 MIN_RUNS = 2
@@ -48,12 +54,6 @@ def _norm(path: str) -> str:
     return path.replace("\\", "/").removeprefix("./")
 
 
-def _git(root: Path, *args: str, stdin: Optional[bytes] = None) -> GitResult:
-    from coordinator_core.git.run import run_git
-
-    return run_git(["-C", str(root), *args], input=stdin)
-
-
 def _ids(raw: object) -> Optional[list]:
     if not isinstance(raw, list) or any(not isinstance(i, str) or not safe_id(i) for i in raw):
         return None
@@ -72,7 +72,8 @@ def confirm_cycle(root: Path, ids: list) -> bool:
     def reach(start: str) -> set:
         seen, stack = {start}, [start]
         while stack:
-            for nxt in co_tenant_cycle.needs(root, stack.pop()):
+            node = stack.pop()
+            for nxt in co_tenant_cycle.joint_needs(root, node, wanted):
                 if nxt in wanted and nxt not in seen:
                     seen.add(nxt)
                     stack.append(nxt)
@@ -109,8 +110,9 @@ def _blob(common: Path, sha: Optional[str]) -> Optional[bytes]:
 
 
 def compose_path(root: Path, head, common: Path, path: str, runs: list) -> tuple:
-    """``(bytes, None)`` of `path` as HEAD plus each of `runs` (``[(run_id, baseline sha | None, own-delta blob)]``)
-    own delta applied in turn, or ``(None, reason)`` naming the run whose pre-image or hunk cannot apply."""
+    """``(bytes, None)`` of `path` as HEAD plus each of `runs` (``[(run_id, baseline sha | None, own-delta blob)]``,
+    optionally a fourth ``base pre-image sha | None`` used only when the baseline's delta overlaps) own delta
+    applied in turn, or ``(None, reason)`` naming the run whose pre-image or hunk cannot apply."""
     from coordinator_core.git.own_delta_merge import apply_own_delta
     from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
 
@@ -119,7 +121,7 @@ def compose_path(root: Path, head, common: Path, path: str, runs: list) -> tuple
         return None, f"HEAD bytes of {path} are unreadable"
     built = head_raw
     applied: list = []
-    for run_id, pre_sha, blob_sha in runs:
+    for run_id, pre_sha, blob_sha, *alt in runs:
         pre_raw, post_raw = _blob(common, pre_sha), _blob(common, blob_sha)
         if pre_raw is None or post_raw is None:
             return None, f"{path}: {run_id}'s baseline or own-delta blob is unreadable"
@@ -127,6 +129,11 @@ def compose_path(root: Path, head, common: Path, path: str, runs: list) -> tuple
         if pre is None or post is None or tip is None:
             return None, f"{path}: {run_id}'s image has no line-ending-normal form"
         nxt = post if pre == tip else apply_own_delta(pre, post, tip)
+        if nxt is None and alt:
+            base_raw = _blob(common, alt[0])
+            base = _image_form(root, path, base_raw, head_raw) if base_raw is not None else None
+            if base is not None and base != pre:
+                nxt = post if base == tip else apply_own_delta(base, post, tip)
         if nxt is None:
             return None, f"{path}: {run_id}'s hunk overlaps {', '.join(applied) if applied else 'a change already at HEAD'}"
         built = nxt
@@ -134,8 +141,114 @@ def compose_path(root: Path, head, common: Path, path: str, runs: list) -> tuple
     return built, None
 
 
+CO_TENANT_KIND = "co_tenant"
+
+
+def _run_prints(root: Path, run_id: str) -> dict:
+    """``{path: blob sha | typed entry}`` of the run's ``withheld-prints.json``; empty when absent or unreadable."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.write_baseline import WITHHELD_PRINTS_FILE
+
+    try:
+        doc = json.loads((record_dir(root, run_id) / WITHHELD_PRINTS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {_norm(p): v for p, v in doc.items() if isinstance(p, str)} if isinstance(doc, dict) else {}
+
+
+def _own_blob(root: Path, run_id: str, path: str, prints: dict, deltas: dict) -> tuple:
+    """``(kind, blob sha | None)``: ``("typed", None)`` for a ``{kind: co_tenant}`` print, ``("blob", sha)`` for
+    the run's recorded post-image of `path` (own delta, else print, else parked blob), ``("none", None)`` otherwise."""
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    printed = prints.get(path)
+    if isinstance(printed, dict) and printed.get("kind") == CO_TENANT_KIND:
+        return "typed", None
+    if deltas.get(path):
+        return "blob", deltas[path]
+    if isinstance(printed, str) and printed:
+        return "blob", printed
+    parked = halt_tree_evict._load(record_dir(root, run_id)).get(path)
+    return ("blob", parked["blob"]) if parked is not None else ("none", None)
+
+
+def _materialise(common: Path, run_id: str, root: Path, blob: str) -> None:
+    """Put `blob` in the object store from the run's ``withheld-blobs/`` when the store lacks it."""
+    from coordinator_core.git.git_objects import read_object, write_object
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if read_object(common, blob) is not None:
+        return
+    try:
+        data = (record_dir(root, run_id) / halt_tree_evict.BLOBS_DIR / blob).read_bytes()
+    except OSError:
+        return
+    write_object(common, b"blob", data)
+
+
+def _pre_image(root: Path, common: Path, run_id: str, path: str, baseline: dict) -> tuple:
+    """``(True, sha | None)`` of the blob `run_id` staged `path` against: its ``write_baseline`` entry, else the
+    path's blob at the run's recorded base commit; ``(False, None)`` when neither is recorded."""
+    from coordinator_core.git.rollback_check import ABSENT, _blob_at_commit
+    from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if path in baseline:
+        return True, baseline[path]
+    base = halted_hold_release._base_sha(halted_run._read(record_dir(root, run_id)) or {})
+    if not base:
+        return False, None
+    got = _blob_at_commit(common, base, path)
+    if got is None:
+        return False, None
+    return True, None if got is ABSENT else got
+
+
+def _unchanged_base_blob(root: Path, common: Path, run_id: str, path: str, head) -> tuple:
+    """``(True, sha | None)`` of `path` at the run's base commit when HEAD still holds that same blob (the path is
+    unchanged since the run began), else ``(False, None)``."""
+    from coordinator_core.git.rollback_check import ABSENT, _blob_at_commit
+    from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    base = halted_hold_release._base_sha(halted_run._read(record_dir(root, run_id)) or {})
+    if not base:
+        return False, None
+    at_base = _blob_at_commit(common, base, path)
+    if at_base is None:
+        return False, None
+    sha = None if at_base is ABSENT else at_base
+    head_raw = head.head_bytes(path) if head.in_head(path) else b""
+    if head_raw is None or _blob(common, sha) != head_raw:
+        return False, None
+    return True, sha
+
+
+#: Run record dirs (`ask_contract.record_dir`). trap: a halted run's withheld set carries every record file it
+#: and its earlier attempts wrote, mostly with a print whose blob was never written; each run's halt-record commit
+#: lands them, so a joint code landing never composes one.
+_RUN_RECORD_PREFIXES = ("state/warp/", "scratch/warp/")
+
+
+def _ignored(root: Path, paths: set) -> set:
+    """The untracked `paths` git ignores, one spawn; a tracked path is never reported ignored.
+
+    trap: a halted run's withheld set can carry its own ignored record-dir scratch (``state/warp/<run>/prompts``);
+    such a path has no own blob and a commit cannot carry it."""
+    if not paths:
+        return set()
+    done = _git(root, "check-ignore", "-z", "--stdin", stdin="\0".join(sorted(paths)).encode("utf-8") + b"\0")
+    if done.returncode not in (0, 1):
+        return set()
+    return {_norm(n) for n in done.stdout.split("\0") if n}
+
+
 def _plan(root: Path, ids: list) -> tuple:
-    """``(plan, None)`` with ``plan = {union, composed: {path: bytes}}``, or ``(None, refusal reply)``."""
+    """``(plan, None)`` with ``plan = {union, composed: {path: bytes}, exempt: {run_id: [path]}, head}``, or
+    ``(None, refusal reply)``. A withheld path no run composes (every withholder printed it ``co_tenant``) leaves
+    the union; a withheld path with a run's own record never reads worktree bytes."""
     from coordinator_core.authoring_leaks import HeadView
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.ops.dispatch_emit import halted_hunk_attribution, halted_withheld_index
@@ -149,28 +262,46 @@ def _plan(root: Path, ids: list) -> tuple:
             return None, _refuse(f"{run_id} has no halted-withheld index entry", REFUSED_RUN, run_id=run_id)
         withheld[run_id] = {_norm(p) for p in entry.paths}
         union |= withheld[run_id] | {_norm(p) for p in entry.declared}
+    dropped = {p for p in union if p.startswith(_RUN_RECORD_PREFIXES)} | _ignored(root, union)
+    if dropped:
+        union -= dropped
+        withheld = {run_id: paths - dropped for run_id, paths in withheld.items()}
     head = HeadView(root, union)
     common = resolve_git_common_dir(root)
     composed: dict = {}
     deltas = {run_id: _own_deltas(root, run_id) for run_id in ids}
     baselines = {run_id: halted_hunk_attribution._baseline(root, run_id) or {} for run_id in ids}
+    prints = {run_id: _run_prints(root, run_id) for run_id in ids}
+    declared_all = {_norm(p) for entry in entries.values() for p in entry.declared}
+    exempt: dict = {}
     for path in sorted(set().union(*withheld.values())):
         runs: list = []
         for run_id in ids:
             if path not in withheld[run_id]:
                 continue
-            blob = deltas[run_id].get(path)
-            baseline = baselines[run_id]
-            if blob is None or path not in baseline:
-                if sum(path in withheld[r] for r in ids) > 1:
-                    return None, _refuse(
-                        f"{path} is withheld by more than one run and {run_id} records no own delta and baseline for it; "
-                        "a joint landing composes shared paths from own deltas only", REFUSED_COMPOSE, path=path, run_id=run_id,
-                    )
-                runs = []
-                break
-            runs.append((run_id, baseline[path], blob))
+            kind, blob = _own_blob(root, run_id, path, prints[run_id], deltas[run_id])
+            if kind == "typed":
+                exempt.setdefault(run_id, []).append(path)
+                continue
+            if blob is None:
+                if not (root / path).exists() and head.in_head(path):
+                    continue
+                return None, _refuse(
+                    f"{run_id} withholds {path} and records no own blob for it; a joint landing never takes a "
+                    "withheld path from worktree bytes", REFUSED_COMPOSE, path=path, run_id=run_id,
+                )
+            known, pre = _pre_image(root, common, run_id, path, baselines[run_id])
+            if not known:
+                return None, _refuse(
+                    f"{run_id} records no baseline and no base commit blob for {path}; its own delta has no pre-image",
+                    REFUSED_COMPOSE, path=path, run_id=run_id,
+                )
+            _materialise(common, run_id, root, blob)
+            unchanged, base_pre = _unchanged_base_blob(root, common, run_id, path, head)
+            runs.append((run_id, pre, blob, base_pre) if unchanged else (run_id, pre, blob))
         if not runs:
+            if path not in declared_all and any(path in v for v in exempt.values()):
+                union.discard(path)
             continue
         data, why = compose_path(root, head, common, path, runs)
         if data is None:
@@ -179,7 +310,7 @@ def _plan(root: Path, ids: list) -> tuple:
                 REFUSED_OVERLAP if "overlaps" in why else REFUSED_COMPOSE, path=path, runs=[r[0] for r in runs],
             )
         composed[path] = data
-    return {"union": union, "composed": composed, "head": head}, None
+    return {"union": union, "composed": composed, "head": head, "exempt": exempt}, None
 
 
 def _record_dirty(root: Path, ids: list) -> list:
@@ -240,12 +371,16 @@ def run_leg(root: Path, run_id: str, union: list, seeds: list) -> tuple:
         return "inconclusive", f"joint test leg did not complete: {type(exc).__name__}: {exc}"
 
 
-def _stage(root: Path, plan: dict, paths: list) -> Optional[str]:
-    """Stage the union into the index: composed blobs by ``update-index --index-info``, the rest by ``add``.
+def _stage(root: Path, plan: dict, paths: list, index_file: str) -> Optional[str]:
+    """Seed the private index at `index_file` from HEAD, then stage the union into it: composed blobs by
+    ``update-index --index-info``, the rest by ``add``. The repo's own index is never touched.
     Returns an error text or None."""
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import write_object
 
+    seeded = _git(root, "read-tree", "HEAD", index_file=index_file)
+    if not seeded.ok:
+        return f"git read-tree HEAD failed: {seeded.stderr.strip() or seeded.returncode}"
     common = resolve_git_common_dir(root)
     head = plan["head"]
     lines = []
@@ -254,15 +389,50 @@ def _stage(root: Path, plan: dict, paths: list) -> Optional[str]:
         mode = f"{entry[0]:o}" if entry is not None else "100644"
         lines.append(f"{mode if mode.startswith(('100', '120')) else '100644'} {write_object(common, b'blob', data)}\t{path}")
     if lines:
-        done = _git(root, "update-index", "--add", "--index-info", stdin=("\n".join(lines) + "\n").encode("utf-8"))
+        done = _git(
+            root, "update-index", "--add", "--index-info", stdin=("\n".join(lines) + "\n").encode("utf-8"), index_file=index_file,
+        )
         if not done.ok:
             return f"git update-index failed: {done.stderr.strip() or done.returncode}"
     rest = [p for p in paths if p not in plan["composed"] and ((root / p).exists() or head.in_head(p))]
     if rest:
-        done = _git(root, "--literal-pathspecs", "add", "-A", "--", *rest)
+        done = _git(root, "--literal-pathspecs", "add", "-A", "--", *rest, index_file=index_file)
         if not done.ok:
             return f"git add failed: {done.stderr.strip() or done.returncode}"
     return None
+
+
+def _refresh_real_index(root: Path, plan: dict, paths: list, sha: str) -> Optional[str]:
+    """Move each landed path's real-index entry to the new HEAD when it still equalled the old HEAD entry, so the
+    landing does not read as a staged revert; an entry a peer staged differently is left as it is.
+    Returns an error text or None."""
+    head = plan["head"]
+    real = _git(root, "--literal-pathspecs", "ls-files", "-s", "-z", "--", *paths)
+    new = _git(root, "--literal-pathspecs", "ls-tree", "-r", "-z", sha, "--", *paths)
+    if not (real.ok and new.ok):
+        return f"git ls-files/ls-tree failed: {(real.stderr or new.stderr).strip()}"
+
+    def parse(out: str, sha_at: int, stage0_at: Optional[int]) -> dict:
+        got: dict = {}
+        for row in out.split("\0"):
+            meta, _, name = row.partition("\t")
+            parts = meta.split()
+            if name and len(parts) == 3 and (stage0_at is None or parts[stage0_at] == "0"):
+                got[_norm(name)] = (int(parts[0], 8), parts[sha_at])
+        return got
+
+    real_now, landed = parse(real.stdout, 1, 2), parse(new.stdout, 2, None)
+    lines = []
+    for path in paths:
+        old = head.entry(path)
+        if real_now.get(path) != (tuple(old) if old is not None else None):
+            continue
+        fresh = landed.get(path)
+        lines.append(f"{fresh[0]:o} {fresh[1]}\t{path}" if fresh is not None else f"0 {'0' * len(sha)}\t{path}")
+    if not lines:
+        return None
+    done = _git(root, "update-index", "--add", "--remove", "--index-info", stdin=("\n".join(lines) + "\n").encode("utf-8"))
+    return None if done.ok else f"git update-index failed: {done.stderr.strip() or done.returncode}"
 
 
 def _message(ids: list) -> str:
@@ -272,6 +442,7 @@ def _message(ids: list) -> str:
 
 def land(worktree_root: Path, repo_root: Path, params: dict) -> dict:
     """Mode entry ``land_run`` imports: land the cycle named by ``params["joint"]`` as one commit."""
+    from coordinator_core.authoring_leaks import HeadView
     from coordinator_core.ops.dispatch_emit import combined_landing, co_tenant_cycle, landing_reach
 
     root = Path(worktree_root)
@@ -286,7 +457,9 @@ def land(worktree_root: Path, repo_root: Path, params: dict) -> dict:
     plan, refusal = _plan(root, ids)
     if refusal is not None:
         return refusal
+    exempt = plan["exempt"]
     union = sorted(plan["union"] | set(_record_dirty(root, ids)))
+    plan["head"] = HeadView(root, union)
     for run_id in ids:
         problem, _missing = combined_landing.classify(root, run_id, set(union))
         if problem:
@@ -297,31 +470,29 @@ def land(worktree_root: Path, repo_root: Path, params: dict) -> dict:
         kind = REFUSED_LEG_RED if verdict == "red" else REFUSED_LEG_INCONCLUSIVE
         return _refuse(f"joint test leg {verdict}: {detail}", kind, verdict=verdict, seeds=seeds)
 
-    staged = _git(root, "diff", "--cached", "--name-only", "-z")
-    if not staged.ok:
-        return _refuse(f"git diff --cached failed: {staged.stderr.strip() or staged.returncode}", REFUSED_INDEX)
-    foreign = sorted({_norm(n) for n in staged.stdout.split("\0") if n} - set(union))
-    if foreign:
-        return _refuse(f"the index holds staged paths outside the union: {foreign[:5]}", REFUSED_INDEX)
-    problem = _stage(root, plan, union)
-    if problem:
-        return _refuse(problem, REFUSED_INDEX)
-    now = _git(root, "diff", "--cached", "--name-only", "-z")
-    declared = sorted({_norm(n) for n in now.stdout.split("\0") if n}) if now.ok else []
-    if not declared:
-        return {"committed": False, "sha": None, "nothing_to_commit": True, "joint": ids}
-    reply = combined_landing.land_combined(
-        {"paths": declared, "run_ids": ids, "message": _message(ids)}, repo_root,
-    )
+    with tempfile.TemporaryDirectory(prefix="joint-land-") as scratch:
+        index_file = os.path.join(scratch, "index")
+        problem = _stage(root, plan, union, index_file)
+        if problem:
+            return _refuse(problem, REFUSED_INDEX)
+        now = _git(root, "diff", "--cached", "--name-only", "-z", index_file=index_file)
+        declared = sorted({_norm(n) for n in now.stdout.split("\0") if n}) if now.ok else []
+        if not declared:
+            return {"committed": False, "sha": None, "nothing_to_commit": True, "joint": ids}
+        reply = combined_landing.land_combined(
+            {"paths": declared, "run_ids": ids, "message": _message(ids)}, repo_root, index_file, exempt,
+        )
     if not reply.get("ok"):
-        _git(root, "reset", "-q", "--", *declared)
         return _refuse(str(reply.get("error")), REFUSED_COMMIT)
     out = {
         "committed": True, "sha": reply["sha"], "joint": ids, "landed": reply["landed"], "partial": reply["partial"],
         "paths": reply["committed"], "composed": sorted(plan["composed"]),
     }
+    problem = _refresh_real_index(root, plan, declared, reply["sha"])
+    if problem:
+        out["advisory"] = [f"real index not refreshed after the landing: {problem}"]
     if verdict != "green":
-        out["advisory"] = [f"joint test leg {verdict}: {detail}"]
+        out["advisory"] = [*out.get("advisory", []), f"joint test leg {verdict}: {detail}"]
     if reply["partial"]:
         out["error"] = "joint landing left a run partial: " + ", ".join(p["run_id"] for p in reply["partial"])
         out["incomplete_reasons"] = [f"{p['run_id']}: {', '.join(p['missing'][:5])}" for p in reply["partial"]]

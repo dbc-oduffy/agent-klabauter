@@ -4,19 +4,19 @@ Co-located pytest for coordinator_core.ops.install_shell_init_guard_seam
 reports without mutating the rc file; a live run writes the sentinel-guarded
 block and is idempotent on re-run (append-not-clobber — pre-existing rc
 content is preserved, and a second live run is a silent no-op rather than a
-second append); and the graceful skip when no claude-klabauter guard script is
+second append); and the graceful skip when no agent-klabauter guard script is
 resolvable (or not executable).
 
 Never touches a real rc file — every rc path in this suite is under
 tmp_path, and REPO_PROJECT_MAKIMA is set explicitly per test so resolution
 never falls through to the operator's real machine-local registry.
 
-Converted 2026-08-16 (C7b): `resolve_claude_klabauter_clone`'s tier-2 rung now reads
+Converted 2026-08-16 (C7b): `resolve_agent_klabauter_clone`'s tier-2 rung now reads
 the machine-local registry in-process (`machine_resolver.registry_get`).
 The autouse `_isolate_env` fixture below additionally points
 `MACHINE_LOCAL_REGISTRY_DIR` at an empty, scratch `tmp_path` subdirectory so
 the one test that relies on tier-2 falling through
-(`test_graceful_skip_when_claude_klabauter_not_resolvable`) cannot read the
+(`test_graceful_skip_when_agent_klabauter_not_resolvable`) cannot read the
 operator's REAL registry either -- per
 `state/lessons/2026-07-17-redirect-state-home-env-to-tmp-in-unit-t-*.yaml`.
 
@@ -35,12 +35,12 @@ from coordinator_core.ops import install_shell_init_guard_seam as seam
 
 
 @pytest.fixture()
-def claude_klabauter_clone(tmp_path: Path) -> Path:
-    """A fake claude-klabauter checkout carrying shell-init-guard.py at the mode
-    claude-klabauter's real `bin/` uses: 100644, no execute bit. Every happy-path test
+def agent_klabauter_clone(tmp_path: Path) -> Path:
+    """A fake agent-klabauter checkout carrying shell-init-guard.py at the mode
+    agent-klabauter's real `bin/` uses: 100644, no execute bit. Every happy-path test
     below therefore doubles as a regression against re-introducing an
     exec-bit gate (bug fix, 2026-08-22)."""
-    clone = tmp_path / "claude-klabauter"
+    clone = tmp_path / "agent-klabauter"
     (clone / "bin").mkdir(parents=True)
     guard = clone / "bin" / "shell-init-guard.py"
     guard.write_text("#!/usr/bin/env python3\nprint('')\n")
@@ -71,9 +71,9 @@ def _isolate_env(monkeypatch, tmp_path):
 
 
 def test_check_only_reports_would_install_and_does_not_mutate(
-    capsys, monkeypatch, tmp_path, claude_klabauter_clone
+    capsys, monkeypatch, tmp_path, agent_klabauter_clone
 ):
-    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(claude_klabauter_clone))
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
     rc_path = tmp_path / ".bashrc"
     rc_path.write_text("# pre-existing content\n")
 
@@ -89,11 +89,11 @@ def test_check_only_reports_would_install_and_does_not_mutate(
 
 
 def test_check_only_when_sentinel_already_present_reports_ready(
-    capsys, monkeypatch, tmp_path, claude_klabauter_clone
+    capsys, monkeypatch, tmp_path, agent_klabauter_clone
 ):
-    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(claude_klabauter_clone))
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
     rc_path = tmp_path / ".bashrc"
-    guard_src = str(claude_klabauter_clone / "bin" / "shell-init-guard.py")
+    guard_src = str(agent_klabauter_clone / "bin" / "shell-init-guard.py")
     rc_path.write_text(f"# pre-existing content\n\n{seam._render_block(guard_src)}\n")
     before = rc_path.read_text()
 
@@ -110,9 +110,9 @@ def test_check_only_when_sentinel_already_present_reports_ready(
 
 
 def test_live_run_writes_sentinel_block_and_preserves_prior_content(
-    capsys, monkeypatch, tmp_path, claude_klabauter_clone
+    capsys, monkeypatch, tmp_path, agent_klabauter_clone
 ):
-    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(claude_klabauter_clone))
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
     rc_path = tmp_path / ".bashrc"
     rc_path.write_text("# pre-existing content\nexport FOO=bar\n")
 
@@ -125,7 +125,7 @@ def test_live_run_writes_sentinel_block_and_preserves_prior_content(
     # Prior content preserved verbatim (append, not clobber).
     assert contents.startswith("# pre-existing content\nexport FOO=bar\n")
     assert seam.SENTINEL in contents
-    guard_src = str(claude_klabauter_clone / "bin" / "shell-init-guard.py")
+    guard_src = str(agent_klabauter_clone / "bin" / "shell-init-guard.py")
     assert guard_src in contents
     assert 'eval "$(python3 "$_cc_fsize_guard" 2>/dev/null)"' in contents
     # `-f`, never `-x`: the guard ships 100644 and is interpreter-invoked, so
@@ -140,13 +140,13 @@ def test_live_run_writes_sentinel_block_and_preserves_prior_content(
 
 
 def test_legacy_begin_only_block_is_replaced_not_duplicated(
-    capsys, monkeypatch, tmp_path, claude_klabauter_clone
+    capsys, monkeypatch, tmp_path, agent_klabauter_clone
 ):
     """The pre-C6 BEGIN-only block tests `-x` on a 100644 guard, so it never
     ran; it is replaced by the current block and the rc's other content stays."""
-    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(claude_klabauter_clone))
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
     rc_path = tmp_path / ".bashrc"
-    guard_src = str(claude_klabauter_clone / "bin" / "shell-init-guard.py")
+    guard_src = str(agent_klabauter_clone / "bin" / "shell-init-guard.py")
     rc_path.write_text(
         "# pre-existing content\n"
         f"\n{seam.SENTINEL}\n"
@@ -169,9 +169,9 @@ def test_legacy_begin_only_block_is_replaced_not_duplicated(
 
 
 def test_block_naming_another_engine_clone_is_rewritten_to_the_resolved_one(
-    capsys, monkeypatch, tmp_path, claude_klabauter_clone
+    capsys, monkeypatch, tmp_path, agent_klabauter_clone
 ):
-    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(claude_klabauter_clone))
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
     rc_path = tmp_path / ".bashrc"
     other = str(tmp_path / "other-engine" / "bin" / "shell-init-guard.py")
     rc_path.write_text(f"# keep\n\n{seam._render_block(other)}\n", newline="\n")
@@ -183,23 +183,23 @@ def test_block_naming_another_engine_clone_is_rewritten_to_the_resolved_one(
     text = rc_path.read_text()
     assert text.count(seam.SENTINEL) == 1
     assert other not in text
-    assert str(claude_klabauter_clone / "bin" / "shell-init-guard.py") in text
+    assert str(agent_klabauter_clone / "bin" / "shell-init-guard.py") in text
     assert text.startswith("# keep\n")
     assert seam.main(["--check-only", "--rc", str(rc_path)]) == 0
 
 
-def test_running_engine_outranks_the_registry(monkeypatch, tmp_path, claude_klabauter_clone):
+def test_running_engine_outranks_the_registry(monkeypatch, tmp_path, agent_klabauter_clone):
     registered = tmp_path / "registered"
     registered.mkdir()
     monkeypatch.setattr(seam._machine_resolver, "registry_get", lambda key: str(registered))
-    monkeypatch.setattr(seam, "_running_engine_root", lambda: str(claude_klabauter_clone))
-    assert seam.resolve_claude_klabauter_clone() == str(claude_klabauter_clone)
+    monkeypatch.setattr(seam, "_running_engine_root", lambda: str(agent_klabauter_clone))
+    assert seam.resolve_agent_klabauter_clone() == str(agent_klabauter_clone)
 
 
 def test_live_run_is_idempotent_on_second_invocation(
-    capsys, monkeypatch, tmp_path, claude_klabauter_clone
+    capsys, monkeypatch, tmp_path, agent_klabauter_clone
 ):
-    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(claude_klabauter_clone))
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
     rc_path = tmp_path / ".bashrc"
     rc_path.write_text("# pre-existing content\n")
 
@@ -225,10 +225,10 @@ def test_live_run_is_idempotent_on_second_invocation(
 # ---------------------------------------------------------------------------
 
 
-def test_graceful_skip_when_claude_klabauter_not_resolvable(capsys, tmp_path):
+def test_graceful_skip_when_agent_klabauter_not_resolvable(capsys, tmp_path):
     """Condition 1 of 3 — the repo is not registered at all. The message must
     name registration, and must not be shared with the two conditions below
-    (bug fix, 2026-08-22: all three printed "claude-klabauter not found")."""
+    (bug fix, 2026-08-22: all three printed "agent-klabauter not found")."""
     rc_path = tmp_path / ".bashrc"
     rc_path.write_text("# pre-existing content\n")
 
@@ -237,8 +237,8 @@ def test_graceful_skip_when_claude_klabauter_not_resolvable(capsys, tmp_path):
     assert rc == 0
     out = capsys.readouterr().out
     assert (
-        "shell_init_guard: skipped (claude-klabauter not registered — "
-        "set REPO_PROJECT_MAKIMA or machine-local repos.claude_klabauter)"
+        "shell_init_guard: skipped (agent-klabauter not registered — "
+        "set REPO_PROJECT_MAKIMA or machine-local repos.agent_klabauter)"
     ) in out
     # No mutation — graceful no-op leaves the rc file untouched.
     assert rc_path.read_text() == "# pre-existing content\n"
@@ -249,7 +249,7 @@ def test_graceful_skip_when_guard_script_missing(capsys, monkeypatch, tmp_path):
     there. The message names the path it looked for; it must never claim the
     repo is missing, which sends the operator hunting for a repo that is
     present."""
-    empty_clone = tmp_path / "claude-klabauter-empty"
+    empty_clone = tmp_path / "agent-klabauter-empty"
     empty_clone.mkdir()
     monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(empty_clone))
     rc_path = tmp_path / ".bashrc"
@@ -269,7 +269,7 @@ def test_graceful_skip_when_guard_script_not_readable(capsys, monkeypatch, tmp_p
     """Condition 3 of 3 — the guard file is present but `python3` could not
     read it. Readability, not the execute bit, is what decides whether the
     interpreter can run it; the message names that condition and no other."""
-    clone = tmp_path / "claude-klabauter-unreadable"
+    clone = tmp_path / "agent-klabauter-unreadable"
     (clone / "bin").mkdir(parents=True)
     guard = clone / "bin" / "shell-init-guard.py"
     guard.write_text("#!/usr/bin/env python3\nprint('')\n")
@@ -301,12 +301,12 @@ def test_graceful_skip_when_guard_script_not_readable(capsys, monkeypatch, tmp_p
     assert rc_path.read_text() == "# pre-existing content\n"
 
 
-def test_non_executable_guard_still_installs(capsys, monkeypatch, tmp_path, claude_klabauter_clone):
-    """The exec bit is not a condition. Claude-klabauter's `bin/` is committed 100644
+def test_non_executable_guard_still_installs(capsys, monkeypatch, tmp_path, agent_klabauter_clone):
+    """The exec bit is not a condition. Agent-klabauter's `bin/` is committed 100644
     and invoked through `python3 <path>`, and no mode bit survives a Windows
     checkout — gating on one skipped the install on every clone, under a
     message that named a missing repo (bug fix, 2026-08-22)."""
-    guard = claude_klabauter_clone / "bin" / "shell-init-guard.py"
+    guard = agent_klabauter_clone / "bin" / "shell-init-guard.py"
     # Precondition holds only where an execute bit exists to be absent from —
     # Windows' os.access(X_OK) reports true for any readable file regardless
     # of chmod, so there is no "non-executable" state to assert there. The
@@ -314,7 +314,7 @@ def test_non_executable_guard_still_installs(capsys, monkeypatch, tmp_path, clau
     # test actually guards, on every platform.
     if sys.platform != "win32":
         assert not os.access(guard, os.X_OK)
-    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(claude_klabauter_clone))
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
     rc_path = tmp_path / ".bashrc"
     rc_path.write_text("# pre-existing content\n")
 
@@ -327,10 +327,10 @@ def test_non_executable_guard_still_installs(capsys, monkeypatch, tmp_path, clau
     assert seam.SENTINEL in rc_path.read_text()
 
 
-def test_seam_never_consults_the_execute_bit(monkeypatch, tmp_path, claude_klabauter_clone):
+def test_seam_never_consults_the_execute_bit(monkeypatch, tmp_path, agent_klabauter_clone):
     """Fails loudly if any future edit re-introduces an X_OK probe on the
     guard path, at either the install gate or anywhere else in `main()`."""
-    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(claude_klabauter_clone))
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
     rc_path = tmp_path / ".bashrc"
     real_access = seam.os.access
     x_ok_probes = []
@@ -346,9 +346,9 @@ def test_seam_never_consults_the_execute_bit(monkeypatch, tmp_path, claude_klaba
     assert x_ok_probes == []
 
 
-def test_rc_created_fresh_when_absent(monkeypatch, tmp_path, claude_klabauter_clone):
+def test_rc_created_fresh_when_absent(monkeypatch, tmp_path, agent_klabauter_clone):
     """rc_path doesn't exist yet — a genuinely fresh operator env."""
-    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(claude_klabauter_clone))
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
     rc_path = tmp_path / "new-rc-file"
     assert not rc_path.exists()
 
@@ -361,9 +361,9 @@ def test_rc_created_fresh_when_absent(monkeypatch, tmp_path, claude_klabauter_cl
 
 @pytest.mark.skipif(sys.platform != "win32", reason="suffix is native-Windows only")
 def test_native_windows_status_row_discloses_powershell_gap(
-    capsys, monkeypatch, tmp_path, claude_klabauter_clone
+    capsys, monkeypatch, tmp_path, agent_klabauter_clone
 ):
-    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(claude_klabauter_clone))
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
     monkeypatch.delenv("MSYSTEM", raising=False)
     rc_path = tmp_path / ".bashrc"
 
@@ -375,8 +375,8 @@ def test_native_windows_status_row_discloses_powershell_gap(
     ) in capsys.readouterr().out
 
 
-def test_mutation_switch_refuses_the_rewrite_and_leaves_the_rc(capsys, monkeypatch, tmp_path, claude_klabauter_clone):
-    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(claude_klabauter_clone))
+def test_mutation_switch_refuses_the_rewrite_and_leaves_the_rc(capsys, monkeypatch, tmp_path, agent_klabauter_clone):
+    monkeypatch.setenv("REPO_PROJECT_MAKIMA", str(agent_klabauter_clone))
     monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
     rc_path = tmp_path / ".bashrc"
     rc_path.write_text("# keep\n")

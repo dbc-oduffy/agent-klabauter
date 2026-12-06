@@ -14,7 +14,7 @@ Branches covered:
   2. Invalid JSON   — ping 'not json' → _fatal_stderr → exit 1, error JSON on
                       STDERR, stdout empty.  (Also covers branch 7 — stream check.)
   3. _origin_worktree injection — worktree-scoped op (a test-owned probe) run
-                      inside the claude-klabauter repo succeeds in dispatching (proves injection fires).
+                      inside the agent-klabauter repo succeeds in dispatching (proves injection fires).
   4. C2 regression  — none-scoped op (ping) run from a non-git temp dir exits 0,
                       proving _resolve_repo_root is NOT called for none-scoped ops.
   5. --repo honored — the same worktree-scoped probe with --repo <root> resolves the
@@ -155,7 +155,7 @@ def _invoke(*args: str, cwd: str | Path | None = None, env: dict | None = None,
 
     Args:
         *args:   Arguments after ``python -m coordinator_core.invoke``.
-        cwd:     Working directory for the subprocess (default: claude-klabauter repo root).
+        cwd:     Working directory for the subprocess (default: agent-klabauter repo root).
         env:     Environment dict (default: _make_env()).
         timeout: subprocess.run timeout in seconds (default: 30).
     """
@@ -559,6 +559,42 @@ def test_params_file_dash_reads_stdin():
         f"ping via --params-file - must exit 0; got {result.returncode}.\n"
         f"stdout: {result.stdout!r}\nstderr: {result.stderr!r}"
     )
+    assert json.loads(result.stdout).get("ok") is True
+
+
+def _ping_bare(*args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-m", "coordinator_core.invoke", "ping", *args,
+         "--bare", "--allow-unstamped-dispatch"],
+        input=stdin,
+        capture_output=True,
+        timeout=30,
+        cwd=str(_PROJECT_ROOT),
+        env=_make_env(),
+        creationflags=_NO_CONSOLE,
+    )
+
+
+def test_params_file_with_utf8_bom_exits_zero(tmp_path):
+    params_path = tmp_path / "bom-params.json"
+    params_path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"m": "café"}).encode("utf-8"))
+    result = _ping_bare("--params-file", str(params_path))
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout).get("ok") is True
+
+
+def test_params_file_dash_with_utf8_bom_stdin_exits_zero():
+    body = b"\xef\xbb\xbf" + json.dumps({"m": "café"}).encode("utf-8")
+    result = _ping_bare("--params-file", "-", stdin=body)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout).get("ok") is True
+
+
+def test_params_file_bom_free_non_ascii_payload_unchanged(tmp_path):
+    params_path = tmp_path / "plain-params.json"
+    params_path.write_bytes(json.dumps({"m": "café ☃"}, ensure_ascii=False).encode("utf-8"))
+    result = _ping_bare("--params-file", str(params_path))
+    assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout).get("ok") is True
 
 

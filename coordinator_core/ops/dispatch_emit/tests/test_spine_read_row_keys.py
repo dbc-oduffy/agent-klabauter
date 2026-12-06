@@ -127,3 +127,18 @@ def test_stage_role_is_a_known_key_and_does_not_warn(tmp_path: Path, caplog: pyt
 def test_exports_for_readiness_consumers() -> None:
     assert ROW_KEY_ALIASES["model"] == "agent_model"
     assert {"model", "agent_model", "effort"} <= KNOWN_ROW_KEYS
+
+
+def test_box_requires_is_a_known_key_and_does_not_warn(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    assert "box_requires" in KNOWN_ROW_KEYS
+    _plan(tmp_path, "  box_requires:\n    settings_keys: []\n")
+    with caplog.at_level(logging.WARNING):
+        read_spine(tmp_path / PLAN_REL)
+    assert not any("does not read" in r.getMessage() for r in caplog.records)
+
+
+def test_a_row_key_the_emitter_consumes_is_not_warned(tmp_path: Path, caplog) -> None:
+    _plan(tmp_path, "  expect_partial: true\n")
+    with caplog.at_level(logging.WARNING):
+        read_spine(tmp_path / PLAN_REL)
+    assert "expect_partial" not in caplog.text

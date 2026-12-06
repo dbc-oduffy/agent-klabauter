@@ -26,7 +26,7 @@ _ENGINE_ROOT = Path(__file__).resolve().parents[2]
 
 def _trees() -> dict:
     flat = merged_flat_registry()
-    trees = {"claude-klabauter": _ENGINE_ROOT}
+    trees = {"agent-klabauter": _ENGINE_ROOT}
     content = flat.get("repos.content_root")
     if content:
         trees["content-root"] = Path(content)

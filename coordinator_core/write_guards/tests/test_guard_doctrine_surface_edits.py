@@ -173,7 +173,7 @@ def test_advisory_log_never_creates_a_session_dir(tmp_path: Path, monkeypatch: p
 
 # ---------------------------------------------------------------------------
 # Cross-repo anchoring: the two DoE-only surfaces follow the DoE root, not the
-# session's cwd (measured 2026-09-17 from a claude-klabauter session).
+# session's cwd (measured 2026-09-17 from a agent-klabauter session).
 # ---------------------------------------------------------------------------
 
 _DOE_ONLY_RELATIVES = [
@@ -187,7 +187,7 @@ def two_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A DoE root and an unrelated session repo, with the pointer resolved to
     the former and `_git_root()` to the latter. Clears the module's
     per-process content-root memo before and after."""
-    doe = tmp_path / "coordinator-content-repo"
+    doe = tmp_path / "DoE-claude"
     (doe / "coordinator" / "snippets").mkdir(parents=True)
     (doe / "global-doctrine").mkdir(parents=True)
     (doe / ".git").mkdir()

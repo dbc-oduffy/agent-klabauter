@@ -115,14 +115,14 @@ def _patch_registry(monkeypatch, table, aliases=None) -> None:
 
 
 def test_gated_row_carries_the_registered_owner_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_registry(monkeypatch, {"repos.claude_klabauter": "OWNER/ROOT"})
-    reply = _stage(tmp_path, _plan(_owned_gate("claude-klabauter")))
+    _patch_registry(monkeypatch, {"repos.agent_klabauter": "OWNER/ROOT"})
+    reply = _stage(tmp_path, _plan(_owned_gate("agent-klabauter")))
     assert [(g["id"], g["owner_root"]) for g in reply["gated"]] == [("G1", "OWNER/ROOT")]
 
 
 def test_gated_row_without_a_registry_entry_has_empty_owner_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_registry(monkeypatch, {})
-    reply = _stage(tmp_path, _plan(_owned_gate("claude-klabauter")))
+    reply = _stage(tmp_path, _plan(_owned_gate("agent-klabauter")))
     assert reply["gated"][0]["owner_root"] == ""
 
 
@@ -137,13 +137,13 @@ def test_aliased_owner_resolves_through_the_alias_key(tmp_path: Path, monkeypatc
 def test_owner_root_resolution_spawns_no_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import subprocess
 
-    _patch_registry(monkeypatch, {"repos.claude_klabauter": "OWNER/ROOT"})
+    _patch_registry(monkeypatch, {"repos.agent_klabauter": "OWNER/ROOT"})
 
     def _boom(*a, **k):
         raise AssertionError("spawned a process")
 
     monkeypatch.setattr(subprocess, "Popen", _boom)
-    reply = _stage(tmp_path, _plan(_owned_gate("claude-klabauter")))
+    reply = _stage(tmp_path, _plan(_owned_gate("agent-klabauter")))
     assert reply["gated"][0]["owner_root"] == "OWNER/ROOT"
 
 

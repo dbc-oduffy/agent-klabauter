@@ -3,7 +3,7 @@
 docs/plans/2026-08-19-the-published-engine-says-what-it-was-published-from.md
 (C1). `_round_pin_source_sha` already resolves and prints the round-pinned
 sha per contributing git toplevel; nothing durable survived the round, so no
-consumer could later answer "which revision of claude-klabauter is actually running in
+consumer could later answer "which revision of agent-klabauter is actually running in
 the published build?" (the DR-326 stale-dispatch incident the plan
 documents). This is the durable record that closes that gap.
 

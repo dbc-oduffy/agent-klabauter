@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""statusline — render `<peer-name> · <model> · <effort> · <gauge>` and publish the context reading.
+"""statusline [claude|grok|agy] — render `<peer-name> · <model> · <effort> · <gauge> · <spend>` and publish the context reading.
+
+ONE ENTRYPOINT, ONE LINE. Every host's status-line command is `<settings-home>/bin/statusline <host>`;
+`canonical_line` is the only formatter, and the engine's renderers (Codex bar, Vibe title) call it too.
 
 THE LABEL IS AN ADDRESS, NOT A DECORATION. The leading segment is the name this
 session answers to over SendMessage, so an operator can read one terminal's
@@ -112,7 +115,7 @@ def _cost_path(session_id: str) -> Path:
     return _settings_home() / "state" / "session-cost" / f"{_safe_stem(session_id)}.json"
 
 
-def _session_cost_segment(payload: dict, session_id: str) -> str | None:
+def _session_cost_segment(payload: dict, session_id: str, *, styled: bool = True) -> str | None:
     """The dimmed `~$N.NN` whole-session cost, or None. Any failure omits the segment."""
     transcript = payload.get("transcript_path")
     if not session_id or not isinstance(transcript, str) or not transcript:
@@ -125,7 +128,8 @@ def _session_cost_segment(payload: dict, session_id: str) -> str | None:
         rec = json.loads(cost_path.read_text(encoding="utf-8"))
         if (rec.get("complete") and rec.get("files") and time.time() < rec.get("fresh_until", 0)
                 and Path(transcript).stat().st_size == rec["main_size"]):
-            return _colorize(None, f"~${max(0.0, rec['usd_total']):.2f}")
+            text = f"~${max(0.0, rec['usd_total']):.2f}"
+            return _colorize(None, text) if styled else text
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     try:
@@ -134,7 +138,7 @@ def _session_cost_segment(payload: dict, session_id: str) -> str | None:
             transcript, cost_path, now=time.time(), byte_budget=cost.BYTE_BUDGET))
     except Exception:  # noqa: BLE001 -- the cost field must never blank the line
         return None
-    return _colorize(None, text) if text else None
+    return _colorize(None, text) if text and styled else text
 
 
 def _session_registry_dir(*args, **kwargs):
@@ -193,10 +197,12 @@ _PEER_RESCAN_AFTER_SEC = 30
 
 
 def _settings_home() -> Path:
+    base = Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
     override = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    if override:
+    if override and not (new.exists() and os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))):
         return Path(override)
-    return Path.home() / ".coordinator-claude-settings"
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def _safe_stem(session_id: str) -> str:
@@ -207,12 +213,12 @@ def _sidecar_path(session_id: str) -> Path:
     """FROZEN CROSS-PLANE CONTRACT (DR-190 § 10, 2026-09-02). The path shape
     `<settings-home>/state/context-window/<session_id>.json` and, in the
     written record, the keys `captured_at` and `context_window` are consumed
-    by claude-klabauter's context-pressure advisory. Renaming either the path
+    by agent-klabauter's context-pressure advisory. Renaming either the path
     shape or those two keys breaks that advisory silently -- it has no other
     consumer today, so nothing on this side would notice the break.
     `$comment`: do not rename `_sidecar_path`'s output location or the
     `captured_at`/`context_window` keys in `_publish` without a coordinated
-    change on claude-klabauter's side."""
+    change on agent-klabauter's side."""
     return _settings_home() / "state" / "context-window" / f"{_safe_stem(session_id)}.json"
 
 
@@ -268,7 +274,7 @@ def _publish(payload: dict, session_id: str) -> None:
 
     FROZEN (DR-190 § 10): the written record's `captured_at` and
     `context_window` keys are a cross-plane contract consumed by
-    claude-klabauter's context-pressure advisory -- see `_sidecar_path`'s
+    agent-klabauter's context-pressure advisory -- see `_sidecar_path`'s
     docstring. Do not rename them."""
     context = payload.get("context_window")
     if not isinstance(context, dict) or not session_id:
@@ -580,6 +586,24 @@ def _percentage(context: object) -> int | None:
     return min(100, round(raw))
 
 
+def _current_context_tokens(context: dict, defaults) -> float | None:
+    """Tokens in the live context from `current_usage`; None when absent. The payload's
+    `total_input_tokens` is a session-cumulative counter and is never read.
+
+    trap: the harness reports `used_percentage` against varying denominators (the 1M window for
+    some sessions, a smaller auto-compact window for others), so percent x window overstates use.
+    """
+    usage = context.get("current_usage")
+    if not isinstance(usage, dict):
+        return None
+    parts = [defaults._number(usage.get(k)) for k in
+             ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")]
+    if any(p is not None and p < 0 for p in parts):
+        return None
+    parts = [p for p in parts if p is not None]
+    return sum(parts) if parts else None
+
+
 def _gauge_value(context: object) -> int | None:
     """The one context figure shown. Default: percent of the pre-compaction budget, so the
     auto-compact threshold reads 100. With `COORDINATOR_STATUSLINE_GAUGE=total` it is instead the
@@ -588,18 +612,23 @@ def _gauge_value(context: object) -> int | None:
     The threshold is derived in `compaction_defaults.threshold_tokens` (the payload carries none).
     When it cannot be derived the gauge is unknown (`_UNKNOWN_PCT`), never a guessed number.
     """
-    total = _percentage(context)
-    if total is None:
+    if not isinstance(context, dict):
         return None
     if os.environ.get(_GAUGE_ENV, "").strip().lower() == "total":
-        return total
-    raw = context.get("used_percentage")
-    window = context.get("context_window_size")
-    threshold, _why = _compaction_defaults().threshold_tokens(window)
-    if threshold:
-        used_tokens = raw / 100.0 * _compaction_defaults()._number(window)
-        return min(100, round(used_tokens / threshold * 100))
-    return None
+        return _percentage(context)
+    defaults = _compaction_defaults()
+    window = defaults._number(context.get("context_window_size"))
+    threshold, _why = defaults.threshold_tokens(window)
+    if not threshold:
+        return None
+    used_tokens = _current_context_tokens(context, defaults)
+    if used_tokens is None:
+        # trap: a percentage of the whole window only stands in for tokens when the compaction budget spans that window.
+        raw = _percentage(context)
+        if raw is None or window is None or threshold < window - defaults.BUFFER_TOKENS:
+            return None
+        used_tokens = raw / 100.0 * window
+    return min(100, round(used_tokens / threshold * 100))
 
 
 def _gauge_text(value: int | None) -> str:
@@ -611,6 +640,51 @@ def _gauge_text(value: int | None) -> str:
         return f"{value}%"
     filled = min(_BAR_CELLS, round(value / 100 * _BAR_CELLS))
     return f"{_BAR_FULL * filled}{_BAR_EMPTY * (_BAR_CELLS - filled)} {value}%"
+
+
+UNKNOWN = "unknown"
+#: Hosts with a status-line command surface; each runs `<settings-home>/bin/statusline <host>`.
+HOSTS = ("claude", "grok", "agy")
+
+
+def spend_text(usd: object, partial: bool = False) -> str | None:
+    """`~$N.NN`, `+` appended when coverage is partial; None for an unobserved or non-finite figure."""
+    if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not math.isfinite(usd):
+        return None
+    return f"~${max(0.0, usd):.2f}" + ("+" if partial else "")
+
+
+def canonical_line(name: str | None, model: str | None, effort: str | None, pct: object,
+                   spend: str | None, workflow: str | None = None, *, glyphs: tuple = (),
+                   styled: bool = False) -> str:
+    """The one status line every host renders: `name · model · effort · gauge · spend[ · workflow]`.
+
+    invariant: every slot is always present and an unobserved one reads `unknown` (the gauge `▱▱▱▱▱ –`),
+    never zero; Claude, Grok, agy, Codex's bar and Vibe's title all format through here.
+    `pct` is percent of the pre-compaction budget used. `styled` adds the Claude tones.
+    """
+    value = None if isinstance(pct, bool) or not isinstance(pct, (int, float)) or not math.isfinite(pct) else round(pct)
+    gauge = _gauge_text(value)
+    spend = spend or UNKNOWN
+    sep = " · "
+    if styled:
+        gauge, spend, sep = _colorize(value, gauge), _colorize(None, spend), _colorize(None, sep)
+    segments = [*(g for g in glyphs if g), name or UNKNOWN, model or UNKNOWN, effort or UNKNOWN, gauge, spend]
+    if workflow:
+        segments.append(workflow)
+    return sep.join(segments)
+
+
+def _peer_host_line(host: str, payload: dict | None) -> str:
+    """One peer host's payload through the engine's `coordinator_core.tui_status.<host>.status_fields`."""
+    found: dict = {}
+    if payload is not None:
+        try:
+            found = _engine_module(f"coordinator_core.tui_status.{host}").status_fields(payload) or {}
+        except Exception:  # noqa: BLE001 -- an unresolvable engine renders every slot unknown, never a blank line
+            found = {}
+    return canonical_line(found.get("name"), found.get("model"), found.get("effort"), found.get("context_pct"),
+                          found.get("spend"), found.get("workflow"))
 
 
 def _workspace_root(payload: dict) -> str | None:
@@ -647,8 +721,6 @@ def _uhura_record(repo_root: str):
     uhura = _uhura_module()
     if uhura is None:
         return None
-    if _tree_carries_helpers():
-        return uhura.read_record(repo_root)
     return uhura.read_record(_group_em_helper("atomic_record"), repo_root)
 
 
@@ -811,6 +883,10 @@ def main(argv: list[str] | None = None) -> int:
     _stdout_utf8()
     if args[:1] == ["--selftest"]:
         return _selftest()
+    if args[:1] and args[0] not in HOSTS:
+        sys.stdout.write(canonical_line(None, None, None, None, None) + "\n")
+        return 0
+    host = args[0] if args[:1] else "claude"
 
     raw = _read_raw_stdin()
     try:
@@ -819,6 +895,10 @@ def main(argv: list[str] | None = None) -> int:
         payload = None
     if not isinstance(payload, dict):
         payload = None
+
+    if host != "claude":
+        sys.stdout.write(_peer_host_line(host, payload) + "\n")
+        return 0
 
     session_id = str(payload.get("session_id") or "") if payload is not None else ""
     if payload is not None:
@@ -847,20 +927,15 @@ def main(argv: list[str] | None = None) -> int:
     # is unaffected: a session can hold both, and scarlet answers "will a PM
     # message come from this window" -- the scarcer fact a reader scans for.
     holds_uhura = _holds_uhura(payload, session_id)
-    if label and holds_uhura:
-        label = _colorize_scarlet(label)
-    elif standing and label:
-        label = _colorize_gold(label)
     # The receiver leads the line, ahead of the standing, for the same reason.
     # The two glyphs coexist rather than displacing each other -- each keeps
     # its own colour so neither reads as the other.
     receiver = _colorize_scarlet(_UHURA_GLYPH) if holds_uhura else None
-    segments = [s for s in (receiver, standing, label, model, effort) if s]
-    segments.append(_colorize(pct, _gauge_text(pct)))
-    cost = _session_cost_segment(payload, session_id)
-    if cost:
-        segments.append(cost)
-    sys.stdout.write(_colorize(None, " · ").join(segments) + "\n")
+    label_color = _colorize_scarlet if holds_uhura else _colorize_gold if standing else None
+    if label and label_color:
+        label = label_color(label)
+    cost = _session_cost_segment(payload, session_id, styled=False)
+    sys.stdout.write(canonical_line(label, model, effort, pct, cost, glyphs=(receiver, standing), styled=True) + "\n")
     return 0
 
 

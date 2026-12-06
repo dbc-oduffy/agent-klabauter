@@ -59,6 +59,6 @@
   "end_under_bar": true,
   "method": "distill.scope projection priced by project_run_cost, bytes/4",
   "mode": "baseline",
-  "repo_key": "repos.doe_claude",
+  "repo_key": "repos.content_root",
   "schema": "backlog-first-pass-tokens/v1"
 }

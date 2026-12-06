@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
-from typing import Callable, Iterator, Mapping, Sequence
+from typing import Callable, Iterator, Mapping, Optional, Sequence
 
 import yaml
 
@@ -1102,6 +1102,20 @@ def _open_plan_row_ids(plan: Path) -> tuple[str, ...]:
     )
 
 
+def xs_writes_refusal(arm: str, sizing: Mapping, writes: object) -> Optional[str]:
+    """The XS empty-footprint refusal, shared by the submit gate (early: an EM submitting
+    an XS sizing with no `writes` is refused BEFORE a fire burns) and
+    `collect_fire_refusals` (the fire's own backstop). A non-list `writes` (e.g. a single
+    named path as a string) is a footprint claim the submit gates own; this check never
+    judges its shape."""
+    if arm == ARM_XS and not (writes if isinstance(writes, (list, tuple)) else ()) and not slice_writes(sizing):
+        return (
+            "XS needs `writes` (the ask's file footprint): a sizing carries no footprint; "
+            "name it as args.writes beside args.sizing"
+        )
+    return None
+
+
 def collect_fire_refusals(
     sizing: Mapping,
     *,
@@ -1147,11 +1161,9 @@ def collect_fire_refusals(
     route = effective_route(sizing)
     if route != expected:
         out.append(f"`route` is {route!r}, but arm {arm!r} fires only route {expected!r}")
-    if arm == ARM_XS and not list(writes) and not slice_writes(sizing):
-        out.append(
-            "XS needs `writes` (the ask's file footprint): a sizing carries no footprint; "
-            "name it as args.writes beside args.sizing"
-        )
+    xs_refusal = xs_writes_refusal(arm, sizing, writes)
+    if xs_refusal is not None:
+        out.append(xs_refusal)
     if arm == ARM_S and repo_root is not None:
         plan_rel = s_plan_located(repo_root, sizing_rel)
         try:

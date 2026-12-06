@@ -4,9 +4,9 @@ coordinator_core.ops.engine_drift — JSON-RPC "engine.drift" operation.
 Purpose: a read-only drift PROBE for the running coordinator_core engine — compares the
 running engine's SOURCE-HEAD (resolve_engine_source_head(), engine_version.py: HEAD for a
 source tree, the publish stamp for the mirror) against the committed known-good floor
-(MIN_KNOWN_GOOD_SHA, a claude-klabauter sha) and reports which of THREE states apply. Ancestry runs
-in a git dir that holds claude-klabauter history: the engine's own repo for a source tree,
-engine_root.engine_source_root() for the mirror (history is distinct from claude-klabauter's).
+(MIN_KNOWN_GOOD_SHA, a agent-klabauter sha) and reports which of THREE states apply. Ancestry runs
+in a git dir that holds agent-klabauter history: the engine's own repo for a source tree,
+engine_root.engine_source_root() for the mirror (history is distinct from agent-klabauter's).
 Mirrors the offers-not-nags shape of coordinator-content-repo's check-plugin-drift.sh (adapted, not
 re-derived): silent when clean, an offer naming the concrete refresh action when behind,
 and — the one genuine correctness gap this op closes relative to a naive two-state
@@ -18,7 +18,7 @@ THREE states (do not collapse to two):
                       the delta and the refresh action (offers-not-nags: lead with the fix).
   - "indeterminate"— running SHA is unresolved (git absent / not a repo / detached HEAD /
                       shallow clone, unstamped mirror) OR ancestry could not be computed
-                      (floor absent, shallow, no registered claude-klabauter source tree, git error).
+                      (floor absent, shallow, no registered agent-klabauter source tree, git error).
                       Result carries "cause". This is NEITHER
                       silent-clean NOR a behind-floor alarm: treating "unknown" as clean
                       is a false all-clear on exactly the broken-checkout condition most
@@ -30,8 +30,8 @@ THREE states (do not collapse to two):
 Mirror with no registered source tree adds two more states, decided from the clone's refs
 files (no spawn): "current" (HEAD == origin/candidate) and "unverifiable_here" (HEAD differs).
 
-Decision provenance: chunk C3 of the claude-klabauter-engine-version-surface-drift-probe plan.
-Spec backlink: pln-claude-klabauter-engine-version-surface--c130a8
+Decision provenance: chunk C3 of the agent-klabauter-engine-version-surface-drift-probe plan.
+Spec backlink: pln-agent-klabauter-engine-version-surface--c130a8
 
 Self-registration: importing this module calls register_op("engine.drift", ...) as a
 side-effect (same pattern as ops/emit_cadence.py / ops/artifact_emit.py).
@@ -127,13 +127,13 @@ def classify_drift(
             f"floor ({floor_sha[:12]}) could not be computed"
         )
         if cause == CAUSE_SOURCE_HISTORY_UNAVAILABLE:
-            reason = "no claude-klabauter source tree is registered on this box"
+            reason = "no agent-klabauter source tree is registered on this box"
             head = (
                 "engine version indeterminate — cannot verify freshness. "
                 f"The engine's source-head ({running_sha[:12]}) is known, but comparing it "
-                f"with the floor ({floor_sha[:12]}) needs the claude-klabauter source history"
+                f"with the floor ({floor_sha[:12]}) needs the agent-klabauter source history"
             )
-            tail = ": no source tree is registered on this box. Register the claude-klabauter checkout as the engine source."
+            tail = ": no source tree is registered on this box. Register the agent-klabauter checkout as the engine source."
         elif cause == CAUSE_FLOOR_ABSENT:
             reason = (
                 f"floor commit {floor_sha[:12]} is not an object in this full (non-shallow) "
@@ -250,7 +250,7 @@ def _read_origin_candidate(engine_dir: Path) -> Optional[str]:
 def _mirror_only_verdict(head, floor: str, engine_dir: Path) -> dict:
     """Verdict for a mirror with no registered source tree, from the clone's own refs.
 
-    Floor ancestry needs claude-klabauter history this box lacks, so a stamped HEAD that is the
+    Floor ancestry needs agent-klabauter history this box lacks, so a stamped HEAD that is the
     last-fetched published head is `current` (floor unchecked, said so) and any other
     stamped HEAD is `unverifiable_here`. Unreadable refs return an
     `indeterminate` result with cause `refs_unreadable`.
@@ -275,17 +275,17 @@ def _mirror_only_verdict(head, floor: str, engine_dir: Path) -> dict:
             "running_sha": head.sha,
             "floor_sha": floor,
             "floor_checked": False,
-            "reason": "engine clone HEAD is the last-fetched origin/candidate; floor ancestry needs claude-klabauter history, absent on this box",
+            "reason": "engine clone HEAD is the last-fetched origin/candidate; floor ancestry needs agent-klabauter history, absent on this box",
         }
     return {
         "state": "unverifiable_here",
         "cause": CAUSE_SOURCE_HISTORY_UNAVAILABLE,
         "running_sha": head.sha,
         "floor_sha": floor,
-        "reason": "engine clone HEAD differs from origin/candidate and no claude-klabauter source tree is registered",
+        "reason": "engine clone HEAD differs from origin/candidate and no agent-klabauter source tree is registered",
         "notice": (
             f"engine freshness unverifiable here — the engine clone HEAD ({head.engine_head[:12]}) "
-            f"is not origin/candidate ({candidate[:12]}) and floor ancestry needs the claude-klabauter "
+            f"is not origin/candidate ({candidate[:12]}) and floor ancestry needs the agent-klabauter "
             "source history. Pull the engine checkout to origin/candidate."
         ),
     }
@@ -302,7 +302,7 @@ def probe_engine_drift(engine_dir: Optional[Path] = None) -> dict:
     """
     from coordinator_core.engine_root import engine_source_root
 
-    engine_dir = engine_dir if engine_dir is not None else Path(__file__).resolve().parent.parent
+    engine_dir = engine_dir if engine_dir is not None else Path(__file__).resolve().parents[2]
     ident = engine_identity(engine_dir)
     head = resolve_engine_source_head(engine_dir)._replace(sha=ident.sha)
     floor = MIN_KNOWN_GOOD_SHA

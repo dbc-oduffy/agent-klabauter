@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-workflow-watch.py — CLI trampoline over claude-klabauter
+workflow-watch.py — CLI trampoline over agent-klabauter
 coordinator_core.workflow_watch.main.
 
 Purpose: give the watcher a settings-home launcher, so the `Monitor(...)`
@@ -56,7 +56,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"workflow-watch.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"workflow-watch.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(f"workflow-watch.py: coordinator_core.workflow_watch not importable: {exc}", file=sys.stderr)

@@ -1,11 +1,19 @@
-"""workflow.fire_wait: one non-blocking refreshed read plus the landing commit sha at exit."""
+"""Fire status and the headless halt commit report."""
+import asyncio
 import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
 import time
 
 import pytest
 
+from coordinator_core import ipc
 from coordinator_core.git import run as git_run
-from coordinator_core.ops.workflow_fire import fire, wait
+from coordinator_core.hooks.tests.test_submit_engine_ask_real_emit import repo
+from coordinator_core.ops.dispatch_emit import ask_compose
+from coordinator_core.ops.workflow_fire import fire, headless, wait
 
 
 @pytest.fixture
@@ -44,6 +52,50 @@ def test_running_fire_replies_running_without_a_git_spawn(registry, git_calls):
     reply = call()
     assert reply["state"] == "running" and reply["found"] and not reply["timed_out"]
     assert reply["commit_sha"] is None and git_calls == []
+
+
+def test_cli_wait_streams_headless_phase_and_terminal_without_git(tmp_path, registry, git_calls, monkeypatch):
+    from coordinator_core.invoke.__main__ import _wait_for_fire
+    from coordinator_core.ops.workflow_fire import notify
+
+    path = registry / "headless" / "f1" / "journal.jsonl"
+    path.parent.mkdir(parents=True)
+    record = dict(executor="headless", repo_root=str(tmp_path), journal_path=str(path))
+    put(registry, **record)
+    monkeypatch.setattr(notify, "_headless_owner_live", lambda rec: rec["state"] == "running")
+    events = []
+
+    def tick(_):
+        phase = ("build", "review")[len(events)] if len(events) < 2 else None
+        if phase:
+            path.write_text(json.dumps(dict(type="event", event="phase", phase=phase)) + "\n", encoding="utf-8")
+        else:
+            put(registry, **record, state="exited", outcome="failed", exit_code=1)
+        return {"result": call()}
+
+    _, exit_code = _wait_for_fire({"params": {}}, dispatch_tick=tick, sleep=lambda _: None, on_transition=events.append)
+    assert exit_code == 1 and git_calls == []
+    assert [(e["stage"], e["phase"], e["terminal_outcome"]) for e in events] == [
+        ("running", "build", None), ("running", "review", None), ("exited", None, "failed")
+    ]
+
+
+def test_cli_wait_refreshes_only_the_matching_bound_codex_title(tmp_path, monkeypatch, capsys):
+    from coordinator_core.codex_status import hook
+    from coordinator_core.invoke import __main__ as invoke
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    titles = []
+    monkeypatch.setenv("CODEX_SESSION_ID", "fixture")
+    monkeypatch.setattr(SessionStatusStore, "bound_run", lambda *_: (None, "r1", "f1"))
+    monkeypatch.setattr(hook, "handle", lambda payload, event: titles.append((payload, event)))
+    transition = invoke._stage_line_and_title(str(tmp_path))
+    transition({"run_id": "r1", "fire_id": "other"})
+    transition({"run_id": "r1", "fire_id": "f1"})
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert [json.loads(line)["fire_id"] for line in captured.err.splitlines()] == ["other", "f1"]
+    assert titles == [({"session_id": "fixture", "cwd": str(tmp_path)}, hook.WORKFLOW_PROGRESS)]
 
 
 def test_exited_fire_with_landing_sha_needs_no_git(registry, git_calls):
@@ -152,3 +204,459 @@ def test_clean_exit_and_running_fire_have_no_reason(registry, git_calls):
 def test_missing_fire_id_is_refused():
     with pytest.raises(ValueError):
         wait._workflow_fire_wait({})
+
+
+FIRE_ID = "0123456789abcdef" * 2
+HALT_SHA = "a" * 40
+
+
+def execute(params):
+    return asyncio.run(ipc.dispatch_message({
+        "jsonrpc": "2.0", "id": 1, "method": "headless.execute", "params": params,
+        "_origin_worktree": str(Path(__file__).resolve().parents[4]),
+    }))
+
+
+def put_headless(registry, **fields):
+    record = {
+        "fire_id": FIRE_ID, "run_id": "launcher-run", "executor": "headless",
+        "emitted_root": {"run_id": "emitted-run"}, "state": "exited", **fields,
+    }
+    (registry / f"{FIRE_ID}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def halt_outcome(**fields):
+    return {"fire_id": FIRE_ID, "run_id": "emitted-run", "request_id": "21", **fields}
+
+
+@pytest.mark.parametrize("params", [
+    {}, {"fire_id": None}, {"fire_id": 1}, {"fire_id": "../fire"},
+    {"fire_id": r"..\fire"}, {"fire_id": FIRE_ID[:-1]}, {"fire_id": FIRE_ID.upper()},
+    {"fire_id": FIRE_ID + "\n"}, {"fire_id": FIRE_ID, "script_path": "replay.mjs"},
+])
+def test_headless_execute_rejects_invalid_params_before_lookup(params, monkeypatch):
+    monkeypatch.setattr(fire, "fire_status", lambda *a, **kw: pytest.fail("looked up invalid input"))
+    assert execute(params)["error"]["code"] == ipc.INVALID_PARAMS
+
+
+def test_headless_execute_reports_missing_then_pending(registry):
+    params = {"fire_id": FIRE_ID}
+    assert execute(params)["result"]["state"] == "missing"
+    for outcome in (None, halt_outcome(committed=True, sha=HALT_SHA)):
+        put_headless(registry, state="pending", reserved_at=time.time(), halt_commit_outcome=outcome)
+        reply = execute(params)["result"]
+        assert reply["state"] == "pending" and reply["committed"] is False
+        assert "sha" not in reply
+
+
+@pytest.mark.parametrize("fields", [{"executor": "harness", "backend": "mistral"},
+                                    {"fire_id": "b" * 32}])
+def test_headless_execute_rejects_unrelated_fire(registry, fields):
+    put_headless(registry, **fields)
+    assert execute({"fire_id": FIRE_ID})["error"]["code"] == ipc.INVALID_PARAMS
+
+
+@pytest.mark.parametrize("outcome", [
+    None,
+    halt_outcome(fire_id="b" * 32, committed=True, sha=HALT_SHA),
+    halt_outcome(run_id="launcher-run", committed=True, sha=HALT_SHA),
+    halt_outcome(request_id="", committed=True, sha=HALT_SHA),
+    halt_outcome(committed=False, refused="raw worker output"),
+])
+def test_headless_execute_does_not_substitute_another_commit(registry, git_calls, outcome):
+    landing = {"committed": True, "sha": "b" * 40}
+    put_headless(registry, landing=landing, halt_commit=landing, halt_commits={"emitted-run": landing},
+                 result={"halt_commit": landing}, halt_commit_outcome=outcome)
+    reply = execute({"fire_id": FIRE_ID})["result"]
+    assert reply["state"] == "terminal-no-halt" and reply["committed"] is False
+    assert "sha" not in reply and "refused" not in reply and git_calls == []
+
+
+@pytest.mark.parametrize("backend", ["codex", "mistral"])
+def test_headless_execute_projects_committed_broker_halt(registry, git_calls, backend):
+    put_headless(registry, backend=backend, halt_commit_outcome=halt_outcome(
+        committed=True, sha=HALT_SHA, output="private worker output"))
+    assert execute({"fire_id": FIRE_ID})["result"] == {
+        "fire_id": FIRE_ID, "run_id": "emitted-run", "state": "committed",
+        "request_id": "21", "committed": True, "sha": HALT_SHA,
+    }
+    assert git_calls == []
+
+
+@pytest.mark.parametrize("refusal", ["halt-root-pin", "halt-scope-pin"])
+def test_headless_execute_projects_contract_refusal_on_failed_exit(registry, git_calls, refusal):
+    put_headless(registry, exit_code=1, outcome="failed", error="private broker failure",
+                 halt_commit_outcome=halt_outcome(committed=False, refused=refusal))
+    assert execute({"fire_id": FIRE_ID})["result"] == {
+        "fire_id": FIRE_ID, "run_id": "emitted-run", "state": "refused",
+        "request_id": "21", "committed": False, "refused": refusal,
+    }
+    assert git_calls == []
+
+
+def test_headless_execute_refresh_reads_outcome_published_during_owner_probe(
+    registry, git_calls, monkeypatch,
+):
+    from coordinator_core.ops.workflow_fire import headless, notify
+
+    path = registry / f"{FIRE_ID}.json"
+    put_headless(registry, state="running")
+    outcome = halt_outcome(committed=True, sha=HALT_SHA)
+    published = False
+
+    def owner_live(record):
+        nonlocal published
+        if not published:
+            assert record["state"] == "running"
+            headless._save(path, {**record, "halt_commit_outcome": outcome})
+            published = True
+        return False
+
+    monkeypatch.setattr(notify, "_headless_owner_live", owner_live)
+    reply = execute({"fire_id": FIRE_ID})["result"]
+    assert reply["state"] == "committed" and reply["sha"] == HALT_SHA
+    assert reply["request_id"] == outcome["request_id"]
+    saved = fire._read_record(path)
+    assert saved["state"] == "exited"
+    assert saved["halt_commit_outcome"] == outcome and git_calls == []
+
+
+@pytest.mark.cadence
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("damage", [None, "root", "scope", "scope-caught", "live-twin", "live-root", "no-product", "binding",
+                                    "product-binding", "missing-pin", "stale-claim", "foreign-claim",
+                                    "forged-sha", "unrelated-commit", "receipt-indeterminate",
+                                    "older-commit", "already-landed"])
+def test_staged_product_refusal_dispatches_only_verified_halt(repo, tmp_path, monkeypatch, damage):
+    import hashlib
+    import sys
+    import threading
+    import time
+
+    from coordinator_core.codex_runner import workflow as runner
+    from coordinator_core.ops.dispatch_emit import land_run, launcher_staged_twin, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, RECORD_DIR_ROOT, StageManifest
+    from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _write_emission_receipt
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import STAGED_INLINE_SLOT
+    from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import (
+        PARAMS_BLOCK_JS, params_path,
+    )
+    from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
+    from coordinator_core.ops.workflow_fire import finalizer
+
+    if not shutil.which("node"):
+        pytest.skip("node unavailable")
+
+    def git(*argv):
+        return subprocess.check_output(["git", *argv], cwd=repo, text=True,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.test")
+    git("commit", "--allow-empty", "-qm", "seed")
+    (repo / "state" / "workstreams").mkdir()
+    base = git("rev-parse", "HEAD")
+    sid = "11111111-2222-3333-4444-555555555555"
+    run_id = time.strftime("ask-%Y%m%dT%H%M%S-cccabc", time.gmtime())
+    record_dir = repo / RECORD_DIR_ROOT / run_id
+    record_dir.mkdir(parents=True)
+    scratch_dir = repo / "scratch" / "warp" / run_id
+    scratch_dir.mkdir(parents=True)
+    marker = scratch_dir / "request.txt"
+    marker.write_text(render_marker(CommitRequest(chunks=(ChunkCommit("C1", "fixture", paths=("a.txt",)),))),
+                      encoding="utf-8")
+    manifest_path = record_dir / "manifest.json"
+    manifest_rel = manifest_path.relative_to(repo).as_posix()
+    manifest = StageManifest(run_dir=record_dir.relative_to(repo).as_posix(), rows=(),
+                             review_declared_paths=("a.txt",), marker_path=marker.relative_to(repo).as_posix())
+    raw = json.dumps(manifest.to_json()).encode("ascii")
+    manifest_path.write_bytes(raw)
+    (repo / "a.txt").write_text("unlanded\n", encoding="utf-8")
+    handle = {"path": manifest_rel, "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
+    root_script = repo / "scratch" / "warp" / f"{run_id}.workflow.mjs"
+    root_script.parent.mkdir(parents=True, exist_ok=True)
+    path_js, run_js = json.dumps(str(root_script)), json.dumps(run_id)
+    halt_fn = ask_compose._halt_record_commit_fn(head="", anchor="", script_path=str(root_script),
+                                               repo_root=repo, run_id=run_id)
+    root_script.write_text(f"""export const meta = {{}};
+{STAGED_INLINE_SLOT}
+{ASK_MANIFEST_MARKER}{manifest_rel}
+{PARAMS_BLOCK_JS}
+if (!_STAGED_INLINE) {{
+    const gate = await engineOp("gate.host_run", {{}});
+    return await workflow({{scriptPath: gate.stage_reply.twin_path}});
+}}
+const _runId = {run_js}, _RUN_TOKEN = _STAGED_INLINE.runToken, REPO_ROOT = {json.dumps(repo.as_posix())};
+const _halted = {{halted: "commit", reason: "no product chunk lands"}};
+const _consumedReturns = {{}}, _nextAction = null, _testResult = null;
+function _refireNextAction() {{}}
+{halt_fn}
+const terminal = {{script_path: {path_js}, run_id: _runId, run_token: _RUN_TOKEN}};
+const spec = {{phase: "commit", agentType: "coordinator:git-commit-agent", schema: {{type: "object"}}}};
+const product = await agent({json.dumps(f"coordinator-invoke dispatch.land_run --params-file {params_path(repo, run_id).as_posix()} --repo {repo.as_posix()}")} + "\\n" +
+                            _terminalCommitParamsBlock({{...terminal, session_id: {json.dumps(sid)}, incomplete_chunks: ["C1"],
+    inline_review: {json.dumps(reviewed())}}}),
+                            {{...spec, label: {json.dumps("retire" if damage == "no-product" else "commit")}}});
+if (product.committed !== false) throw Error("expected product refusal");
+try {{
+    let halt_commit = await _commitHaltRecord();
+    if ({json.dumps(damage in {"older-commit", "already-landed"})}) {{
+        if (!halt_commit.committed) throw Error("expected first halt landing");
+        halt_commit = await _commitHaltRecord();
+    }}
+    return {{halt_commit, halted_by: _halted, run_id: _runId}};
+}} catch (error) {{
+    if ({json.dumps(damage == "scope-caught")}) {{
+        return {{next_action: {{op: "dispatch.terminal_commit",
+                 params: {{run_id: _runId, halted_by: _halted}}}}, run_id: _runId}};
+    }}
+    throw error;
+}}
+""", encoding="utf-8")
+    _write_emission_receipt(root_script, None, {"session_id": sid})
+    token = run_token.mint(repo, run_id, str(root_script), session_id=sid)
+    assert run_token.escrow(repo, run_id, token)
+    twin_rel = launcher_staged_twin.ensure_twin(repo, manifest_rel, raw, handle,
+                                                max_bytes=128 * 1024, refuse=ValueError)
+    twin = repo / twin_rel
+    stage = {"twin_path": twin_rel, "twin_sha256": hashlib.sha256(twin.read_bytes()).hexdigest(),
+             "manifest_handle": handle}
+    issued = {"path": str(root_script), "run_id": run_id,
+              "sha256": hashlib.sha256(root_script.read_bytes()).hexdigest()}
+    invoked = []
+
+    def invoke(op, *args):
+        invoked.append(op)
+        return issued
+
+    monkeypatch.setattr(headless, "_invoke_source", invoke)
+    monkeypatch.setattr(headless, "_host_gate", lambda *args: ({"stage_reply": stage}, "fixture"))
+    wrapper = tmp_path / "wrapper.mjs"
+    wrapper.write_text('export const meta = {};\n'
+                       'const emitted = await engineOp("dispatch.emit", {});\n'
+                       'return await engineOp.hostWorkflow(emitted.path);\n', encoding="utf-8")
+    artifact_dir = tmp_path / "artifacts"
+    artifact_dir.mkdir()
+    (artifact_dir / "start").touch()
+    registry = headless.fire._registry_dir(str(repo))
+    registry.mkdir(parents=True, exist_ok=True)
+    record = registry / ("a" * 32 + ".json")
+    record.write_text(json.dumps({
+        "run_id": run_id, "fire_id": "a" * 32, "repo_root": str(repo), "backend": "mistral", "executor": "headless",
+        "caller_session_id": sid, "script_path": str(wrapper),
+        "script_sha256": hashlib.sha256(wrapper.read_bytes()).hexdigest(),
+        "artifact_dir": str(artifact_dir), "timeout_s": 10,
+    }), encoding="utf-8")
+    worker_replies = []
+    halt_origins = []
+    measurements = []
+    git_measurements = []
+    tracking = threading.local()
+    popen = subprocess.Popen
+    verifier = headless.verify_halt_contract
+    verify_git = headless._verified_halt_commit
+
+    def count_spawn(*args, **kwargs):
+        if getattr(tracking, "spawns", None) is not None:
+            tracking.spawns += 1
+        return popen(*args, **kwargs)
+
+    def measure(*args, **kwargs):
+        if damage is None:
+            tracking.spawns = 0
+            started = time.process_time_ns()
+            with pytest.raises(FileNotFoundError) as error:
+                finalizer.verify_contract(args[1], args[4])
+            assert Path(error.value.filename) == twin
+            print(f"baseline staged leaf lstat: {(time.process_time_ns() - started) / 1e6:.3f} ms process time, "
+                  f"{tracking.spawns} spawns")
+            assert tracking.spawns == 0
+        tracking.spawns = 0
+        start = time.process_time_ns()
+        try:
+            return verifier(*args, **kwargs)
+        finally:
+            measurements.append(((time.process_time_ns() - start) / 1e6, tracking.spawns))
+            tracking.spawns = None
+
+    monkeypatch.setattr(subprocess, "Popen", count_spawn)
+    monkeypatch.setattr(headless, "verify_halt_contract", measure)
+
+    def measure_git(*args):
+        tracking.spawns = 0
+        start = time.process_time_ns()
+        try:
+            return verify_git(*args)
+        finally:
+            git_measurements.append(((time.process_time_ns() - start) / 1e6, tracking.spawns))
+            tracking.spawns = None
+
+    monkeypatch.setattr(headless, "_verified_halt_commit", measure_git)
+    journal = headless._journal_event
+
+    def record_event(event):
+        label = event.get("options", {}).get("label")
+        if label == "halt-commit":
+            halt_origins.append(event["binding"]["script_path"])
+            if damage == "binding":
+                event["binding"] = {**event["binding"], "script_sha256": "0" * 64}
+        elif label == "commit" and damage == "product-binding":
+            event["binding"] = {**event["binding"], "depth": 0}
+        response = event.get("result")
+        if damage == "live-root" and response == {"committed": False}:
+            assert twin.exists()
+            root_script.write_bytes(root_script.read_bytes() + b"\n// drift")
+        if isinstance(response, dict) and response.get("refused") == "no-credited-chunk-landed":
+            worker_replies.append(response)
+            assert response["committed"] is False
+            assert not twin.exists() and run_token.is_live(repo, run_id)
+            claim = run_token._read_rec(repo, run_id)
+            assert claim.get("claimed_at")
+            if damage == "stale-claim":
+                claim["claimed_at"] = 1
+            elif damage == "foreign-claim":
+                claim["script_path"] = str(wrapper)
+            if damage in {"stale-claim", "foreign-claim"}:
+                run_token._record_path(repo, run_id).write_text(json.dumps(claim), encoding="utf-8")
+            if damage == "root":
+                root_script.write_bytes(root_script.read_bytes() + b"\n// drift")
+            elif damage in {"scope", "scope-caught"}:
+                marker.write_text(marker.read_text(encoding="utf-8").replace("a.txt", "b.txt"), encoding="utf-8")
+        return journal(event)
+
+    monkeypatch.setattr(headless, "_journal_event", record_event)
+
+    vendor = f"""
+import json
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, {str(Path(headless.__file__).resolve().parents[3])!r})
+from coordinator_core.git.git_state import head_sha
+from coordinator_core.invoke.__main__ import _dispatch_argv
+from coordinator_core.ops.dispatch_emit import run_token
+
+def log_script_open(event, args):
+    if event == "open" and isinstance(args[0], str) and args[0].endswith(".workflow.mjs"):
+        os.write(2, ("script-read " + args[0] + "\\n").encode())
+
+sys.addaudithook(log_script_open)
+prompt = Path(sys.argv[sys.argv.index("--prompt-file") + 1]).read_text(encoding="utf-8")
+label = os.environ["COORDINATOR_WORKFLOW_AGENT_LABEL"]
+damage = {damage!r}
+if label == "halt-commit" and damage in ("forged-sha", "unrelated-commit"):
+    reply = {{"committed": True, "sha": {base!r} if damage == "unrelated-commit" else "1" * 40}}
+elif label == "halt-commit" and damage == "older-commit" and head_sha(Path.cwd()) != {base!r}:
+    reply = {{"committed": True, "sha": head_sha(Path.cwd()), "refused": "halt-write-indeterminate"}}
+elif label == "commit" and damage in ("live-twin", "live-root"):
+    if damage == "live-twin":
+        twin = Path({str(twin)!r})
+        twin.write_bytes(twin.read_bytes() + b"\\n// drift")
+    reply = {{"committed": False}}
+else:
+    if label == "halt-commit" and damage == "already-landed":
+        from coordinator_core.ops.dispatch_emit import test_leg_freshness
+        stamp = test_leg_freshness.halt_stamp
+        def stable_stamp(*args, **kwargs):
+            return {{**stamp(*args, **kwargs), "current_head": {base!r}}}
+        test_leg_freshness.halt_stamp = stable_stamp
+    if label == "halt-commit" and damage == "receipt-indeterminate":
+        def stalled_receipt(repo, run_id, token, script, landed, *, raise_on_stall=False):
+            assert raise_on_stall
+            raise run_token.HaltWriteIndeterminate("fixture-receipt", landed, started=True)
+        run_token.note_halt_landing = stalled_receipt
+    line, = (line for line in prompt.splitlines() if line.startswith("coordinator-invoke dispatch.land_run --params-file "))
+    params, repo_arg = line.split(" --params-file ", 1)[1].split(" --repo ", 1)
+    out, err, code = _dispatch_argv(["dispatch.land_run", "--params-file", params, "--repo", repo_arg,
+                                    "--allow-unstamped-dispatch"],
+                                   os.getcwd(), allow_warm=False)
+    assert code == 0, (out, err)
+    reply = json.loads(out)["result"]
+print(json.dumps({{"type": "message", "role": "assistant", "sessionId": {sid!r},
+                  "content": [{{"type": "text", "text": json.dumps(reply)}}]}}))
+"""
+    monkeypatch.setattr(runner, "_resolve_family_cli", lambda *args: [sys.executable, "-B", "-c", vendor])
+    monkeypatch.setattr(runner, "_persona", lambda *args: "")
+    monkeypatch.setattr(runner, "_mapped_model", lambda *args: "fixture-model")
+
+    if damage == "missing-pin":
+        def without_pin(event, repo, root, *args):
+            return measure(event, repo, {k: v for k, v in root.items() if k != "script_sha256"}, *args)
+
+        monkeypatch.setattr(headless, "verify_halt_contract", without_pin)
+
+    result = headless.execute(record)
+    assert (artifact_dir / "agents").is_dir(), result.get("error")
+    agents = sorted((artifact_dir / "agents").iterdir(), key=lambda path: int(path.name))
+    processes = [json.loads((agent / "process.json").read_text(encoding="utf-8")) for agent in agents]
+    visited = [process["label"] for process in processes]
+    assert all(process["exit_code"] == 0 and process["pid"] != os.getpid() for process in processes), [
+        (agent / "stderr.txt").read_text(encoding="utf-8") for agent in agents
+    ]
+    halt_requests = [agent.name for agent, process in zip(agents, processes) if process["label"] == "halt-commit"]
+    assert invoked == ["dispatch.emit"]
+    assert len(measurements) == (2 if damage in {"older-commit", "already-landed"} else 1), result.get("error")
+    elapsed, spawns = measurements[0]
+    assert all(count == 0 for _, count in measurements + git_measurements)
+    print(f"halt broker verification: {elapsed:.3f} ms process time, {spawns} spawns")
+    outcome = result.get("halt_commit_outcome")
+    assert json.loads(record.read_text(encoding="utf-8"))["halt_commit_outcome"] == outcome
+    assert token not in json.dumps(outcome)
+    assert headless.fire.fire_status(record.stem, cwd=str(repo))["halt_commit_outcome"] == outcome
+    if damage in {None, "root", "scope"}:
+        # A fresh source CLI process must discover the RPC without test imports.
+        source = Path(headless.__file__).resolve().parents[3]
+        command = [sys.executable, "-m", "coordinator_core.invoke", "headless.execute",
+                   json.dumps({"fire_id": record.stem}), "--repo", str(repo), "--allow-unstamped-dispatch"]
+        completed = subprocess.run(command, cwd=source, capture_output=True, text=True, timeout=10,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        assert completed.returncode == 0, (completed.stdout, completed.stderr)
+        report = json.loads(completed.stdout)["result"]
+        assert report == {**outcome, "state": "committed" if damage is None else "refused"}
+    if damage in {None, "receipt-indeterminate", "already-landed"}:
+        assert visited == ["commit"] + ["halt-commit"] * (2 if damage == "already-landed" else 1), result.get("error")
+        assert halt_origins == [str(twin)] * len(halt_requests)
+        for request_id in halt_requests:
+            reads = (artifact_dir / "agents" / request_id / "stderr.txt").read_text(encoding="utf-8").splitlines()
+            assert f"script-read {root_script}" in reads
+            assert f"script-read {twin}" not in reads
+        assert "result" in result, result.get("error")
+        halt_reply = result["result"]["halt_commit"]
+        assert halt_reply["committed"] is True, halt_reply
+        assert len(git_measurements) == len(halt_requests)
+        for elapsed, spawns in git_measurements:
+            print(f"Git halt witness: {elapsed:.3f} ms process time, {spawns} spawns")
+        sha = halt_reply["sha"]
+        assert outcome == {"fire_id": "a" * 32, "run_id": run_id, "request_id": halt_requests[-1],
+                           "committed": True, "sha": sha}
+        assert git("rev-parse", sha + "^") == base
+        halt_blob = git("show", f"{sha}:{RECORD_DIR_ROOT}/{run_id}/halted.json")
+        assert json.loads(halt_blob)["halted"] == "commit"
+        assert json.loads(halt_blob)["reason"] == "no product chunk lands"
+        if damage == "already-landed":
+            assert halt_reply["already_landed"] is True
+        if damage == "receipt-indeterminate":
+            assert halt_reply["refused"] == land_run.HALT_WRITE_REFUSED
+    elif damage in {"forged-sha", "unrelated-commit", "older-commit"}:
+        assert visited == ["commit"] + ["halt-commit"] * (2 if damage == "older-commit" else 1)
+        assert result["result"]["halt_commit"]["committed"] is False
+        assert outcome == {"fire_id": "a" * 32, "run_id": run_id, "request_id": halt_requests[-1],
+                           "committed": False, "refused": "halt-commit-unverified"}
+        assert git("rev-parse", "HEAD^" if damage == "older-commit" else "HEAD") == base
+    else:
+        assert visited == (["retire"] if damage == "no-product" else ["commit"]), result
+        assert result["state"] == "exited" and result["exit_code"] != 0
+        assert outcome["refused"] == {"root": "halt-root-pin", "scope": "halt-scope-pin", "scope-caught": "halt-scope-pin",
+                                      "live-twin": "halt-scope-pin", "live-root": "halt-root-pin",
+                                      "no-product": "halt-product-binding",
+                                      "binding": "halt-staged-binding", "product-binding": "halt-product-binding",
+                                      "missing-pin": "halt-root-pin",
+                                      "stale-claim": "halt-product-binding", "foreign-claim": "halt-product-binding"}[damage]
+        assert git("rev-parse", "HEAD") == base
+        assert run_id in result["halted_runs"]
+        assert not result["halt_commits"]
+    if worker_replies:
+        assert worker_replies[0]["refused"] == "no-credited-chunk-landed", worker_replies[0]

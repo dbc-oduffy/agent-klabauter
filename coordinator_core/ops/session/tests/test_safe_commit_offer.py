@@ -1100,7 +1100,7 @@ class TestAutoCommitSession:
     def test_a_dropped_path_is_named_in_the_outcome_not_only_counted(
         self, tmp_path
     ):
-        """The rename-pair loss, reported by claude-klabauter-02 on 2026-09-01.
+        """The rename-pair loss, reported by agent-klabauter-02 on 2026-09-01.
 
         `git mv state/<q>/<slug>.yaml archive/<q>/<YYYY-MM>/<slug>.yaml` is the
         closure shape the quick-wrap checklist PRESCRIBES for a queue entry.
@@ -1764,6 +1764,7 @@ class TestHandler:
         repo = _make_repo(tmp_path)
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         out = safe_commit_offer._handler({"cwd": str(repo)})
         assert "caller identity could not be established" in out["error"]
@@ -2444,7 +2445,7 @@ class TestMemoSendDeclaresOutboxWrites:
         (outbox / "declare-touch-test.md").write_text(
             "---\n"
             "to: example-retrieval-repo-em\n"
-            "from: claude-klabauter-em\n"
+            "from: agent-klabauter-em\n"
             "title: Test Memo\n"
             "kind: fyi\n"
             "summary: Test summary.\n"

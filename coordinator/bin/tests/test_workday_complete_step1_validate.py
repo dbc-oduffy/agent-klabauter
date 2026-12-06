@@ -8,7 +8,7 @@ no-full-tier.md, C1): the unscoped configured fast tier is never run.
 
 Spec backlink: pln-reap-orphaned-execnet-gateways-398c2c, chunk C1;
 pln-diff-scoped-complete-validate-072e05, chunk C1. Row R13
-(docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md) adds T6: argv[0]
+(docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md) adds T6: argv[0]
 resolution via shutil.which before Popen.
 
 Test coverage:

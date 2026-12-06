@@ -51,8 +51,8 @@ def test_windows_install_never_copy2s_onto_the_live_destination(tmp_path: Path, 
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
     _pretend_windows(monkeypatch)
 
-    claude_klabauter_root = str(tmp_path / "claude-klabauter")
-    coord_bin = os.path.join(claude_klabauter_root, "coordinator", "bin")
+    agent_klabauter_root = str(tmp_path / "agent-klabauter")
+    coord_bin = os.path.join(agent_klabauter_root, "coordinator", "bin")
     os.makedirs(coord_bin, exist_ok=True)
     wrapper_src = os.path.join(coord_bin, "claude-author.py")
     with open(wrapper_src, "w", encoding="utf-8") as fh:
@@ -84,7 +84,7 @@ def test_windows_install_never_copy2s_onto_the_live_destination(tmp_path: Path, 
         claude_home_dir=claude_home_dir,
         check_only=False,
         orch=orch,
-        claude_klabauter_root=claude_klabauter_root,
+        agent_klabauter_root=agent_klabauter_root,
         settings_bin=str(tmp_path / "settings-bin"),
     )
 
@@ -120,8 +120,8 @@ def test_windows_install_cleans_up_temp_on_copy_failure(tmp_path: Path, orch, mo
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
     _pretend_windows(monkeypatch)
 
-    claude_klabauter_root = str(tmp_path / "claude-klabauter")
-    coord_bin = os.path.join(claude_klabauter_root, "coordinator", "bin")
+    agent_klabauter_root = str(tmp_path / "agent-klabauter")
+    coord_bin = os.path.join(agent_klabauter_root, "coordinator", "bin")
     os.makedirs(coord_bin, exist_ok=True)
     wrapper_src = os.path.join(coord_bin, "claude-author.py")
     with open(wrapper_src, "w", encoding="utf-8") as fh:
@@ -141,7 +141,7 @@ def test_windows_install_cleans_up_temp_on_copy_failure(tmp_path: Path, orch, mo
             claude_home_dir=claude_home_dir,
             check_only=False,
             orch=orch,
-            claude_klabauter_root=claude_klabauter_root,
+            agent_klabauter_root=agent_klabauter_root,
             settings_bin=str(tmp_path / "settings-bin"),
         )
 

@@ -2132,7 +2132,7 @@ def _head_blobs(root: Path, paths: Sequence[str]) -> Dict[str, object]:
 #: Shared substring both this module's index/HEAD CAS-refusal diagnostics
 #: lead their `stderr` with -- `_agree_branch_cas_refusal` (below) and
 #: `_commit_via_head_spine`'s AC11(b) index re-check alike (C1,
-#: claude-klabauter-75). A single constant, not independently-typed prose in
+#: agent-klabauter-75). A single constant, not independently-typed prose in
 #: each site, precisely because independently-typed prose is how
 #: `commit_pipeline._classify_commit_scoped_failure_reason`'s marker match
 #: diverged from `_commit_via_head_spine`'s wording in the first place --
@@ -4082,7 +4082,7 @@ def _commit_scoped_unfolded(
     # here, unlike Check 13's advisory use of the same predicate: this
     # return value picks the commit MECHANISM. Silently taking the AGREE
     # branch on an indeterminate result would discard deliberately-staged
-    # content exactly like the claude-klabauter 506748a0 incident this
+    # content exactly like the agent-klabauter 506748a0 incident this
     # function exists to prevent -- through the very tool built to close it.
     #
     # Choice on indeterminate: FAIL LOUD (raise -> `GitResult.ok is False`),
@@ -4207,7 +4207,7 @@ def _commit_scoped_unfolded(
     # stands on `_resolve_content_sources`'s precedence, not on avoiding a
     # `git add` that is gone.
     #
-    # Corrected 2026-08-27 (claude-klabauter-b8) because the stale wording is
+    # Corrected 2026-08-27 (agent-klabauter-b8) because the stale wording is
     # load-bearing for readers: "the agree branch stages" is what a peer
     # reasoning about absorption risk concludes from, and it is no longer
     # true in either direction -- it does not sweep a peer's staged work,
@@ -4888,7 +4888,7 @@ def _commit_via_head_spine(
     name, email = identity
 
     if index_stat_identity is not None:
-        # `fresh=True` (C1, claude-klabauter-75): this re-check exists to
+        # `fresh=True` (C1, agent-klabauter-75): this re-check exists to
         # observe a peer's write to `.git/index` between comparand capture
         # and this CAS -- it must never be served from
         # `index_read_cache_scope()`'s within-call cache, or the CAS
@@ -5601,7 +5601,7 @@ def commit_authored_new_file(
     Residual, stated rather than hidden: a `filter.*.clean` routed by a
     GLOBAL `core.attributesFile` is not detected -- reading it needs a
     config walk this budget cannot afford. Swept across all 16 registered
-    peer repositories on 2026-08-25 (claude-klabauter-1c): not one sets
+    peer repositories on 2026-08-25 (agent-klabauter-1c): not one sets
     `core.attributesFile` or `core.eol`, so nothing on this fleet needs it
     today. The caveat stays for the fleet member who adds one later; a
     caller committing into a repo that uses one must not use this
@@ -5620,7 +5620,7 @@ def commit_authored_new_file(
     `coordinator_core/git/` (`git_state.read_index` reads only), so without
     the spawn the committed path is present in HEAD, absent from the shared
     index, and present in the worktree -- which `git status` reports as, in
-    claude-klabauter-1c's own reproduction:
+    agent-klabauter-1c's own reproduction:
 
         D  memo.md
         ?? memo.md

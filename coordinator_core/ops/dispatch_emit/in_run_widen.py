@@ -174,20 +174,56 @@ def record_widens(run_dir: Union[str, Path], items: object) -> int:
     return len(kept)
 
 
-def _records(run_dir: Path) -> "list[dict]":
+def _scan(run_dir: Path) -> "tuple[list[dict], set[str]]":
+    """``(live records, un-widened row ids)``. A tombstone drops that row's earlier records; a
+    later record for the row counts and lifts the tombstone."""
     try:
         lines = (run_dir / WIDEN_RECORD_NAME).read_text(encoding="utf-8").splitlines()
     except OSError:
-        return []
-    out = []
+        return [], set()
+    out: "list[dict]" = []
+    dead: "set[str]" = set()
     for line in lines:
         try:
             rec = json.loads(line)
         except ValueError:
             continue
-        if isinstance(rec, dict) and isinstance(rec.get("row"), str) and isinstance(rec.get("path"), str):
+        if not isinstance(rec, dict):
+            continue
+        tomb = rec.get("unwiden")
+        if isinstance(tomb, str) and tomb and "row" not in rec and "path" not in rec:
+            out = [r for r in out if r["row"] != tomb]
+            dead.add(tomb)
+        elif isinstance(rec.get("row"), str) and isinstance(rec.get("path"), str):
             out.append(rec)
-    return out
+            dead.discard(rec["row"])
+    return out, dead
+
+
+def _records(run_dir: Path) -> "list[dict]":
+    return _scan(run_dir)[0]
+
+
+def unwidened_rows(run_dir: Union[str, Path]) -> "frozenset[str]":
+    """Rows whose latest widen-record line is a tombstone."""
+    return frozenset(_scan(Path(run_dir))[1])
+
+
+def record_unwiden(run_dir: Union[str, Path], row_id: str) -> None:
+    """Append ``{"unwiden": row_id}`` to the run's widen record; idempotent while the row's latest
+    state is already un-widened. Nothing is rewritten."""
+    run = Path(run_dir)
+    if row_id in unwidened_rows(run):
+        return
+    run.mkdir(parents=True, exist_ok=True)
+    with (run / WIDEN_RECORD_NAME).open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"unwiden": row_id}, sort_keys=True) + "\n")
+
+
+def live_manifest_rows(run_dir: Union[str, Path], rows: Iterable) -> list:
+    """The manifest ``rows`` whose id is not un-widened in ``run_dir``'s widen record."""
+    dead = unwidened_rows(run_dir)
+    return [r for r in rows if not (isinstance(r, dict) and r.get("id") in dead)]
 
 
 def widened_paths(run_dir: Union[str, Path]) -> "list[str]":

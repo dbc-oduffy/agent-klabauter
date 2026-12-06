@@ -5,9 +5,9 @@ Purpose: full reimplementation of coordinator-content-repo's 922-line bash chain
 a native Python module. coordinator-claude
 is the terminal node of the OSS plugin-adoption chain (chain step 5 of 5 —
 nothing installs "above" it) but, as of W0.5 Option B+C (2026-07-19),
-declares ONE hard direct_dep of its own: claude-klabauter (the engine).
+declares ONE hard direct_dep of its own: agent-klabauter (the engine).
 "DAG root" here means "root of the plugin chain", not "zero dependencies" —
-this walker probes that one dep (via the claude_klabauter_seam_resolvable probe kind,
+this walker probes that one dep (via the agent_klabauter_seam_resolvable probe kind,
 which self-confirms rather than sibling-dir-probes — see dep_probe()) and
 terminates with the chain-complete banner. It also serves `--check`
 (read-only dep probe), `--preflight` (dep probe + machine-environment
@@ -18,13 +18,13 @@ Scope boundary (deliberate, not a gap): this module owns setup.sh's OWN
 control flow (arg parsing, override-flag-pair gate, agent-direct short
 circuit, phase dispatch, consent gate, unified prereq-row emission/exit-gate).
 Manifest reading and dep functional-probing (sibling_dir_exists/file_exists/
-file_exists_any/python_import/command_succeeds/claude_klabauter_seam_resolvable) are ported natively
+file_exists_any/python_import/command_succeeds/agent_klabauter_seam_resolvable) are ported natively
 here (self-contained, no bash dependency — see `command_succeeds_native`
 for the `command_succeeds` probe kind's narrowed shell-subset evaluator,
-C11 de-bash cutover). claude_klabauter_seam_resolvable (added
+C11 de-bash cutover). agent_klabauter_seam_resolvable (added
 W0.5 Option B+C, 2026-07-19) is the one probe kind that bypasses the
 sibling_dir_exists gate -- see dep_probe()'s inline comment for why a
-registry-resolved dep (claude-klabauter itself) cannot be sibling-directory
+registry-resolved dep (agent-klabauter itself) cannot be sibling-directory
 probed the way ordinary plugin-to-plugin deps are. Machine environment
 prerequisite probing (git, python, uv, gh, node, pwsh, ue, clone_auth,
 longpaths, shell_login_env) is NOT reimplemented in this module —
@@ -98,7 +98,7 @@ _CREATIONFLAGS = no_console_creationflags()
 # Both spellings in source; the publish rename maps both to one, which is all the published
 # engine needs. Two one-member tuples, never one dual literal: the rename-collapse guard
 # refuses a set/tuple literal whose members become duplicates.
-_ENGINE_SEAM_KINDS = frozenset(("claude_klabauter_seam_resolvable",)) | frozenset(("claude_klabauter_seam_resolvable",))
+_ENGINE_SEAM_KINDS = frozenset(("agent_klabauter_seam_resolvable",)) | frozenset(("agent_klabauter_seam_resolvable",))
 
 
 _SCRIPT_VERSION = "1.0.0"
@@ -142,8 +142,8 @@ def resolve_manifest_path(repo_root: Path, err=None) -> Path | None:
     print(
         "  Remediation: re-publish BOTH install-surface targets from the meta-repo "
         "(POSIX: python3 / Windows: python) — "
-        "python3 coordinator/bin/publish.py coordinator-claude-toplevel-install ; "
-        "python3 coordinator/bin/publish.py coordinator-claude",
+        "python3 coordinator/bin/publish.py agent-coordinator-toplevel-install ; "
+        "python3 coordinator/bin/publish.py agent-coordinator",
         file=err,
     )
     return None
@@ -155,8 +155,8 @@ def _loaded_manifest_repo_id(manifest_path: Path | None) -> str:
     hardcoded ``coordinator-claude`` literal, which is what hid Defect B's
     wrong-tree walk: the banner claimed ``repo: coordinator-claude``
     regardless of which manifest was actually loaded, so a walk that had
-    silently fallen back to `<claude-klabauter-live-root>/coordinator`'s OWN manifest
-    (`repo_id: claude-klabauter`) still announced itself as walking
+    silently fallen back to `<agent-klabauter-live-root>/coordinator`'s OWN manifest
+    (`repo_id: agent-klabauter`) still announced itself as walking
     coordinator-claude. Returns a bracketed diagnostic placeholder — never
     the stale literal — when ``manifest_path`` is None or the field/file is
     unreadable, so a caller can never mistake the placeholder for a real
@@ -178,7 +178,7 @@ def _normalize_dep(dep: dict[str, Any]) -> dict[str, Any]:
     ``coordinator_core.install.dep_check`` uses, reused here rather than
     hand-rolled a second time. Without this, every dep in the real (nested)
     manifest schema probed ``functional_probe_kind == ""`` and silently
-    degraded to present-but-broken, INCLUDING the claude_klabauter_seam_resolvable
+    degraded to present-but-broken, INCLUDING the agent_klabauter_seam_resolvable
     bypass this walker's own docstring names as its one real dep probe —
     caught 2026-07-22 (see test_dep_probe_nested_manifest_shape_normalizes).
 
@@ -257,8 +257,8 @@ def _sibling_search_root(repo_root: Path, manifest_path: Path) -> Path:
        neither marker behaves exactly as before.
 
     Deliberately identity-free. ``scripts/setup.py::resolve_repo_identity``
-    answers a DIFFERENT question (WHICH repo this is: claude-klabauter vs
-    claude-klabauter) from an enumerated marker set, and this walker resolves
+    answers a DIFFERENT question (WHICH repo this is: agent-klabauter vs
+    agent-klabauter) from an enumerated marker set, and this walker resolves
     deps for arbitrary repos rather than a known list — see
     ``_configurable_location_for``. It is also not importable here:
     ``scripts/`` is not a package and pyproject's packages.find includes only
@@ -307,7 +307,7 @@ def _resolve_dep_root(
 
     Returns ``(root_path, via_override)`` — ``via_override`` True means the
     ladder resolved via flag/env: an operator-supplied root is authoritative
-    by construction (like ``claude_klabauter_seam_resolvable``'s bypass), so the caller
+    by construction (like ``agent_klabauter_seam_resolvable``'s bypass), so the caller
     should NOT apply the sibling_dir_exists "-claude"-strip fallback to it —
     a bad override path is reported missing outright, not silently
     re-resolved onto an unrelated sibling directory.
@@ -357,7 +357,7 @@ def _upstream_url_dir_name(upstream_url: str) -> str:
 
 
 def _engine_tree_root() -> Path:
-    """The claude-klabauter engine's own checkout root (this module's own tree),
+    """The agent-klabauter engine's own checkout root (this module's own tree),
     resolved the same way ``_self_resolve_walker_roots`` USED to guess the
     walked repo's root before Defect B's fix — kept here only as the
     rejection floor for ``_sibling_fallback``: a name-matched candidate that
@@ -451,9 +451,9 @@ def _sibling_fallback(
       Skipped only when ``probe_kind`` is empty (back-compat for direct
       callers that don't have probe info to hand — none of this module's own
       call sites do that anymore).
-    - It must not BE the claude-klabauter engine's own tree, nor a subdirectory of it,
+    - It must not BE the agent-klabauter engine's own tree, nor a subdirectory of it,
       nor the walked repo's own ``repo_root`` (or a subdirectory of that) —
-      the exact coincidental match (`<claude-klabauter-live-root>/coordinator` resolving as
+      the exact coincidental match (`<agent-klabauter-live-root>/coordinator` resolving as
       a "sibling" of itself) that manufactured Defect A's "found but broken"
       contradiction out of "not found here".
 
@@ -526,7 +526,7 @@ def command_succeeds_native(cmd: str, timeout: int) -> bool:
     `cmd` string WITHOUT spawning `bash`/`sh`.
 
     Narrowed shell-subset, not a general POSIX-shell evaluator (the manifest
-    is DoE-owned data, never claude-klabauter-authored, so full shell-grammar parity
+    is DoE-owned data, never agent-klabauter-authored, so full shell-grammar parity
     is not a reasonable native-port target — same "faithful subset, not the
     whole grammar" call as `coordinator_core.install.dep_check`'s sibling
     probe for this same manifest probe kind). Handles exactly the shape the
@@ -593,16 +593,16 @@ def dep_probe(
 
     probe_kind_early = dep.get("functional_probe_kind", "")
 
-    # "claude_klabauter_seam_resolvable" / "claude_klabauter_seam_resolvable" (_ENGINE_SEAM_KINDS): bypasses the sibling_dir_exists gate entirely.
-    # Registry-resolved deps (claude-klabauter, declared as coordinator-claude's
+    # "agent_klabauter_seam_resolvable" / "agent_klabauter_seam_resolvable" (_ENGINE_SEAM_KINDS): bypasses the sibling_dir_exists gate entirely.
+    # Registry-resolved deps (agent-klabauter, declared as coordinator-claude's
     # W0.5 Option B+C hard dep) are NOT sibling-directory-colocated by
     # contract -- the engine root resolves via env var / settings-home pointer
     # file / machine-local registry (cc_invoke.py's four-rung
-    # _resolve_claude_klabauter_root ladder), not a path literally adjacent to
+    # _resolve_agent_klabauter_root ladder), not a path literally adjacent to
     # repo_root.parent. Chicken-egg note: this very module
     # (coordinator_core.ops.setup_chain_walker) is authored INSIDE
-    # claude-klabauter and only becomes importable AFTER setup.sh's trampoline
-    # (_import_main -> _resolve_claude_klabauter_root) has already resolved the engine root
+    # agent-klabauter and only becomes importable AFTER setup.sh's trampoline
+    # (_import_main -> _resolve_agent_klabauter_root) has already resolved the engine root
     # and put coordinator_core on sys.path -- so by the time this probe runs,
     # the seam is proven present by construction (or the trampoline already
     # exited 95 with four-rung remediation before this module could even be
@@ -1108,7 +1108,7 @@ Available --phase <name> values:
   chain-preinstall      Pre-restart full-install seam (stateful-by-contract; gated by $COORDINATOR_CHAIN_PREINSTALL_CONSENT in agent mode; no-op body at the DAG root)
 
 Informational (NOT --phase <name> values):
-  dep-check:  coordinator-claude probes its one hard dep (claude-klabauter); chain-walk terminates here"""
+  dep-check:  coordinator-claude probes its one hard dep (agent-klabauter); chain-walk terminates here"""
 
 
 def parse_args(argv: list[str], out=None, err=None) -> dict[str, Any]:
@@ -1309,7 +1309,7 @@ def _resolve_coordinator_root_ladder(
 ) -> tuple[Path, str] | None:
     """Resolve the coordinator-claude repo root to walk — the DAG-ROOT repo
     this module probes deps FOR, never assumed to be colocated with the
-    claude-klabauter engine (Defect B), and never a registered publish mirror
+    agent-klabauter engine (Defect B), and never a registered publish mirror
     (Defect fix 2026-08-07). Ladder, in priority order:
 
         1. --coordinator-root <path> / --coordinator-root=<path> (this argv)
@@ -1362,7 +1362,7 @@ def _resolve_coordinator_root_ladder(
     `_self_resolve_walker_roots` / `main`) reports a real diagnostic with
     the ladder as remediation instead of falling back to a location-derived
     guess (the guess was the root cause of Defect B: it coincidentally
-    matched `<claude-klabauter-live-root>/coordinator`, claude-klabauter's OWN plugin-source mirror,
+    matched `<agent-klabauter-live-root>/coordinator`, agent-klabauter's OWN plugin-source mirror,
     not any real coordinator-claude checkout).
     """
     err = sys.stderr if err is None else err

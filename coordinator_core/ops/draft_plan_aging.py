@@ -92,7 +92,7 @@ Reply:
     (oracle rationale: "never blocks" — see distinct-ops-new.tsv).
 
 Scope: common_dir (per op-classification.tsv) — this op scans the
-CALLING repo's OWN docs/plans/, not claude-klabauter's. `repo_root` (injected by
+CALLING repo's OWN docs/plans/, not agent-klabauter's. `repo_root` (injected by
 ipc.dispatch_message as the request's git_common_dir) is REQUIRED; the
 handler fails loud when it is None rather than silently falling back to
 this repo's own docs/plans/ (the exact double-fail-open the manifest's

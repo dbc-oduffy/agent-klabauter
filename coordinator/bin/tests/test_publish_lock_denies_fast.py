@@ -78,7 +78,7 @@ def _wire_common_fakes(publish_mod, monkeypatch, tmp_path, row_dests: "dict[str,
         ]
     )
 
-    class _FakeClaudeKlabauter:
+    class _FakeAgentKlabauter:
         def resolve_target(self, store, name):
             raise KeyError(name)
 
@@ -88,8 +88,8 @@ def _wire_common_fakes(publish_mod, monkeypatch, tmp_path, row_dests: "dict[str,
         def enumerate_gate_entrypoints(self, repo_root):
             return ()
 
-    monkeypatch.setattr(publish_mod, "_import_claude_klabauter_percolate", lambda: _FakeClaudeKlabauter())
-    monkeypatch.setattr(publish_mod, "assert_percolate_store_ready", lambda engine_claude_klabauter, path: {})
+    monkeypatch.setattr(publish_mod, "_import_agent_klabauter_percolate", lambda: _FakeAgentKlabauter())
+    monkeypatch.setattr(publish_mod, "assert_percolate_store_ready", lambda engine_agent_klabauter, path: {})
     monkeypatch.setattr(publish_mod, "locate_percolate_store", lambda setup_dir: tmp_path / "store.yaml")
     monkeypatch.setattr(publish_mod, "resolve_percolate_identity_path", lambda setup_dir: tmp_path / "id")
     monkeypatch.setattr(publish_mod, "check_identity_file_present", lambda path, setup_dir: tmp_path / "id")

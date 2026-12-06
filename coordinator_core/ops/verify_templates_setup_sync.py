@@ -1,7 +1,7 @@
 """
 coordinator_core.ops.verify_templates_setup_sync — drift oracle over the
 setup/ tracked set: template<->live byte parity, template<->repo-root byte
-parity, and (for publish_sync.py only) the claude-klabauter dispatch contract.
+parity, and (for publish_sync.py only) the agent-klabauter dispatch contract.
 
 Purpose: inspect-only drift detector, run at preflight, install and P-11.
 Reports OK / MISMATCH / LIVE_MISSING / TMPL_MISSING / NOT_PRESENT per
@@ -44,7 +44,7 @@ Negative-spec:
       template-canonical and is not a failure either — only a relpath that
       exists on BOTH sides with differing bytes fails this leg.
     - `publish_sync.py` is judged on the source and template legs by
-      claude-klabauter's own dispatch contract (`percolate.publish_sync_contract
+      agent-klabauter's own dispatch contract (`percolate.publish_sync_contract
       :: would_refuse`, AST-only, never imported), not by a byte compare —
       every copy legitimately carries additions the others lack. The live
       copy needs no contract check of its own: the template<->live byte leg
@@ -115,9 +115,9 @@ def _resolve_plugin_root() -> Path:
     """Resolves the plugin root (coordinator/templates/setup/'s parent).
 
     This module does NOT derive the root from its own __file__ location:
-    it is imported from the claude-klabauter side, not from a copy of the DoE
+    it is imported from the agent-klabauter side, not from a copy of the DoE
     coordinator/bin/ tree, so `__file__`-relative resolution would point at
-    the wrong repo entirely (claude-klabauter has no templates/ tree at all).
+    the wrong repo entirely (agent-klabauter has no templates/ tree at all).
     It also does NOT fall back to Path.cwd() when CLAUDE_PLUGIN_ROOT is
     unset — cwd is whatever directory the caller happened to invoke from,
     a silent-wrong-root twin of the __file__ hazard this module already
@@ -141,13 +141,13 @@ def _resolve_plugin_root() -> Path:
     )
 
 
-def _tracked_relpaths(claude_klabauter_root: Path) -> List[str]:
+def _tracked_relpaths(agent_klabauter_root: Path) -> List[str]:
     """The tracked set: the union of every list `_MANIFEST_ATTRS` names,
     read fresh through the one loader `install/substrate.py` itself calls
     at its setup-install step — never a hand list in this module. Iterates
     all three returned lists (files, exec_files, hook_files), not just the
     two that happen to be non-empty today."""
-    files, exec_files, hook_files = _load_setup_template_manifest(claude_klabauter_root)
+    files, exec_files, hook_files = _load_setup_template_manifest(agent_klabauter_root)
     return list(files) + list(exec_files) + list(hook_files)
 
 
@@ -296,16 +296,16 @@ def main(argv: List[str]) -> int:
         print(f"verify-templates-setup-sync: {exc}", file=sys.stderr)
         return 1
 
-    claude_klabauter_root, _resolution_class = coordinator_engine_root_with_class()
-    if not claude_klabauter_root:
+    agent_klabauter_root, _resolution_class = coordinator_engine_root_with_class()
+    if not agent_klabauter_root:
         from coordinator_core.engine_root import _load_shim
 
         print(_load_shim().unresolved_engine_message(), end="", file=sys.stderr)
         return 1
-    claude_klabauter_root_path = Path(claude_klabauter_root)
+    agent_klabauter_root_path = Path(agent_klabauter_root)
 
     try:
-        tracked_relpaths = _tracked_relpaths(claude_klabauter_root_path)
+        tracked_relpaths = _tracked_relpaths(agent_klabauter_root_path)
     except SubstrateFatalError as exc:
         print(f"verify-templates-setup-sync: {exc}", file=sys.stderr)
         return 1

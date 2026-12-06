@@ -1,5 +1,5 @@
 """
-coordinator_core.ops.research_close — JSON-RPC "research.close" op.
+coordinator_core.ops.research_close â€” JSON-RPC "research.close" op.
 
 Purpose: closes a research run by tier. Scouts first concatenates the run's ``digest-*.md``
 files, then a ``## Grounding`` section holding ``grounding.md`` when it has text, into
@@ -32,7 +32,9 @@ which must hold a non-empty JSON array; otherwise the close is refused with
 ``deliverable: false`` before any copy or commit), ``halted_segments`` (optional list of safe
 path segments naming pipelines whose leg halted: an entry that is also in ``segment_dirs``
 has its ``require_claims`` entries dropped and may have no dir; an entry outside
-``segment_dirs`` is only echoed; the reply carries the list, success and refusal alike), ``require_grounding`` (optional bool,
+``segment_dirs`` is only echoed; the reply carries the list, success and refusal alike; the
+Example-retrieval-repo-use gate also receives it with ``segment_dirs`` (as passed, even for scouts) and ``scratch_dir``, and excuses a
+gated agent whose launch prompt names only halted segments), ``require_grounding`` (optional bool,
 scouts only, default false: true refuses the close with ``deliverable: false`` before any write
 when ``grounding.md`` is absent or whitespace-only). A scouts ``grounding.md`` that has text is
 always enforced, with or without the param: an ungrounded or contradicted claim, an invented
@@ -102,8 +104,11 @@ import datetime
 import json
 import os
 import re
+from collections.abc import Iterable
 from functools import partial
-from pathlib import Path
+from html.parser import HTMLParser
+from itertools import islice
+from pathlib import Path, PurePosixPath
 from typing import Optional
 
 from coordinator_core.git import commit_walk
@@ -133,6 +138,12 @@ from coordinator_core.session import claim_index
 
 _RESEARCH_DIR = Path("docs") / "research"
 _WALK_LIMIT = 200
+
+# These recorded recoveries predate the answer and required-output format.
+_LEGACY_EVIDENCE = {
+    "ask-20261129T231613-436eba": "300f0bb68884b55a2803a9f9fd7aea8ea8b18d77",
+    "ask-20261130T000912-146985": "b5eb77965befe94340ef02d9c4bd598d9cc7e61e",
+}
 
 #: Secret-shaped values, by provider format or by an assignment to a secret-named key whose
 #: value mixes letters and digits. Names only: a doc that records a key's NAME passes.
@@ -490,10 +501,27 @@ def _close_committed(
     run archives under its ``local_root`` and commits only the record. ``halted_segments``
     is echoed in the reply when given.
     """
-    result = _close_archived(
-        worktree, scratch, run_id, topic_slug, outputs, segment_dirs, meta, local_root_raw,
-        frozenset(halted_segments or ()),
-    )
+    from coordinator_core.locked_write import LockTimeout, held_lock
+
+    args = (worktree, scratch, run_id, topic_slug, outputs, segment_dirs, meta, local_root_raw,
+            frozenset(halted_segments or ()))
+    sizing_rel = meta.get("sizing_rel")
+    try:
+        split = _reserved_split(worktree, sizing_rel)
+        if split is None:
+            if sizing_rel is not None:
+                _check_direct_split_sizing(worktree, run_id, sizing_rel)
+            result = _close_archived(*args)
+        else:
+            with held_lock(worktree / sizing_rel, anchor_root=worktree, timeout=0):
+                locked_split = _reserved_split(worktree, sizing_rel)
+                if locked_split != split:
+                    raise ResearchEvidenceRefused("stale_revision")
+                result = _close_archived(*args, split=split)
+    except LockTimeout:
+        result = _evidence_refusal("credit_busy")
+    except ResearchEvidenceRefused as exc:
+        result = _evidence_refusal(str(exc))
     if halted_segments is not None:
         result["halted_segments"] = halted_segments
     return result
@@ -509,6 +537,8 @@ def _close_archived(
     meta: dict,
     local_root_raw: Optional[str],
     halted: frozenset,
+    *,
+    split=None,
 ) -> dict:
     local = bool(local_root_raw)
     if local:
@@ -520,6 +550,8 @@ def _close_archived(
             return _err(str(exc))
     else:
         archive_root = worktree / _RESEARCH_DIR
+    if split is not None and not local and meta["tier"] == "scouts":
+        outputs = [*outputs, *(p.name for p in sorted(scratch.glob("digest-*.md")) if p.is_file())]
     sources, problem = _resolve_outputs(scratch, outputs, segment_dirs, halted)
     if problem:
         return _err(problem)
@@ -568,6 +600,15 @@ def _close_archived(
     ]
     payload = {dst: _archived_bytes(src, roots) for src, dst in pairs}
     rel_paths = [] if local else [dst.relative_to(worktree).as_posix() for _, dst in pairs]
+    if split is not None and not local:
+        required = sorted({layout.child_for(rel) for rel in meta["required_outputs"]})
+        archived = {dst.relative_to(dest_dir).as_posix(): data for dst, data in payload.items()}
+        if not all(archived.values()) or not set(required) <= archived.keys():
+            raise ResearchEvidenceRefused("missing_output")
+        research = _research_contract(
+            _yaml_mapping((worktree / split[1].slice_sizing).read_bytes()), meta["value_class"],
+        )
+        _verify_answer_bytes(archived.get(_answer_name(research)), research, archived)
     try:
         trail_rel = _research_trail.trail_rel(run_dir_rel)
         if meta.get("audience") is None and (worktree / trail_rel).is_file():
@@ -584,10 +625,23 @@ def _close_archived(
                 audience=meta.get("audience"),
             )
         )
+        if split is not None and not local:
+            trail_text += f"required_outputs: {json.dumps(required)}\n"
     except ValueError as exc:
         return _err(f"trail record refused: {exc}")
     trail_path = worktree / trail_rel
     trail_bytes = trail_text.encode("utf-8")
+    prior_credit = None
+    if split is not None:
+        from coordinator_core.ops.dispatch_emit import ask_fanout_contract as contract, run_close
+
+        credit_path = (worktree / contract.status_rel(split[1].run_id)).with_name("research-credit.json")
+        if credit_path.exists():
+            prior_credit = run_close._read_json(credit_path)
+            if prior_credit is None:
+                raise ResearchEvidenceRefused("state_unreadable")
+            if prior_credit.get("trail") != trail_rel or prior_credit.get("producer") != run_id:
+                raise ResearchEvidenceRefused("conflicting_credit")
     extend = False
     elsewhere = None if trail_path.is_file() else _research_trail.locate_trail(worktree, run_id)
     if elsewhere is not None:
@@ -597,6 +651,8 @@ def _close_archived(
             dest=elsewhere,
         )
     if trail_path.exists() and (not trail_path.is_file() or trail_path.read_bytes() != trail_bytes):
+        if prior_credit is not None:
+            raise ResearchEvidenceRefused("conflicting_credit")
         extend = trail_path.is_file() and _extends(
             trail_path.read_text(encoding="utf-8", errors="replace"), trail_text
         )
@@ -607,6 +663,8 @@ def _close_archived(
             )
     for src, dst in pairs:
         if dst.exists() and (not dst.is_file() or dst.read_bytes() != payload[dst]):
+            if prior_credit is not None:
+                raise ResearchEvidenceRefused("conflicting_credit")
             return _err(
                 f"destination exists with different content, refusing to overwrite: {str(dst)!r}",
                 dest=str(dest_dir),
@@ -617,7 +675,7 @@ def _close_archived(
     group_runs = meta.get("group_runs")
     block_note: Optional[str] = None
     open_rows: list = []
-    if meta.get("sizing_rel") and not group_runs:
+    if split is None and meta.get("sizing_rel") and not group_runs:
         from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused
         from coordinator_core.ops.requirement_register import open_register_rows
 
@@ -639,6 +697,8 @@ def _close_archived(
         and trail_path.is_file() and not extend and all(dst.is_file() for _, dst in pairs)
     )
     sha = _landed_sha(worktree, subject) if landed else None
+    if prior_credit is not None and (sha is None or sha != prior_credit.get("sha")):
+        raise ResearchEvidenceRefused("conflicting_credit")
     if sha is None:
         try:
             for src, dst in pairs:
@@ -652,7 +712,7 @@ def _close_archived(
             if pre_drop is not None:
                 (worktree / meta["sizing_rel"]).write_bytes(pre_drop)
             return _err(f"cannot write the close outputs: {exc}")
-        if meta.get("sizing_rel") and group_runs:
+        if split is None and meta.get("sizing_rel") and group_runs:
             siblings = [g for g in group_runs if g != run_id]
             closed = 1 + sum(1 for g in siblings if _research_trail.locate_trail(worktree, g) is not None)
             if closed == len(group_runs):
@@ -684,7 +744,7 @@ def _close_archived(
             return _err(f"commit refused: {exc}", paths=commit_rel)
     dropped = pre_drop is not None
     note = {"research_block": block_note} if block_note is not None else {}
-    if dropped or (meta.get("sizing_rel") and not group_runs and not open_rows):
+    if split is None and (dropped or (meta.get("sizing_rel") and not group_runs and not open_rows)):
         released_runs = _release_build_sibling(worktree, run_id, trail_rel, meta.get("sizing_rel"))
         if released_runs is not None:
             note["released_runs"] = [r.run_id for r in released_runs]
@@ -702,6 +762,17 @@ def _close_archived(
     }
     if peer_files:
         shared["peer_files"] = peer_files
+    if split is not None:
+        try:
+            shared.update(_credit_research(
+                worktree, split, sha, trail_rel, producer=run_id, allow_inherited=False,
+            ))
+        except ResearchEvidenceRefused as exc:
+            shared.update(_evidence_refusal(str(exc), committed=True))
+            shared["halted"] = "criterion_not_met"
+        except OSError:
+            shared.update(_evidence_refusal("state_unreadable", committed=True))
+            shared["halted"] = "criterion_not_met"
     if open_rows:
         from coordinator_core.ops.dispatch_emit.ask_compose import HALT_CRITERION_NOT_MET
         from coordinator_core.warp_fire import fire_command
@@ -723,6 +794,410 @@ def _close_archived(
             "run_id": run_id,
         }
     return {**shared, "paths": rel_paths}
+
+
+class ResearchEvidenceRefused(ValueError):
+    """Typed failure to verify or apply a reserved research child's evidence."""
+
+
+_LINK_REFERENCE = re.compile(
+    r"""^(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*"""
+    r"""\[(?:\\.|[^\[\]\\\n]|\n(?![ \t]*\n))+\]:[ \t]*(?:\n[ \t]*)?"""
+    r"""(?:<[^<>\n]*>|[^<>\s]+)"""
+    r"""(?:(?:[ \t]+|[ \t]*\n[ \t]*)"""
+    r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?[ \t]*$""",
+    re.MULTILINE,
+)
+
+class _AnswerText(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.opaque = []
+        self.has_text = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"):
+            return
+        attributes = dict(attrs)
+        if (self.opaque or tag in ("head", "script", "style", "template", "noscript")
+                or "hidden" in attributes or attributes.get("aria-hidden") == "true"):
+            self.opaque.append(tag)
+
+    def handle_endtag(self, tag):
+        if self.opaque and self.opaque[-1] == tag:
+            self.opaque.pop()
+
+    def handle_data(self, data):
+        if not self.opaque and any(char.isalnum() for char in data):
+            self.has_text = True
+
+
+def _answer_has_text(parser, lines: list[str]) -> bool:
+    for token in parser.parse("\n".join(lines)):
+        if token.type == "inline":
+            text = _AnswerText()
+            text.feed(parser.renderer.renderInline(token.children or [], parser.options, {}))
+            text.close()
+            if text.has_text:
+                return True
+    return False
+
+
+def _answer_lines(parser, body: str) -> Iterable[Optional[str]]:
+    lines = body.split("\n")
+    cursor = 0
+    visibility = _AnswerText()
+    for token in parser.parse(body):
+        if token.type != "html_block":
+            continue
+        start, end = token.map
+        starts_with_comment = token.content.lstrip().startswith("<!--")
+        if not visibility.opaque:
+            yield from lines[cursor:start]
+            if starts_with_comment:
+                yield from lines[start:end]
+        visibility.has_text = False
+        visibility.feed(token.content)
+        if not starts_with_comment:
+            yield None if visibility.has_text else ""
+        cursor = end
+    if not visibility.opaque:
+        yield from lines[cursor:]
+
+
+def _evidence_refusal(reason: str, *, committed: bool = False) -> dict:
+    return _err(f"research evidence: {reason}", evidence_reason=reason,
+                deliverable=False, committed=committed)
+
+
+def _yaml_mapping(data) -> dict:
+    import yaml
+
+    try:
+        parsed = yaml.safe_load(data) if data else None
+    except (UnicodeDecodeError, yaml.YAMLError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _reserved_split(worktree: Path, sizing_rel: Optional[str]):
+    from coordinator_core.ops.dispatch_emit import ask_fanout_contract as contract, run_close
+
+    if not sizing_rel:
+        return None
+    try:
+        sizing = _yaml_mapping((worktree / sizing_rel).read_bytes())
+    except OSError as exc:
+        raise ResearchEvidenceRefused("state_unreadable") from exc
+    analysis = sizing.get("em_analysis")
+    marker = contract.parse_ask_parent(analysis.get("ask_parent")) if isinstance(analysis, dict) else None
+    if marker is None:
+        return None
+    parent_id, run_id = marker
+    parent = run_close._load_parent(worktree, parent_id, contract)
+    if parent is None or parent.parent_id != parent_id:
+        raise ResearchEvidenceRefused("wrong_family")
+    children = [r for r in parent.runs if r.run_id == run_id or r.slice_sizing == sizing_rel]
+    if len(children) != 1:
+        raise ResearchEvidenceRefused("ambiguous_producer" if children else "wrong_family")
+    child = children[0]
+    if child.run_id != run_id or child.slice_sizing != sizing_rel:
+        raise ResearchEvidenceRefused("wrong_family")
+    builds = [r for r in parent.runs if r.label == "build" and run_id in r.after]
+    if child.label != "research" or not builds:
+        return None
+    if len(builds) != 1 or not all(safe_id(r.run_id) for r in parent.runs):
+        raise ResearchEvidenceRefused("wrong_family")
+    return parent, child, builds[0]
+
+
+def _check_direct_split_sizing(worktree: Path, run_id: str, sizing_rel: str) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_fanout_contract as contract, run_close
+
+    status = run_close._read_json(worktree / contract.status_rel(run_id)) or {}
+    parent_id = status.get("parent_id") or run_close._own_parent_id(worktree, run_id, contract)
+    parent = run_close._load_parent(worktree, parent_id, contract) if parent_id else None
+    if parent is not None and any(
+        run.run_id == run_id and run.label == "research" and run.slice_sizing != sizing_rel
+        for run in parent.runs
+    ):
+        raise ResearchEvidenceRefused("wrong_family")
+
+
+def _verify_answer(body: str, headings: tuple[str, ...], cited_paths: set[str]) -> None:
+    from markdown_it import MarkdownIt
+
+    parser = MarkdownIt("commonmark")
+    by_heading: dict[str, list[str]] = {}
+    section = None
+    fence_end = None
+    in_comment = False
+    comment = re.compile(r"<!--.*?(-->|$)")
+    indented = re.compile(r"^(?: {4}| {0,3}\t)")
+    block_answers = set()
+    for line in _answer_lines(parser, body):
+        if line is None:
+            if section is not None:
+                block_answers.add(section)
+            continue
+        if fence_end is not None:
+            if fence_end.fullmatch(line):
+                fence_end = None
+            continue
+        if in_comment:
+            end = line.find("-->")
+            if end >= 0:
+                suffix = line[end + 3:]
+                in_comment = any(not hidden[1] for hidden in comment.finditer(suffix))
+                prose = comment.sub("", suffix).strip()
+                if section is not None and prose and not prose.startswith(("#", ">", "Evidence:")):
+                    by_heading[section].append(prose)
+            continue
+        fence = re.match(r"^ {0,3}(`{3,})(?!`)[^`]*$|^ {0,3}(~{3,}).*$", line)
+        if fence:
+            marker = fence.group(1) or fence.group(2)
+            fence_end = re.compile(rf" {{0,3}}{marker[0]}{{{len(marker)},}}[ \t]*")
+            continue
+        if indented.match(line):
+            if section is not None:
+                by_heading[section].append(line)
+            continue
+        visible = []
+        start = 0
+        for hidden in comment.finditer(line):
+            visible.append(line[start:hidden.start()])
+            start = hidden.end()
+            in_comment = not hidden[1]
+        if start:
+            # A line beginning with a comment cannot introduce answer markup after its closer.
+            if not visible[0].strip():
+                continue
+            line = " ".join([*visible, line[start:]])
+        heading = re.fullmatch(r" {0,3}(#{1,2})(?:[ \t]+(.*))?", line)
+        if heading:
+            title = " ".join((heading[2] or "").split())
+            section = title if heading[1] == "##" and title in headings else None
+            if section is not None:
+                if section in by_heading:
+                    raise ResearchEvidenceRefused("invalid_answer")
+                by_heading[section] = []
+        elif section is not None:
+            by_heading[section].append(line.strip())
+    for heading in headings:
+        if heading not in by_heading:
+            raise ResearchEvidenceRefused("missing_answer")
+        visible = _LINK_REFERENCE.sub("", "\n".join(by_heading[heading]))
+        lines = [line for line in visible.splitlines() if not indented.match(line)]
+        citations = [line.removeprefix("Evidence:").strip() for line in lines if line.startswith("Evidence:")]
+        answer = [line if not line.startswith(("#", ">", "Evidence:")) else "" for line in lines]
+        if heading not in block_answers and not _answer_has_text(parser, answer):
+            raise ResearchEvidenceRefused("missing_output")
+        if not citations or not set(citations) <= cited_paths:
+            raise ResearchEvidenceRefused("missing_citation")
+
+
+def _research_contract(sizing: dict, value_class: Optional[str]) -> dict:
+    research = sizing.get("research")
+    if not isinstance(research, dict) or (research.get("value_class")
+                                         and research["value_class"] != value_class):
+        raise ResearchEvidenceRefused("stale_revision")
+    return research
+
+
+def _answer_name(research: dict) -> str:
+    return "verdict.md" if research.get("value_class") == rc.SPIKE_CLASS else "synthesis.md"
+
+
+def _verify_answer_bytes(data: Optional[bytes], research: dict, paths: Iterable[str]) -> None:
+    from coordinator_core.frontmatter.primitives import split_frontmatter
+    from coordinator_core.ops.dispatch_emit.research_build_split import research_answer_headings
+
+    if not data:
+        raise ResearchEvidenceRefused("missing_output")
+    try:
+        text = data.decode("utf-8").replace("\r\n", "\n")
+    except UnicodeDecodeError as exc:
+        raise ResearchEvidenceRefused("invalid_answer") from exc
+    frontmatter = split_frontmatter(text)
+    body = frontmatter.body_with_leading_newline if frontmatter else text
+    _verify_answer(body, research_answer_headings(research), {p for p in paths if p.startswith("outputs/")})
+
+
+def _verify_research(worktree: Path, split, sha: str, trail_rel: str, producer: Optional[str]) -> dict:
+    from coordinator_core.git.git_objects import read_object, read_object_header
+    from coordinator_core.git.rollback_check import _blob_at_commit
+    from coordinator_core.ops.dispatch_emit import ask_fanout_contract as contract, run_close
+
+    parent, child, _ = split
+    trail = PurePosixPath(trail_rel)
+    if (len(trail.parts) != 5 or trail.parts[:2] != ("docs", "research")
+            or layout.classify("/".join(trail.parts[2:-1])) != layout.RUN_DIR
+            or trail.name != _research_trail.TRAIL_NAME or trail.as_posix() != trail_rel):
+        raise ResearchEvidenceRefused("invalid_trail")
+    common = resolve_git_common_dir(worktree)
+    head = head_sha(worktree, fresh=True)
+    commit = next((meta for rev, meta in islice(commit_walk.walk(common, head), _WALK_LIMIT)
+                   if rev == sha), None) if head and sha else None
+    if commit is None:
+        raise ResearchEvidenceRefused("stale_revision")
+
+    def current_oid(path):
+        oid = _blob_at_commit(common, sha, path)
+        return oid if isinstance(oid, str) and (sha == head or oid == _blob_at_commit(common, head, path)) else None
+
+    def blob(path):
+        oid = current_oid(path)
+        obj = read_object(common, oid) if oid else None
+        return obj[1] if obj and obj[0] == "blob" else None
+
+    record = _yaml_mapping(blob(trail_rel))
+    prior = commit["parents"][0] if commit["parents"] else None
+    if not record or (prior and _blob_at_commit(common, sha, trail_rel)
+                      == _blob_at_commit(common, prior, trail_rel)):
+        raise ResearchEvidenceRefused("invalid_trail")
+    named = record.get("run_id")
+    subject = commit["message"].split("\n", 1)[0]
+    if (not isinstance(named, str) or not safe_id(named) or (producer is not None and producer != named)
+            or not re.fullmatch(r"research\([^)]*\): close " + re.escape(named), subject)
+            or record.get("sizing") != child.slice_sizing):
+        raise ResearchEvidenceRefused("wrong_family")
+    if named != child.run_id:
+        if not named.startswith("pipeline-research-"):
+            raise ResearchEvidenceRefused("wrong_family")
+        if (any(r.run_id == named for r in parent.runs)
+                or (worktree / contract.status_rel(named)).exists()
+                or (worktree / contract.run_parent_copy_rel(named)).exists()):
+            raise ResearchEvidenceRefused("ambiguous_producer")
+    committed_sizing = blob(child.slice_sizing)
+    live_sizing = (worktree / child.slice_sizing).read_bytes()
+    if committed_sizing is None or committed_sizing.replace(b"\r\n", b"\n") != live_sizing.replace(b"\r\n", b"\n"):
+        raise ResearchEvidenceRefused("stale_revision")
+    research = _research_contract(_yaml_mapping(committed_sizing), record.get("value_class"))
+    paths = record.get("paths")
+    if (record.get("destination") != "repo" or not isinstance(paths, list)
+            or len(paths) != record.get("output_count")):
+        raise ResearchEvidenceRefused("missing_output")
+    prefix = trail.parent.as_posix() + "/"
+    legacy = producer is None and _LEGACY_EVIDENCE.get(child.run_id) == sha
+    required = record.get("required_outputs", [] if legacy else None)
+    if not isinstance(required, list) or not all(isinstance(rel, str) and rel for rel in required):
+        raise ResearchEvidenceRefused("missing_output_contract")
+    listed = set()
+    for rel in paths:
+        if (not isinstance(rel, str) or not rel.startswith(prefix) or "\\" in rel
+                or any(p in ("", ".", "..") for p in rel.split("/")) or rel == trail_rel or rel in listed):
+            raise ResearchEvidenceRefused("invalid_trail")
+        listed.add(rel)
+        oid = current_oid(rel)
+        header = read_object_header(common, oid) if oid else None
+        if not header or header[0] != "blob" or header[1] == 0:
+            raise ResearchEvidenceRefused("missing_output")
+    answer = prefix + _answer_name(research)
+    if answer not in listed or not all(prefix + rel in listed for rel in required):
+        raise ResearchEvidenceRefused("missing_output")
+    data = blob(answer)
+    if not data:
+        raise ResearchEvidenceRefused("missing_output")
+    if not legacy:
+        _verify_answer_bytes(data, research, (rel.removeprefix(prefix) for rel in listed))
+    return {"run_id": child.run_id, "parent_id": parent.parent_id, "sizing": child.slice_sizing,
+            "producer": named, "sha": sha, "trail": trail_rel, "answers": [answer]}
+
+
+def _inherited_rows(worktree: Path, child, build) -> set[str]:
+    from coordinator_core.ops.dispatch_emit.research_build_split import RESEARCH_EVIDENCE_ROW_ID
+
+    def rows(sizing):
+        if contained_path(worktree / sizing, [worktree / "state/sizings"]) is None:
+            raise ResearchEvidenceRefused("wrong_family")
+        doc = _yaml_mapping((worktree / sizing).read_bytes())
+        register = doc.get("requirement_register")
+        items = register.get("rows") if isinstance(register, dict) else None
+        return {r["id"]: r for r in items if isinstance(r, dict) and isinstance(r.get("id"), str)} if isinstance(items, list) else {}
+
+    research_rows = rows(child.slice_sizing)
+    if RESEARCH_EVIDENCE_ROW_ID in research_rows:
+        return set()
+    build_rows = rows(build.slice_sizing)
+    return {key for key, row in research_rows.items() if build_rows.get(key) == row}
+
+
+def _credit_research(worktree: Path, split, sha, trail_rel, *, producer=None, allow_inherited: bool) -> dict:
+    from coordinator_core.ops.dispatch_emit import ask_fanout_contract as contract, run_close
+    from coordinator_core.ops.dispatch_emit.research_build_split import RESEARCH_EVIDENCE_ROW_ID
+    from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused
+    from coordinator_core.ops.requirement_register import open_register_rows
+    from coordinator_core.session import claimed_write
+    from coordinator_core.warp_fire import fire_command
+
+    parent, child, build = split
+    status_path = worktree / contract.status_rel(child.run_id)
+    status = run_close._read_json(status_path)
+    if status is None and status_path.exists():
+        raise ResearchEvidenceRefused("state_unreadable")
+    status = status or {}
+    if status.get("parent_id", parent.parent_id) != parent.parent_id:
+        raise ResearchEvidenceRefused("wrong_family")
+    if status.get(contract.CLOSED_BY_KEY, trail_rel) != trail_rel:
+        raise ResearchEvidenceRefused("conflicting_credit")
+    credit = _verify_research(worktree, split, sha, trail_rel, producer)
+    try:
+        open_rows = open_register_rows(worktree, child.slice_sizing)
+    except SizingFireRefused as exc:
+        raise ResearchEvidenceRefused("stale_revision") from exc
+    covered = {RESEARCH_EVIDENCE_ROW_ID}
+    if allow_inherited and open_rows:
+        covered |= _inherited_rows(worktree, child, build)
+    remaining = [row for row in open_rows if row["id"] not in covered]
+    if remaining:
+        return _err("research sizing has open requirements", committed=True, deliverable=False,
+                    halted="criterion_not_met", open_rows=remaining,
+                    next_action={"op": "engine-ask refire", "fire": fire_command(child.slice_sizing)})
+
+    credit_path = status_path.with_name("research-credit.json")
+    prior = run_close._read_json(credit_path)
+    if credit_path.exists() and prior != credit:
+        raise ResearchEvidenceRefused("conflicting_credit")
+    try:
+        if prior is None:
+            claimed_write.replace_text(credit_path, json.dumps(credit, sort_keys=True) + "\n")
+        if status.get(contract.CLOSED_BY_KEY) is None and status.get("status") != contract.STATUS_LANDED:
+            closed = {**status, "status": contract.STATUS_HALTED,
+                      "parent_id": parent.parent_id, contract.CLOSED_BY_KEY: trail_rel}
+            claimed_write.replace_text(status_path, json.dumps(closed, sort_keys=True) + "\n")
+    except OSError as exc:
+        raise ResearchEvidenceRefused("release_interrupted") from exc
+    _, view = run_close.release_view(worktree, parent, own_run_id=child.run_id)
+    released = [build] if fire_command(build.slice_sizing) in view["released"] else []
+    return {"exit_code": 0, "committed": True, "deliverable": True, "sha": sha, "trail": trail_rel,
+            "research_credit": credit, "released_runs": [r.run_id for r in released],
+            "released_fires": _released_fires(released)}
+
+
+def _recover_research(worktree: Path, params: dict) -> dict:
+    from coordinator_core.locked_write import LockTimeout, held_lock
+
+    evidence = params["evidence"]
+    sha = evidence.get("sha") if isinstance(evidence, dict) else None
+    trail_rel = evidence.get("trail") if isinstance(evidence, dict) else None
+    sizing_rel = params.get("sizing")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha) or not isinstance(trail_rel, str):
+        return _evidence_refusal("invalid_trail")
+    if (not isinstance(sizing_rel, str) or not sizing_rel.startswith("state/sizings/")
+            or contained_path(worktree / sizing_rel, [worktree / "state/sizings"]) is None):
+        return _evidence_refusal("wrong_family")
+    try:
+        with held_lock(worktree / sizing_rel, anchor_root=worktree, timeout=0):
+            split = _reserved_split(worktree, sizing_rel)
+            if split is None or split[1].run_id != params.get("run_id"):
+                return _evidence_refusal("wrong_family")
+            return _credit_research(worktree, split, sha, trail_rel, allow_inherited=True)
+    except LockTimeout:
+        return _evidence_refusal("credit_busy")
+    except ResearchEvidenceRefused as exc:
+        return _evidence_refusal(str(exc))
+    except OSError:
+        return _evidence_refusal("state_unreadable")
 
 
 def _split_ask_run(worktree: Path, sizing_rel: str) -> Optional[tuple[str, str]]:
@@ -761,7 +1236,7 @@ def _release_build_sibling(
     reply = run_close.sibling_release(worktree, run_id, landed_sha=None, closed_by=trail_rel)
     if not reply and sizing_rel:
         split = _split_ask_run(worktree, sizing_rel)
-        if split is not None and split[1] != run_id:
+        if split is not None:
             parent_id, split_id = split
             own = worktree / contract.status_rel(split_id)
             if not own.exists():
@@ -828,7 +1303,8 @@ def _missing_outputs(scratch: Path, require_outputs, name: str = "require_output
         except OSError:
             landed = False
         if not landed:
-            return _err(f"run is not deliverable: {rel} is missing or empty", deliverable=False)
+            return _err(f"run is not deliverable: {rel} is missing or empty",
+                        deliverable=False, evidence_reason="missing_output")
     return None
 
 
@@ -872,6 +1348,7 @@ def _close_sync(worktree: Path, params: dict) -> dict:
         or not all(isinstance(h, str) and safe_id(h) for h in halted_segments)
     ):
         return _err(f"halted_segments must be a list of safe path segments: {halted_segments!r}")
+    gate_segment_dirs = list(segment_dirs)
     require_claims = params.get("require_claims")
     if halted_segments and isinstance(require_claims, list):
         excused = set(halted_segments) & set(segment_dirs)
@@ -970,9 +1447,11 @@ def _close_sync(worktree: Path, params: dict) -> dict:
         "tier": tier, "value_class": value_class, "sizing": sizing, "sizing_rel": sizing_rel,
         "audience": audience,
         "group_runs": group_runs, "topic": topic,
+        "required_outputs": [*(params.get("require_outputs") or ()), *(require_segment_outputs or ())],
         "session_id": str(params.get("session_id") or "") or resolve_current_session_id(worktree),
     }
-    rag_verdict = _rag_gate(worktree, run_id, meta["session_id"])
+    rag_verdict = _rag_gate(
+        worktree, run_id, meta["session_id"], halted_segments, gate_segment_dirs, scratch_raw)
     halted_by = rag_verdict.get("halted_by") if rag_verdict else None
     if halted_by:
         _stamp_rag_use(worktree, run_id, rag_verdict)
@@ -991,17 +1470,24 @@ def _close_sync(worktree: Path, params: dict) -> dict:
     )
     if open_claims and result.get("exit_code") == 0:
         result["open"] = open_claims
-    if result.get("committed") is True and not result.get("halted"):
+    if result.get("committed") is True and result.get("exit_code") == 0 and not result.get("halted"):
         if rag_verdict:
             result["rag_use"] = rag_verdict
             _stamp_rag_use(worktree, run_id, rag_verdict)
         from coordinator_core.ops.dispatch_emit import ask_contract
 
-        ask_contract.stamp_closed_research_asks(worktree, run_id, sizing_rel)
+        credit = result.get("research_credit")
+        if credit:
+            ask_contract.stamp_closed_research_asks(worktree, credit["run_id"], None)
+        else:
+            ask_contract.stamp_closed_research_asks(worktree, run_id, sizing_rel)
     return result
 
 
-def _rag_gate(worktree: Path, run_id: str, session_id: str) -> Optional[dict]:
+def _rag_gate(
+    worktree: Path, run_id: str, session_id: str,
+    halted_segments: Optional[list] = None, segment_dirs: Optional[list] = None, scratch_dir: str = "",
+) -> Optional[dict]:
     """The workers' example-retrieval-repo-use verdict, or None when the gate does not apply (tier none).
 
     An unreadable transcript is ``transcript_unreadable`` without ``halted_by``: unknown never halts.
@@ -1010,7 +1496,9 @@ def _rag_gate(worktree: Path, run_id: str, session_id: str) -> Optional[dict]:
 
     try:
         verdict = stage_rag_gate_op._handler(
-            {"repo_root": str(worktree), "run_id": run_id, "session_id": session_id, "stage": "research"},
+            {"repo_root": str(worktree), "run_id": run_id, "session_id": session_id, "stage": "research",
+             "halted_segments": list(halted_segments or ()), "segment_dirs": list(segment_dirs or ()),
+             "scratch_dir": scratch_dir},
             worktree,
         )
     except Exception as exc:  # noqa: BLE001 -- unknown is never zero and never halts
@@ -1035,6 +1523,9 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "research.close" handler.
 
     Params: see the module docstring; ``run_id`` and ``topic_slug`` are required for every tier.
+    For a reserved split child with committed evidence, pass its ``run_id``, ``sizing`` and
+    ``evidence: {sha, trail}`` (full commit SHA and repo-relative trail). Recovery reads Git
+    and the named split without re-archiving. Evidence refusals carry ``evidence_reason``.
 
     Returns (exit_code 0): ``{committed: true, deliverable: true, sha, paths, trail, run_dir, workdir}`` plus
     ``open`` (count of ``## Open questions`` grounding lines, passed not graded) when non-zero;
@@ -1050,4 +1541,6 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if repo_root is None:
         return _err("repo_root (engine common_dir) is required for research.close")
     worktree = main_worktree_root(repo_root)
+    if "evidence" in params:
+        return await asyncio.to_thread(_recover_research, worktree, params)
     return await asyncio.to_thread(_close_sync, worktree, params)

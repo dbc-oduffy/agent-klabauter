@@ -31,7 +31,7 @@ Two subcommands remain, one per mechanical step:
                           `state/lessons-outbox/*.yaml` entries this drain never sees. Added
                           2026-07-23 after `state/lessons-outbox/` was silently split across
                           two repos for six weeks — DoE's drain reads a single repo root, so
-                          103 entries stranded in claude-klabauter's plane were structurally invisible
+                          103 entries stranded in agent-klabauter's plane were structurally invisible
                           and every drain reported clean. See `assert_empty()` below for the
                           fail-loud exit-code divergence from its `learn-lessons-roots.py`
                           neighbour — that divergence is deliberate, not a bug to harmonize.
@@ -203,7 +203,7 @@ def _resolve_roots():
     uses, imported directly rather than re-derived — hand-rolling a second
     registry-walk here would be exactly the kind of drift (two enumerations
     quietly diverging) this detector exists to catch. Resolved via the
-    colocated-checkout ladder (this script lives inside the claude-klabauter tree
+    colocated-checkout ladder (this script lives inside the agent-klabauter tree
     itself), same pattern as the distill-*.py CLIs. May raise `RuntimeError`
     if the engine root cannot be resolved — the caller (main()) handles that.
 
@@ -227,7 +227,7 @@ def assert_empty(this_repo_root: Path) -> dict:
     """Detector for the incident this subcommand exists to close: `state/lessons-outbox/`
     was silently split across two repos for six weeks because DoE's drain reads a single
     repo root and had no way to notice a SECOND plane accumulating entries unseen. Every
-    drain reported clean while 103 entries sat stranded in claude-klabauter's plane, structurally
+    drain reported clean while 103 entries sat stranded in agent-klabauter's plane, structurally
     invisible to a drain that only ever looked at one root.
 
     Enumerates registered peer roots via `coordinator_core.ops.learn_lessons_roots.resolve_roots`
@@ -341,7 +341,7 @@ def main(argv: list[str]) -> int:
         try:
             result = assert_empty(args.this_repo_root)
         except RuntimeError as exc:
-            print(f"{Path(__file__).name}: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+            print(f"{Path(__file__).name}: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
             return 1
         print(json.dumps(result, indent=2))
         # DELIBERATE DIVERGENCE from `learn-lessons-roots.py`'s exit-0-always convention,

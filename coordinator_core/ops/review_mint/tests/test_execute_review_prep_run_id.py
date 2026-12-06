@@ -261,3 +261,118 @@ def test_wave_prep_instruction_refuses_run_id_with_paths_literal():
 
     with pytest.raises(ValueError):
         _wave_prep_instruction("m", "b", "p", None, grouped=False, paths_literal="[]", run_id="r")
+
+
+def _guard_run(expected: str, first: dict, second=None, rerun: bool = True):
+    import json
+    import shutil
+    import subprocess
+
+    from coordinator_core.ops.review_mint.execute_review import _foreign_prep_guard_js
+    from coordinator_core.win_portability import no_console_creationflags
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not on PATH")
+    script = (
+        "(async () => {\n"
+        "let asks = 0;\n"
+        f"const _replies = [{json.dumps(first)}, {json.dumps(second)}];\n"
+        "const _prepAsk = async () => _replies[++asks];\n"
+        "const _reviewPrep = _replies[0];\n"
+        f"{_foreign_prep_guard_js(expected, rerun_prep=rerun)}\n"
+        "console.log(JSON.stringify({asks, slices: _reviewPrep.slices.length, verdict: _reviewPrep.verdict ?? null, "
+        "sidecar: _reviewPrep.slices[0]?.sidecar_path ?? null, "
+        "personas: _reviewPrep.whole_diff_sidecars?.personas ?? null}));\n"
+        "})();\n"
+    )
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True, **no_console_creationflags())
+    return json.loads(out.stdout)
+
+
+_OWN_SPLIT = "manifest-warp-f30daa-20261201T223011-f30daa-a9ab69c0de12-prep"
+
+
+def test_own_prefix_with_a_space_inside_the_hex_suffix_keeps_its_slices_and_is_normalised():
+    split = _OWN_SPLIT.replace("a9ab69", "a9a b69")
+    reply = _reply(split)
+    reply["slices"][0]["sidecar_path"] = f"/tmp/share dir/{split}.whole-slice.md"
+    out = _guard_run(_OWN_SPLIT, reply)
+    assert out["slices"] == 1 and out["verdict"] is None and out["asks"] == 0
+    assert out["sidecar"] == f"/tmp/share dir/{_OWN_SPLIT}.whole-slice.md"
+    assert out["personas"] == [f".coordinator-local/subagent-share/sess/{_OWN_SPLIT}.whole-slice.md"]
+
+
+def test_a_genuinely_foreign_prefix_reruns_prep_once_then_halts():
+    out = _guard_run(_OWN_SPLIT, _reply(_FOREIGN_PREFIX), _reply(_FOREIGN_PREFIX))
+    assert out["asks"] == 1
+    assert out["slices"] == 0 and out["verdict"].startswith("foreign-prep-prefix: ")
+
+
+def test_a_foreign_prefix_then_an_own_prefix_rerun_keeps_the_rerun_slices():
+    out = _guard_run(_OWN_SPLIT, _reply(_FOREIGN_PREFIX), _reply(_OWN_SPLIT))
+    assert out["asks"] == 1 and out["slices"] == 1 and out["verdict"] is None
+
+
+def test_without_a_prep_ask_binding_a_foreign_prefix_halts_with_no_rerun():
+    out = _guard_run(_OWN_SPLIT, _reply(_FOREIGN_PREFIX), _reply(_OWN_SPLIT), rerun=False)
+    assert out["asks"] == 0 and out["slices"] == 0
+
+
+def test_the_in_wave_call_site_embeds_the_guard_without_the_rerun():
+    run = "warp-aa0f1e-20261116T190110-ebf10b"
+    block = dict(_compose(prep_run_id=run, run_key=run, run_base_sha="d" * 40))["Review wave"]
+    assert "_foreignPrepOf" in block
+    assert "_prepAsk" not in block
+
+
+def test_the_wave_call_site_defines_the_helper_once_and_reruns_before_the_merge_and_guard():
+    run = "warp-aa0f1e-20261116T190110-ebf10b"
+    block = dict(_compose(prep_run_id=run, run_key=run, run_base_sha="d" * 40))["Review wave"]
+    assert block.count("const _foreignPrepOf = ") == 1
+    assert block.index("const _foreignPrepOf = ") < block.index("_foreignAt") < block.index("const _prepReplies")
+    assert block.index("const _prepReplies") < block.index("let _foreignPrepName")
+
+
+def _wave_rerun(expected: str, raw: list, again: list):
+    import json
+    import shutil
+    import subprocess
+
+    from coordinator_core.ops.review_mint.execute_review import (
+        _FOREIGN_PREP_WAVE_RERUN_JS,
+        _foreign_prep_helper_js,
+    )
+    from coordinator_core.win_portability import no_console_creationflags
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not on PATH")
+    script = (
+        "(async () => {\n"
+        f"const _waveRaw = {json.dumps(raw)};\n"
+        f"const _againAll = {json.dumps(again)};\n"
+        "let thunkRuns = [];\n"
+        "const _waveThunks = _waveRaw.map((_, i) => async () => { thunkRuns.push(i); return _againAll[i]; });\n"
+        "const parallel = (ts) => Promise.all(ts.map(t => t()));\n"
+        "const _reviewWave = _waveRaw.map(r => (r ? (r.review ?? null) : null));\n"
+        f"{_foreign_prep_helper_js(expected)}{_FOREIGN_PREP_WAVE_RERUN_JS}\n"
+        "console.log(JSON.stringify({thunkRuns, review: _reviewWave, "
+        "sidecar: _waveRaw.map(r => r.prep.slices[0].sidecar_path)}));\n"
+        "})();\n"
+    )
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True, **no_console_creationflags())
+    return json.loads(out.stdout)
+
+
+def test_wave_rerun_redispatches_only_the_foreign_agent_once_and_keeps_a_split_own_prefix():
+    split = _OWN_SPLIT.replace("a9ab69", "a9a b69")
+    raw = [
+        {"prep": _reply(split), "review": "own"},
+        {"prep": _reply(_FOREIGN_PREFIX), "review": "foreign"},
+    ]
+    again = [None, {"prep": _reply(_OWN_SPLIT), "review": "redone"}]
+    out = _wave_rerun(_OWN_SPLIT, raw, again)
+    assert out["thunkRuns"] == [1]
+    assert out["review"] == ["own", "redone"]
+    assert all(_OWN_SPLIT in sc and " " not in sc for sc in out["sidecar"])

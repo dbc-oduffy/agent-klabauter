@@ -29,6 +29,7 @@ from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.warp_run_deliverable import (
     ABANDONED_AT_MINTED,
     MINTED_STALE_SECONDS,
+    retry_pending,
     run_activity_epoch,
 )
 
@@ -39,10 +40,12 @@ SCAN_BUDGET_SECONDS = 0.2
 
 def _closable(wt: Path, run_id: str, marker: dict, now: float) -> bool:
     """A halted `abandoned_at_minted` marker (the caller filtered on both) with no `held.json` (a hold is
-    not a death verdict), nothing withheld, no
+    not a death verdict), no pending abandon retry (`retry_pending`), nothing withheld, no
     live token when its Workflow started (`plan_started_at`; a token is minted before the Workflow and
     says nothing of a never-started mint) and no activity within `MINTED_STALE_SECONDS`."""
     if halted_run._withheld_of(marker) or run_hold.read_hold(record_dir(wt, run_id)) is not None:
+        return False
+    if retry_pending(wt, run_id):
         return False
     stage = read_run_stage(wt, run_id) or {}
     if stage.get(PLAN_STARTED_FIELD) and run_token.is_live(wt, run_id):
@@ -57,8 +60,10 @@ def close_abandoned(
     """Close up to `limit` dead `abandoned_at_minted` markers (oldest run id first); returns the closed run ids.
     Only closes count against `limit`; a kept (not closable) marker is bounded by `SCAN_BUDGET_SECONDS` instead,
     so unclosable markers at the oldest end never starve the closable ones behind them.
-    Run ids in `skip` are never touched (the caller just halted them)."""
+    Run ids in `skip` are never touched (the caller just halted them). Also wakes the parked stages whose
+    blockers already ended with no wake call (`run_token.sweep_terminal_waiters`)."""
     wt = main_worktree_root(Path(root))
+    run_token.sweep_terminal_waiters(wt)
     current = time.time() if now is None else now
     deadline = time.process_time() + SCAN_BUDGET_SECONDS
     at = datetime.fromtimestamp(current, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

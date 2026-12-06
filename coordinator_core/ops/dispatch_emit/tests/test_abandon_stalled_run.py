@@ -149,3 +149,78 @@ def test_absolute_path_and_missing_cwd_unchanged(tmp_path: Path) -> None:
     absolute = str(tmp_path / "p.md")
     assert op._anchor_relative_paths({"plan_path": absolute, "_caller_cwd": "/x"})["plan_path"] == absolute
     assert op._anchor_relative_paths({"plan_path": "docs/p.md"})["plan_path"] == "docs/p.md"
+
+
+def _minted_run(root: Path, run_id: str, *, parent: str = "") -> Path:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, write_run_stage_at
+
+    (root / ".git").mkdir(exist_ok=True)
+    rdir = record_dir(root, run_id)
+    rdir.mkdir(parents=True, exist_ok=True)
+    data = {"sizing_rel": SIZING}
+    if parent:
+        data["resumed_from"] = parent
+    (rdir / "run.json").write_text(json.dumps(data), encoding="utf-8")
+    write_run_stage_at(rdir, "minted", now="2026-01-01T00:00:00Z", session_id="s1")
+    return rdir
+
+
+def _spooled(root: Path) -> list:
+    from coordinator_core.ask_spool import record
+
+    return record.list_pending(str(root))
+
+
+def test_first_minted_abandonment_records_refire_and_spools_one_retry(tmp_path: Path) -> None:
+    from coordinator_core.ops import warp_run_deliverable as w
+
+    rdir = _minted_run(tmp_path, RUN)
+    w._halt_abandoned(tmp_path, RUN)
+    marker = json.loads((rdir / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
+    assert marker["halted"] == w.ABANDONED_AT_MINTED
+    assert marker["next_action"]["kind"] == "refire"
+    assert marker["next_action"]["resume"]["run_id"] == RUN
+    assert len(_spooled(tmp_path)) == 1
+    assert w.retry_pending(tmp_path, RUN)
+
+
+def test_second_abandonment_in_the_lineage_spools_no_further_retry(tmp_path: Path) -> None:
+    from coordinator_core.ops import warp_run_deliverable as w
+
+    _minted_run(tmp_path, RUN)
+    w._halt_abandoned(tmp_path, RUN)
+    w._halt_abandoned(tmp_path, RUN)
+    assert len(_spooled(tmp_path)) == 1
+    _minted_run(tmp_path, PARENT, parent=RUN)
+    w._halt_abandoned(tmp_path, PARENT)
+    assert len(_spooled(tmp_path)) == 1
+    assert (tmp_path / "state" / "warp" / PARENT / halted_run.HALTED_FILE).exists()
+    assert not w.retry_pending(tmp_path, PARENT)
+
+
+def test_staged_abandonment_spools_nothing(tmp_path: Path) -> None:
+    from coordinator_core.ops import warp_run_deliverable as w
+
+    _minted_run(tmp_path, RUN)
+    w._halt_abandoned(tmp_path, RUN, "staged")
+    assert _spooled(tmp_path) == []
+
+
+def test_abandoned_minted_close_keeps_a_marker_whose_retry_is_pending(tmp_path: Path) -> None:
+    import time
+
+    from coordinator_core.ops.dispatch_emit import abandoned_minted_close as amc
+    from coordinator_core.ops import warp_run_deliverable as w
+
+    rdir = _minted_run(tmp_path, RUN)
+    w._halt_abandoned(tmp_path, RUN)
+    later = time.time() + 2 * w.MINTED_STALE_SECONDS
+    assert amc.close_abandoned(tmp_path, later) == []
+    import os
+
+    from coordinator_core.ask_spool import record
+
+    for entry in _spooled(tmp_path):
+        os.unlink(record.entry_path(str(tmp_path), entry))
+    assert amc.close_abandoned(tmp_path, later) == [RUN]
+    assert json.loads((rdir / halted_run.HALTED_FILE).read_text(encoding="utf-8"))["status"] == "closed"

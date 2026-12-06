@@ -89,7 +89,7 @@ class TestUnscannedPublishedCheckDirect:
         renamed to assert the fixed behavior rather than the closed bug."""
         target = _target(tmp_path)
         (target.dest_dir / "some-cli-trampoline").write_text(
-            "# a comment, not a shebang\nprint('raw claude-klabauter')\n", encoding="utf-8"
+            "# a comment, not a shebang\nprint('raw agent-klabauter')\n", encoding="utf-8"
         )
         section = {"file_surface": {"include_extensions": ["*.py"]}}
 
@@ -101,7 +101,7 @@ class TestUnscannedPublishedCheckDirect:
     def test_narrowed_row_extensionless_no_shebang_file_still_fails(self, tmp_path, capsys):
         target = _target(tmp_path)
         (target.dest_dir / "some-cli-trampoline").write_text(
-            "# a comment, not a shebang\nprint('raw claude-klabauter')\n", encoding="utf-8"
+            "# a comment, not a shebang\nprint('raw agent-klabauter')\n", encoding="utf-8"
         )
         section = {
             "file_surface": {
@@ -135,7 +135,7 @@ class TestUnscannedPublishedCheckDirect:
     def test_exclude_glob_excluded_file_fails_with_reason(self, tmp_path, capsys):
         target = _target(tmp_path)
         (target.dest_dir / "depersonalize-identity.example.yaml").write_text(
-            "# claude-klabauter\n", encoding="utf-8"
+            "# agent-klabauter\n", encoding="utf-8"
         )
         section = {
             "file_surface": {
@@ -213,7 +213,7 @@ class TestUnscannedPublishedCheckDirect:
         STRUCTURAL_NEVER_PUBLISHED_PREFIXES). Excluded at the mechanism level
         (`_is_structurally_never_published`), never a per-file ratified
         exception. First observed live: a real
-        claude-klabauter-publish-repo-toplevel run's 26,405-file `.fleet-env`
+        agent-klabauter-publish-repo-toplevel run's 26,405-file `.fleet-env`
         landed entirely in the `published` set with nothing ever scanning it."""
         target = _target(tmp_path)
         venv = target.dest_dir / ".fleet-env" / "lib" / "python3.14" / "site-packages" / "scipy"
@@ -253,7 +253,7 @@ class TestUnscannedPublishedCheckDirect:
         segment-exact matching (§ surface.STRUCTURAL_NEVER_PUBLISHED_PREFIXES) needs
         its own individual name to cover it. Same dest-local, never-source class as
         `.fleet-env` itself. Observed live: a real
-        claude-klabauter-publish-repo-toplevel run reported
+        agent-klabauter-publish-repo-toplevel run reported
         `.fleet-env.prior/Lib/site-packages/psutil/_psutil_windows.pyd` (and
         `rpds`/`_yaml`/`python.exe`) as unscanned-published, dying the run's
         end-of-run gate."""
@@ -303,7 +303,7 @@ class TestUnscannedPublishedCheckDirect:
     def test_ratified_exception_is_visible_but_not_a_failure(self, tmp_path, monkeypatch, capsys):
         target = _target(tmp_path)
         (target.dest_dir / "depersonalize-identity.example.yaml").write_text(
-            "# claude-klabauter\n", encoding="utf-8"
+            "# agent-klabauter\n", encoding="utf-8"
         )
         section = {
             "file_surface": {
@@ -513,7 +513,7 @@ class TestLoadUnscannedExceptions:
         a transform that would corrupt them, whereas this is a compiled binary
         with no text surface for the transform to visit at all -- "unscanned"
         is the only possible outcome, not a routing decision. Ratified at EM
-        level on 2026-08-21 by claude-klabauter-em during the scaffold-resolution
+        level on 2026-08-21 by agent-klabauter-em during the scaffold-resolution
         close, when this check fail-closed every publish round on the box, with
         the binary's own author (session 1c9c881e) confirming in writing both
         load-bearing premises: that it is deliberately shipped prebuilt rather
@@ -533,7 +533,7 @@ class TestLoadUnscannedExceptions:
 
         Attribution, so a reader can weigh it: the PM quote reaches this record
         via the door's own author (session 1c9c881e) relaying it to
-        claude-klabauter-em during the 2026-08-21 close, not from a decision
+        agent-klabauter-em during the 2026-08-21 close, not from a decision
         record this test's author read. It is second-hand and marked as such --
         an ADR or a `docs/decisions/` entry would retire the qualifier and is
         worth writing if this list keeps growing. What is NOT second-hand: the

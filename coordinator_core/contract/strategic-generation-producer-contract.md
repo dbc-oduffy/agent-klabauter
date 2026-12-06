@@ -1,11 +1,11 @@
 # coordinator → strategic-self-description-draft producer contract (PROPOSED)
 
 > **What this is.** The producer-side contract of the draft artifact that the coordinator
-> control-plane engine (**claude-klabauter**) derives and writes via the `strategic.generate` op. It defines
+> control-plane engine (**agent-klabauter**) derives and writes via the `strategic.generate` op. It defines
 > the inputs-to-fields mapping per derivation track, the draft-artifact consumption seam (path,
 > shape, consumer), and the non-clobber invariant that makes generation safe to run against a repo
 > that already carries a human-ratified canonical instance.
-> claude-klabauter *derives and writes the draft*; the human ceremony (DoE's refresh skill) *reconciles and
+> agent-klabauter *derives and writes the draft*; the human ceremony (DoE's refresh skill) *reconciles and
 > ratifies* the canonical `self-description.yaml`.
 >
 > **Who consumes this.** DoE's C4 refresh skill (`coordinator:strategic-self-description-refresh`),
@@ -25,7 +25,7 @@
 > **Status: PROPOSED.** The strategic-self-description schema froze 2026-07-12 (DoE 017da24b);
 > `strategic.generate` ships this session against that frozen schema. This contract moves to
 > FROZEN once the op has shipped, AC5 (draft validates against the frozen generatable-subset) is
-> green, and AC7 (dogfood — claude-klabauter's own draft generated end-to-end) passes.
+> green, and AC7 (dogfood — agent-klabauter's own draft generated end-to-end) passes.
 >
 > **Changelog:**
 > - **2026-07-12 (PROPOSED):** initial authoring — op shipping this session against the
@@ -33,7 +33,7 @@
 >   non-clobber invariant documented ahead of/alongside the op landing.
 >
 > **Spec backlinks.**
-> - Plan (source of truth): `docs/plans/2026-07-11-claude-klabauter-strategic-self-description-generation-leg.md`
+> - Plan (source of truth): `docs/plans/2026-07-11-agent-klabauter-strategic-self-description-generation-leg.md`
 > - Frozen schema: `coordinator-content-repo:coordinator/schemas/strategic-self-description.schema.json`
 >   (x-schema-version 1.0.0, frozen DoE 017da24b)
 > - Upstream standard (DoE-owned): `coordinator-content-repo:coordinator/docs/plans/2026-07-11-strategic-self-description-standard.md`
@@ -44,7 +44,7 @@
 
 ## 0. Contract summary (read this first)
 
-Claude-klabauter's `strategic.generate` op (**MUTATING**, scope `"none"`, fleet-generic, explicit
+Agent-klabauter's `strategic.generate` op (**MUTATING**, scope `"none"`, fleet-generic, explicit
 `target_root` wire param — mirrors `percolate.run`) derives strategic-self-description fields from
 two independent evidence tracks and writes them, stamped `provenance: "generated"`, to a **draft**
 artifact at `<target_root>/state/strategic/self-description.draft.yaml`. It never opens, reads for
@@ -52,7 +52,7 @@ merge, or writes the canonical `self-description.yaml`. Generation *seeds* human
 not perform it.
 
 **Three planes, three roles:**
-- **claude-klabauter** — derives `version_highlights[]` (Track A) and `competitors[]` (Track B) from
+- **agent-klabauter** — derives `version_highlights[]` (Track A) and `competitors[]` (Track B) from
   evidence already on disk or provided by an upstream owner; owns this contract; writes only the
   draft path.
 - **DoE (coordinator-claude)** — owns the frozen schema (joint authority), the refresh-ceremony
@@ -80,7 +80,7 @@ cartography ops (`coordinator_core/ops/cartography_tree.py`) — same scope-`"no
 
 | Wire param | Type | Required | Notes |
 |---|---|---|---|
-| `target_root` | `str` | **yes** | Repo root to generate a draft for. Canonicalized and validated via `coordinator_core.cartography._guard.path_guard(target_root, ".")` before any read/write — fail-loud on a missing/invalid root, never silently falls back to the claude-klabauter repo itself. |
+| `target_root` | `str` | **yes** | Repo root to generate a draft for. Canonicalized and validated via `coordinator_core.cartography._guard.path_guard(target_root, ".")` before any read/write — fail-loud on a missing/invalid root, never silently falls back to the agent-klabauter repo itself. |
 
 The op writes **exactly one file**: `<target_root>/state/strategic/self-description.draft.yaml`
 (created, including the `state/strategic/` directory, if absent). No other path is read for
@@ -96,14 +96,14 @@ guessing, and does not block the other track from populating.
 
 ### 2.1 Track A — version history → `version_highlights[]`
 
-**Inputs (checked in this fallback order — first available source wins per claude-klabauter repo; claude-klabauter is
+**Inputs (checked in this fallback order — first available source wins per agent-klabauter repo; agent-klabauter is
 tag-less today, so Track A's *primary* path in practice is the changelog, not tags):**
 
 1. `git tags` — if the target repo carries annotated/lightweight release tags, each tag is a
    candidate `version_highlights[]` entry.
 2. `state/week-changelog/*.md` — the **primary path today**. Each dated changelog entry
-   (`state/week-changelog/YYYY-MM-DD-*.md`) is a candidate entry; claude-klabauter's own repo is verified
-   tag-less (0 git tags), so this is the path that actually populates claude-klabauter's own draft.
+   (`state/week-changelog/YYYY-MM-DD-*.md`) is a candidate entry; agent-klabauter's own repo is verified
+   tag-less (0 git tags), so this is the path that actually populates agent-klabauter's own draft.
 3. `commit-log window` — a bounded recent commit-log window, used only when neither tags nor a
    week-changelog directory exist, as the sparsest fallback.
 
@@ -127,7 +127,7 @@ tag-less today, so Track A's *primary* path in practice is the changelog, not ta
 
 ### 2.2 Track B — market/peer signal → `competitors[]`
 
-**Inputs (both PROVIDED — sourced by an upstream owner, not derived by claude-klabauter from repo state):**
+**Inputs (both PROVIDED — sourced by an upstream owner, not derived by agent-klabauter from repo state):**
 
 1. **Market-intel snapshot diff** — owned and produced by the example-market-data-repo-team; this op
    consumes a diff/snapshot artifact as input, it does not itself scrape or research the market.
@@ -235,7 +235,7 @@ refresh-skill ceremony, which is the sole path by which `curated`/`asserted` fie
 - **Cadence/scheduling** — `strategic.generate` is invokable on demand and nudged (never
   cron-scheduled) ahead of the DoE-owned refresh ceremony (DEC-5). The nudge surface itself
   (doctor probe / workday-start marker) is documented in
-  `docs/plans/2026-07-11-claude-klabauter-strategic-self-description-generation-leg.md` § C5(b); this
+  `docs/plans/2026-07-11-agent-klabauter-strategic-self-description-generation-leg.md` § C5(b); this
   contract covers only the artifact this op produces, not the nudge machinery.
 - **A JSON-Schema sibling of this contract** — the frozen `strategic-self-description.schema.json`
   already is the joint-authority schema; this contract adds the derivation/seam/invariant
@@ -243,5 +243,5 @@ refresh-skill ceremony, which is the sole path by which `curated`/`asserted` fie
 
 ---
 
-<!-- producer-contract: claude-klabauter strategic.generate op — draft artifact for DoE's refresh ceremony.
+<!-- producer-contract: agent-klabauter strategic.generate op — draft artifact for DoE's refresh ceremony.
      PROPOSED (2026-07-12) — schema frozen (DoE 017da24b); op shipping this session. -->

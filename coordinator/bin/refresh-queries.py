@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-# refresh-queries.py — CLI trampoline over claude-klabauter coordinator_core.text.refresh_queries.
+# refresh-queries.py — CLI trampoline over agent-klabauter coordinator_core.text.refresh_queries.
 #
 # Finish-strangler port (BIG_PORT Wave B, 2026-07-17): the node implementation
 # (coordinator/bin/refresh-queries.js — 432 lines: CLI arg parse, root
@@ -8,8 +8,8 @@ from __future__ import annotations
 # markdown walk, sentinel-block expansion, --check/--files modes) has been
 # fully ported to coordinator_core/text/refresh_queries.py, with a co-located
 # pytest (test_refresh_queries.py). This file is now a thin DoE-side
-# (contract) trampoline over that claude-klabauter (engine) module, per DR-047 (DoE
-# owns contract/generator, claude-klabauter owns engine).
+# (contract) trampoline over that agent-klabauter (engine) module, per DR-047 (DoE
+# owns contract/generator, agent-klabauter owns engine).
 #
 # Predecessor: coordinator/bin/refresh-queries.js, whose own logic (arg parse,
 # root detection, markdown walk, callout expansion, --check/--files) this
@@ -67,7 +67,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.text.refresh_queries import main as _op_main
     return _op_main
 
@@ -76,7 +76,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"refresh-queries.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"refresh-queries.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 3
     except ImportError as exc:
         print(

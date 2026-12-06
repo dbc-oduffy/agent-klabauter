@@ -21,12 +21,12 @@ NATIVE = {
     "game-repo-50": (28984, "waiting", "09d95f36-87e2-4d01-8666-c67057626ba2"),
     "game-repo-15": (55984, "busy", "4cb1e7a6-9519-40b3-8178-ac1a0879573e"),
     "group-em-92": (14784, "busy", "c620a005-a058-4f90-a2e2-85bea8146293"),
-    "claude-klabauter-2d": (25624, "busy", "44f01aec-12bd-42ea-b5a1-be3bda0fa2e5"),
+    "agent-klabauter-2d": (25624, "busy", "44f01aec-12bd-42ea-b5a1-be3bda0fa2e5"),
     "example-retrieval-repo-cb": (11820, "busy", "627712ed-06b9-4ff2-a8f3-da900261c200"),
     "coordinator-content-repo-b9": (4868, "idle", "e250a180-531f-4c63-87e8-7305cfc4c5d4"),
     "app-info-cf": (64692, "idle", "81ecc736-ebbf-4aa9-86af-5dd3eae7b8d5"),
 }
-SHADOWED = ["game-repo-48", "game-repo-50", "group-em-92", "claude-klabauter-2d"]
+SHADOWED = ["game-repo-48", "game-repo-50", "group-em-92", "agent-klabauter-2d"]
 PEERS = [("agy", "app-git-20121b9edc"), ("agy", "app-git-2d801f2882"), ("agy", "session-8f2b49a2c5"),
          ("grok", "example-operator-01a21585"), ("grok", "example-operator-01a21587")]
 TRANSPORTS = ["3116ab1ba3", "6fce283fc1", "13a06272d3", "a948e8398a", "650787aea5"]
@@ -137,6 +137,6 @@ def test_a_name_held_by_both_this_box_and_another_stays_suppressed(near):
 
 
 def test_an_unattributed_pushed_mirror_still_suppresses_the_pulled_duplicate(near):
-    push_mirror(near, "claude-klabauter-2d", "x", label=False, stamp=False)
+    push_mirror(near, "agent-klabauter-2d", "x", label=False, stamp=False)
     wanted = near.far_rows(exported_rows(), REMOTE, set(), lambda m: None)
-    assert "claude-klabauter-2d" not in {r["entry"]["name"] for r in wanted.values()}
+    assert "agent-klabauter-2d" not in {r["entry"]["name"] for r in wanted.values()}

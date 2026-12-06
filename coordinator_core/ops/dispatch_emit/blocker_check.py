@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, NamedTuple, Optional
 
@@ -16,9 +17,13 @@ DEAD = "dead"
 PENDING = "pending"
 STATES = (LIVE, CLEARED, DEAD, PENDING)
 
+_HALT_CANCELLED = "cancelled"
 _SHA = re.compile(r"[0-9a-f]{40}")
 _VERDICTS_MAX = 512
 _VERDICTS: dict = {}
+
+UNDRIVEN_HALT_AGE_S: float = 1800.0
+_POSITIVE_DEAD_BASES = frozenset({"stable-pid", "harness-registry-superseded", "host-gone"})
 
 _REMOTE_CLEARED = frozenset({"ended", "landed", "cleared", "done"})
 _REMOTE_DEAD = frozenset({"halted", "failed", "dead"})
@@ -50,15 +55,42 @@ def _stat_sig(path: Optional[Path]) -> Optional[tuple]:
     return (st.st_mtime_ns, st.st_size)
 
 
+def _host_dead_basis(root: Path, owner: str) -> Optional[tuple]:
+    """`(session_id, basis)` when the live token's owning session reads positively dead; None for any indeterminate witness."""
+    try:
+        from coordinator_core.session import liveness
+
+        sid = (run_token._read_rec(root, owner) or {}).get("session_id")
+        if not (isinstance(sid, str) and sid):
+            return None
+        live, basis = liveness.session_live_with_basis(sid, cwd=str(root))
+    except Exception:
+        return None
+    if live is False and basis in _POSITIVE_DEAD_BASES:
+        return sid, basis
+    return None
+
+
+def _with_undriven(verdict: Verdict) -> Verdict:
+    mtime = verdict.payload.get("marker_mtime")
+    if verdict.state != LIVE or not isinstance(mtime, (int, float)):
+        return verdict
+    return Verdict(LIVE, {**verdict.payload, "undriven_s": max(0.0, time.time() - mtime)})
+
+
 def _run_end(root: Path, owner: str, home: Optional[Path] = None) -> Verdict:
     """The owner's end state; a halted, token-less run keeps its verdict while its token record and `halted.json` keep their stat signature."""
     key = (str(root), owner)
     live_path = run_token._record_path(root, owner, home=home)
     held = _VERDICTS.get(key)
     if held is not None and held[0] == (_stat_sig(live_path), _stat_sig(held[1])):
-        return held[2]
+        return _with_undriven(held[2])
     try:
-        live = run_token.is_live(root, owner)
+        token_live = run_token.is_live(root, owner)
+        live = token_live
+        gone = _host_dead_basis(root, owner) if live else None
+        if gone is not None:
+            live = False
         if live and not co_tenant_owner._launcherless_halted(root, owner):
             return Verdict(LIVE, {})
         rdir = record_dir(root, owner)
@@ -66,6 +98,8 @@ def _run_end(root: Path, owner: str, home: Optional[Path] = None) -> Verdict:
     except (ValueError, OSError):
         return Verdict(LIVE, {})
     if marker is None:
+        if gone is not None:
+            return Verdict(CLEARED, {"basis": gone[1], "session_id": gone[0]})
         return Verdict(CLEARED, {})
     status = marker.get("status")
     if status == halted_run.STATUS_RESUMED:
@@ -84,13 +118,15 @@ def _run_end(root: Path, owner: str, home: Optional[Path] = None) -> Verdict:
         mtime = 0.0
     halt = marker.get("halted")
     payload = {"halted": halt, "sizing_rel": sizing_rel, "marker_mtime": mtime}
-    dead = status == halted_run.STATUS_SUPERSEDED or halt == HALT_DEPENDENTS_UNSTARTED
+    if gone is not None:
+        payload["host_gone"] = True
+    dead = status == halted_run.STATUS_SUPERSEDED or halt in (HALT_DEPENDENTS_UNSTARTED, _HALT_CANCELLED)
     verdict = Verdict(DEAD if dead else LIVE, payload)
-    if not live and status == halted_run.STATUS_HALTED and rdir.parent.as_posix().endswith(RECORD_DIR_ROOT):
+    if not token_live and status == halted_run.STATUS_HALTED and rdir.parent.as_posix().endswith(RECORD_DIR_ROOT):
         if len(_VERDICTS) >= _VERDICTS_MAX:
             _VERDICTS.clear()
         _VERDICTS[key] = ((_stat_sig(live_path), _stat_sig(marker_path)), marker_path, verdict)
-    return verdict
+    return _with_undriven(verdict)
 
 
 def _run_landed(root: Path, run_id: str) -> Verdict:
@@ -177,13 +213,147 @@ def _remote_run(root: Path, blocker: Mapping) -> Verdict:
     return Verdict(PENDING, {})
 
 
+COMMIT_CACHE_NAME = "commit-landed.cache"
+SPOOL_REF_PREFIX = "spool:"
+_SPOOL_ID = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def commit_ref_path(ref: str) -> Optional[str]:
+    """`ref` as a normalised repo-relative posix path, None when absolute, escaping or empty."""
+    text = str(ref).replace("\\", "/")
+    pure = PurePosixPath(text)
+    if pure.is_absolute() or ".." in pure.parts or re.match(r"^[A-Za-z]:", text):
+        return None
+    norm = pure.as_posix()
+    return None if norm in ("", ".") else norm
+
+
+def commit_ref_problem(ref: object) -> Optional[str]:
+    """Why `ref` is no `commit_landed` ref (a 40-hex sha or a repo-relative path), else None."""
+    if not isinstance(ref, str) or not ref:
+        return "commit_landed ref must be a 40-hex sha or a repo-relative path"
+    if _SHA.fullmatch(ref) or commit_ref_path(ref) is not None:
+        return None
+    return f"commit_landed ref {ref!r} is neither a 40-hex sha nor a repo-relative path"
+
+
+def commit_identity(blocker: Mapping) -> Optional[str]:
+    """The cache key of one `commit_landed` blocker; None for a path blocker with no `base` or an unusable ref."""
+    ref = blocker.get("ref")
+    if not isinstance(ref, str) or not ref:
+        return None
+    if _SHA.fullmatch(ref):
+        return f"sha:{ref}"
+    path = commit_ref_path(ref)
+    base = blocker.get("base")
+    if path is None or not (isinstance(base, str) and _SHA.fullmatch(base)):
+        return None
+    return f"path:{base}:{path}"
+
+
+def commit_cache_path(root: Path) -> Optional[Path]:
+    """Where `held.refresh_commits` writes the `commit_landed` results, beside the wait records."""
+    directory = stage_wait._wait_dir(root)
+    return None if directory is None else directory / COMMIT_CACHE_NAME
+
+
+def read_commit_cache(root: Path) -> dict:
+    """The cache's `{sig, checked_at, entries}` object; empty when absent or unreadable."""
+    import json
+
+    path = commit_cache_path(root)
+    if path is None:
+        return {}
+    try:
+        cache = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return cache if isinstance(cache, dict) else {}
+
+
+def _commit_landed(root: Path, blocker: Mapping) -> Verdict:
+    """Reads the cache only: a blocker `refresh_commits` has not yet judged, or cannot judge, is pending."""
+    ident = commit_identity(blocker)
+    if ident is None:
+        return Verdict(PENDING, {"reason": "ref-or-base-unusable"})
+    entries = read_commit_cache(root).get("entries")
+    entry = entries.get(ident) if isinstance(entries, dict) else None
+    if not isinstance(entry, dict):
+        return Verdict(PENDING, {"reason": "not-refreshed"})
+    if entry.get("state") == "cleared":
+        return Verdict(CLEARED, {"sha": entry["sha"]} if entry.get("sha") else {})
+    return Verdict(LIVE if entry.get("state") == "live" else PENDING, {})
+
+
+def _served_root(repo: object) -> Optional[Path]:
+    """The absolute directory a blocker's `repo` names, None when it is not one."""
+    if not isinstance(repo, str) or not os.path.isabs(repo):
+        return None
+    path = Path(repo)
+    return path if path.is_dir() else None
+
+
+def spool_minted_run(root: Path, ref: str) -> Optional[str]:
+    """The `run_id` the `.minted` header of the `spool:<id>` ref's entry holds; None for any other ref, an unsafe id, or an entry not minted (or unreadable)."""
+    from coordinator_core.ask_spool import record
+
+    if not ref.startswith(SPOOL_REF_PREFIX):
+        return None
+    spool_id = ref[len(SPOOL_REF_PREFIX):]
+    if not _SPOOL_ID.fullmatch(spool_id):
+        return None
+    try:
+        run_id = record.read_entry(record.entry_path(str(root), spool_id, record.MINTED_SUFFIX))[0].get("run_id")
+    except (OSError, ValueError):
+        return None
+    return run_id if isinstance(run_id, str) and run_id else None
+
+
+def _spool_ref(root: Path, blocker: Mapping, ref: str) -> Verdict:
+    """`spool:<id>` is the run its entry minted; pending until the header holds a `run_id`, dead once withdrawn or unknown."""
+    from coordinator_core.ask_spool import record
+
+    spool_id = ref[len(SPOOL_REF_PREFIX):]
+    if not _SPOOL_ID.fullmatch(spool_id):
+        return Verdict(PENDING, {"reason": "spool-id-unsafe"})
+    repo = str(root)
+    run_id = spool_minted_run(root, ref)
+    if run_id:
+        return evaluate(root, {k: v for k, v in blocker.items() if k != "repo"} | {"ref": run_id})
+    if os.path.exists(record.entry_path(repo, spool_id, record.MINTED_SUFFIX)):
+        return Verdict(PENDING, {})
+    if any(
+        os.path.exists(record.entry_path(repo, spool_id, suffix))
+        for suffix in (record.WITHDRAWN_SUFFIX, record.LEGACY_WITHDRAWN_SUFFIX)
+    ):
+        return Verdict(DEAD, {"reason": "spool-withdrawn"})
+    if any(
+        os.path.exists(record.entry_path(repo, spool_id, suffix))
+        for suffix in (record.PENDING_SUFFIX, record.CLAIMED_SUFFIX)
+    ):
+        return Verdict(PENDING, {})
+    return Verdict(DEAD, {"reason": "spool-unknown"})
+
+
 def evaluate(root: Path, blocker: Mapping) -> Verdict:
-    """`(state, payload)` of one typed blocker: `live` (still running), `cleared`, `dead` (will never clear) or `pending` (undecidable now)."""
+    """`(state, payload)` of one typed blocker: `live` (still running), `cleared`, `dead` (will never clear) or `pending` (undecidable now).
+
+    A blocker `repo` (an absolute directory) is evaluated against that root, read-only; a `run_end` or `run_landed`
+    ref of the form `spool:<id>` is the run that spool entry minted."""
     root = Path(root)
     kind = blocker.get("kind", "run_end")
     ref = blocker.get("ref")
     if not isinstance(ref, str) or not ref:
         return Verdict(PENDING, {})
+    if blocker.get("repo") is not None:
+        served = _served_root(blocker.get("repo"))
+        if served is None:
+            return Verdict(PENDING, {"reason": "repo-not-a-directory"})
+        root = served
+    if kind in ("run_end", "run_landed") and ref.startswith(SPOOL_REF_PREFIX):
+        return _spool_ref(root, blocker, ref)
+    if kind == "commit_landed":
+        return _commit_landed(root, blocker)
     if kind == "run_end":
         return _run_end(root, ref)
     if kind == "run_landed":

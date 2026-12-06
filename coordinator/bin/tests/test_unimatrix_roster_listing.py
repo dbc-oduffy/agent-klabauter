@@ -61,7 +61,7 @@ def local_claude_row(roster, name):
 
 def test_far_codex_row_from_a_box_reporting_no_holder_is_unlisted_past_grace(roster) -> None:
     old = now_ms() - 2 * GRACE_MS
-    ghost = mirror_row(roster, "codex-claude-klabauter.machine-b", "codex", "me@machine-b", startedAt=old)
+    ghost = mirror_row(roster, "codex-agent-klabauter.machine-b", "codex", "me@machine-b", startedAt=old)
     assert "codexHolder" not in ghost
     assert not roster.listed_row(ghost, [ghost])
 
@@ -141,6 +141,70 @@ def test_agy_face_is_listed_while_its_agy_process_lives(roster, tmp_path, monkey
     assert roster.entry_listed(face)
 
 
+def _agy_base(tmp_path: Path) -> Path:
+    return tmp_path / "home" / "unimatrix"
+
+
+def test_agy_face_with_a_pid_less_spooled_pending_record_is_unlisted(roster, tmp_path, monkeypatch) -> None:
+    face = agy_face(roster, tmp_path, monkeypatch, mode="pending", spooled=True)
+    assert not roster.entry_listed(face)
+    face["leg_mode"] = "pending"
+    assert not roster.entry_listed(face)
+
+
+def test_agy_face_with_no_leg_record_is_unlisted(roster, tmp_path, monkeypatch) -> None:
+    face = agy_face(roster, tmp_path, monkeypatch, agy_pid=os.getpid())
+    (_agy_base(tmp_path) / "agy-legs" / "conv-1.json").unlink()
+    assert not roster.entry_listed(face)
+
+
+@pytest.mark.parametrize("rows", [
+    [],
+    [{"name": "someone-else", "vendor": "agy", "target": "conv-1"}],
+    [{"name": "agy-conv-1", "vendor": "agy"}],
+    [{"name": "agy-conv-1", "vendor": "agy", "target": ""}],
+    [{"name": "agy-conv-1", "vendor": "agy", "target": "../conv-1"}],
+])
+def test_agy_face_whose_peers_row_names_no_usable_conversation_is_unlisted(
+        roster, tmp_path, monkeypatch, rows) -> None:
+    face = agy_face(roster, tmp_path, monkeypatch, agy_pid=os.getpid())
+    (_agy_base(tmp_path) / "peers.json").write_text(json.dumps(rows))
+    assert not roster.entry_listed(face)
+
+
+def test_agy_face_with_no_peers_file_is_unlisted(roster, tmp_path, monkeypatch) -> None:
+    face = agy_face(roster, tmp_path, monkeypatch, agy_pid=os.getpid())
+    (_agy_base(tmp_path) / "peers.json").unlink()
+    assert not roster.entry_listed(face)
+
+
+def test_agy_face_with_an_unreadable_peers_file_stays_listed(roster, tmp_path, monkeypatch) -> None:
+    face = agy_face(roster, tmp_path, monkeypatch, agy_pid=os.getpid())
+    (_agy_base(tmp_path) / "peers.json").write_text("{not json")
+    assert roster.entry_listed(face)
+
+
+def test_agy_face_served_by_a_router_started_pending_leg_stays_listed(roster, tmp_path, monkeypatch) -> None:
+    me = os.getpid()
+    face = agy_face(roster, tmp_path, monkeypatch, mode="pending", pid=me, procStart=roster.proc_start(me),
+                    startedAt=now_ms() - 2 * GRACE_MS)
+    assert roster.entry_listed(face)
+
+
+def test_agy_face_whose_router_started_pending_leg_is_dead_is_unlisted(roster, tmp_path, monkeypatch) -> None:
+    face = agy_face(roster, tmp_path, monkeypatch, mode="pending", pid=2 ** 22 + 12345, procStart="gone",
+                    startedAt=now_ms() - 2 * GRACE_MS)
+    assert not roster.entry_listed(face)
+
+
+def test_agy_row_without_a_router_pid_or_a_mirror_is_never_judged_by_the_leg_record(
+        roster, tmp_path, monkeypatch) -> None:
+    face = agy_face(roster, tmp_path, monkeypatch, mode="pending", spooled=True)
+    mirror = {**face, "unimatrixMirror": True}
+    bare = {k: v for k, v in face.items() if k != "unimatrixRouterPid"}
+    assert roster.entry_listed(mirror) and roster.entry_listed(bare)
+
+
 def test_a_dead_pid_row_is_unlisted(roster) -> None:
     row = local_claude_row(roster, "gone")
     row["pid"], row["procStart"] = 2 ** 22 + 12345, "gone"
@@ -166,7 +230,7 @@ def put_session(router, row) -> None:
 def test_send_to_a_ghost_or_unknown_name_fails_naming_it_and_a_listed_name_resolves(router, roster) -> None:
     me = os.getpid()
     live = local_claude_row(roster, "group-em-54")
-    ghost = mirror_row(roster, "codex-claude-klabauter.machine-b", "codex", "me@machine-b",
+    ghost = mirror_row(roster, "codex-agent-klabauter.machine-b", "codex", "me@machine-b",
                        startedAt=now_ms() - 2 * GRACE_MS, farPid=me, box="farbox",
                        pidDomain=roster.pid_domain(), messagingSocketPath="/tmp/cc-socks/ghost.sock")
     put_session(router, live)

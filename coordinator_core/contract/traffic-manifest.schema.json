@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://claude-klabauter/coordinator_core/contract/traffic-manifest.schema.json",
+  "$id": "https://agent-klabauter/coordinator_core/contract/traffic-manifest.schema.json",
   "title": "Invocation-traffic manifest",
   "description": "One per-machine rollup of invocation traffic, carrying two legs: engine_served (ops that reached coordinator_core, measured from op-latency.jsonl) and resident_bash (~/.claude-resident entry-points, pending B-β). Both legs slot into one shape so the resident leg fills in with no schema bump. Spec: coordinator_core/contract/traffic-manifest-producer-contract.md.",
   "type": "object",

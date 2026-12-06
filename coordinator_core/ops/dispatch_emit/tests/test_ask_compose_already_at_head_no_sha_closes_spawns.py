@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -19,6 +20,7 @@ _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _GUARD_OPEN = "  if (!_halted && (!_reviewPrep ||"
 _LANDED = "348c80115d"
 _NO_SHA = "r1: DONE (nothing changed)"
+_BB_DECL = re.compile(r"^const _BB\d+ = `(?:[^`\\]|\\.)*`;\n", re.M | re.S)
 
 
 def _script() -> str:
@@ -51,7 +53,7 @@ def _run(notes: str, reply: object) -> dict:
         "const _reviewPrep = null; const _verifyOnly = false; const _runId = 'run-1';\n"
         f"const _deliveryNotes = {json.dumps(notes)}; let _agentCalls = []; let _agentReply = {json.dumps(reply)};\n"
         "const agent = async (p, o) => { _agentCalls.push(p); return _agentReply; };\n"
-        f"{_hook(script)}\n"
+        f"{''.join(_BB_DECL.findall(script))}{_hook(script)}\n"
         "(async () => {\n"
         f"{_guard(script)}\n"
         "process.stdout.write(JSON.stringify({ halted: _halted, delivered: _alreadyDelivered, calls: _agentCalls }));\n"

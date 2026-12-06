@@ -9,7 +9,7 @@ the caller learns about it only through `IndexStaleAfterCommit` -- after the
 wrong commit has already landed.
 
 Observed 2026-09-02: a percolate round pulled `origin/candidate` into the
-`claude-klabauter` publish mirror, conflicted on 31 generated paths, and
+`agent-klabauter` publish mirror, conflicted on 31 generated paths, and
 committed anyway. The dropped parent was recoverable only because it was
 still on the remote.
 

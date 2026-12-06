@@ -119,38 +119,16 @@ def test_targets_submission_emits_the_grind_and_rewrites_the_call(repo, monkeypa
     _no_grant_records(repo)
 
 
-def test_a_cone_write_failure_refuses_before_any_row_is_minted(repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    minted: list = []
-
-    def _boom(run_dir, tests) -> None:
-        raise OSError("disk full")
-
-    monkeypatch.setattr(mod, "_write_cone", _boom)
-    env = _call(repo, {"targets": "red-set"}, mint=lambda *a, **k: minted.append(1) or [])
-
-    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
-    assert "sparse cone was not written" in _reason(env)
-    assert minted == []
-
-
-def test_decisions_name_the_run_clone_path_without_provisioning_it(repo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    import tempfile
-
-    from coordinator_core.bug_blitz import worker_clone
-
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+def test_fire_args_and_decisions_carry_no_work_root(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     with _count_spawns_attributed(monkeypatch) as spawns:
         env = _call(repo, {"targets": "red-set"})
-        expected = worker_clone._clones_dir(repo) / RUN_ID
 
-    script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
+    updated = env["hookSpecificOutput"]["updatedInput"]
+    script = Path(updated["scriptPath"])
     decisions = json.loads((script.parent / mod.DECISIONS_FILE).read_text(encoding="utf-8"))
-    work_root = Path(decisions["work_root"])
-    assert work_root.parent.name == worker_clone.CLONES_DIRNAME and work_root.name == RUN_ID
-    assert work_root.is_relative_to(tmp_path / "scratch")
-    assert work_root == expected
-    assert not work_root.exists()
-    assert worker_clone.clone_root(repo, RUN_ID) is None
+    assert "work_root" not in updated["args"]
+    assert "work_root" not in decisions
+    assert not (script.parent / "blitz-cone.txt").exists()
     assert len(spawns) == _budget(), [s.argv for s in spawns]
 
 
@@ -232,7 +210,10 @@ def test_default_path_six_targets_in_three_files_mint_six_rows_and_six_accounts(
 
 
 def test_second_run_reusing_rows_commits_their_new_tag(real_repo) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
     _call(real_repo, {"targets": "red-set"}, mint=None)
+    run_token.discard(real_repo, RUN_ID)
     _call(real_repo, {"targets": "red-set"}, mint=None, run_id="20261015T130000Z")
 
     assert _porcelain_state(real_repo) == []
@@ -515,6 +496,188 @@ def test_declined_target_is_accounted_named_in_the_reason_and_token_is_grind_kin
     assert [t["row_id"] for t in decisions["targets"]] == [f"TF-{i}" for i in range(5)]
     assert "2 of 5 targets not run: TF-3 (route to plan); TF-4 (route to plan)" in hso["permissionDecisionReason"]
     assert [r["kind"] for r in run_token.live_records(repo) if r["run_id"] == RUN_ID] == ["grind"]
+
+
+_MANY = tuple(FailingTest(file=f"pkg/t{i}.test.ts", name=f"n{i}", package="pkg") for i in range(210))
+
+
+def _capped_emit(admitted: int, total: int = 210, *, seen: dict | None = None, ids: list | None = None):
+    ids = ids or [f"TF-{i}" for i in range(total)]
+
+    def emit(params: dict, root: Path) -> dict:
+        if seen is not None:
+            seen.update(params)
+        script = Path(params["output_path"])
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("// stub\n", encoding="utf-8")
+        script.with_name(script.name + ".emitted.json").write_text(
+            json.dumps(
+                {
+                    "declined": [],
+                    "admitted_count": admitted,
+                    "not_admitted": {"row_ids": ids[admitted:]},
+                    "unselected": {"row_ids": []},
+                }
+            ),
+            encoding="utf-8",
+        )
+        return {"ok": True, "path": str(script)}
+
+    return emit
+
+
+def _submit_many(repo, *, emit, **kw) -> dict:
+    return _call(
+        repo,
+        {"targets": "red-set"},
+        parse=lambda spec: ParseResult(tests=_MANY),
+        mint=lambda root, run_id, tests, *, target_ref: [f"TF-{i}" for i in range(210)],
+        emit=emit,
+        **kw,
+    )
+
+
+def _script_dir(env: dict) -> Path:
+    return Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"]).parent
+
+
+def test_rows_past_the_cap_are_carried_into_a_continuation_record_not_dropped(repo) -> None:
+    from coordinator_core.bug_blitz import continuation
+
+    env = _submit_many(repo, emit=_capped_emit(72))
+    hso = env["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "allow", env
+    record = continuation.read_record(_script_dir(env))
+    assert record is not None
+    assert record["carried_row_ids"] == [f"TF-{i}" for i in range(72, 210)]
+    assert (record["parent_stamp"], record["run_tag"], record["depth"]) == (RUN_ID, run_tag(RUN_ID), 0)
+    assert record["parent_token"] is True
+    assert [t["row_id"] for t in record["targets"]] == record["carried_row_ids"]
+    decisions = json.loads((_script_dir(env) / mod.DECISIONS_FILE).read_text(encoding="utf-8"))
+    counts: dict = {}
+    for t in decisions["targets"]:
+        counts[t["disposition"]] = counts.get(t["disposition"], 0) + 1
+    assert counts == {"row": 72, "carried": 138}
+    assert "138 rows carried to a continuation run" in hso["permissionDecisionReason"]
+    assert "targets not run" not in hso["permissionDecisionReason"]
+
+
+def test_a_blitz_with_nothing_past_the_cap_writes_no_continuation_record(repo) -> None:
+    from coordinator_core.bug_blitz import continuation
+
+    env = _submit_many(repo, emit=_capped_emit(210))
+    assert continuation.read_record(_script_dir(env)) is None
+    assert "carried" not in _reason(env)
+
+
+def test_a_blitz_that_admitted_nothing_drops_by_the_cap_instead_of_chaining(repo) -> None:
+    from coordinator_core.bug_blitz import continuation
+    from coordinator_core.bug_blitz.accounting import NOT_ADMITTED_REASON
+
+    env = _submit_many(repo, emit=_capped_emit(0))
+    assert continuation.read_record(_script_dir(env)) is None
+    decisions = json.loads((_script_dir(env) / mod.DECISIONS_FILE).read_text(encoding="utf-8"))
+    assert {t["reason"] for t in decisions["targets"]} == {NOT_ADMITTED_REASON}
+
+
+def test_a_backlog_target_carries_nothing(repo) -> None:
+    from coordinator_core.bug_blitz import continuation
+
+    env = _call(repo, {"targets": "backlog"}, emit=_capped_emit(72))
+    assert continuation.read_record(_script_dir(env)) is None
+
+
+def test_a_continuation_record_write_failure_refuses_and_discards_the_token(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.bug_blitz import continuation
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    def _boom(run_dir, record) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(continuation, "write_record", _boom)
+    env = _submit_many(repo, emit=_capped_emit(72))
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
+    assert "continuation.json not written" in _reason(env)
+    assert [r for r in run_token.live_records(repo) if r["run_id"] == RUN_ID] == []
+
+
+def _parent_record(**over) -> dict:
+    record = {
+        "parent_stamp": RUN_ID,
+        "run_tag": run_tag(RUN_ID),
+        "carried_row_ids": ["TF-72", "TF-73"],
+        "depth": 0,
+        "appetite": "sweep",
+        "budget_tokens": 9_000_000,
+        "target_ref": "/abs/red-set",
+        "session_id": "sess-blitz",
+        "targets": [
+            {"nodeid": "pkg/t72.test.ts::n72", "test_file": "pkg/t72.test.ts", "row_id": "TF-73"},
+            {"nodeid": "pkg/t73.test.ts::n73", "test_file": "pkg/t73.test.ts", "row_id": "TF-72"},
+        ],
+        "parent_token": True,
+    }
+    return {**record, **over}
+
+
+def test_a_continuation_selects_exactly_the_carried_rows_under_the_parent_tag_and_mints_nothing(
+    repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.bug_blitz import continuation
+
+    seen: dict = {}
+    tagged: list = []
+
+    def fake_emit(params: dict, root: Path, *, tagged_row_ids=None) -> dict:
+        tagged.append(tagged_row_ids)
+        return _capped_emit(2, seen=seen, ids=["TF-72", "TF-73"])(params, root)
+
+    monkeypatch.setattr(mod, "_default_emit", fake_emit)
+    minted: list = []
+    child = "20261015T130000Z"
+    env = mod.evaluate(
+        _payload(repo, {"targets": "red-set", "limit": 3, "budget_tokens": 1}),
+        mint=lambda *a, **k: minted.append(1) or [],
+        resolve=lambda *a: pytest.fail("a continuation resolves no target"),
+        parse=lambda *a: pytest.fail("a continuation parses no target"),
+        run_id=child,
+        continuation=_parent_record(),
+    )
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
+    assert minted == []
+    assert tagged == [frozenset({"TF-72", "TF-73"})]
+    assert seen["overrides"] == {
+        "where": [[["status", "==", "open"], ["tags", "contains", run_tag(RUN_ID)]]],
+        "budget_tokens": 9_000_000,
+    }
+    assert seen["appetite"] == "sweep"
+    decisions = json.loads((_script_dir(env) / mod.DECISIONS_FILE).read_text(encoding="utf-8"))
+    assert decisions["minted"] == ["state/bug-backlog/TF-72.yaml", "state/bug-backlog/TF-73.yaml"]
+    assert [(t["row_id"], t["nodeid"]) for t in decisions["targets"]] == [
+        ("TF-72", "pkg/t73.test.ts::n73"),
+        ("TF-73", "pkg/t72.test.ts::n72"),
+    ]
+    assert continuation.read_record(_script_dir(env)) is None
+
+
+def test_a_continuation_past_the_cap_again_chains_one_depth_deeper(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.bug_blitz import continuation
+
+    def fake_emit(params: dict, root: Path, *, tagged_row_ids=None) -> dict:
+        return _capped_emit(1, ids=["TF-72", "TF-73"])(params, root)
+
+    monkeypatch.setattr(mod, "_default_emit", fake_emit)
+    env = mod.evaluate(_payload(repo, {"targets": "red-set"}), run_id="20261015T130000Z", continuation=_parent_record(depth=3))
+    record = continuation.read_record(_script_dir(env))
+    assert record is not None
+    assert (record["depth"], record["run_tag"], record["parent_stamp"]) == (4, run_tag(RUN_ID), "20261015T130000Z")
+    assert record["carried_row_ids"] == ["TF-73"]
+
+
+def test_a_continuation_arg_is_not_a_workflow_arg(repo) -> None:
+    env = _call(repo, {"targets": "red-set", "continuation": {"carried_row_ids": ["x"]}})
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert "unknown args: continuation" in _reason(env)
 
 
 def test_backlog_submission_writes_empty_targets(repo) -> None:
@@ -959,19 +1122,324 @@ def test_a_relative_targets_path_that_does_not_exist_is_still_refused(real_repo)
     assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
 
 
-def test_the_submission_writes_the_cone_of_the_parsed_tests_top_level_directories(real_repo) -> None:
-    from coordinator_core.bug_blitz import worker_clone
-
-    env = _submit_from(real_repo, real_repo, _red_set_file(real_repo))
+@pytest.mark.parametrize("red_set", ["nested", "root-level"])
+def test_a_submission_writes_no_cone_file_whatever_the_test_paths(real_repo, red_set) -> None:
+    if red_set == "nested":
+        target = _red_set_file(real_repo)
+    else:
+        (real_repo / "red.txt").write_text("test_root.py::test_r\n", encoding="utf-8")
+        target = "red.txt"
+    env = _submit_from(real_repo, real_repo, target)
     assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
     script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
-    assert worker_clone.read_cone(script.parent) == ("alpha", "beta")
+    assert not (script.parent / "blitz-cone.txt").exists()
 
 
-def test_a_root_level_only_submission_writes_no_cone_file(real_repo) -> None:
-    from coordinator_core.bug_blitz import worker_clone
+_BLITZ_REPLAY = r"""
+import fs from 'node:fs';
+import readline from 'node:readline';
 
-    (real_repo / "red.txt").write_text("test_root.py::test_r\n", encoding="utf-8")
-    env = _submit_from(real_repo, real_repo, "red.txt")
-    script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
-    assert not (script.parent / worker_clone.CONE_FILE).exists()
+const [scriptPath, fireArgs] = process.argv.slice(2);
+const source = fs.readFileSync(scriptPath, 'utf8')
+  .replace(/\r\n/g, '\n').replace(/export const meta = \{[\s\S]*?\n\};\n/, '');
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const replies = readline.createInterface({ input: process.stdin });
+const pending = new Map();
+replies.on('line', (line) => {
+  const { id, result } = JSON.parse(line);
+  pending.get(id)(result);
+  pending.delete(id);
+});
+let serial = 0;
+setTimeout(() => {
+  console.error('timed out waiting for workflow stages');
+  process.exit(1);
+}, 20000).unref();
+const agent = (prompt, { label, phase }) => new Promise((resolve) => {
+  const id = ++serial;
+  pending.set(id, resolve);
+  console.log(JSON.stringify({ id, label, phase, prompt }));
+});
+const budget = { spent: () => 0, remaining: () => null, total: null };
+const run = new AsyncFunction('args', 'agent', 'phase', 'log', 'budget', 'parallel', source);
+try {
+  const result = await run(JSON.parse(fireArgs), agent, () => {}, () => {}, budget,
+    async (tasks) => Promise.all(tasks));
+  console.log(JSON.stringify({ result }));
+} finally {
+  replies.close();
+}
+"""
+
+
+def _replay_blitz(tmp_path, args, reply):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node required to execute the emitted Workflow script")
+    harness = tmp_path / "replay-blitz.mjs"
+    harness.write_text(_BLITZ_REPLAY, encoding="utf-8")
+    with (tmp_path / "replay-stderr.txt").open("w+", encoding="utf-8") as errors:
+        with subprocess.Popen(
+            [node, str(harness), args["script_path"], json.dumps(args)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+            text=True, encoding="utf-8", bufsize=1,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ) as proc:
+            try:
+                for line in proc.stdout:
+                    message = json.loads(line)
+                    if "result" in message:
+                        assert proc.wait(timeout=5) == 0
+                        return message["result"]
+                    result = reply(message["label"], message.get("phase"), message["prompt"])
+                    proc.stdin.write(json.dumps({"id": message["id"], "result": result}) + "\n")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        errors.seek(0)
+        pytest.fail(f"emitted workflow returned no handback: {errors.read()}")
+
+
+def _blitz_submission(root, tmp_path, monkeypatch, cases):
+    from coordinator_core import machine_resolver
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setattr(machine_resolver, "registry_get",
+                        lambda key: str(tmp_path / "scratch") if key == "paths.scratch_root" else None)
+    _git(root, "config", "core.autocrlf", "false")
+    (root / ".gitattributes").write_bytes(b"* -text\n")
+    tests_dir = root / "tests"
+    tests_dir.mkdir()
+    files = [f"tests/test_{case}.py" for case in cases]
+    for rel in (*files, "tests/helper.py"):
+        (root / rel).write_bytes(b"VALUE = 0\n")
+    (root / "red.txt").write_bytes("".join(f"{rel}::test_red\n" for rel in files).encode())
+    _git(root, "add", ".gitattributes", "tests", "red.txt")
+    _git(root, "commit", "-qm", "seed red tests")
+    result = _submit_from(root, root, "red.txt")["hookSpecificOutput"]
+    assert result["permissionDecision"] == "allow", result
+    args = result["updatedInput"]["args"]
+    script = Path(args["script_path"])
+    decisions = json.loads((script.parent / mod.DECISIONS_FILE).read_text(encoding="utf-8"))
+    assert "work_root" not in decisions and "work_root" not in args
+    assert len(decisions["targets"]) == len(cases)
+    assert all(account["disposition"] == "row" for account in decisions["targets"])
+    accounts = {account["nodeid"]: account["row_id"] for account in decisions["targets"]}
+    rows = {case: accounts[f"tests/test_{case}.py::test_red"] for case in cases}
+    paths = {case: f"state/bug-backlog/{row_id}.yaml" for case, row_id in rows.items()}
+    assert len(set(rows.values())) == len(cases)
+    assert set(decisions["minted"]) == set(paths.values())
+    minted = [json.loads(line) for line in (script.parent / "minted.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert {item["path"] for item in minted if item["created"]} == set(paths.values())
+    assert set(_git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").splitlines()) == set(paths.values())
+    return args, rows, paths
+
+
+def _advance_mtime(path: Path) -> None:
+    """A same-size rewrite inside the seed commit's mtime tick is invisible to git's stat check; moving the mtime on makes the edit register every run."""
+    import os
+
+    stamp = path.stat()
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 5_000_000_000))
+
+
+def _collecting(failures: dict, kind: str):
+    """Records an AssertionError under `kind` and lets the run continue to the end-of-test assertion."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def _ctx():
+        try:
+            yield
+        except AssertionError as exc:
+            failures.setdefault(kind, []).append(str(exc)[:6000])
+
+    return _ctx()
+
+
+def test_emitted_workflow_lands_only_verified_writes_at_the_repo_root(real_repo, tmp_path, monkeypatch, capsys):
+    import re
+
+    from coordinator_core.backlog_grind_assemble import grind_rows
+    from coordinator_core.ops.dispatch_emit import grind_bookkeep, land_run_grind, run_token, terminal_commit_params_channel
+
+    cases = ("relative", "declared", "widened", "external", "noop", "refuted")
+    args, rows, paths = _blitz_submission(real_repo, tmp_path, monkeypatch, cases)
+    script = Path(args["script_path"])
+    decisions_path = script.parent / mod.DECISIONS_FILE
+    decisions_bytes = decisions_path.read_bytes()
+    clone = real_repo
+    external = real_repo.with_name(real_repo.name + "-outside.py")
+    external.write_bytes(b"untouched\n")
+    schema = Path("coordinator_core/frontmatter/schemas/bug-backlog.schema.json")
+    schema_source = Path(mod.__file__).resolve().parents[2] / schema
+    schema_bytes = schema_source.read_bytes()
+    (real_repo / schema).parent.mkdir(parents=True)
+    (real_repo / schema).write_bytes(schema_bytes)
+    by_id = {value: case for case, value in rows.items()}
+    assert not (script.parent / "blitz-cone.txt").exists()
+    manifest = {item["row_id"]: item for item in grind_rows._extract_manifest(script.read_text(encoding="utf-8"))}
+    assert set(manifest) == set(by_id)
+    assert all(manifest[row_id]["path"] == paths[case] for row_id, case in by_id.items())
+    minted_bytes = {case: (real_repo / rel).read_bytes() for case, rel in paths.items()}
+    fix_calls = []
+    terminal_calls = []
+    failures: dict[str, list] = {}
+
+    def reply(label, phase, prompt):
+        if label == "triage":
+            match = re.search(r"grind-row check --manifest .*? --batch (\S+) --repo-root", prompt)
+            assert match, prompt
+            batch = match[1].strip("'")
+            capsys.readouterr()
+            assert grind_rows.cmd_check([
+                "--manifest", str(script), "--batch", batch, "--repo-root", str(clone),
+            ]) == 0
+            report = json.loads(capsys.readouterr().out)
+            selected = re.findall(r'"row_id":"([^"]+)"', prompt.split("grind-row check", 1)[0])
+            with _collecting(failures, "unavailable"):
+                assert not report.get("unavailable"), report
+            unavailable = set().union(*(report.get(key, ()) for key in ("stale", "vanished", "unavailable")))
+            verdicts = []
+            for row_id in selected:
+                if row_id in unavailable:
+                    continue
+                case = by_id[row_id]
+                rel = f"tests/test_{case}.py"
+                declared = [(real_repo / rel).as_posix()] if case == "declared" else [rel]
+                if case == "external":
+                    declared.append(external.as_posix())
+                verdicts.append({
+                    "row": row_id, "verdict": "not-reproduced" if case == "refuted" else "confirmed-bug",
+                    "tshirt_size": "S", "has_tradeoff": False, "evidence": "fixture evidence",
+                    "fix_plan": "change the fixture value", "declared_files": [] if case == "refuted" else declared,
+                })
+            return {"rows": verdicts, "stale": sorted(unavailable)}
+        if label == "fix":
+            row_id = re.search(r"You are the fix stage for row (\S+)\.", prompt)[1].strip("'")
+            case = by_id[row_id]
+            fix_calls.append(case)
+            rel = f"tests/test_{case}.py"
+            if case == "widened" and fix_calls.count(case) == 1:
+                return {"outcome": "NEEDS_WIDER_SCOPE", "extra_files": [(clone / "tests/helper.py").as_posix()]}
+            if case == "external":
+                failures.setdefault("fenced_row_reached_fix", []).append(case)
+                return {"outcome": "done", "touched_files": []}
+            touched = [rel, "tests/helper.py"] if case == "widened" else [rel]
+            assert f"Your repo is `{clone.as_posix()}`" in prompt
+            for name in touched:
+                if case != "noop":
+                    (clone / name).write_bytes(b"VALUE = 1\n")
+                    _advance_mtime(clone / name)
+            if case == "noop":
+                return {"outcome": "done", "touched_files": touched}
+            evidence = clone / grind_rows.evidence_rel("bug", RUN_ID, row_id, "verify")
+            evidence.parent.mkdir(parents=True, exist_ok=True)
+            evidence.write_text("Fixture value verified in the clone.\n", encoding="utf-8")
+            capsys.readouterr()
+            code = grind_rows.cmd_close([
+                "--profile-dir", args["profile_dir"], "--profile", "bug", "--row", paths[case],
+                "--digest", manifest[row_id]["digest"], "--verdict", "fix", "--evidence-file", str(evidence),
+                "--closed-by", "fix", "--run-stamp", RUN_ID, "--repo-root", str(clone),
+            ])
+            out, err = capsys.readouterr()
+            assert code == 0, err
+            return {"outcome": "done", "touched_files": touched, "close_result": json.loads(out)}
+        if label.startswith("verify"):
+            return {"outcome": "pass", "exit_code": 0, "output": {}}
+        if label == "commit":
+            params = terminal_commit_params_channel.prompt_params(prompt)
+            assert params is not None, prompt
+            result = land_run_grind.land(real_repo, real_repo / ".git", params)
+            terminal_calls.append((params, result))
+            return result
+        if phase == "Review prep":
+            return {"verdict": "single-reviewer-ok", "product_files": 1,
+                    "slices": [{"id": "fixture", "files": ["tests/test_relative.py"], "diff_path": "fixture.diff"}]}
+        return {}
+
+    handback = _replay_blitz(tmp_path, args, reply)
+    assert handback.get("schema") == "queue-grind-handback/1", handback
+    action = handback["next_action"]
+    assert action and {item["row_id"] for item in action["params"]["rows"]} == {rows["refuted"]}, handback
+    assert (real_repo / paths["refuted"]).read_bytes() == minted_bytes["refuted"]
+    fix_head = _git(real_repo, "rev-parse", "HEAD").strip()
+    bookkeep = grind_bookkeep.run_next_action(action)
+    head = _git(real_repo, "rev-parse", "HEAD").strip()
+    assert len(terminal_calls) == 1, handback
+    params, terminal = terminal_calls[0]
+    landed = {item["row_id"]: item["sha"] for item in terminal["rows"]}
+    committed = {item["row"]: item["sha"] for item in handback["settled"] if item["outcome"] == "committed"}
+    handed_back = {item["row"] for item in handback["handed_back"]}
+    assert rows["external"] in handed_back, handback
+    assert external.read_bytes() == b"untouched\n"
+    open_cases = ("external", "noop")
+    for case in open_cases:
+        assert (real_repo / paths[case]).read_bytes() == minted_bytes[case]
+        assert (real_repo / f"tests/test_{case}.py").read_bytes() == b"VALUE = 0\n"
+    open_ids = {rows[case] for case in open_cases}
+    assert open_ids.isdisjoint(committed), handback
+
+    def assert_landed(case):
+        row_id = rows[case]
+        sha = committed.get(row_id)
+        assert sha and sha == landed.get(row_id), (case, handback, terminal)
+        assert _git(real_repo, "show", f"{sha}:tests/test_{case}.py") == "VALUE = 1\n"
+        archive = f"state/bug-backlog/archive/2026-10/{row_id}.yaml"
+        assert "status: closed" in _git(real_repo, "show", f"{sha}:{archive}")
+        assert not (real_repo / paths[case]).exists()
+
+    assert_landed("relative")
+    expected = {rows[key] for key in ("relative", "declared", "widened")}
+    with _collecting(failures, "empty_sha"):
+        assert all(committed.values()) and committed == landed, {
+            "empty_shas": [case for case, row_id in rows.items() if row_id in committed and not committed[row_id]],
+            "reported_commits": committed,
+            "landing_receipts": landed,
+        }
+    for case, kind in (("declared", "absolute_declared_path"), ("widened", "absolute_widened_path")):
+        with _collecting(failures, kind):
+            assert rows[case] in committed, {"missing_commit": case, "fix_calls": fix_calls,
+                                              "handed_back": handback["handed_back"]}
+            assert_landed(case)
+            if case == "widened":
+                assert _git(real_repo, "show", f"{committed[rows['widened']]}:tests/helper.py") == "VALUE = 1\n"
+    with _collecting(failures, "unexpected_commits"):
+        assert committed.keys() <= expected, handback
+    with _collecting(failures, "emitted_action_fields"):
+        bookkeep_params = action["params"]
+        assert bookkeep_params["run_close_deferred"] is False and bookkeep_params["record"] is None, action
+        assert bookkeep_params.get("profile") == "bug", action
+        assert bookkeep_params.get("profile_dir") == args["profile_dir"], action
+        assert bookkeep_params.get("run_stamp") == RUN_ID, action
+    with _collecting(failures, "bookkeeping"):
+        assert bookkeep.get("error") is None and bookkeep["swept"] is False, bookkeep
+        assert bookkeep["closed"] == [rows["refuted"]], bookkeep
+        assert bookkeep["committed"] is True and bookkeep["sha"] == head != fix_head, bookkeep
+        assert _git(real_repo, "rev-parse", f"{head}^").strip() == fix_head
+        archive = f"state/bug-backlog/archive/2026-10/{rows['refuted']}.yaml"
+        archived_row = _git(real_repo, "show", f"{head}:{archive}")
+        assert "status: wontfix" in archived_row.splitlines()
+        assert f"closed_at: {RUN_ID[:4]}-{RUN_ID[4:6]}-{RUN_ID[6:8]}" in archived_row
+        assert not (real_repo / paths["refuted"]).exists()
+    with _collecting(failures, "landing_receipts"):
+        spent = run_token.spent_receipt(real_repo, RUN_ID, args["run_token"], args["script_path"])
+        assert spent and spent["rows"], spent
+        persisted = {item["row_id"]: item["sha"] for item in spent["rows"]}
+        assert persisted.items() <= landed.items(), terminal
+        replay = {**params, "grind": {**params["grind"], "rows": [
+            item for item in params["grind"]["rows"] if item["row_id"] in persisted
+        ]}}
+        receipt = land_run_grind.land(real_repo, real_repo / ".git", replay)
+        assert {item["row_id"]: item["sha"] for item in receipt["rows"]} == persisted, receipt
+
+    repeated = grind_bookkeep.run_next_action(action)
+    with _collecting(failures, "repeat_invocation"):
+        assert not repeated["closed"] and repeated["committed"] is False, repeated
+    assert decisions_path.read_bytes() == decisions_bytes
+    for case in open_cases:
+        assert (real_repo / paths[case]).read_bytes() == minted_bytes[case]
+    assert not failures, "\n".join(f"{kind}: {details}" for kind, details in failures.items())

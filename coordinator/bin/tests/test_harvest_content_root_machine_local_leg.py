@@ -21,25 +21,25 @@ a duplicate lesson-outbox/central-queue entry.
 
 1. `_candidate_search_dirs()`'s central-scope improvement-queue leg was
    scanning `coordinator_registry.content_root()`, but commit
-   5b908173 ("central scope routes to claude-klabauter, not DoE — reconcile the two
+   5b908173 ("central scope routes to agent-klabauter, not DoE — reconcile the two
    implementations", 2026-07-23) repointed coordinator-queue-append's actual
    central-scope write (both its legacy `_output_path()` branch and the
-   native `queue.append` op) to `cli_shared.claude_klabauter_root()` (repos.claude_klabauter)
+   native `queue.append` op) to `cli_shared.agent_klabauter_root()` (repos.agent_klabauter)
    instead. The dedup scan was never updated to follow — a live,
    currently-unfixed double-write regression for any central-scope
    improvement-queue harvest, fixed alongside this test (see
-   coordinator-harvest-deferrals' `_resolved_claude_klabauter_root()`).
+   coordinator-harvest-deferrals' `_resolved_agent_klabauter_root()`).
 
 2. The full end-to-end idempotency check below can no longer force
    "state-1" (coordinator_core.invoke seam absent) across the board the way
    it originally did, because `schema.validate`/`schema.describe` have NO
    legacy fallback at all as of the mandatory-native cutover (W0.5 Option
-   B+C, 2026-07-19 — see CLAUDE.md § Project Overview "claude-klabauter is a HARD
+   B+C, 2026-07-19 — see CLAUDE.md § Project Overview "agent-klabauter is a HARD
    prereq"; also coordinator-queue-append's own module comment: "There is NO
    legacy fallback: the legacy_fn passed to route() ... always raises").
-   Pointing CLAUDE_KLABAUTER_ROOT at an unresolvable/empty directory (the original
+   Pointing AGENT_KLABAUTER_ROOT at an unresolvable/empty directory (the original
    technique) now makes schema.validate hard-fail before any dedup logic
-   ever runs. Pointing CLAUDE_KLABAUTER_ROOT at a REAL, working coordinator_core
+   ever runs. Pointing AGENT_KLABAUTER_ROOT at a REAL, working coordinator_core
    checkout instead (satisfying schema.validate) forces the native seam
    present for the mutation ops too; coordinator-lesson-promote's native
    `queue.promote` op does NOT honour `LESSON_PROMOTE_OUTBOX_ROOT` (it
@@ -51,7 +51,7 @@ a duplicate lesson-outbox/central-queue entry.
    `LESSON_PROMOTE_OUTBOX_ROOT`-forces-legacy gate mirroring
    coordinator-queue-append's pre-existing `QUEUE_APPEND_OUTPUT_ROOT` one, so
    the override is honoured regardless of native-seam state — closing that
-   escape hatch. `REPO_DOE_CLAUDE` (the ambient ammo behind
+   escape hatch. `REPO_CONTENT_ROOT` (the ambient ammo behind
    `content_root()`'s rung 1b) is also typically exported in a login shell on
    a provisioned machine and must be stripped for real machine-local-rung
    isolation.
@@ -62,7 +62,7 @@ guarantees rather than one test trying to prove everything at once:
   - test_candidate_search_dirs_resolves_machine_local_leg_for_both_scopes:
     an in-process, no-subprocess check that directly calls
     `_candidate_search_dirs()` (imported from the harvest CLI module) with
-    the env overrides/CLAUDE_KLABAUTER_ROOT unset and a fake `_machine_local.py`
+    the env overrides/AGENT_KLABAUTER_ROOT unset and a fake `_machine_local.py`
     stub active — this is the actual regression net for finding (1) above,
     and it is safe by construction (never spawns coordinator-queue-append or
     coordinator-lesson-promote, so it can never reach a real sibling repo).
@@ -71,7 +71,7 @@ guarantees rather than one test trying to prove everything at once:
     end-to-end, with QUEUE_APPEND_OUTPUT_ROOT and LESSON_PROMOTE_OUTBOX_ROOT
     both pointed at a fixture root (forcing both write seams' legacy path
     regardless of native-seam state, per the two "-forces-legacy" gates
-    described above) and CLAUDE_KLABAUTER_ROOT pointed at THIS repo's own checkout
+    described above) and AGENT_KLABAUTER_ROOT pointed at THIS repo's own checkout
     (satisfying schema.validate's mandatory-native requirement safely, since
     neither mutation op can reach native once its own override is set).
     Proves the harvest tool's own idempotency end-to-end without depending
@@ -90,7 +90,7 @@ from importlib.machinery import SourceFileLoader
 
 import pytest
 
-from coordinator_core.content_root import CONTENT_ROOT_KEY, _LEGACY_KEY  # private-name-ok: compat-fallback
+from coordinator_core.content_root import CONTENT_ROOT_KEY
 from engine_stamp_probe import _ENGINE_ROOT_VAR
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -106,12 +106,12 @@ _FIXTURES_DIR = os.path.join(_THIS_DIR, "fixtures", "plan-tasks-spine")
 _SUBPROCESS_TIMEOUT_SECS = 30
 
 # Env var names the machine-local reader (both coordinator_registry.py's and
-# cli_shared.py's copies) and content_root()/claude_klabauter_root() honour — stripped
+# cli_shared.py's copies) and content_root()/agent_klabauter_root() honour — stripped
 # together everywhere this suite needs a genuinely-unresolved-except-via-stub
-# baseline. See module docstring finding (2) re: REPO_DOE_CLAUDE.
+# baseline. See module docstring finding (2) re: REPO_CONTENT_ROOT.
 _ENV_VARS_TO_STRIP_FOR_MACHINE_LOCAL_ISOLATION = (
-    "REPO_DOE_CLAUDE",
-    "CLAUDE_KLABAUTER_ROOT",
+    "REPO_CONTENT_ROOT",
+    "AGENT_KLABAUTER_ROOT",
     _ENGINE_ROOT_VAR,
 )
 
@@ -127,8 +127,8 @@ def _yaml_files_in(directory: str) -> list[str]:
 # for.
 _FAKE_MACHINE_LOCAL_TEMPLATE = """#!/usr/bin/env python3
 # Fake _machine_local.py stub for test isolation — responds to `get <content-root key>`
-# and `get repos.claude_klabauter` with fixed fixture paths, exercising
-# coordinator_registry.content_root()'s and cli_shared.claude_klabauter_root()'s real
+# and `get repos.agent_klabauter` with fixed fixture paths, exercising
+# coordinator_registry.content_root()'s and cli_shared.agent_klabauter_root()'s real
 # machine-local-registry rungs without touching the real registry.local.toml.
 #
 # Two call shapes are exercised against this same file: coordinator_registry's
@@ -140,15 +140,14 @@ _FAKE_MACHINE_LOCAL_TEMPLATE = """#!/usr/bin/env python3
 import sys
 
 FAKE_CONTENT_ROOT = {fake_content_root!r}
-FAKE_CLAUDE_KLABAUTER_ROOT = {fake_claude_klabauter_root!r}
+FAKE_AGENT_KLABAUTER_ROOT = {fake_agent_klabauter_root!r}
 
 EXIT_OK = 0
 EXIT_NOT_FOUND = 1
 
 _REGISTRY = {{
     {content_key!r}: FAKE_CONTENT_ROOT,
-    {legacy_key!r}: FAKE_CONTENT_ROOT,
-    "repos.claude_klabauter": FAKE_CLAUDE_KLABAUTER_ROOT,
+    "repos.agent_klabauter": FAKE_AGENT_KLABAUTER_ROOT,
 }}
 
 
@@ -170,15 +169,14 @@ if __name__ == "__main__":
 """
 
 
-def _write_stub(stub_dir: str, fake_content_root: str, fake_claude_klabauter_root: str) -> str:
+def _write_stub(stub_dir: str, fake_content_root: str, fake_agent_klabauter_root: str) -> str:
     stub_path = os.path.join(stub_dir, "_machine_local.py")
     with open(stub_path, "w", encoding="utf-8") as fh:
         fh.write(
             _FAKE_MACHINE_LOCAL_TEMPLATE.format(
                 fake_content_root=fake_content_root,
-                fake_claude_klabauter_root=fake_claude_klabauter_root,
+                fake_agent_klabauter_root=fake_agent_klabauter_root,
                 content_key=CONTENT_ROOT_KEY,
-                legacy_key=_LEGACY_KEY,
             )
         )
     return stub_path
@@ -201,14 +199,14 @@ def test_candidate_search_dirs_resolves_machine_local_leg_for_both_scopes() -> N
     name = "test_candidate_search_dirs_resolves_machine_local_leg_for_both_scopes"
 
     fake_content_root = tempfile.mkdtemp(prefix="harvest-fake-content-root-")
-    fake_claude_klabauter_root = tempfile.mkdtemp(prefix="harvest-fake-claude-klabauter-live-root-")
+    fake_agent_klabauter_root = tempfile.mkdtemp(prefix="harvest-fake-agent-klabauter-live-root-")
     stub_dir = tempfile.mkdtemp(prefix="harvest-fake-machine-local-impl-")
     saved_env = {k: os.environ.get(k) for k in _ENV_VARS_TO_STRIP_FOR_MACHINE_LOCAL_ISOLATION}
     saved_env["QUEUE_APPEND_OUTPUT_ROOT"] = os.environ.get("QUEUE_APPEND_OUTPUT_ROOT")
     saved_env["LESSON_PROMOTE_OUTBOX_ROOT"] = os.environ.get("LESSON_PROMOTE_OUTBOX_ROOT")
     saved_env["MACHINE_LOCAL_IMPL"] = os.environ.get("MACHINE_LOCAL_IMPL")
     try:
-        stub_path = _write_stub(stub_dir, fake_content_root, fake_claude_klabauter_root)
+        stub_path = _write_stub(stub_dir, fake_content_root, fake_agent_klabauter_root)
 
         for var in _ENV_VARS_TO_STRIP_FOR_MACHINE_LOCAL_ISOLATION:
             os.environ.pop(var, None)
@@ -219,14 +217,14 @@ def test_candidate_search_dirs_resolves_machine_local_leg_for_both_scopes() -> N
         module = _load_harvest_module()
         dirs = module._candidate_search_dirs({})
 
-        expected_queue_dir = os.path.join(fake_claude_klabauter_root, "state", "improvement-queue")
+        expected_queue_dir = os.path.join(fake_agent_klabauter_root, "state", "improvement-queue")
         expected_lessons_dir = os.path.join(fake_content_root, "state", "lessons-outbox")
         if expected_queue_dir not in dirs:
             raise AssertionError(
                 f"{name}: expected central-scope improvement-queue candidate "
                 f"{expected_queue_dir!r} (resolved via the machine-local "
-                f"repos.claude_klabauter rung) in {dirs!r} — the central-scope "
-                f"leg is not following cli_shared.claude_klabauter_root()"
+                f"repos.agent_klabauter rung) in {dirs!r} — the central-scope "
+                f"leg is not following cli_shared.agent_klabauter_root()"
             )
         if expected_lessons_dir not in dirs:
             raise AssertionError(
@@ -242,7 +240,7 @@ def test_candidate_search_dirs_resolves_machine_local_leg_for_both_scopes() -> N
             else:
                 os.environ[var] = val
         shutil.rmtree(fake_content_root, ignore_errors=True)
-        shutil.rmtree(fake_claude_klabauter_root, ignore_errors=True)
+        shutil.rmtree(fake_agent_klabauter_root, ignore_errors=True)
         shutil.rmtree(stub_dir, ignore_errors=True)
 
 
@@ -286,9 +284,9 @@ def test_second_run_idempotent_end_to_end(stamped_engine_env: str) -> None:
     this can no longer force state-1 for schema.validate/schema.describe
     (mandatory-native, no legacy fallback) and must instead force each
     mutation op's OWN legacy path via its override, independent of
-    native-seam state. CLAUDE_KLABAUTER_ROOT points at this repo's own checkout so
+    native-seam state. AGENT_KLABAUTER_ROOT points at this repo's own checkout so
     schema.validate succeeds; neither mutation op can reach native once its
-    own override is set, so this is safe regardless of what CLAUDE_KLABAUTER_ROOT
+    own override is set, so this is safe regardless of what AGENT_KLABAUTER_ROOT
     resolves to.
     """
     name = "test_second_run_idempotent_end_to_end"
@@ -434,7 +432,7 @@ def main() -> int:
     before_q = set(os.listdir(real_queue_dir)) if os.path.isdir(real_queue_dir) else set()
     before_l = set(os.listdir(real_lessons_dir)) if os.path.isdir(real_lessons_dir) else set()
 
-    real_content_lessons_dir = os.environ.get("REPO_DOE_CLAUDE")
+    real_content_lessons_dir = os.environ.get("REPO_CONTENT_ROOT")
     before_content_l: set[str] = set()
     if real_content_lessons_dir:
         real_content_lessons_dir = os.path.normpath(

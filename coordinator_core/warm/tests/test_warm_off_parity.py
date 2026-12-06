@@ -4,7 +4,7 @@ AC4's own wording: "On a box with warm disabled, no resident server, or no door,
 hook fire produces byte-identical on-disk effects to today's cold path, and the
 guard's exit code is preserved (a deny still denies)."
 
-The claude-klabauter-side entry point this AC governs is `warm/entry_seam.py ::
+The agent-klabauter-side entry point this AC governs is `warm/entry_seam.py ::
 try_warm_guard_dispatch` -- the only production seam that attempts a warm dispatch
 for a guard-shaped call before a caller falls through to its own cold path
 (`bash_guards.dispatch.evaluate_payload_json`, the same chain
@@ -51,7 +51,7 @@ preserved" is a fact about the REAL hook script's process exit code
 (`preuse-bash-dispatch.py`), which lives in coordinator-content-repo's repo, not this one --
 this repo owns `try_warm_guard_dispatch` and the guard chain it falls back to,
 not the cold script that turns a verdict into `sys.exit()`. What this file
-verifies instead, as the claude-klabauter-side half of that guarantee: `try_warm_guard_
+verifies instead, as the agent-klabauter-side half of that guarantee: `try_warm_guard_
 dispatch` returns a genuine miss (`hit=False`, `response=None`) on all three
 arms -- never a fabricated verdict of any kind -- so whatever exit-code
 translation the caller's cold path already performs runs completely unmodified,

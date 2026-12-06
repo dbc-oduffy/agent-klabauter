@@ -138,9 +138,15 @@ def _bare_py_word_end(cmd: str, i: int) -> int:
         if c == "\\":
             j += 2
             continue
-        if c in "'\"":
+        if c == "'":
             close = cmd.find(c, j + 1)
             j = n if close < 0 else close + 1
+            continue
+        if c == '"':
+            j += 1
+            while j < n and cmd[j] != '"':
+                j += 2 if cmd[j] == "\\" else 1
+            j += 1
             continue
         j += 1
     return min(j, n)
@@ -564,7 +570,7 @@ def _paths_match_prefix(root: str, target: str) -> bool:
     write-in-progress heredoc usually does not exist on disk yet, so
     `os.path.samefile` would raise for the common case). Case-insensitive
     (`os.path.normcase`) so this behaves identically on Windows, where the
-    guard's own repo (`claude-klabauter`, "Windows is first-class" per this
+    guard's own repo (`agent-klabauter`, "Windows is first-class" per this
     repo's CLAUDE.md) actually runs."""
     root_n = os.path.normcase(os.path.normpath(root))
     target_n = os.path.normcase(os.path.normpath(target))

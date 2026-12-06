@@ -247,7 +247,7 @@ def test_the_executor_names_its_own_prefix_files_and_never_runs_porcelain_over_t
         _wave_row("C1", ["a.py"], [_AUDITS]), "docs/plans/2026-09-11-x.md"
     )
     assert "created-under-prefix:" in contract
-    footprint = re.search(r"outside this footprint: (.*?)\. If", contract).group(1)
+    footprint = re.search(r"not a fence: (.*?)\. Create and edit", contract).group(1)
     assert _AUDITS in footprint
     (porcelain,) = [
         paths

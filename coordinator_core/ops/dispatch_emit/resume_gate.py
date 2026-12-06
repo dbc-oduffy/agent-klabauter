@@ -4,7 +4,9 @@ A run that is cancelled, superseded or closed is refused; a run whose recorded o
 `session_id`, `submitter_session_id`, `driver_session_ids`, `adopted_from`: the submitting session and the
 headless child it launched count as one owner; a record stamped before `submitter_session_id` existed adds the
 session its emission receipt names) do not include the caller is refused unless the caller names a takeover
-reason. A run with no recorded driver is never refused. Marker and record reads only, no spawn.
+reason, unless every recorded current driver is proven dead on this box (`driver_verdict`): that takes the
+run over and logs the evidence. A run with no recorded driver is never refused. Marker, record and stat
+reads only, no spawn.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import halted_run
 from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_stage
 from coordinator_core.ops.dispatch_emit.halted_hold_release import supersession_reason
@@ -26,6 +29,9 @@ REFUSE_CLOSED = "resume-closed"
 REFUSE_FOREIGN_DRIVER = "resume-foreign-driver"
 REFUSE_BATON_UNRESOLVED = "resume-baton-unresolved"
 BATON_CHAIN_MAX = 8
+BOOT_MARGIN_S = 120
+_PROCESS_GONE_BASES = ("stable-pid", "harness-registry-superseded", "host-gone")
+TERMINAL_RECEIPT_BASIS = "terminal-receipt-pid-gone"
 
 
 class ResumeRefused(ValueError):
@@ -56,12 +62,167 @@ def _owners(stage: dict, root: Optional[Path] = None, run_id: Optional[str] = No
     return {s for s in out if isinstance(s, str) and s}
 
 
+def _boot_epoch() -> Optional[float]:
+    """This box's last boot as epoch seconds, else None when it cannot be read."""
+    try:
+        import psutil
+
+        return float(psutil.boot_time())
+    except Exception:
+        return None
+
+
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _transcript_mtime(sid: str) -> Optional[float]:
+    """Newest mtime of this box's `<projects>/*/<sid>.jsonl`, else None; stat only, never a read."""
+    from coordinator_core.usage.run_locate import projects_root
+
+    if Path(sid).name != sid:
+        return None
+    newest = None
+    try:
+        for path in projects_root().glob(f"*/{sid}.jsonl"):
+            mtime = path.stat().st_mtime
+            newest = mtime if newest is None or mtime > newest else newest
+    except OSError:
+        return None
+    return newest
+
+
+def _last_activity(root: Path, sid: str) -> Optional[float]:
+    """Newest activity this box holds for `sid`: its session record (`last_activity`, newest file) or its
+    transcript. None when the box holds none."""
+    from coordinator_core.session import core, liveness
+
+    stamps = []
+    sdir = core.session_dir(sid, str(root))
+    if sdir and Path(sdir).is_dir():
+        stamps += [core.iso_to_epoch(core.read_meta_field(sdir, "last_activity")),
+                   liveness._dir_recency_fallback_epoch(sdir)]
+    stamps.append(_transcript_mtime(sid) or 0)
+    newest = max(stamps, default=0)
+    return float(newest) if newest > 0 else None
+
+
+def _process_evidence(root: Path, sid: str) -> dict:
+    from coordinator_core.session import core
+
+    sdir = core.session_dir(sid, str(root))
+    out = {}
+    for key in ("stable_pid", "stable_pid_start_epoch", "stable_pid_lstart"):
+        value = core.read_meta_field(sdir, key) if sdir else ""
+        if value:
+            out[key] = value
+    return out
+
+
+def _matches_driver_session(root: Path, sid: str, record: dict, pid: int) -> bool:
+    if sid in (record.get("caller_session_id"), record.get("usage_owner_session_id")):
+        return False
+    if sid == record["fire_id"]:
+        return True
+    if sid != record.get("driver_session_id"):
+        return False
+    evidence = _process_evidence(root, sid)
+    birth = record.get("pid_birth")
+    if evidence.get("stable_pid") != str(pid) or type(birth) not in (int, float):
+        return False
+    try:
+        return abs(float(evidence["stable_pid_start_epoch"]) - birth) <= 0.000001
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _terminal_receipt_evidence(root: Path, sid: str, run_id: str) -> dict | None:
+    from coordinator_core.ops.dispatch_emit.staged_stall import fire_records_for_run
+    from coordinator_core.ops.workflow_fire.fire import _pid_alive
+
+    fires = fire_records_for_run(root, run_id)
+    if not fires:
+        return None
+    record_path, record = fires[0]
+    fire_id, pid = record.get("fire_id"), record.get("pid")
+    if (record.get("executor") != "headless" or record.get("state") != "exited"
+            or record.get("run_id") != run_id or not isinstance(fire_id, str) or not safe_id(fire_id)
+            or record_path.stem != fire_id or type(pid) is not int or pid <= 0
+            or not _matches_driver_session(root, sid, record, pid)):
+        return None
+    relative_receipt = Path("headless") / fire_id / "process.json"
+    path = record_path.parent / relative_receipt
+    if record.get("driver_receipt_path") != str(path):
+        return None
+    try:
+        if path.resolve(strict=True) != record_path.parent.resolve(strict=True) / relative_receipt:
+            return None
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(receipt, dict) or type(receipt.get("pid")) is not int or receipt["pid"] != pid
+            or type(receipt.get("exit_code")) is not int or _pid_alive(pid)):
+        return None
+    return {"receipt": str(path), "pid": pid, "exit_code": receipt["exit_code"]}
+
+
+def driver_verdict(root: Path, sid: str, run_id: str | None = None) -> dict:
+    """Is `sid`, a recorded driver, proven dead on this box? `{session, live, basis, dead, evidence}`.
+
+    Dead only on local evidence: `stable-pid`, `harness-registry-superseded`, or a dead external host
+    identity (`host-gone`); or a matching terminal headless-driver receipt with a dead PID;
+    or no process or registry record behind a not-live verdict and the
+    newest activity this box holds for the session predates its last boot by `BOOT_MARGIN_S`. A live
+    verdict, an absent local record, basis `unknown` without boot evidence or any read error is not dead."""
+    from coordinator_core.session import liveness
+
+    out = {"session": sid, "live": None, "basis": "unknown", "dead": False, "evidence": {}}
+    try:
+        live, basis = liveness.session_live_with_basis(sid, str(root))
+        out.update(live=live, basis=basis)
+        if live:
+            return out
+        if basis in _PROCESS_GONE_BASES:
+            out.update(dead=True, evidence=_process_evidence(root, sid))
+            return out
+        if run_id:
+            receipt = _terminal_receipt_evidence(Path(root), sid, run_id)
+            if receipt is not None:
+                out.update(dead=True, basis=TERMINAL_RECEIPT_BASIS, evidence=receipt)
+                return out
+        boot, last = _boot_epoch(), _last_activity(root, sid)
+        if boot is not None and last is not None and last < boot - BOOT_MARGIN_S:
+            out.update(dead=True, evidence={
+                "last_activity": _iso(last), "boot_time": _iso(boot), "margin_s": BOOT_MARGIN_S})
+    except Exception:
+        out["dead"] = False
+    return out
+
+
+def _refuse_foreign(run_id: str, verdict: dict) -> ResumeRefused:
+    state = "is live" if verdict["live"] else "could not be proven dead on this box"
+    return ResumeRefused(
+        REFUSE_FOREIGN_DRIVER,
+        f"Run {run_id} is driven by session {verdict['session']}, which {state} (liveness basis "
+        f"{verdict['basis']}). Pass `args.takeover: {{reason: \"<why>\"}}` to take it over, "
+        "or fire the sizing fresh (`args.fresh: true`).",
+    )
+
+
 def check_resume(root: Path, run_id: str, caller_session: Optional[str], takeover: Optional[str]) -> Optional[str]:
     """Refuse a resume of `run_id` or return the prior driver session when the caller takes the run over.
 
     Raises `ResumeRefused` for a cancelled, superseded or closed run, and for a driver other than
-    `caller_session` when `takeover` is empty. Returns the prior driver session id only for an allowed
-    takeover (the caller then calls `record_takeover`); None otherwise."""
+    `caller_session` that is not proven dead when `takeover` is empty. Returns the prior driver session id
+    only for a takeover (the caller then calls `record_takeover`); None otherwise."""
+    return resolve_resume(root, run_id, caller_session, takeover)[0]
+
+
+def resolve_resume(
+    root: Path, run_id: str, caller_session: Optional[str], takeover: Optional[str]
+) -> "tuple[Optional[str], Optional[dict]]":
+    """`check_resume`'s verdict plus, for an automatic takeover (no `takeover` reason, every current driver
+    proven dead by `driver_verdict`), `{reason, liveness_basis, evidence, other_dead_drivers}`; else None."""
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     rd = record_dir(Path(root), run_id)
@@ -76,14 +237,25 @@ def check_resume(root: Path, run_id: str, caller_session: Optional[str], takeove
     stage = read_run_stage(Path(root), run_id) or {}
     driver = stage.get("session_id")
     if not isinstance(driver, str) or not driver or not caller_session or caller_session in _owners(stage, Path(root), run_id):
-        return None
+        return None, None
     if takeover:
-        return driver
-    raise ResumeRefused(
-        REFUSE_FOREIGN_DRIVER,
-        f"Run {run_id} is driven by session {driver}. Pass `args.takeover: {{reason: \"<why>\"}}` to take it over, "
-        "or fire the sizing fresh (`args.fresh: true`).",
-    )
+        return driver, None
+    adopted = stage.get("adopted_from")
+    lost = {s for s in adopted if isinstance(s, str)} if isinstance(adopted, list) else set()
+    others = sorted(_owners(stage, Path(root), run_id) - lost - {driver})
+    verdicts = [driver_verdict(Path(root), sid, run_id) for sid in [driver, *others]]
+    for verdict in verdicts:
+        if not verdict["dead"]:
+            raise _refuse_foreign(run_id, verdict)
+    head = verdicts[0]
+    auto = {
+        "reason": f"automatic takeover: driver {driver} proven dead (liveness basis {head['basis']})",
+        "liveness_basis": head["basis"], "evidence": head["evidence"],
+    }
+    if len(verdicts) > 1:
+        auto["other_dead_drivers"] = [
+            {"session": v["session"], "liveness_basis": v["basis"], "evidence": v["evidence"]} for v in verdicts[1:]]
+    return driver, auto
 
 
 def takeover_recorded(rd: Path) -> bool:
@@ -91,12 +263,16 @@ def takeover_recorded(rd: Path) -> bool:
     return (Path(rd) / TAKEOVER_LOG).is_file()
 
 
-def record_takeover(rd: Path, from_session: str, to_session: str, reason: str) -> None:
-    """Append `{at, from_session, to_session, reason}` to the run dir's takeover log."""
+def record_takeover(rd: Path, from_session: str, to_session: str, reason: str, auto: Optional[dict] = None) -> None:
+    """Append `{at, from_session, to_session, reason}` to the run dir's takeover log; an automatic takeover
+    (`auto` from `resolve_resume`) adds `automatic: true`, `liveness_basis`, `evidence` and any
+    `other_dead_drivers`."""
     row = {
         "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "from_session": from_session, "to_session": to_session, "reason": reason,
     }
+    if auto:
+        row.update({k: v for k, v in auto.items() if k != "reason"}, automatic=True)
     with open(Path(rd) / TAKEOVER_LOG, "a", encoding="utf-8", newline="\n") as fh:
         fh.write(json.dumps(row, sort_keys=True) + "\n")
 
@@ -172,7 +348,8 @@ def gate_resume(root: Path, run_id: str, caller_session: Optional[str], args: ob
     the log row and a live escrowed run token for the caller. `args` is the refire's `args` or the op's params
     (`takeover.reason` read from either). Raises `ResumeRefused`; a log or token write failure never blocks."""
     reason = takeover_reason(args)
-    prior = check_resume(root, run_id, caller_session, reason)
+    prior, auto = resolve_resume(root, run_id, caller_session, reason)
+    reason = reason or (auto or {}).get("reason")
     if not (prior and reason and caller_session):
         return
     _rebind_baton(Path(root), run_id)
@@ -180,7 +357,7 @@ def gate_resume(root: Path, run_id: str, caller_session: Optional[str], args: ob
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
 
     try:
-        record_takeover(record_dir(Path(root), run_id), prior, caller_session, reason)
+        record_takeover(record_dir(Path(root), run_id), prior, caller_session, reason, auto)
         if run_token.escrowed(Path(root), run_id) is None:
             token = run_token.mint(
                 Path(root), run_id, f"{RUN_DIR_ROOT}/{run_id}.workflow.mjs",

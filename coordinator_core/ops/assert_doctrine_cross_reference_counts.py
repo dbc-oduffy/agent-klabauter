@@ -40,7 +40,7 @@ Scope: registered "common_dir" (per the manifest's scope-verdict column) — thi
 op reads the CALLER's own skills/**/*.md + docs/wiki/**/*.md doctrine tree (a
 self-referential doctrine check), so the worktree root MUST be derived from the
 engine-supplied common_dir (main_worktree_root), never from params.repo_root —
-a cross-repo caller would otherwise silently read claude-klabauter's own tree instead of
+a cross-repo caller would otherwise silently read agent-klabauter's own tree instead of
 the caller's, exactly the failure mode the manifest's scope-verdict column
 names.
 

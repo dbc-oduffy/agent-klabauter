@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import argparse
 import importlib.util
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -232,6 +235,28 @@ def test_resolve_tag_prefix_quoted_value_fails_loud(tmp_path: Path) -> None:
     assert exc_info.value.code == 1
 
 
+@pytest.mark.parametrize("value", ["agent-coordinator-", "agent-coordinator-v"])
+def test_resolve_tag_prefix_prints_the_canonical_prefix(tmp_path: Path, value: str, capsys) -> None:
+    config = tmp_path / "coordinator.local.md"
+    config.write_text(f"---\ntag_prefix: {value}\n---\n", encoding="utf-8")
+    assert _mod.cmd_resolve_tag_prefix(argparse.Namespace(config=str(config))) == 0
+    assert capsys.readouterr().out.strip() == "agent-coordinator-"
+
+
+def test_resolve_tag_prefix_bare_v_is_empty(tmp_path: Path) -> None:
+    config = tmp_path / "coordinator.local.md"
+    config.write_text("---\ntag_prefix: v\n---\n", encoding="utf-8")
+    assert resolve_tag_prefix(config) == ""
+
+
+def test_stamp_quoted_prefix_is_a_bad_params_refusal(tmp_path: Path) -> None:
+    (tmp_path / "coordinator.local.md").write_text('---\ntag_prefix: "doe-"\n---\n', encoding="utf-8")
+    assert _mod._stamp(tmp_path, False) == {
+        "error": "tag_prefix must be unquoted",
+        "reason": "bad-params",
+    }
+
+
 class _FakeVerdict:
     def __init__(self, outcome: str, reason: str) -> None:
         self.outcome = outcome
@@ -435,6 +460,105 @@ def test_merge_commit_of_pr_dies_when_pr_not_merged(tmp_path: Path, monkeypatch,
     )
     with pytest.raises(SystemExit):
         _mod._merge_commit_of_pr(tmp_path, "7")
+
+
+_NO_USERNAME = "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+
+
+def _fail_remote_legs(monkeypatch, seen: list) -> None:
+    real_run = subprocess.run
+
+    def _fake_run(argv, **kw):
+        if "fetch" in argv:
+            seen.append(kw.get("env"))
+            return subprocess.CompletedProcess(argv, 128, stdout="", stderr=_NO_USERNAME)
+        return real_run(argv, **kw)
+
+    monkeypatch.setattr(_mod.subprocess, "run", _fake_run)
+
+
+def test_cut_tag_credential_failure_names_cause_and_remedy_and_keeps_git_stderr(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    work = _init_repo_with_origin(tmp_path)
+    seen: list = []
+    _fail_remote_legs(monkeypatch, seen)
+
+    with pytest.raises(SystemExit) as exc:
+        _mod.main(["cut-tag", "v1.0.0", "--repo-root", str(work)])
+
+    err = capsys.readouterr().err
+    assert exc.value.code == 1
+    assert _NO_USERNAME in err
+    assert "gh auth" in err and "no usable credentials" in err
+    assert seen[0]["GIT_TERMINAL_PROMPT"] == "0" and seen[0]["GCM_INTERACTIVE"] == "never"
+
+
+def test_cut_tag_non_credential_fetch_failure_names_no_credential_remedy(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    work = _init_repo_with_origin(tmp_path)
+    real_run = subprocess.run
+
+    def _fake_run(argv, **kw):
+        if "fetch" in argv:
+            return subprocess.CompletedProcess(argv, 128, stdout="", stderr="fatal: unable to access")
+        return real_run(argv, **kw)
+
+    monkeypatch.setattr(_mod.subprocess, "run", _fake_run)
+
+    with pytest.raises(SystemExit):
+        _mod.main(["cut-tag", "v1.0.0", "--repo-root", str(work)])
+
+    err = capsys.readouterr().err
+    assert "fatal: unable to access" in err and "gh auth" not in err
+
+
+def test_cut_tag_remote_legs_run_with_the_augmented_path_and_no_prompts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from coordinator_core import ambient_tool_path
+
+    work = _init_repo_with_origin(tmp_path)
+    standard = tmp_path / "standard"
+    standard.mkdir()
+    monkeypatch.setattr(ambient_tool_path, "standard_tool_dirs", lambda *a, **k: [str(standard)])
+    real_run = subprocess.run
+    remote_envs: list = []
+
+    def _spy(argv, **kw):
+        if any(a in argv for a in ("fetch", "ls-remote", "push")):
+            remote_envs.append(kw["env"])
+        return real_run(argv, **kw)
+
+    monkeypatch.setattr(_mod.subprocess, "run", _spy)
+
+    cut, _ = cut_tag(work, "v1.0.0")
+
+    assert cut is True and len(remote_envs) >= 3
+    for env in remote_envs:
+        assert str(standard) in env["PATH"].split(os.pathsep)
+        assert env["GIT_TERMINAL_PROMPT"] == "0"
+
+
+def test_merge_commit_of_pr_finds_gh_in_a_standard_dir_the_process_path_lacks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from coordinator_core import ambient_tool_path
+
+    if sys.platform == "win32":
+        pytest.skip("posix executable script")
+    standard = tmp_path / "standard"
+    standard.mkdir()
+    gh = standard / "gh"
+    gh.write_text("#!/bin/sh\necho deadbeef\n", encoding="utf-8")
+    gh.chmod(0o755)
+    narrow = tmp_path / "narrow"
+    narrow.mkdir()
+    monkeypatch.setenv("PATH", str(narrow))
+    monkeypatch.setattr(ambient_tool_path, "standard_tool_dirs", lambda *a, **k: [str(standard)])
+
+    assert _mod._merge_commit_of_pr(tmp_path, "7") == "deadbeef"
 
 
 def test_cut_tag_never_force_pushes() -> None:

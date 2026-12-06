@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -23,7 +24,7 @@ def _load(name, filename):
 
 gen = _load("unimatrix_plugin_gen_vibe", "unimatrix-plugin-gen.py")
 
-_DOOR = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/hook-run"'
+_DOOR = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/hook-run"'
 
 
 def _door_cmd(name) -> str:
@@ -216,7 +217,7 @@ def test_shim_guard_answer_short_circuits_the_door(plugin, tmp_path, monkeypatch
     assert rc == 0 and json.loads(cap.out) == {"decision": "deny", "reason": "guarded"}
 
 
-def test_vibe_row_is_in_claude_klabauters_table() -> None:
+def test_vibe_row_is_in_agent_klabauters_table() -> None:
     row = gen.load_table()["vibe"]
     assert row["hooks_format"] == "toml" and row["hooks_path"] == "ai.mistral.vibe/hooks.toml"
     assert row["hook_strict_required"] is True and row["hook_fail_default"] == "open"
@@ -257,3 +258,182 @@ def test_shim_script_mode_translates_a_guard_verdict(plugin, tmp_path: Path, mon
     rc = main(["--script", str(script), "hooks.x"])
     cap = capfd.readouterr()
     assert rc == 0 and json.loads(cap.out) == {"decision": "deny", "reason": "no rm"}
+
+
+_installer = _load("unimatrix_install_vibe_receive", "unimatrix-install.py")
+
+_STALE_ROW = ('[[hooks]]\nname = "unimatrix-register-session"\ntype = "session_start"\n'
+              'command = "python3 /Users/x/coordinator-content-repo/coordinator/bin/vibe-register-session.py"\n')
+_MINE_ROW = '[[hooks]]\nname = "mine"\ntype = "pre_agent"\ncommand = "true"\n'
+
+
+@pytest.fixture
+def receive_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    profile = tmp_path / "vibe-home"
+    profile.mkdir()
+    monkeypatch.setenv("VIBE_HOME", str(profile))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    dest = tmp_path / "installed-bin"
+    dest.mkdir()
+    for name in (_installer.VIBE_BOOT, _installer.VIBE_DRAIN, _installer.VIBE_SESSIONSTART_SCRIPT):
+        (dest / name).write_text("# script\n", encoding="utf-8")
+    return profile, dest, tmp_path / "settings" / "unimatrix" / "vibe-legs"
+
+
+def _plugin_rows(profile: Path) -> list[dict]:
+    hooks = profile / "plugins" / _installer.VIBE_PLUGIN_NAME / "ai.mistral.vibe" / "hooks.toml"
+    return tomllib.loads(hooks.read_text(encoding="utf-8"))["hooks"]
+
+
+def test_seeding_replaces_the_dev_checkout_session_start_row_with_the_installed_bin(receive_env) -> None:
+    profile, dest, _ = receive_env
+    user = profile / "hooks.toml"
+    user.write_text(_STALE_ROW + "\n" + _MINE_ROW, encoding="utf-8")
+    assert _installer.seed_vibe_receive_plugin(dest) == "created"
+    remaining = [r["name"] for r in tomllib.loads(user.read_text(encoding="utf-8"))["hooks"]]
+    assert remaining == ["mine"]
+    start = next(r for r in _plugin_rows(profile) if r["type"] == "session_start")
+    assert str(dest) in start["command"] and "DoE-claude" not in start["command"]
+    assert _installer.seed_vibe_receive_plugin(dest) == "present"
+
+
+def test_seeding_keeps_a_session_start_row_that_is_not_ours(receive_env) -> None:
+    profile, dest, _ = receive_env
+    foreign = ('[[hooks]]\nname = "unimatrix-register-session"\ntype = "session_start"\n'
+               'command = "python3 /opt/other/register.py"\n')
+    user = profile / "hooks.toml"
+    user.write_text(foreign, encoding="utf-8")
+    _installer.seed_vibe_receive_plugin(dest)
+    assert user.read_text(encoding="utf-8") == foreign
+
+
+def test_seeding_adds_the_pre_agent_drain_row_from_the_installed_bin(receive_env) -> None:
+    profile, dest, _ = receive_env
+    _installer.seed_vibe_receive_plugin(dest)
+    drain = next(r for r in _plugin_rows(profile) if r["name"] == "unimatrix-receive")
+    assert drain["type"] == "pre_agent"
+    assert str(dest / _installer.VIBE_DRAIN) in drain["command"] and "DoE-claude" not in drain["command"]
+
+
+def test_seeding_creates_the_vibe_legs_spool_directory(receive_env) -> None:
+    _, dest, legs = receive_env
+    assert not legs.exists()
+    _installer.seed_vibe_receive_plugin(dest)
+    assert legs.is_dir()
+
+
+def test_check_mode_reports_the_stale_row_and_missing_spool_without_writing(receive_env) -> None:
+    profile, dest, legs = receive_env
+    user = profile / "hooks.toml"
+    user.write_text(_STALE_ROW, encoding="utf-8")
+    assert _installer.seed_vibe_receive_plugin(dest, check=True) == "created"
+    assert user.read_text(encoding="utf-8") == _STALE_ROW and not legs.exists()
+    assert not (profile / "plugins").exists()
+
+
+def test_the_peer_vibe_wake_script_is_installed_beside_the_drain() -> None:
+    assert _installer.VIBE_WAKE_SCRIPT in _installer.OPTIONAL_SCRIPTS
+    assert (_BIN / _installer.VIBE_WAKE_SCRIPT).is_file()
+
+
+def _generated_argvs(dest: Path) -> list[list[str]]:
+    text = _installer._vibe_generated_hooks(dest, interpreter=sys.executable)
+    return [shlex.split(row["command"]) for row in tomllib.loads(text)["hooks"]]
+
+
+def test_every_generated_vibe_row_runs_its_script_through_the_boot(tmp_path: Path) -> None:
+    argvs = _generated_argvs(tmp_path)
+    assert len(argvs) == len(_installer.VIBE_HOOK_ROWS)
+    for argv in argvs:
+        assert Path(argv[1]).name == _installer.VIBE_BOOT
+        assert Path(argv[2]).parent == tmp_path
+
+
+def test_a_generated_row_whose_script_is_absent_exits_0_with_one_stderr_line(tmp_path: Path) -> None:
+    for argv in _generated_argvs(tmp_path):
+        argv[1] = str(_BIN / _installer.VIBE_BOOT)
+        res = subprocess.run(argv, input=b"{}", capture_output=True, timeout=30)
+        assert res.returncode == 0 and res.stdout == b""
+        assert len(res.stderr.decode().splitlines()) == 1 and "missing" in res.stderr.decode()
+
+
+def test_the_boot_runs_a_present_script_passing_stdin_args_and_exit_status(tmp_path: Path) -> None:
+    script = tmp_path / "target.py"
+    script.write_text("import sys\nsys.stdout.write(sys.stdin.read() + '|' + ','.join(sys.argv[1:]))\nsys.exit(3)\n",
+                      encoding="utf-8")
+    boot = _BIN / _installer.VIBE_BOOT
+    res = subprocess.run([sys.executable, str(boot), str(script), "--a", "b"], input=b"in", capture_output=True, timeout=30)
+    assert res.returncode == 3 and res.stdout == b"in|--a,b"
+
+
+def test_install_scripts_copies_the_boot(tmp_path: Path) -> None:
+    assert _installer.VIBE_BOOT in _installer.OPTIONAL_SCRIPTS
+    src = tmp_path / "src"
+    src.mkdir()
+    for name in _installer.VENDORED_SCRIPTS:
+        (src / name).write_text("# stub\n", encoding="utf-8")
+    (src / _installer.VIBE_BOOT).write_text("# boot\n", encoding="utf-8")
+    dest = tmp_path / "dest"
+    assert _installer.VIBE_BOOT in _installer.install_scripts(src, dest)
+    assert (dest / _installer.VIBE_BOOT).read_text(encoding="utf-8") == "# boot\n"
+
+
+def _nt_shim(plugin, tmp_path, monkeypatch, files, run):
+    """Generated vibe shim with os.name simulated as nt over a settings home holding `files` in bin/."""
+    import os
+    import types
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "vibe")
+    main, ns = _load_shim(out)
+    home = tmp_path / "home"
+    (home / "bin").mkdir(parents=True)
+    for name in files:
+        (home / "bin" / name).write_text("", encoding="utf-8")
+    monkeypatch.setitem(ns, "os", types.SimpleNamespace(name="nt", environ=os.environ, path=os.path))
+    monkeypatch.setattr(ns["subprocess"], "run", run)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.setenv("COMSPEC", "C:/Windows/System32/cmd.exe")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"{}")))
+    return main, home
+
+
+class _Done:
+    returncode = 0
+
+
+def test_windows_shim_spawns_the_exe_once_when_it_is_installed(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    main, home = _nt_shim(plugin, tmp_path, monkeypatch, ["hook-run.exe", "hook-run.cmd"], lambda c, **kw: calls.append(c) or _Done())
+    assert main(["hooks.a"]) == 0
+    assert calls == [[str(home / "bin" / "hook-run.exe"), "hooks.a"]]
+
+
+def test_windows_shim_runs_the_cmd_through_comspec_when_only_the_cmd_is_installed(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    main, home = _nt_shim(plugin, tmp_path, monkeypatch, ["hook-run.cmd"], lambda c, **kw: calls.append(c) or _Done())
+    assert main(["hooks.a"]) == 0
+    assert calls == ['"C:/Windows/System32/cmd.exe" /d /s /c "%s hooks.a"' % (home / "bin" / "hook-run.cmd")]
+
+
+def test_windows_shim_falls_back_to_the_cmd_when_the_exe_is_blocked(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        if isinstance(cmd, list):
+            raise OSError(4551, "blocked by Smart App Control")
+        return _Done()
+
+    main, home = _nt_shim(plugin, tmp_path, monkeypatch, ["hook-run.exe", "hook-run.cmd"], run)
+    assert main(["hooks.a"]) == 0
+    assert len(calls) == 2 and calls[0][0].endswith("hook-run.exe") and "/d /s /c" in calls[1]
+
+
+def test_windows_shim_names_every_door_it_tried_and_exits_127_when_none_runs(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    def run(cmd, **kw):
+        raise FileNotFoundError(2, "nope")
+
+    main, _ = _nt_shim(plugin, tmp_path, monkeypatch, [], run)
+    assert main(["hooks.a"]) == 127
+    err = capfd.readouterr().err
+    assert "hook-run.exe" in err and "cmd.exe" in err and "tried" in err

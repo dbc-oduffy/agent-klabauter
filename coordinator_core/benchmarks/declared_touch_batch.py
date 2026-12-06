@@ -33,14 +33,12 @@ _MATRIX_REPOS = (1, 3)
 _SESSION_ENV = ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "COORDINATOR_SESSION_ID")
 
 
-def _no_console() -> int:
-    return getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-
 def _git_init(path: Path) -> None:
-    subprocess.run(
-        ["git", "init", "-q"], cwd=path, check=True, creationflags=_no_console()
-    )
+    from coordinator_core.git.run import run_git
+
+    done = run_git(["init", "-q"], cwd=str(path))
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, ["git", "init", "-q"], done.stderr)
 
 
 def _recorded_by_repo(repos: list) -> list:

@@ -40,16 +40,17 @@ def _research_errors(research: dict) -> list[dict]:
 
 
 def test_vendored_versions() -> None:
-    # plan-tasks pin is forward-only: claude-klabauter-authored bumps are live engine inputs, never re-vendored down.
+    # plan-tasks pin is forward-only: agent-klabauter-authored bumps are live engine inputs, never re-vendored down.
     # 3.20 -> 3.21: pinned forward per PM ruling; no re-vendor of 3.20.0.
     # 3.21 -> 3.22: pinned forward per PM ruling.
     # 3.22 -> 3.23: pinned forward per PM ruling.
-    # 3.23 -> 3.24: claude-klabauter-first bump adding optional `expect_partial`; pinned at 3.24.0.
+    # 3.23 -> 3.24: bump authored here first, adding optional `expect_partial`; pinned at 3.24.0.
     # test_register_rows_shape tracks 3.24.0 too (minItems dropped).
-    # DoE re-sync is out of scope here.
-    assert _version(_SIZING) == "1.55.0"
+    # 3.24 -> 3.25: vendored from DoE (d64b482ea9), adopting `test_criterion`.
+    assert _version(_SIZING) == "1.57.0"
     assert _version(_HANDOFF) == "11.7.1"
-    assert _version(_PLAN_TASKS) == "3.24.0"
+    # 3.25 -> 3.26: bump authored here, adding optional row key `box_requires`.
+    assert _version(_PLAN_TASKS) == "3.26.0"
 
 
 def _find_key(node, key):
@@ -83,7 +84,7 @@ def test_sizing_unrelated_turns_and_visual_surface() -> None:
 
 
 def test_research_block_accepts_repo_deep_target() -> None:
-    research = {"value_class": "unblock", "sources": ["repo"], "targets": [{"source": "repo", "ref": "claude-klabauter"}]}
+    research = {"value_class": "unblock", "sources": ["repo"], "targets": [{"source": "repo", "ref": "agent-klabauter"}]}
     assert _research_errors(research) == []
 
 

@@ -105,7 +105,88 @@ def test_snapshot_is_not_found_under_another_sessions_key(world, monkeypatch: py
     root, _orig, _ = world
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "sess-other")
     out = rr.review_reverify(root, base=BASE, slice_prefix=PREFIX)
+    assert out["error"] is None
+    assert out["snapshot"] is None
+    assert out["snapshot_missing"] == f"no pre-review snapshot for {PREFIX}"
+    assert out["degraded"] == [f"no pre-review snapshot for {PREFIX}"]
+    assert out["edited_unmeasured"] == out["edited"]
+
+
+def test_missing_snapshot_still_errors_in_revert_and_probe_modes(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _orig, _ = world
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", "sess-other")
+    out = rr.review_reverify(root, base=BASE, slice_prefix=PREFIX, failing=["tests/test_mod.py::test_v"])
     assert out["error"] == f"no pre-review snapshot for {PREFIX}"
+    out = rr.review_reverify(root, base=BASE, slice_prefix=PREFIX, failing=[], probe="open")
+    assert out["error"] == f"no pre-review snapshot for {PREFIX}"
+
+
+def _stage_run_snapshot(root, run_id: str, base: str) -> str:
+    from coordinator_core.ops.review_slice_id import run_prep_slice_prefix
+
+    prefix = run_prep_slice_prefix(run_id, base)
+    snap = Path(share_dir(str(root), SESSION)) / f"{prefix}.pre-review"
+    snap.mkdir(parents=True)
+    data = b"VALUE = 1\n"
+    (snap / _sha(data)).write_bytes(data)
+    (snap / "manifest.json").write_text(
+        json.dumps({"base": base, "paths": ["pkg/mod.py"], "files": {"pkg/mod.py": _sha(data)}}), encoding="utf-8"
+    )
+    return prefix
+
+
+def test_a_foreign_run_prep_prefix_resolves_to_the_current_runs_own_snapshot(world) -> None:
+    root, _orig, _ = world
+    own = _stage_run_snapshot(root, "ask-new", BASE)
+    older = "manifest-ask-old-007584dab8e0-prep"
+    out = rr.review_reverify(root, base=BASE, slice_prefix=older, session_id=SESSION, run_key="ask-new")
+    assert out["error"] is None
+    assert out["snapshot"].endswith(f"{own}.pre-review/manifest.json")
+    assert "snapshot_missing" not in out
+
+
+def test_a_foreign_run_prep_prefix_never_reads_the_other_runs_snapshot(world) -> None:
+    root, _orig, _ = world
+    older = _stage_run_snapshot(root, "ask-old", BASE)
+    out = rr.review_reverify(root, base=BASE, slice_prefix=older, session_id=SESSION, run_key="ask-new")
+    assert out["error"] is None
+    assert out["snapshot"] is None
+    assert out["snapshot_missing"].startswith("no pre-review snapshot for manifest-ask-new-")
+
+
+def test_a_missing_own_snapshot_falls_back_to_the_runs_declared_paths(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _orig, _ = world
+    from coordinator_core.ops import review_prep
+
+    monkeypatch.setattr(review_prep, "declared_paths_and_held", lambda *_a, **_k: (["pkg/mod.py"], {}))
+    stage(root, ["tests/test_mod.py"])
+    out = rr.review_reverify(root, base=BASE, slice_prefix="manifest-ask-old-x-prep", session_id=SESSION, run_key="ask-new")
+    assert out["error"] is None
+    assert out["edited"] == ["pkg/mod.py"]
+    assert "tests/test_mod.py" in out["owned"]
+    assert out["snapshot_missing"]
+
+
+def test_a_path_bearing_run_key_is_refused_and_a_bare_one_is_not(world) -> None:
+    root, _orig, _ = world
+    own = "manifest-ask-new-x-prep"
+    refused = rr.review_reverify(root, base=BASE, slice_prefix=own, session_id=SESSION, run_key="../x")
+    assert "run_key must be a bare name" in refused["error"]
+    accepted = rr.review_reverify(root, base=BASE, slice_prefix=own, session_id=SESSION, run_key="ask-new")
+    assert accepted["error"] is None
+
+
+def test_handler_slice_prefixes_degrade_per_entry_when_a_snapshot_is_missing(world) -> None:
+    root, _orig, _ = world
+    out = rr._handler(
+        {"base": BASE, "slice_prefixes": [PREFIX, "manifest-ask-old-x-prep"], "session_id": SESSION, "run_key": "ask-new"},
+        root,
+    )
+    assert out["error"] is None
+    first, second = out["inventories"]
+    assert first["error"] is None and first["snapshot"].endswith(f"{PREFIX}.pre-review/manifest.json")
+    assert second["error"] is None and second["snapshot"] is None
+    assert second["snapshot_missing"].startswith("no pre-review snapshot for manifest-ask-new-")
 
 
 def test_explicit_session_id_wins_over_the_resolved_one(world, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -368,10 +449,11 @@ def test_revert_refuses_while_a_probe_is_open(world, monkeypatch: pytest.MonkeyP
     assert (root / "tests/test_plain.py").read_text(encoding="utf-8") == "def test_p():\n    assert nope\n"
 
 
-def test_no_manifest_is_an_error(world) -> None:
+def test_no_manifest_is_reported_not_an_error(world) -> None:
     root, _orig, _ = world
     out = rr.review_reverify(root, base=BASE, slice_prefix="missing", session_id=SESSION)
-    assert out["error"] and out["edited"] == []
+    assert out["error"] is None and out["edited"] == []
+    assert out["snapshot_missing"] == "no pre-review snapshot for missing"
 
 
 @pytest.mark.parametrize("prefix", ["../x", "a/b", "a\\b", ".."])
@@ -715,3 +797,152 @@ def test_list_mode_run_diff_is_empty_when_files_match_base(world, monkeypatch: p
     sha = _base_tree(monkeypatch, root, orig)
     out = rr.review_reverify(root, base=sha, slice_prefix=PREFIX, session_id=SESSION)
     assert out["edited"] == [] and out["created"] == [] and "derived_from" not in out
+
+
+def _stub_measure(monkeypatch, red, calls):
+    from coordinator_core.ops import reverify_base_measure
+
+    def measure(sha, ids, _root, _budget):
+        calls.append((sha, list(ids)))
+        return {i for i in ids if i in red}, {i for i in ids if i not in red}, None
+
+    monkeypatch.setattr(reverify_base_measure, "measure_ids", measure)
+
+
+def test_red_outside_the_write_set_that_is_red_at_base_is_pre_existing(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _orig, _ = world
+    base = "a" * 40
+    _set_base(root, base)
+    (root / "pkg/other.py").write_text("OTHER = 2\n", encoding="utf-8")
+    calls: list = []
+    node = "tests/test_untouched.py::test_u"
+    _stub_measure(monkeypatch, {node}, calls)
+    out = rr.review_reverify(root, base=base, slice_prefix=PREFIX, session_id=SESSION, failing=[node])
+    assert calls == [(base, [node])]
+    assert out["pre_existing"] == [node]
+    assert out["unattributed"] == []
+
+
+def test_red_outside_the_write_set_that_is_green_at_base_stays_a_blocker(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _orig, _ = world
+    base = "b" * 40
+    _set_base(root, base)
+    (root / "pkg/other.py").write_text("OTHER = 2\n", encoding="utf-8")
+    calls: list = []
+    node = "tests/test_untouched.py::test_u"
+    _stub_measure(monkeypatch, set(), calls)
+    out = rr.review_reverify(root, base=base, slice_prefix=PREFIX, session_id=SESSION, failing=[node])
+    assert calls and calls[0][1] == [node]
+    assert out["pre_existing"] == []
+    assert out["unattributed"] == [node]
+
+
+def test_measure_retrying_stops_at_the_cap_on_changing_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import reverify_base_measure
+
+    n = {"i": 0}
+    sleeps: list = []
+
+    def measure(_sha, _ids, _root, _budget):
+        n["i"] += 1
+        return set(), set(), f"err{n['i']}"
+
+    monkeypatch.setattr(reverify_base_measure, "measure_ids", measure)
+    monkeypatch.setattr(rr.time, "sleep", sleeps.append)
+    out = rr._measure_retrying("a" * 40, ["x"], Path("."))
+    assert n["i"] == rr._MEASURE_MAX_RETRIES + 1 and out[2] == f"err{n['i']}"
+    assert len(sleeps) == rr._MEASURE_MAX_RETRIES and max(sleeps) <= rr._MEASURE_BACKOFF_CEILING_S
+
+
+def test_measure_retrying_identical_error_stands_after_one_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import reverify_base_measure
+
+    n = {"i": 0}
+
+    def measure(_sha, _ids, _root, _budget):
+        n["i"] += 1
+        return set(), set(), "same"
+
+    monkeypatch.setattr(reverify_base_measure, "measure_ids", measure)
+    monkeypatch.setattr(rr.time, "sleep", lambda _s: None)
+    assert rr._measure_retrying("a" * 40, ["x"], Path("."))[2] == "same" and n["i"] == 2
+
+
+def _numbered(n: int, mark: dict | None = None) -> bytes:
+    mark = mark or {}
+    return "".join(f"{mark.get(i, f'line {i}')}\n" for i in range(n)).encode()
+
+
+def test_merge_foreign_delta_over_the_line_cap_merges_disjoint_hunks() -> None:
+    n = 2500
+    own = _numbered(n)
+    post = _numbered(n, {10: "foreign edit"})
+    head = _numbered(n, {2000: "head edit"})
+    merged = rr._merge_foreign_delta(own, post, head)
+    assert merged == _numbered(n, {10: "foreign edit", 2000: "head edit"})
+
+
+def test_merge_foreign_delta_over_the_line_cap_refuses_a_collision_with_head() -> None:
+    n = 2500
+    own = _numbered(n)
+    assert rr._merge_foreign_delta(own, _numbered(n, {10: "foreign"}), _numbered(n, {10: "head"})) is None
+
+
+def _touch_world(monkeypatch: pytest.MonkeyPatch, head: bytes, own: bytes):
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+
+    monkeypatch.setattr(cov, "_head_sources", lambda _r, rels: {r: head for r in rels})
+    monkeypatch.setattr(cov, "own_hunk_overrides", lambda _r, _id, rels: {r: own for r in rels})
+
+
+def test_touched_by_own_hunks_splits_a_changed_test_from_an_untouched_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    head = b"def test_a():\n    assert 1\n\n\ndef test_b():\n    assert 1\n"
+    own = b"def test_a():\n    assert 2\n\n\ndef test_b():\n    assert 1\n"
+    _touch_world(monkeypatch, head, own)
+    nodes = ["tests/t.py::test_a", "tests/t.py::test_b"]
+    assert rr._touched_by_own_hunks(tmp_path, "run", nodes, {"tests/t.py"}) == {"tests/t.py::test_a"}
+
+
+def test_touched_by_own_hunks_counts_changed_shared_code_for_every_node(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    head = b"import os\n\n\ndef test_a():\n    assert 1\n"
+    own = b"import sys\n\n\ndef test_a():\n    assert 1\n"
+    _touch_world(monkeypatch, head, own)
+    assert rr._touched_by_own_hunks(tmp_path, "run", ["tests/t.py::test_a"], {"tests/t.py"}) == {"tests/t.py::test_a"}
+
+
+def test_touched_by_own_hunks_ignores_a_file_the_run_never_wrote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _touch_world(monkeypatch, b"", b"")
+    assert rr._touched_by_own_hunks(tmp_path, "run", ["tests/t.py::test_a"], set()) == set()
+
+
+def test_merge_foreign_delta_refuses_an_image_past_its_own_bound() -> None:
+    n = rr._FOREIGN_MERGE_LINE_CAP + 1
+    own = _numbered(n)
+    assert rr._merge_foreign_delta(own, _numbered(n, {3: "x"}), _numbered(n, {9: "h"})) is None
+
+
+def test_ruled_foreign_red_the_run_never_touched_is_adopted_as_sibling_owned(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _orig, _ = world
+    monkeypatch.setattr(rr, "_touched_by_own_hunks", lambda _r, _run, _nodes, _w: set())
+    (root / "pkg/other.py").write_text("OTHER = 2\n", encoding="utf-8")
+    node = "tests/test_plain.py::test_p"
+    out = _revert(root, [node], run_id="run-a", ruled_foreign={node: "run-b"})
+    assert out["error"] is None
+    assert out["ruled_foreign"] == {node: "run-b"}
+    assert node in out["sibling_owned"]
+    assert out["unattributed"] == []
+
+
+def test_ruled_foreign_red_the_run_touched_stays_blocking(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _orig, _ = world
+    (root / "pkg/other.py").write_text("OTHER = 2\n", encoding="utf-8")
+    node = "tests/test_plain.py::test_p"
+    monkeypatch.setattr(rr, "_touched_by_own_hunks", lambda _r, _run, nodes, _w: set(nodes))
+    out = _revert(root, [node], run_id="run-a", ruled_foreign={node: "run-b"})
+    assert out["ruled_foreign"] == {}
+    assert out["unattributed"] == [node]
+
+
+def test_defines_test_accepts_a_def_and_refuses_a_call_or_comment() -> None:
+    assert rr._defines_test(b"class T:\n    async def test_a(self):\n        pass\n", "test_a")
+    assert not rr._defines_test(b"# test_a was removed\nhelper(test_a)\ndef test_ab(): pass\n", "test_a")

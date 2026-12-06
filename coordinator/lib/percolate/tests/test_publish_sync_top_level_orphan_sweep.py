@@ -6,7 +6,7 @@ source, and must not grow one" -- reasoning that a mirror repo's own `README.md`
 `LICENSE`, and dotfiles live at a destination root the publisher does not own. That is
 right for a row landing at a repo ROOT. It was wrong as a rule for every row: a row
 projecting into a destination SUBDIRECTORY owns every file directly under it, and for
-`claude-klabauter-coordinator-bin` every published CLI IS a top-level file. Retirement
+`agent-klabauter-coordinator-bin` every published CLI IS a top-level file. Retirement
 was therefore unrepresentable for that whole row -- `coordinator/bin/detect-staged-
 rollback.py`/`.cmd` were deleted at source AND correctly dropped from the row's
 allowlist, and went on shipping in the mirror regardless, because nothing could ever

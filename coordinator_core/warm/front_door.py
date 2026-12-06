@@ -799,7 +799,7 @@ def _self_stable_pid_start_epoch() -> Optional[int]:
 #     that needs a machine-readable violation reads the (also once-per-
 #     process) stderr line this section prints; the function itself keeps
 #     answering only "a live, recognized front door's URL, or None".
-#   - The floor discriminant is NEVER a claude-klabauter commit id (module docstring
+#   - The floor discriminant is NEVER a agent-klabauter commit id (module docstring
 #     precedent, AC8's revision): `probe_existing_holder`'s target already
 #     runs the published mirror, which does not carry this repo's SHAs. The
 #     probe here is the fix's OWN presence -- a marker symbol this exact

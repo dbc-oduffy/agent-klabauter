@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://claude-klabauter/coordinator_core/contract/targeted-test-run-record.schema.json",
+  "$id": "https://agent-klabauter/coordinator_core/contract/targeted-test-run-record.schema.json",
   "title": "targeted-test-run record",
   "description": "One <row-id>.tests.json record written by the targeted-test-run CLI: what verify actually ran for a row, and its outcome. exit_code is null when no test process started (nothing-to-run, refused, no-runner). Types: coordinator_core/bug_blitz/contract.py.",
   "type": "object",
@@ -32,11 +32,11 @@
     "foreign_holders": {
       "type": "object",
       "additionalProperties": { "type": "array", "items": { "type": "string" } },
-      "description": "Uncommitted foreign paths the passing run depended on, each mapped to its holder session ids (or unattributed). Non-empty only for passed-on-foreign-uncommitted."
+      "description": "Dirty paths in the selected tests' reach (import closure for Python, nearest package.json directory for JS), each mapped to its holder session ids (or unattributed). Filled whenever such dirt exists, for passed, failed and passed-on-foreign-uncommitted; a failed outcome with holders is not proof the defect is the row's."
     },
     "base_sha": {
       "type": "string",
-      "description": "Sha of the tree the run judged: the worker clone's provisioned sha, else the run root's HEAD. Empty only when unresolvable, which never rides a passed outcome."
+      "description": "The run root's HEAD sha at run start; the shared tree may hold uncommitted edits beyond it. Empty only when unresolvable, which never rides a passed outcome."
     },
     "process_s": { "type": "number", "minimum": 0 }
   },

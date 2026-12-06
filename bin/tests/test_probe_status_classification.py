@@ -1,12 +1,12 @@
 """
 bin.tests.test_probe_status_classification — the fail-token invariant for
-bin/claude-klabauter-doctor-probe.py, enforced statically over the source.
+bin/agent-klabauter-doctor-probe.py, enforced statically over the source.
 
 Why this file exists. `step-zero-emitter-contract.md` § `status` Enum defines
 `fail` as "the probe ran successfully and the checked condition is NOT
 satisfied. Expect a non-empty `remediation`." Two probes drifted off that
-definition and reported states that are NORMAL (`claude-klabauter.publish.provenance`
-on a box that has never published) or SELF-HEALING (`claude-klabauter.warm.generation`,
+definition and reported states that are NORMAL (`agent-klabauter.publish.provenance`
+on a box that has never published) or SELF-HEALING (`agent-klabauter.warm.generation`,
 whose own remediation said the condition "drains on its own ... no direct
 action is named here") with the same `fail` token used for real faults. The
 consequence was an install that succeeds, exits 0, and prints a wall of
@@ -42,7 +42,7 @@ from pathlib import Path
 import pytest
 
 _REPO_ROOT = Path(__file__).parent.parent.parent.resolve()
-_BIN_PROBE = _REPO_ROOT / "bin" / "claude-klabauter-doctor-probe.py"
+_BIN_PROBE = _REPO_ROOT / "bin" / "agent-klabauter-doctor-probe.py"
 
 # Statuses that `_sz_status` maps to step-zero `fail`.
 _FAIL_STATUSES = {"_BROKEN", "_DEGRADED"}
@@ -52,9 +52,9 @@ _FAIL_STATUSES = {"_BROKEN", "_DEGRADED"}
 _NO_ACTION_REMEDIATIONS = {"—", "-", "--", ""}
 
 # A remediation can also SAY it names no action while looking non-empty —
-# which is how `claude-klabauter.warm.generation` carried a `fail` for a state that
+# which is how `agent-klabauter.warm.generation` carried a `fail` for a state that
 # drains itself ("no direct action is named here"), and how
-# `claude-klabauter.publish.provenance` carried one for a step no installer can take
+# `agent-klabauter.publish.provenance` carried one for a step no installer can take
 # ("None at install time"). Both spellings are the same defect as `—`, so the
 # rule reads the sentence, not just its length. Each phrase below is taken
 # verbatim from a remediation that actually shipped or ships now; add to this
@@ -192,7 +192,7 @@ def test_the_guard_reads_the_sentence_not_just_the_length() -> None:
     )
     assert _names_no_action(stale_generation) is True
     assert _names_no_action(never_published) is True
-    assert _names_no_action("Re-run scripts/setup.py from claude-klabauter.") is False
+    assert _names_no_action("Re-run scripts/setup.py from agent-klabauter.") is False
 
 
 def test_the_guard_exempts_a_skipped_cannot_tell_row() -> None:

@@ -1,4 +1,4 @@
-"""A percolate round run from a claude-klabauter-publish-chain export grades the payload and the provenance
+"""A percolate round run from a agent-klabauter-publish-chain export grades the payload and the provenance
 pin against the export's SOURCE repo, not the export directory.
 
 The export is a directory whose `.git` FILE reads `gitdir: <repo>/.git`
@@ -28,7 +28,7 @@ if str(_REPO_ROOT) not in sys.path:
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 TRIPWIRE = "A-PUBLISH-IS-REPRODUCIBLE-ONLY-FROM-PUSHED-SOURCE"
-MIRROR_KEY = "claude_klabauter"
+MIRROR_KEY = "agent_klabauter"
 TRACK_REF = "origin/candidate"
 _PYPROJECT = '[project]\nname = "engine"\nversion = "0"\ndependencies = ["PyYAML>=6"]\n'
 _PLAN_OK = "import json\nprint(json.dumps({'schema': 'x'}))\n"
@@ -52,7 +52,7 @@ def _load_publish_module():
 publish = _load_publish_module()
 publish._bootstrap_engine()
 
-from coordinator_core.git.git_state import format_source_sha_suffix  # noqa: E402
+from coordinator_core.git.git_state import format_publish_trailers, format_source_sha_suffix  # noqa: E402
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -88,7 +88,7 @@ def _commit(root: Path, message: str) -> str:
 
 def _make_export(tmp_path: Path, source: Path) -> Path:
     """A chain export of `source`: `.git` file naming `<source>/.git`, an engine tree, no pyproject."""
-    export = tmp_path / "claude-klabauter-publish-chain" / "78eda8a5"
+    export = tmp_path / "agent-klabauter-publish-chain" / "78eda8a5"
     (export / "coordinator").mkdir(parents=True)
     (export / ".git").write_text(f"gitdir: {source / '.git'}\n", encoding="utf-8")
     return export
@@ -130,7 +130,7 @@ def _grade_payload(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(doc_path_refs, "default_pyproject", lambda: export / "pyproject.toml")
     monkeypatch.setattr(publish, "_REPO_ROOT", export)
     row = publish.ResolvedTarget(
-        name="coordinator-claude",
+        name=publish._PLUGIN_PAYLOAD_ROW,
         mode="mirror",
         source_dir=tmp_path / "src",
         dest_dir=dest,
@@ -178,7 +178,10 @@ class _World:
         _write(self.mirror, "f0.txt", "0\n")
         _commit(self.mirror, "older round")
         _write(self.mirror, "f1.txt", "1\n")
-        tip = _commit(self.mirror, "round" + format_source_sha_suffix(self.sha_a))
+        stamp = format_source_sha_suffix(self.sha_a) + format_publish_trailers(
+            round_id="r1", source_head=self.sha_a, signature=None
+        )
+        tip = _commit(self.mirror, "round" + stamp)
         _git(self.mirror, "update-ref", f"refs/remotes/{TRACK_REF}", tip)
 
         self.content = tmp_path / "content"
@@ -191,7 +194,7 @@ class _World:
 
     def plugin_row(self, allowlist: str = "bin,lib"):
         return publish.ResolvedTarget(
-            name="coordinator-claude",
+            name=publish._PLUGIN_PAYLOAD_ROW,
             mode="mirror",
             source_dir=self.content,
             dest_dir=self.plugin_dest,
@@ -278,7 +281,7 @@ def test_root_outside_the_pin_still_refuses_unpushed_head_and_reports_dirt_as_ad
 
 
 # ---------------------------------------------------------------------------
-# Case C: the coordinator-claude source_map payload carries bin/seed-cross-session-inbound.py
+# Case C: the agent-coordinator source_map payload carries bin/seed-cross-session-inbound.py
 # ---------------------------------------------------------------------------
 
 _SEED_INBOUND = "seed-cross-session-inbound.py"
@@ -301,11 +304,11 @@ def _engine_ignore(root: Path):
     return ignore.load_percolate_ignore(root / ".percolate-ignore"), ignore.is_ignored
 
 
-def test_seed_cross_session_inbound_clears_every_filter_on_the_coordinator_claude_route():
-    # coordinator-claude's `plugin-source:claude-klabauter/coordinator=bin,lib` reads the published
+def test_seed_cross_session_inbound_clears_every_filter_on_the_agent_coordinator_route():
+    # agent-coordinator's `plugin-source:agent-klabauter/coordinator=bin,lib` reads the published
     # klabauter engine tree: the klabauter allowlist row admits it, and neither contributing
     # root's .percolate-ignore drops it.
-    assert _SEED_INBOUND in _portable_row_allowlist("claude-klabauter-coordinator-bin")
+    assert _SEED_INBOUND in _portable_row_allowlist("agent-klabauter-coordinator-bin")
     assert (_REPO_ROOT / "coordinator" / "bin" / _SEED_INBOUND).is_file()
     for root, rel in (
         (_REPO_ROOT / "coordinator", f"bin/{_SEED_INBOUND}"),
@@ -316,7 +319,7 @@ def test_seed_cross_session_inbound_clears_every_filter_on_the_coordinator_claud
 
 
 def test_a_real_sibling_bin_script_off_the_klabauter_allowlist_is_still_refused():
-    allowlist = _portable_row_allowlist("claude-klabauter-coordinator-bin")
+    allowlist = _portable_row_allowlist("agent-klabauter-coordinator-bin")
     sibling = "publish.py"
     assert (_REPO_ROOT / "coordinator" / "bin" / sibling).is_file()
     assert _SEED_INBOUND in allowlist

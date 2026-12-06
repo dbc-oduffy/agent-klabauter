@@ -448,7 +448,7 @@ def _is_hazard_repo(git_root: str) -> bool:
     blanket ``git add -A`` can plausibly sweep a CONCURRENT session's
     in-flight edits into this commit -- the ~/.claude meta-repo (the origin
     incident's own repo), or any repo this machine's fleet registry
-    (``repos.*``) tracks (claude-klabauter, coordinator-content-repo, and every other
+    (``repos.*``) tracks (agent-klabauter, coordinator-content-repo, and every other
     sibling repo on this machine -- see ``_hazard_registry_repo_roots``).
     An arbitrary OSS-consumer repo has neither property, so this returns
     False there and the guard stays a no-op -- restoring the load-bearing

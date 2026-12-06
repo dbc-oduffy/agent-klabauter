@@ -1038,7 +1038,7 @@ def _trigger_validate_frontmatter_schema_advisory() -> Optional[Dict[str, Any]]:
     write carrying no frontmatter at all -- the simplest deterministic
     `build_violation_payload_advisory` trigger, needing no coordinator-content-repo
     sibling checkout (the schema-validation leg matches purely off
-    claude-klabauter's own vendored `_VENDORED_SCHEMAS_DIR`; `_load_doe_registry()`
+    agent-klabauter's own vendored `_VENDORED_SCHEMAS_DIR`; `_load_doe_registry()`
     fails open when the DoE root is unresolvable, per that guard's own
     module docstring). Scratch git repo, never the real working tree --
     same pattern as this module's own `_scratch_git_repo` bash_guards
@@ -1309,7 +1309,7 @@ def _cue_windows(text: str) -> List[str]:
 _HARNESS_CAPABILITY_MARKERS = (
     "the Read tool",
     "the Write tool",
-    "Explore or general-purpose subagent",
+    "Explore subagent",
     "dispatch a subagent",
     "dispatching an Explore",
     "in-process",
@@ -1345,8 +1345,8 @@ def _split_alternative_text(text: str) -> List[str]:
     message, preserving Windows path separators.
 
     `shlex.split(text, posix=True)` treats a backslash as an ESCAPE, so
-    ``git -C C:\\claude-klabauter\\coordinator_core status`` tokenizes its path as
-    ``X:claude_klabautercoordinator_core`` -- a path that cannot exist, which
+    ``git -C C:\\agent-klabauter\\coordinator_core status`` tokenizes its path as
+    ``X:agent_klabautercoordinator_core`` -- a path that cannot exist, which
     made the alternative execute, fail with "cannot change to", and grade DEAD.
     Disabling `escape` keeps POSIX quote handling (a quoted multi-word argument
     is still one token) while leaving backslashes literal; verified
@@ -1599,7 +1599,7 @@ def _posix_twin_of_windows_builtin(name: str, found: str) -> Optional[str]:
 def _resolve_on_path_or_settings_home(name: str) -> Optional[str]:
     """Resolve an executable by bare name on PATH, then under the
     settings-home bin dir (the forwarder convention every coordinator CLI
-    outside claude-klabauter's own tree uses) -- never a hardcoded absolute path."""
+    outside agent-klabauter's own tree uses) -- never a hardcoded absolute path."""
     found = shutil.which(name)
     if found and os.name == "nt":
         found = _posix_twin_of_windows_builtin(name, found) or found

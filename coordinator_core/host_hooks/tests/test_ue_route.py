@@ -71,7 +71,7 @@ def test_safe_stage_and_tool_evidence_never_reflect_credentials_or_claim_retriev
         return Response({'result': {'tools': [{'name': 'engine_domain_status'}]}} if message['method'] == 'tools/list' else {'result': {}})
     missing = probe_example_retrieval_repo(config_path=config, opener=missing_tools)
     assert missing['reason'] == 'required_tools_missing' and missing['stage'] == 'tools/list'
-    assert missing['route'] == {'server': 'example-retrieval-repo', 'configured': True, 'transport': 'http'}
+    assert missing['route'] == {'server': 'project-rag', 'configured': True, 'transport': 'http'}
     assert missing['tools'] == ['engine_domain_status']
     assert missing['missing_tools'] == sorted(REQUIRED_TOOLS - {'engine_domain_status'})
     def timeout(*args, **kwargs):

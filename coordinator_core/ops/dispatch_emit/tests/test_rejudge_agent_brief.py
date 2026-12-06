@@ -4,6 +4,7 @@ to the criterion judge matches the Workflow route's prompt, schema, ident and re
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -11,12 +12,18 @@ import yaml
 
 from coordinator_core.ops.dispatch_emit import cli as cli_module
 from coordinator_core.ops.dispatch_emit import reverify_delivery as rd
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import bind_script_literals
 from coordinator_core.ops.review_mint.execute_review import _prompt_literal
-from coordinator_core.ops.tests.test_rejudge_hand_worked_plan import _case_one
+from coordinator_core.ops.tests.test_rejudge_hand_worked_plan import _FLAGS, _case_one
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 _KEYS = {"agent_type", "model", "prompt", "schema", "ident"}
+
+
+def _bound_literal(prompt: str) -> str:
+    """The prompt's literal as the delivered script writes it, without its closing quote (a suffix may follow)."""
+    return bind_script_literals(_prompt_literal(prompt))[:-1]
 
 
 def _brief(repo: Path, plan: Path, capsys) -> dict:
@@ -42,7 +49,7 @@ def test_brief_prompt_schema_and_ident_match_the_workflow_script(tmp_path, capsy
     out = repo / "judge.workflow.mjs"
     rd.emit_rejudge(repo_root=repo, plan_path=str(plan), out_path=str(out))
     script = out.read_text(encoding="utf-8")
-    assert _prompt_literal(brief["prompt"]) in script
+    assert _bound_literal(brief["prompt"]) in script
     assert json.dumps(brief["schema"], sort_keys=True) in script
     assert json.dumps(brief["ident"], sort_keys=True) in script
     assert brief["agent_type"] in script
@@ -115,3 +122,90 @@ def test_judge_json_without_ident_is_refused(tmp_path, capsys):
     rc = rd.main(["record", "--judge-json", json.dumps(_judged()), "--repo-root", str(repo)])
     assert rc != 0
     assert not (repo / "state" / "delivery-verdicts").exists()
+
+
+_PYTEST_CMD = "python -m pytest pkg/tests/test_one.py pkg/tests/test_two.py"
+
+
+def _with_prime(repo: Path, plan: Path, statement: str) -> None:
+    text = plan.read_text(encoding="utf-8")
+    block = "prime_exit_criterion:\n  statement: >-\n    " + statement + "\n"
+    plan.write_text(text.replace("---\n\n# Hand-worked", block + "---\n\n# Hand-worked", 1), encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, **_FLAGS)
+    subprocess.run(["git", "commit", "-q", "-m", "prime"], cwd=repo, check=True, **_FLAGS)
+
+
+def _emit(repo: Path, plan: Path) -> str:
+    out = repo / "judge.workflow.mjs"
+    rd.emit_rejudge(repo_root=repo, plan_path=str(plan), out_path=str(out))
+    return out.read_text(encoding="utf-8")
+
+
+def test_pytest_prime_runs_test_runner_phase_before_the_judge_phase(tmp_path):
+    repo, plan = _case_one(tmp_path)
+    _with_prime(repo, plan, f"`{_PYTEST_CMD}` passes.")
+    script = _emit(repo, plan)
+    runner = script.index("phase('Prime pytest run')")
+    judge = script.index("agentType: 'coordinator:exit-criterion-judge'")
+    assert runner < script.index("agentType: 'coordinator:test-runner'") < judge
+    assert script.count("agent(") == 2
+    assert _PYTEST_CMD in script
+    assert 'JSON.stringify(_prime)' in script
+    assert "never run pytest yourself" in script
+
+
+def test_pytest_prime_judge_prompt_receives_the_runner_output(tmp_path):
+    repo, plan = _case_one(tmp_path)
+    _with_prime(repo, plan, f"`{_PYTEST_CMD}` passes.")
+    script = _emit(repo, plan)
+    suffix = 'prime pytest run: " + JSON.stringify(_prime)'
+    assert suffix in script
+    assert script.index("const _prime = await") < script.index("const _judge = await")
+    assert script.index("const _judge = await") < script.index(suffix)
+
+
+def test_non_pytest_prime_keeps_the_judge_only_script(tmp_path):
+    repo, plan = _case_one(tmp_path)
+    _with_prime(repo, plan, "`coordinator/bin/some-cli --check` exits 0.")
+    script = _emit(repo, plan)
+    assert script.count("agent(") == 1
+    assert "coordinator:test-runner" not in script
+    assert "const _prime" not in script
+
+
+def test_brief_for_a_pytest_prime_carries_the_same_runner_step(tmp_path, capsys):
+    repo, plan = _case_one(tmp_path)
+    _with_prime(repo, plan, f"`{_PYTEST_CMD}` passes.")
+    brief = _brief(repo, plan, capsys)
+    assert set(brief) == _KEYS | {"prime_run"}
+    run = brief["prime_run"]
+    assert run["agent_type"] == "coordinator:test-runner"
+    assert _PYTEST_CMD in run["prompt"]
+    assert "prime pytest run:" in run["judge_prompt_suffix"]
+    assert "never run pytest yourself" in brief["prompt"]
+    script = _emit(repo, plan)
+    assert _bound_literal(run["prompt"]) in script
+    assert _bound_literal(brief["prompt"]) in script
+
+
+def test_brief_for_a_pytest_prime_still_records_through_ident(tmp_path, capsys):
+    repo, plan = _case_one(tmp_path)
+    _with_prime(repo, plan, f"`{_PYTEST_CMD}` passes.")
+    brief = _brief(repo, plan, capsys)
+    assert rd.main([
+        "record", "--judge-json", json.dumps(_judged()), "--ident", json.dumps(brief),
+        "--repo-root", str(repo),
+    ]) == 0
+
+
+def test_falsifier_how_naming_pytest_is_the_prime_command(tmp_path):
+    repo, plan = _case_one(tmp_path)
+    text = plan.read_text(encoding="utf-8")
+    block = (
+        "prime_exit_criterion:\n  statement: the suite is green\n  falsifier:\n"
+        f"    how: {_PYTEST_CMD}\n    expected_when_true: all pass\n"
+    )
+    plan.write_text(text.replace("---\n\n# Hand-worked", block + "---\n\n# Hand-worked", 1), encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, **_FLAGS)
+    subprocess.run(["git", "commit", "-q", "-m", "prime"], cwd=repo, check=True, **_FLAGS)
+    assert rd._prime_pytest_commands(str(plan), repo) == [_PYTEST_CMD]

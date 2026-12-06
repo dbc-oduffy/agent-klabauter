@@ -2,7 +2,7 @@
 
 Port (not a rewrite) of the percolate-engine-owning source repo's
 `setup/publish_sync.py`, landed here as the engine-side half of the DR-079
-seam described in docs/plans/2026-08-03-klabauter-rows-relocate-into-claude-klabauter.md
+seam described in docs/plans/2026-08-03-klabauter-rows-relocate-into-agent-klabauter.md
 § "AMENDED 2026-08-03 — the seam, not the copy (DR-079 `26450311a`)".
 That amendment found ~78% of the 894-line source file is codename-free
 generic sync engine, ~13% is a source-repo-specific coordinator-install-
@@ -637,7 +637,7 @@ def _sweep_mirror_top_level_orphans(
 
     The incident that narrowed it (2026-08-26): `coordinator/bin/detect-staged-
     rollback.py`/`.cmd` were retired at source and correctly removed from the
-    `claude-klabauter-coordinator-bin` row's allowlist, and went on shipping in
+    `agent-klabauter-coordinator-bin` row's allowlist, and went on shipping in
     the mirror anyway. Every published CLI in that row IS a top-level file, so
     the no-sweep rule made retirement unrepresentable for the entire row: a
     name could be added to the mirror but never taken off it. Audited before
@@ -1121,7 +1121,7 @@ def sync_mirror(
                 # Same exemption, same reason, as `_sweep_mirror_top_level_orphans`'s
                 # (see that function's `renamed_file_names` paragraph) -- applied here
                 # too because a row's renamed files are not all top-level: 15 of
-                # `claude-klabauter-bin`'s 16 renamed basenames live under `tests/`,
+                # `agent-klabauter-bin`'s 16 renamed basenames live under `tests/`,
                 # where only this loop sees them. Basename, not rel_path: the exemption
                 # set is basenames (a rename never moves a file between directories), and
                 # rel_path here is plugin-relative and may carry directory components.

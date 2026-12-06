@@ -14,7 +14,7 @@ fleet, no error anywhere. Measured 2026-09-01 from `<example-game-repo-root>`
 the group-em skill body named the gap in prose ("there is no settings-home
 `group-em-watch` launcher yet") and prose is not a launcher.
 
-This is that launcher. It resolves CLAUDE_KLABAUTER_ROOT the way every other bin
+This is that launcher. It resolves AGENT_KLABAUTER_ROOT the way every other bin
 trampoline does, so the arm form is `group-em-watch --repo-root <root>
 --group-em-session-id <sid>` from anywhere on PATH.
 
@@ -55,7 +55,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         watch_cli = _import_cli()
     except RuntimeError as exc:
-        print(f"group-em-watch.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"group-em-watch.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(f"group-em-watch.py: coordinator_core.group_em.watch not importable: {exc}", file=sys.stderr)

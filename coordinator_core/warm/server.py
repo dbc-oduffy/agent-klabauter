@@ -204,12 +204,14 @@ from coordinator_core.ipc import (
     INTERNAL_ERROR,
     INVALID_REQUEST,
     PARSE_ERROR,
+    POOL_NOT_STARTED_ERROR,
     _timeout_error_envelope,
     _timeout_for,
 )
 from coordinator_core.telemetry import op_latency
 from coordinator_core.telemetry import spawn_counter as _spawn_counter
 from coordinator_core.warm import (
+    boot_death,
     breadcrumb,
     caller_context,
     dispatch_fence,
@@ -245,6 +247,7 @@ from coordinator_core.warm.client import (
     _machine_local_read_deadline,
     _machine_local_timeout_response,
     _op_may_mutate,
+    _replay_op_name,
     scrub_test_env,
 )
 from coordinator_core.warm import dispatch_ack
@@ -624,10 +627,18 @@ def _enable_headroom_pool_sizing() -> None:
     _pool_size_state["enabled"] = True
 
 
+_live_heavy_gates: "weakref.WeakSet" = weakref.WeakSet()
+
+
+def _own_heavy_held() -> int:
+    """Heavy ops this engine holds now, across its live admission gates (0 when none)."""
+    return sum(gate._heavy_held for gate in list(_live_heavy_gates))
+
+
 def _refresh_dispatch_pool_size() -> int:
     """Sample box headroom now and store the heavy-pool size it allows, clamped to the ceiling."""
     try:
-        value = max(1, min(_dispatch_pool_ceiling(), int(pool_sizing.dispatch_pool_size())))
+        value = max(1, min(_dispatch_pool_ceiling(), int(pool_sizing.dispatch_pool_size(own_heavy_held=_own_heavy_held()))))
     except Exception:  # noqa: BLE001 -- an unreadable box keeps the last size
         value = _pool_size_state["value"] or int(DISPATCH_PROCESS_POOL_SIZE)
     with _pool_size_lock:
@@ -761,7 +772,18 @@ def _guard_held_verdict(msg: dict, holders: list, *, over_cap: bool) -> dict:
     if msg.get("method") == "invoke.from_argv":
         result = {"stdout": "", "stderr": f"hook-held: {text}\n", "exit_code": 0}
     else:
-        result = {"systemMessage": f"coordinator: {text}", "additionalContext": text, "suppressOutput": False}
+        from coordinator_core.warm import hook_http
+
+        params = msg.get("params")
+        payload = params.get("payload") if isinstance(params, dict) else None
+        payload = payload if isinstance(payload, dict) else {}
+        session_id = payload.get("session_id")
+        result = hook_http.failure_response(
+            payload.get("hook_event_name"),
+            hook_http.CAUSE_SATURATED,
+            text,
+            session_id=session_id if isinstance(session_id, str) else None,
+        )
     return {"jsonrpc": "2.0", "id": msg.get("id"), "result": result}
 
 
@@ -858,6 +880,47 @@ class _FrameError(Exception):
 
 def _engine_clone_root() -> Path:
     return current_engine_clone()
+
+
+_boot_stage = "import"
+_boot_served = False
+_boot_death_recorded = False
+
+
+def _boot_death_record_path(engine_root: Optional[Path] = None) -> Optional[Path]:
+    """The client-named record path, else the svc dir under `engine_root` (or the engine clone);
+    None when neither resolves."""
+    named = os.environ.get(boot_death.BOOT_DEATH_PATH_ENV)
+    if named:
+        return Path(named)
+    try:
+        root = engine_root if engine_root is not None else _engine_clone_root()
+        return boot_death.boot_death_path(breadcrumb.svc_dir(root))
+    except Exception:  # noqa: BLE001 -- engine-root resolution is the failure being recorded
+        return None
+
+
+def _note_boot_death(stage: str, reason: str, exit_code: Optional[int]) -> None:
+    """Record at most one boot death, and none once the server has served. Never raises."""
+    global _boot_death_recorded
+    if _boot_served or _boot_death_recorded:
+        return
+    _boot_death_recorded = True
+    path = _boot_death_record_path()
+    if path is not None:
+        boot_death.record_boot_death(
+            path, stage=stage, reason=reason, exit_code=exit_code, pid=os.getpid()
+        )
+
+
+def _note_boot_served(engine_root: Optional[Path]) -> None:
+    global _boot_served
+    if _boot_served:
+        return
+    _boot_served = True
+    path = _boot_death_record_path(engine_root)
+    if path is not None:
+        boot_death.record_served(path)
 
 
 def engine_root_divergence_message(stamped_root: Path) -> Optional[str]:
@@ -1244,8 +1307,15 @@ def _run_joining_handler(coro: Any) -> Any:
 #: caller's -32004 is minted.
 STALL_DUMP_SECS = 10.0
 
+#: invariant: the margin exceeds `git.run._CAPPED_REAP_SECS`, so wall plus reap stays under `STALL_DUMP_SECS`.
+_POOL_HOLD_MARGIN_FRACTION = 0.25
+_POOL_HOLD_MARGIN_SECS = STALL_DUMP_SECS * _POOL_HOLD_MARGIN_FRACTION
+
 #: Consecutive saturated-by-stalled-holders checks before the pool is recycled.
 _STALL_RECYCLE_CHECKS = 2
+
+_SATURATION_MIN_HOLDERS = 2
+_SATURATION_QUEUE_SECS = 20.0
 
 #: After a recycle, heavy admission is paced for this long ...
 _POST_RECYCLE_BACKOFF_SECS = 30.0
@@ -1627,6 +1697,7 @@ def _pool_dispatch_worker(
     claim = _claim_path(claim_dir, dispatch_key)
     if claim is not None and not _take_claim(claim, os.getpid()):
         return {_NOT_DISPATCHED_MARKER: True}
+    _record_current_op(msg)
     _declare_queue_wait(stamp, msg.get("method") if isinstance(msg, dict) else None)
     probe_root, probe_source = _stall_probe_root(msg)
     disarm = _arm_stall_dump(stall_secs, claim, probe_root, probe_source)
@@ -3015,8 +3086,8 @@ def _effective_method(msg: Any) -> Any:
         return entrypoint
     if entrypoint and entrypoint != _DEFAULT_DOOR_ENTRYPOINT:
         return entrypoint if isinstance(entrypoint, str) else method
-    if isinstance(argv, list) and argv and isinstance(argv[0], str):
-        return argv[0]
+    if isinstance(argv, list) and argv:
+        return _replay_op_name({"method": method, "params": {"argv": argv}})
     return method
 
 
@@ -3047,7 +3118,7 @@ def _is_hook_prefixed(method: Any) -> bool:
 
 
 #: Short ops that take a reserved slot like a hook, so heavy wedged holders cannot starve them.
-_LIGHT_MUTATING_OPS = frozenset({"memo.send", "ping"})
+_LIGHT_MUTATING_OPS = frozenset({"memo.send", "ping", "groupem.roll_call", "groupem.roll_call_status"})
 
 #: Light ops that never take a dispatch claim: a claim create on a stalled svc dir would park the
 #: pool worker, and these ops have no withdrawal guarantee to arbitrate.
@@ -3230,6 +3301,9 @@ def _is_light_mutating(method: Any) -> bool:
     return isinstance(method, str) and (
         method in _LIGHT_MUTATING_OPS or method.startswith(_HOOK_LANE_PREFIXES)
     )
+
+
+_QUEUES_ON_SATURATION_OPS = frozenset({"dispatch.ask_gate"})
 
 
 def _stall_arm_secs(deadline: float) -> float:
@@ -3415,7 +3489,7 @@ _POOL_NOT_STARTED_MESSAGE = (
 def _pool_not_started_envelope(msg: dict, occupancy: Optional[dict] = None) -> dict:
     """The envelope for a request cancelled before it started.
 
-    INTERNAL_ERROR, never WARM_DISPATCH_INDETERMINATE: the whole value of the
+    POOL_NOT_STARTED_ERROR, never WARM_DISPATCH_INDETERMINATE: the whole value of the
     successful cancel is that it PROVES the op did not run, and an indeterminate
     code would throw that proof away and tell a caller to reconcile a write that
     cannot exist.
@@ -3430,7 +3504,7 @@ def _pool_not_started_envelope(msg: dict, occupancy: Optional[dict] = None) -> d
         "jsonrpc": "2.0",
         "id": msg.get("id"),
         "error": {
-            "code": INTERNAL_ERROR,
+            "code": POOL_NOT_STARTED_ERROR,
             "message": _POOL_NOT_STARTED_MESSAGE,
             "data": {"diagnosis": diagnosis},
         },
@@ -3441,10 +3515,17 @@ def _pool_not_started_envelope(msg: dict, occupancy: Optional[dict] = None) -> d
 _CANCELLED_REPLY_SETTLE_SECS = 2.0
 
 _POOL_SATURATED_MESSAGE = (
-    "warm dispatch refused: every dispatch worker has held a task past {0:.0f}s, so this "
+    "warm dispatch refused: {scope} past {secs:.0f}s, so this "
     "request was not submitted. Nothing was executed or written; it is safe to re-run "
     "once a holder finishes."
 )
+
+
+def _saturation_scope(holders: int, size: int, workers: int) -> str:
+    """`every dispatch worker` only when the holders fill the whole worker pool; else the sized gate."""
+    if holders >= workers:
+        return f"every dispatch worker ({workers}) has held a task"
+    return f"{holders} of {size} dispatch slots (gate size; {workers} pool workers) hold a task"
 
 
 def _saturation_holders_sentence(diagnosis: dict) -> str:
@@ -3471,13 +3552,16 @@ def _saturation_holders_sentence(diagnosis: dict) -> str:
 def _pool_saturated_envelope(
     msg: dict, holders: list, stall_dump, hung: Optional[list] = None, io_wait: Optional[list] = None
 ) -> dict:
-    """Determinate refusal (INTERNAL_ERROR, never indeterminate): the request was
+    """Determinate refusal (POOL_NOT_STARTED_ERROR, never indeterminate): the request was
     never submitted. `holders` names the ops pinning the workers; `hung` / `io_wait`, when given,
     split them by class."""
+    size = _dispatch_pool_size()
+    workers = _dispatch_pool_ceiling()
     diagnosis: dict = {
         "phase": "saturated",
         "op": msg.get("method"),
-        "pool_size": _dispatch_pool_size(),
+        "pool_size": size,
+        "pool_ceiling": workers,
         "holders": holders,
     }
     if hung is not None or io_wait is not None:
@@ -3489,8 +3573,11 @@ def _pool_saturated_envelope(
         "jsonrpc": "2.0",
         "id": msg.get("id"),
         "error": {
-            "code": INTERNAL_ERROR,
-            "message": _POOL_SATURATED_MESSAGE.format(STALL_DUMP_SECS) + _saturation_holders_sentence(diagnosis),
+            "code": POOL_NOT_STARTED_ERROR,
+            "message": _POOL_SATURATED_MESSAGE.format(
+                scope=_saturation_scope(len(holders), size, workers), secs=STALL_DUMP_SECS
+            )
+            + _saturation_holders_sentence(diagnosis),
             "data": {"diagnosis": diagnosis},
         },
     }
@@ -3561,7 +3648,7 @@ def _running_phase_diagnosis(claim: Optional[Path], stderr_dir, stall_dir=None) 
 
 
 _RECONCILE_COMMAND_TEMPLATE = (
-    '"${{COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}}/bin/coordinator-invoke" '
+    '"${{COORDINATOR_SETTINGS_HOME:-$HOME/{home_name}}}/bin/coordinator-invoke" '
     "{method} '{{\"key\":\"{key}\",\"wait_secs\":{wait},"
     "\"expect_engine\":{{\"pid\":{pid},\"boot_ns\":{boot_ns}}}}}' --bare"
 )
@@ -3582,7 +3669,10 @@ def _with_reconcile_route(envelope: dict, dispatch_key: Optional[str]) -> dict:
     data["reconcile"] = _REQUEST_STATUS_METHOD
     data["engine_pid"] = os.getpid()
     data["engine_boot_ns"] = _ack_store.boot_ns
+    from coordinator_core._settings_home import settings_home_basename
+
     data["reconcile_command"] = _RECONCILE_COMMAND_TEMPLATE.format(
+        home_name=settings_home_basename(),
         method=_REQUEST_STATUS_METHOD,
         key=dispatch_key,
         wait=int(_POOL_RESULT_DEADLINE_SECS),
@@ -3772,26 +3862,123 @@ def _bind_worker_stderr_log(stderr_dir) -> None:
     sys.stderr = fh
 
 
-def _read_stderr_tail(stderr_dir, pid: int) -> str:
-    """Last `_WORKER_STDERR_TAIL_BYTES` of a worker's stderr log; consumes the
-    log. Empty string when there is none. Never raises."""
+_WORKER_CRASHES_DIRNAME = "worker-crashes"
+
+#: Newest crash records kept under `<stall_dir>/worker-crashes`; older ones are deleted.
+WORKER_CRASH_KEEP = 20
+
+#: Tail of a worker log scanned for the fatal-handler header.
+_WORKER_CRASH_SCAN_BYTES = 1 << 20
+
+_FATAL_MARK = b"Fatal Python error"
+
+
+def _record_current_op(msg: Any) -> None:
+    """Write `op: <effective method> <utc ts>` to this worker's stderr log, so a fatal-signal dump
+    is followed by the op that was running. The log is line-buffered: the line is on disk before
+    the op starts. No-op without a bound log. Never raises."""
+    fh = _WORKER_STDERR_FILE
+    if fh is None:
+        return
+    try:
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        fh.write(f"op: {_effective_method(msg)} {stamp}\n")
+    except Exception:  # noqa: BLE001 -- a diagnostics line never fails an op
+        pass
+
+
+def _trim_worker_crashes(crash_dir: Path) -> None:
+    try:
+        with os.scandir(crash_dir) as it:
+            names = [e.name for e in it if e.name.endswith(".log")]
+    except Exception:  # noqa: BLE001
+        return
+    aged = []
+    for n in names:
+        try:
+            aged.append((os.stat(crash_dir / n).st_mtime, n))
+        except OSError:
+            continue
+    aged.sort(reverse=True)
+    for _mtime, old in aged[WORKER_CRASH_KEEP:]:
+        try:
+            (crash_dir / old).unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
+def _retain_worker_crash(log: Path, stall_dir, pid: int) -> Optional[Path]:
+    """Move a dead worker's stderr log to `<stall_dir>/worker-crashes/<pid>-<utc>.log` and trim the
+    directory to `WORKER_CRASH_KEEP`. None when the move failed (the log is then deleted). Never raises."""
+    try:
+        crash_dir = Path(stall_dir) / _WORKER_CRASHES_DIRNAME
+        crash_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        target = crash_dir / f"{pid}-{stamp}.log"
+        try:
+            os.replace(log, target)
+        except OSError:
+            shutil.copyfile(log, target)
+            log.unlink(missing_ok=True)
+        _trim_worker_crashes(crash_dir)
+        return target
+    except Exception:  # noqa: BLE001
+        try:
+            log.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
+def _log_has_fatal(path: Path) -> bool:
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - _WORKER_CRASH_SCAN_BYTES))
+            return _FATAL_MARK in fh.read()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _consume_worker_stderr(
+    stderr_dir, pid: int, stall_dir=None, exitcode: Optional[int] = None
+) -> tuple:
+    """`(tail, crash_record)` for a dead worker: the last `_WORKER_STDERR_TAIL_BYTES` of its stderr
+    log, and the path the log was moved to under `<stall_dir>/worker-crashes` when the worker exited
+    non-zero or the log holds a fatal-handler dump. A clean or empty log is deleted; no `stall_dir`
+    also deletes. `("", None)` when there is no log. Never raises."""
     if not stderr_dir:
-        return ""
+        return "", None
     path = _worker_stderr_log(stderr_dir, pid)
     try:
         with open(path, "rb") as fh:
             fh.seek(0, os.SEEK_END)
             fh.seek(max(0, fh.tell() - _WORKER_STDERR_TAIL_BYTES))
             tail = fh.read().decode("utf-8", errors="replace")
-        path.unlink(missing_ok=True)
-        return tail
     except Exception:  # noqa: BLE001
-        return ""
-
-
-def _prune_worker_stderr_logs(stderr_dir) -> None:
+        return "", None
+    record = None
     try:
+        crashed = (exitcode not in (None, 0)) or _log_has_fatal(path)
+        if stall_dir and crashed and path.stat().st_size > 0:
+            record = _retain_worker_crash(path, stall_dir, pid)
+        path.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        pass
+    return tail, record
+
+
+def _prune_worker_stderr_logs(stderr_dir, stall_dir=None) -> None:
+    """Clear stale per-worker logs at pool build; a log holding a fatal-handler dump is moved to
+    `<stall_dir>/worker-crashes` first, so a death only the rebuild sees is still retained.
+    `stall_dir` defaults to the `stall-dumps` sibling of `stderr_dir`."""
+    try:
+        if stall_dir is None:
+            stall_dir = Path(stderr_dir).parent / _STALL_DUMPS_DIRNAME
         for stale in Path(stderr_dir).glob("*.log"):
+            if stall_dir and _log_has_fatal(stale):
+                pid = int(stale.stem) if stale.stem.isdigit() else 0
+                _retain_worker_crash(stale, stall_dir, pid)
             stale.unlink(missing_ok=True)
     except Exception:  # noqa: BLE001
         pass
@@ -3814,7 +4001,38 @@ def _worker_stack_path(stall_dir, pid: int) -> Path:
 
 
 def _worker_stack_event_name(pid: int) -> str:
-    return f"Local\\claude-klabauter-warm-worker-stacks-{pid}"
+    return f"Local\\agent-klabauter-warm-worker-stacks-{pid}"
+
+
+def _worker_stack_fifo_path(stall_dir, pid: int) -> Path:
+    return Path(stall_dir) / _WORKER_STACKS_DIRNAME / f"{pid}.fifo"
+
+
+def _append_rendered_stacks(fh, header: str = "") -> None:
+    """Append `header` and every thread's rendered stack to `fh`; a failed dump never stops the worker."""
+    try:
+        fh.write(f"{header}{_render_all_thread_stacks()}")
+        fh.flush()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _worker_stack_fifo_loop(fd: int, fh) -> None:
+    """POSIX: append this worker's stacks to `fh` once per read of the request FIFO `fd`.
+
+    Trap: a Python thread needs the GIL to render, so a worker wedged inside a C call that never
+    releases it answers nothing; the server's record then names that worker as unanswering.
+    """
+    while True:
+        try:
+            data = os.read(fd, 4096)
+        except InterruptedError:
+            continue
+        except OSError:
+            return
+        if not data:
+            return
+        _append_rendered_stacks(fh)
 
 
 def _worker_stack_event_loop(fh, handle) -> None:
@@ -3829,27 +4047,34 @@ def _worker_stack_event_loop(fh, handle) -> None:
     kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     kernel32.WaitForSingleObject.restype = ctypes.c_uint32
     while kernel32.WaitForSingleObject(handle, 0xFFFFFFFF) == 0:
-        try:
-            fh.write(f"worker-pid: {os.getpid()}\n{_render_all_thread_stacks()}")
-            fh.flush()
-        except Exception:  # noqa: BLE001 -- a failed dump never stops the worker
-            pass
+        _append_rendered_stacks(fh, f"worker-pid: {os.getpid()}\n")
 
 
 def _arm_worker_stack_dump(stall_dir) -> None:
     """Let the server pull this worker's every-thread stack on demand.
 
-    POSIX: `faulthandler.register(SIGUSR1)` into `<stall_dir>/worker-stacks/<pid>.txt`, a C-level
-    handler that needs no GIL. Windows has no such signal, so a daemon thread waits on a named
-    event (`_worker_stack_event_name`) the server sets. Best-effort and never raises.
+    A daemon thread renders the stacks in Python, so it needs the GIL: a worker wedged in a C call
+    that never releases it answers nothing and is named as unanswering. No signal is ever sent to a
+    worker: `faulthandler.register` walks running threads' frames from a signal handler without the
+    GIL and crashed workers with SIGSEGV in `_Py_DumpTracebackThreads`. POSIX: the thread blocks
+    reading `<stall_dir>/worker-stacks/<pid>.fifo`, which the server writes one byte to. Windows:
+    the thread waits on a named event (`_worker_stack_event_name`) the server sets. Stacks append
+    to `<stall_dir>/worker-stacks/<pid>.txt`, created only once the transport is open. Best-effort
+    and never raises.
     """
     global _WORKER_STACK_FILE
     if not stall_dir:
         return
     fh = None
+    fd = None
     try:
         path = _worker_stack_path(stall_dir, os.getpid())
         path.parent.mkdir(parents=True, exist_ok=True)
+        if sys.platform != "win32":
+            fifo = _worker_stack_fifo_path(stall_dir, os.getpid())
+            fifo.unlink(missing_ok=True)
+            os.mkfifo(fifo, 0o600)
+            fd = os.open(fifo, os.O_RDWR)
         fh = open(path, "a", buffering=1, encoding="utf-8", newline="\n")
         if sys.platform == "win32":
             import ctypes
@@ -3864,15 +4089,19 @@ def _arm_worker_stack_dump(stall_dir) -> None:
                 target=_worker_stack_event_loop, args=(fh, handle), name="warm-pool-stack-dump", daemon=True
             ).start()
         else:
-            faulthandler.register(signal.SIGUSR1, file=fh, all_threads=True, chain=False)
+            threading.Thread(
+                target=_worker_stack_fifo_loop, args=(fd, fh), name="warm-pool-stack-dump", daemon=True
+            ).start()
     except Exception:  # noqa: BLE001 -- diagnostics must never stop a worker booting
         if fh is not None:
             fh.close()
+        if fd is not None:
+            os.close(fd)
         return
     _WORKER_STACK_FILE = fh
 
 
-def _signal_worker_stack(pid: int) -> bool:
+def _signal_worker_stack(pid: int, stall_dir) -> bool:
     """Ask worker `pid` (a child of a live pool) to append its stacks. False when it cannot be reached."""
     try:
         if sys.platform == "win32":
@@ -3890,7 +4119,16 @@ def _signal_worker_stack(pid: int) -> bool:
                 return bool(kernel32.SetEvent(handle))
             finally:
                 kernel32.CloseHandle(handle)
-        os.kill(pid, signal.SIGUSR1)
+        try:
+            fd = os.open(_worker_stack_fifo_path(stall_dir, pid), os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            return False
+        try:
+            os.write(fd, b"\0")
+        except BlockingIOError:
+            return True  # FIFO full: a request is already pending
+        finally:
+            os.close(fd)
         return True
     except Exception:  # noqa: BLE001
         return False
@@ -3929,7 +4167,7 @@ def _collect_worker_stacks(stall_dir, wait: float = WORKER_STACK_WAIT_SECS) -> s
             except OSError:
                 lines.append(f"worker-pid: {pid}\nno stack file: worker never armed its dump\n\n")
                 continue
-            if _signal_worker_stack(pid):
+            if _signal_worker_stack(pid, stall_dir):
                 pending[pid] = size
             else:
                 lines.append(f"worker-pid: {pid}\nstack request could not be delivered\n\n")
@@ -3961,8 +4199,8 @@ def _collect_worker_stacks(stall_dir, wait: float = WORKER_STACK_WAIT_SECS) -> s
             except OSError:
                 lines.append(f"worker-pid: {pid}\nstack file unreadable\n\n")
         try:
-            for stale in (Path(stall_dir) / _WORKER_STACKS_DIRNAME).glob("*.txt"):
-                if stale.stem.isdigit() and int(stale.stem) not in live:
+            for stale in (Path(stall_dir) / _WORKER_STACKS_DIRNAME).glob("*.*"):
+                if stale.suffix in (".txt", ".fifo") and stale.stem.isdigit() and int(stale.stem) not in live:
                     stale.unlink(missing_ok=True)
         except OSError:
             pass
@@ -3982,7 +4220,7 @@ def _describe_exit(exitcode: int) -> str:
     return f"exit code {exitcode}"
 
 
-def _dead_worker_diagnosis(broken_pool, stderr_dir) -> dict:
+def _dead_worker_diagnosis(broken_pool, stderr_dir, stall_dir=None) -> dict:
     """What a `BrokenProcessPool` can still say about the worker that died.
 
     The pool does not record which worker held which task, so the culprit is
@@ -4006,12 +4244,15 @@ def _dead_worker_diagnosis(broken_pool, stderr_dir) -> dict:
         diagnosis["workers_exited"] = len(exited)
         if culprit is not None:
             pid, code = culprit
+            tail, record = _consume_worker_stderr(stderr_dir, pid, stall_dir, code)
             diagnosis.update(
                 worker_pid=pid,
                 exitcode=code,
                 exit=_describe_exit(code),
-                stderr_tail=_read_stderr_tail(stderr_dir, pid),
+                stderr_tail=tail,
             )
+            if record is not None:
+                diagnosis["crash_record"] = str(record)
     except Exception as exc:  # noqa: BLE001 -- a failing post-mortem must not mask the envelope
         diagnosis["postmortem_error"] = repr(exc)
     return diagnosis
@@ -4037,8 +4278,9 @@ def _pool_broken_indeterminate_envelope(msg: dict, diagnosis: Optional[dict] = N
     message = _POOL_BROKEN_INDETERMINATE_MESSAGE
     error: dict = {"code": WARM_DISPATCH_INDETERMINATE}
     if diagnosis:
-        diagnosis = {**diagnosis, "op": msg.get("method")}
-        summary = f" [worker_died: op={msg.get('method')!r}"
+        op = _effective_method(msg)
+        diagnosis = {**diagnosis, "op": op}
+        summary = f" [worker_died: op={op!r}"
         if "exit" in diagnosis:
             summary += f", worker pid {diagnosis['worker_pid']} died with {diagnosis['exit']}"
         tail = diagnosis.get("stderr_tail")
@@ -4151,9 +4393,6 @@ def _scrub_caller_prefixed_env() -> None:
 STACK_DUMP_FILENAME = "stack-dump.txt"
 
 #: Module-level so the file object outlives `_register_stack_dump_signal`'s frame.
-#: `faulthandler.register` keeps only a file DESCRIPTOR; if the object it came
-#: from is garbage-collected the fd closes and the handler writes into a closed
-#: or, worse, a recycled descriptor.
 _STACK_DUMP_FILE = None
 
 
@@ -4178,12 +4417,18 @@ def _register_stack_dump_signal(engine_root=None) -> "str | None":
     is a dump into nothing -- the same mistake the `_suppress_pool_worker_consoles`
     docstring records for worker output.
 
+    The handler is a Python one that starts a short daemon thread to render
+    the stacks, never `faulthandler.register`, whose C handler walks running
+    threads' frames without the GIL and can crash the process it inspects. A
+    main thread wedged in C never runs the handler and answers nothing; the
+    `dump-request` file is the route then.
+
     RETURNS the remediation line, or `None` where the signal does not exist.
     SIGUSR1 is POSIX-only: on Windows this registers nothing and says so,
     rather than shipping a handler that silently is not there and letting an
     operator believe the box has an instrument it does not.
 
-    Never raises. An unavailable `faulthandler`, an unwritable svc dir or a
+    Never raises. An unwritable svc dir, a call off the main thread or a
     platform without the signal degrade to `None` -- a server that cannot
     describe itself must still serve.
     """
@@ -4195,8 +4440,26 @@ def _register_stack_dump_signal(engine_root=None) -> "str | None":
     try:
         path = _stack_dump_path(engine_root)
         path.parent.mkdir(parents=True, exist_ok=True)
-        _STACK_DUMP_FILE = open(path, "a", buffering=1, encoding="utf-8", newline="\n")
-        faulthandler.register(sig, file=_STACK_DUMP_FILE, all_threads=True, chain=False)
+        dump_file = open(path, "a", buffering=1, encoding="utf-8", newline="\n")
+        _STACK_DUMP_FILE = dump_file
+
+        render_gate = threading.Lock()
+
+        def _render_once() -> None:
+            try:
+                _append_rendered_stacks(dump_file)
+            finally:
+                render_gate.release()
+
+        def _on_signal(_signum, _frame) -> None:
+            if not render_gate.acquire(blocking=False):
+                return
+            try:
+                threading.Thread(target=_render_once, name="warm-stack-dump", daemon=True).start()
+            except Exception:  # noqa: BLE001
+                render_gate.release()
+
+        signal.signal(sig, _on_signal)
     except Exception:  # noqa: BLE001 -- see docstring; a server that cannot describe itself still serves
         if _STACK_DUMP_FILE is not None:
             _STACK_DUMP_FILE.close()
@@ -4277,17 +4540,89 @@ def _suppress_pool_worker_consoles() -> None:
     multiprocessing.set_executable(console_python(sys.executable))
 
 
+_DARWIN_WORKER_EXE_DIRNAME = "worker-exe"
+
+
+def _darwin_non_bundle_executable(base_executable: str, dest_dir: Path) -> Optional[str]:
+    """Path of a copy of the framework's `Python.app` Mach-O placed outside any
+    `.app` bundle, or None when the layout is not a macOS framework build.
+
+    macOS raises its "quit unexpectedly" dialog for a crashed process whose
+    executable lives in an application bundle. A framework `bin/pythonX.Y` is a
+    stub that execs `Resources/Python.app/Contents/MacOS/Python`, so every
+    interpreter reachable from `sys.executable` ends in the bundle; the Mach-O
+    links the framework dylib by absolute path. The copy is refreshed when the
+    source's size or mtime differs and replaced atomically.
+
+    Negative-spec:
+        - Never substitutes a different interpreter: the bytes are the
+          source interpreter's own.
+        - Returns None on any OS error; the caller keeps its executable.
+    """
+    try:
+        real = Path(os.path.realpath(base_executable))
+        version_dir = real.parent.parent
+        if real.parent.name != "bin":
+            return None
+        source = version_dir / "Resources" / "Python.app" / "Contents" / "MacOS" / "Python"
+        # trap: macOS rejects a copied executable whose signature seals the bundle's Info.plist.
+        if (source.parent.parent / "Info.plist").is_file():
+            return None
+        if not source.is_file():
+            return None
+        target = Path(dest_dir) / "python-worker"
+        src_stat = source.stat()
+        try:
+            dst_stat = target.stat()
+            fresh = (dst_stat.st_size, dst_stat.st_mtime_ns) == (src_stat.st_size, src_stat.st_mtime_ns)
+        except FileNotFoundError:
+            fresh = False
+        if not fresh:
+            Path(dest_dir).mkdir(parents=True, exist_ok=True)
+            staged = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+            try:
+                shutil.copy2(source, staged)
+                os.replace(staged, target)
+            finally:
+                try:
+                    staged.unlink()
+                except FileNotFoundError:
+                    pass
+        return str(target)
+    except OSError:
+        return None
+
+
+def _select_darwin_worker_executable(svc_dir) -> None:
+    """Point multiprocessing at a non-bundle interpreter on darwin so a crashing
+    pool worker raises no macOS crash dialog.
+
+    Negative-spec:
+        - Does nothing off darwin or inside a venv (`sys.prefix` differs from
+          `sys.base_prefix`), and leaves the executable alone when
+          `_darwin_non_bundle_executable` finds no framework bundle.
+        - Never writes a user-global CrashReporter default.
+    """
+    if sys.platform != "darwin" or sys.prefix != sys.base_prefix:
+        return
+    exe = _darwin_non_bundle_executable(
+        getattr(sys, "_base_executable", sys.executable), Path(svc_dir) / _DARWIN_WORKER_EXE_DIRNAME
+    )
+    if exe:
+        multiprocessing.set_executable(exe)
+
+
 def _seed_worker_environment() -> None:
     """Export what every pool worker would otherwise rediscover into
-    `os.environ`, before the pool spawns: the `repos.claude_klabauter`
+    `os.environ`, before the pool spawns: the `repos.agent_klabauter`
     machine-local lookup (one bounded spawn here replaces one per fresh
     worker) and git's non-interactive credential mapping, which hook-dispatched
     work inherits so a credential prompt never opens a window. An already-set
     git variable is left alone."""
-    from coordinator_core._claude_klabauter_root import seed_machine_local
+    from coordinator_core._agent_klabauter_root import seed_machine_local
     from coordinator_core.git.run import _NON_INTERACTIVE_CREDENTIALS
 
-    seed_machine_local("repos.claude_klabauter")
+    seed_machine_local("repos.agent_klabauter")
     for name, value in _NON_INTERACTIVE_CREDENTIALS.items():
         os.environ.setdefault(name, value)
 
@@ -4522,7 +4857,9 @@ def _worker_process_init(stderr_dir=None, stall_dir=None, forward_queue=None, pr
     global _worker_pristine_environ, _WORKER_STALL_DIR
     _WORKER_STALL_DIR = Path(stall_dir) if stall_dir else None
 
-    from coordinator_core.warm import polite_io
+    from coordinator_core.warm import pool_hold, polite_io
+
+    pool_hold.set_ceiling(STALL_DUMP_SECS - _POOL_HOLD_MARGIN_SECS)
 
     if forward_queue is not None:
         from coordinator_core import atomic_append
@@ -5577,10 +5914,27 @@ def _run_ask_spool_drain(repo_root: Any) -> None:
         drain.run(str(repo_root))
     except Exception as exc:  # noqa: BLE001 -- a drain failure leaves entries pending for the next boot
         print("ask_spool drain failed: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+    _prepare_fire_owners(repo_root)
+
+
+def _prepare_fire_owners(repo_root: Any) -> None:
+    try:
+        from coordinator_core.ops.workflow_fire import fire, fire_owner_index
+
+        registry = fire._registry_dir(str(repo_root))
+        if os.name == "nt":
+            from coordinator_core.ops.workflow_fire import ntfs_receipt_owners
+
+            ntfs_receipt_owners.prepare(registry)
+        else:
+            fire_owner_index.ensure_bootstrapped(registry)
+    except (OSError, RuntimeError):
+        pass
 
 
 # A replacement drain must start after the hung one's claims go stale, or it finds them claimed and mints nothing.
 _DRAIN_STUCK_BOUND_S = _ask_spool_drain.STALE_CLAIM_S
+CONTINUATION_SWEEP_INTERVAL_S = 300.0
 
 
 class _DrainTrigger:
@@ -5594,7 +5948,9 @@ class _DrainTrigger:
         self._lock = threading.Lock()
         self._last_start: "dict[str, float]" = {}
         self._last_end: "dict[str, float]" = {}
+        self._last_continuation_check: "dict[str, float]" = {}
         self._running: "set[str]" = set()
+        self._owner_maintenance_running = False
 
     @staticmethod
     def _newest_pending(repo_root: Any) -> float:
@@ -5614,10 +5970,13 @@ class _DrainTrigger:
             return 0.0
         return newest
 
-    def maybe_drain(self, repo_root: Any, *, spooled_after_last_drain: bool = False) -> None:
+    def maybe_drain(
+        self, repo_root: Any, *, spooled_after_last_drain: bool = False, force: bool = False
+    ) -> None:
         """Start a drain when one is due. `spooled_after_last_drain` (a request's completion) compares against when the
         last drain ended, so an entry a drain failed and rewrote never re-arms it; a request's start compares against
-        when it began, retrying such entries."""
+        when it began, retrying such entries. `force` (the idle tick: a held entry released, or a fire retry due) skips
+        the mtime re-arm test, which sees pending entries and never a `.minted` retry."""
         key = str(repo_root)
         with self._lock:
             now = self._clock()
@@ -5625,17 +5984,51 @@ class _DrainTrigger:
                 started = self._last_start.get(key)
                 if started is None or now - started < _DRAIN_STUCK_BOUND_S:
                     return
-                if self._newest_pending(repo_root) <= 0.0:
+                if not force and self._newest_pending(repo_root) <= 0.0:
                     return
-            else:
+            elif not force:
                 last = self._last_end.get(key) if spooled_after_last_drain else self._last_start.get(key)
                 if last is None and spooled_after_last_drain:
                     return
-                if last is not None and self._newest_pending(repo_root) <= last:
+                if (
+                    last is not None
+                    and self._newest_pending(repo_root) <= last
+                    and not (not spooled_after_last_drain and self._continuation_due(key, repo_root, now))
+                ):
                     return
             self._running.add(key)
             self._last_start[key] = now
+            self._last_continuation_check[key] = now
         _spawn_background(self._drain, key, repo_root, now)
+
+    def maintain_fire_owners(self, repo_roots: Any) -> None:
+        with self._lock:
+            if self._owner_maintenance_running:
+                return
+            ready = [repo for repo in repo_roots if str(repo) not in self._running]
+            if not ready:
+                return
+            self._owner_maintenance_running = True
+        _spawn_background(self._maintain_fire_owners, ready)
+
+    def _maintain_fire_owners(self, repo_roots: Any) -> None:
+        try:
+            for repo in repo_roots:
+                _prepare_fire_owners(repo)
+        finally:
+            with self._lock:
+                self._owner_maintenance_running = False
+
+    def _continuation_due(self, key: str, repo_root: Any, now: float) -> bool:
+        """True when a bug-blitz continuation record awaits its fire. Reads the clock before the disk: one scandir at
+        most per `CONTINUATION_SWEEP_INTERVAL_S` per repo, no spawn."""
+        checked = self._last_continuation_check.get(key)
+        if checked is not None and now - checked < CONTINUATION_SWEEP_INTERVAL_S:
+            return False
+        self._last_continuation_check[key] = now
+        from coordinator_core.bug_blitz import continuation_fire
+
+        return continuation_fire.has_owed(repo_root, now)
 
     def _drain(self, key: str, repo_root: Any, started: float) -> None:
         try:
@@ -5789,8 +6182,8 @@ class _ServerContext:
                     # recycle on a dispatching thread does none.
                     if not self.__dict__.get("_dispatch_dirs_ready"):
                         self._worker_stderr_dir = breadcrumb.svc_dir(self.engine_root) / _WORKER_STDERR_DIRNAME
-                        _prune_worker_stderr_logs(self._worker_stderr_dir)
                         self._stall_dir = breadcrumb.svc_dir(self.engine_root) / _STALL_DUMPS_DIRNAME
+                        _prune_worker_stderr_logs(self._worker_stderr_dir)
                         self._claim_dir = breadcrumb.svc_dir(self.engine_root) / _CLAIMS_DIRNAME
                         _prune_dispatch_claims(self._claim_dir)
                         if _ack_store._journal_dir is None:
@@ -5964,6 +6357,7 @@ class _ServerContext:
         gate = self.__dict__.get("_pool_gate")
         if gate is None:
             gate = self.__dict__.setdefault("_pool_gate", _AdmissionGate(size, _LIGHT_RESERVE_WORKERS))
+            _live_heavy_gates.add(gate)
         gate.resize(size)
         return gate
 
@@ -6192,7 +6586,18 @@ class _ServerContext:
             self.__dict__["_saturated_checks"] = count
             return count >= _STALL_RECYCLE_CHECKS
 
-    def _recycle_stalled_pool(self, stuck_pool: Any, holders: list) -> None:
+    def _hung_past_own_deadline(self, hung: list) -> bool:
+        """True when a hung holder has run past its own op's withdrawal deadline."""
+        if not hung:
+            return False
+        hung_ops = set(hung)
+        now = time.monotonic()
+        return any(
+            op in hung_ops and now - started > _withdrawal_deadline_secs(op)
+            for op, started, _root, _key in self._stalled_rows()
+        )
+
+    def _recycle_stalled_pool(self, stuck_pool: Any, holders: list, spare_unless_all_stalled: bool = False) -> None:
         """Swap out `stuck_pool`, reconcile exactly the dispatch keys tracked on it
         to engine-restarted, then terminate its worker processes. The next
         `_ensure_dispatch_pool` builds the replacement. A no-op if a peer thread
@@ -6209,7 +6614,7 @@ class _ServerContext:
                 if fut not in guard_futs and not fut.done() and _ServerContext._on_live_pool(self, fut)
             ]
             size = _dispatch_pool_size()
-            if len(holders) >= size:
+            if spare_unless_all_stalled or len(holders) >= size:
                 # Retiring any worker breaks the executor and kills its neighbours' in-flight
                 # (possibly mutating) ops. Spare the whole pool if its saturation sample went stale
                 # or any tracked neighbour is inside its own result deadline, on a slow drive, or
@@ -6567,6 +6972,7 @@ class _ServerContext:
         """
         _disarm_accept = lambda: None  # noqa: E731
         future = None
+        _saturation_queue = None
         try:
             _eff = _effective_method(msg)
             _guard_class = _guard_pool_applies(self.__dict__) and (_is_hook_lane(_eff) or _is_light_mutating(_eff))
@@ -6603,14 +7009,25 @@ class _ServerContext:
                 holders = hung + io_wait
                 _heavy_size = _dispatch_pool_size()
                 saturated = len(holders) >= _heavy_size
-                recyclable = len(hung) >= _heavy_size
+                _overdue_only = len(hung) < max(_SATURATION_MIN_HOLDERS, _heavy_size) and self._hung_past_own_deadline(hung)
+                recyclable = len(hung) >= max(_SATURATION_MIN_HOLDERS, _heavy_size) or _overdue_only
                 if self._saturation_confirmed(recyclable) and self._retired_workers_alive() < _max_retired_workers():
-                    self._recycle_stalled_pool(pool, hung)
+                    if _overdue_only:
+                        self._recycle_stalled_pool(pool, hung, spare_unless_all_stalled=True)
+                    else:
+                        self._recycle_stalled_pool(pool, hung)
                     pool = self._ensure_dispatch_pool()
-                elif saturated and not (_is_hook_lane(_eff) or _is_light_mutating(_eff)):
-                    return _pool_saturated_envelope(
-                        msg, holders, getattr(self, "_worker_stderr_dir", None), hung=hung, io_wait=io_wait
-                    )
+                    _recycled = True
+                else:
+                    _recycled = False
+                if saturated and not (
+                    _is_hook_lane(_eff) or _is_light_mutating(_eff) or _eff in _QUEUES_ON_SATURATION_OPS
+                ):
+                    if not _recycled and len(holders) >= _SATURATION_MIN_HOLDERS and not _op_may_mutate(_eff):
+                        return _pool_saturated_envelope(
+                            msg, holders, getattr(self, "_worker_stderr_dir", None), hung=hung, io_wait=io_wait
+                        )
+                    _saturation_queue = (holders, hung, io_wait)
             claim = (
                 None
                 if _is_claimless(_eff)
@@ -6667,7 +7084,8 @@ class _ServerContext:
 
             if dispatch_key is not None:
                 _ack_store.mark_queued(dispatch_key)
-            _gate_wait = gate.acquire(_op_may_mutate(_resolved), _deadline, _hook, _light)
+            _gate_timeout = _deadline if _saturation_queue is None else min(_deadline, _SATURATION_QUEUE_SECS)
+            _gate_wait = gate.acquire(_op_may_mutate(_resolved), _gate_timeout, _hook, _light)
             if _gate_wait is not None:
                 # A thread parked past its own deadline (a blocked journal write) never reaches a
                 # release below; the lease lets the next waiter reclaim the slot.
@@ -6679,6 +7097,11 @@ class _ServerContext:
                     _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
                 if _guard_class and _is_hook_prefixed(_eff):
                     return _guard_held_verdict(msg, self._guard_overdue_holders(), over_cap=False)
+                if _saturation_queue is not None:
+                    _q_holders, _q_hung, _q_io = _saturation_queue
+                    return _pool_saturated_envelope(
+                        msg, _q_holders, getattr(self, "_worker_stderr_dir", None), hung=_q_hung, io_wait=_q_io
+                    )
                 return _pool_not_started_envelope(
                     msg,
                     {
@@ -6899,7 +7322,9 @@ class _ServerContext:
                 )
             broken = pool
             healed = self._heal_lost_pool(broken, _guard_class) if self._drop_pool(pool) else None
-            diagnosis = _dead_worker_diagnosis(broken, getattr(self, "_worker_stderr_dir", None))
+            diagnosis = _dead_worker_diagnosis(
+                broken, getattr(self, "_worker_stderr_dir", None), getattr(self, "_stall_dir", None)
+            )
             dead_pid = diagnosis.get("worker_pid")
             if isinstance(dead_pid, int):
                 _ack_store.mark_worker_dead(dead_pid)
@@ -7100,6 +7525,7 @@ class _ServerContext:
 
         push_cadence = _push_cadence()
         with external_registry.tick_scope():
+            self._drain_trigger.maintain_fire_owners(self.served_repos())
             if completion.on_idle_tick(push_cadence.registry_sweep_repos(self.served_repos())):
                 # Completion delivery is engine work, even when no caller invokes an op.
                 # Supersession and vanished-ladder retirement remain independent arms.
@@ -7143,6 +7569,17 @@ class _ServerContext:
                 import logging
 
                 logging.getLogger(__name__).warning("stranded-wait tick failed", exc_info=True)
+            try:
+                from coordinator_core.ask_spool import drain as ask_drain
+
+                if ask_drain.held_tick(
+                    self.served_repos(), lambda repo: self._drain_trigger.maybe_drain(repo, force=True)
+                ):
+                    idle.mark_invocation()
+            except Exception:  # noqa: BLE001 -- no held-ask failure may escape the tick
+                import logging
+
+                logging.getLogger(__name__).warning("held-ask tick failed", exc_info=True)
             try:
                 import importlib
 
@@ -7198,8 +7635,16 @@ class _ServerContext:
         push_cadence.on_idle_tick(
             served_repos=lambda: push_cadence.registry_sweep_repos(self.served_repos())
         )
+        try:
+            _pool_view = {
+                "size": _dispatch_pool_size(),
+                "ceiling": _dispatch_pool_ceiling(),
+                "holders": self._stalled_holders(),
+            }
+        except Exception:  # noqa: BLE001 -- the depth row never depends on the pool view
+            _pool_view = {}
         telemetry.record_worker_pool_depth(
-            depth=self.worker_pool_depth(), pid=os.getpid(), engine_root=self.engine_root
+            depth=self.worker_pool_depth(), pid=os.getpid(), engine_root=self.engine_root, **_pool_view
         )
         telemetry.flush_requests(self.engine_root)
 
@@ -7315,6 +7760,7 @@ class _ServerContext:
             self._idle_tick()
 
     def _record_accept_ready(self) -> None:
+        _note_boot_served(self.engine_root)
         if self.spawn_epoch is None:
             return
         try:
@@ -7843,9 +8289,12 @@ def main() -> int:
     would have before this guard existed -- per PM ruling, this must die
     audibly, not survive as a degraded no-op.
     """
+    global _boot_stage
+    _boot_stage = "engine-root-resolution"
     divergence = engine_root_divergence_message(_engine_clone_root())
     if divergence is not None:
         print(f"[warm-server] {divergence}", file=sys.stderr)
+        _note_boot_death("engine-root-divergence", divergence, 2)
         try:
             from coordinator_core.ops.ceremony.detached_spawn import record_child_failure
 
@@ -7855,6 +8304,7 @@ def main() -> int:
         except Exception:  # noqa: BLE001 -- the failure record must not mask the refusal
             pass
         return 2
+    _boot_stage = "run-guarded"
     try:
         return _run_guarded()
     except Exception as exc:  # noqa: BLE001 -- log, then re-raise; see docstring's STEP 0
@@ -7915,6 +8365,7 @@ def _run_guarded() -> int:
     this one with a different endpoint under it.
     """
     _log_priority_boost("accept", _raise_engine_priority())
+    hang_restart.apply_service_affinity()
     repo_root = _engine_clone_root()
     if idle.ladder_gone_tombstoned(Path(repo_root)):
         print(f"[warm-server] ladder gone for {repo_root}; not starting", file=sys.stderr)
@@ -7994,6 +8445,7 @@ def _run_guarded() -> int:
     _start_dump_request_poll(repo_root)
 
     _suppress_pool_worker_consoles()
+    _select_darwin_worker_executable(breadcrumb.svc_dir(repo_root))
     from coordinator_core.win_portability import install_console_less_spawn_default
 
     install_console_less_spawn_default()
@@ -8242,11 +8694,22 @@ def _prewarm_emit_chain() -> None:
 def _process_entry() -> int:
     """Spawned-process entry: drop every inherited test-only variable, then boot. Kept out
     of `main()` so an in-process call from a test never rewrites the test's environment."""
-    scrub_test_env()
-    from coordinator_core.spawn_policy import windowless  # noqa: PLC0415 -- console-less root: every child spawns hidden
+    global _boot_stage
+    try:
+        _boot_stage = "scrub-test-env"
+        scrub_test_env()
+        _boot_stage = "windowless-install"
+        from coordinator_core.spawn_policy import windowless  # noqa: PLC0415 -- console-less root: every child spawns hidden
 
-    windowless.install()
-    return main()
+        windowless.install()
+        _boot_stage = "main"
+        code = main()
+    except Exception as exc:  # noqa: BLE001 -- record, then die audibly
+        _note_boot_death(_boot_stage, f"{type(exc).__name__}: {exc}", 1)
+        raise
+    if code:
+        _note_boot_death(_boot_stage, f"main returned {code}", code)
+    return code
 
 
 if __name__ == "__main__":

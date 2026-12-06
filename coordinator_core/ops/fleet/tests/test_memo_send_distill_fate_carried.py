@@ -55,7 +55,7 @@ def _write_draft(
     content = (
         "---\n"
         f'title: "{title}"\n'
-        'from: "claude-klabauter-engine"\n'
+        'from: "agent-klabauter-engine"\n'
         f'to: "{to}"\n'
         "created: 2026-09-01\n"
         "status: draft\n"

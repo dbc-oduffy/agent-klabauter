@@ -252,7 +252,7 @@ def main(argv: List[str]) -> int:
           was successfully read.
       1 — violations found, and/or one or more candidate files could not be
           read (report printed; an unread file is never treated as clean).
-    This op performs no claude-klabauter-transport call and has no distinct
+    This op performs no agent-klabauter-transport call and has no distinct
     transport-failure code of its own; a caller-side import/resolution
     failure is the TRAMPOLINE's own concern, with its own dedicated exit
     code for that case.

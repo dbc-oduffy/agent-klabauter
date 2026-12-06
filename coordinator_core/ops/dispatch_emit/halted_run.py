@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 from pathlib import Path, PurePosixPath
 from typing import Optional
 
@@ -29,7 +30,13 @@ from coordinator_core.git import call_io_scope
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALT_BLOCKING_FIELD, HALT_BLOCKING_ITEMS_FIELD, HALT_HELD_ROWS_FIELD, HALT_LIVE_BREAKAGE_FIELD, HALT_PLAN_FIELD,
-    HALT_RAG_CORPUS_DOWN, RECORD_DIR_ROOT, RUN_DIR_ROOT, record_terminal_judge_at, refire_next_action_for, stamp_run_stage_at,
+    HALT_JUDGE_MISSING, HALT_RAG_CORPUS_DOWN, RECORD_DIR_ROOT, RUN_DIR_ROOT, judge_missing_refire_next_action,
+    record_terminal_judge_at, refire_next_action_for, stamp_run_stage_at,
+    HALT_PARKED, HALT_WAITS_ON_FIELD, STOP_AFTER_KEY, STOP_AFTER_PLAN, parked_next_action, parked_waits_on_detail,
+    parked_waits_on_reason,
+    HALT_CITATION_UNBACKED, HALT_DEPENDENTS_UNSTARTED, HALT_DESIGN_REVIEW, HALT_EXEC_REFUSED, HALT_MISALIGNED,
+    HALT_NO_DISPATCHABLE_EXECUTOR, HALT_RESEARCH, HALT_RESEARCH_BELT, HALT_REVIEW_BLOCKED, HALT_REVIEWER_UNREADY,
+    HALT_SPLIT,
 )
 from coordinator_core.ops.dispatch_emit.rag_use import RESTORE_MESSAGE
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
@@ -49,6 +56,8 @@ DISPOSITION_LOST = "lost"
 STATUS_CLOSED = "closed"
 HALT_RUN_BASE_FIELD = "run_base_sha"
 HALT_ENGINE_FIELD = "engine_sha"
+#: `halted.json` key holding the one command that resumes the run (`halt_pauses.resume_command_for`).
+HALT_RESUME_COMMAND_FIELD = "resume_command"
 SUPERSEDED_BY_REFIRE = "superseded-by-refire"
 HALT_REASON_FIELD = "reason"
 HALT_RUN_ARTIFACTS_FIELD = "run_artifacts"
@@ -185,7 +194,8 @@ def _fixture_edits(record_dir: Path, record: object = None) -> list:
     return [e for e in edits if isinstance(e, dict)] if isinstance(edits, list) else []
 
 
-def _write(record_dir: Path, payload: dict) -> Path:
+def _write(record_dir: Path, payload: dict, *, mirror: bool = True) -> Path:
+    """Write `halted.json`; a `halted` payload with withheld paths is mirrored to the index unless `mirror=False`."""
     target = record_dir / HALTED_FILE
     if payload.get("status") == STATUS_HALTED:
         from coordinator_core.ops.dispatch_emit import test_leg_freshness
@@ -204,6 +214,8 @@ def _write(record_dir: Path, payload: dict) -> Path:
     root = _root_of(Path(record_dir))
     if root is not None:
         halted_withheld_index.record_claim(root, Path(record_dir).name)
+    if mirror and payload.get("status") == STATUS_HALTED and _withheld_of(payload):
+        _index_call("add_run", Path(record_dir), _withheld_of(payload), sizing_rel=payload.get("sizing_rel") or None)
     return target
 
 
@@ -485,6 +497,36 @@ def refused_path_entries(record_dir: Path, refused: Optional[list]) -> list:
     return out
 
 
+_KIND_REASONS = {
+    "ledger-check": "the ledger check found rows unstarted or unaccounted for",
+    "commit": "the run's commit step did not complete",
+    HALT_PARKED: "run parked until its blockers finish or the stop-after phase is resumed",
+    HALT_RAG_CORPUS_DOWN: "the example-retrieval-repo corpus was unavailable; restore it and refire",
+    HALT_JUDGE_MISSING: "the run finished without a terminal judge verdict; refire to record one",
+    HALT_REVIEWER_UNREADY: "plan-blitz returned no usable reviewer verdict; a refire can clear it",
+    HALT_DEPENDENTS_UNSTARTED: "dependent rows were never started",
+    HALT_NO_DISPATCHABLE_EXECUTOR: "unexecuted code rows remain and no executor leg was emitted for any of them",
+    HALT_MISALIGNED: "the EM-stated size is M or below but the engine sized the work XL or XXL",
+    HALT_SPLIT: "the work was split into several trees and needs a human decision",
+    HALT_CITATION_UNBACKED: "the docs-checker cited a call the run's transcripts do not show",
+    HALT_RESEARCH: "a research stage halted the run",
+    HALT_RESEARCH_BELT: "a research-belt agent matched the run and could not do its job",
+    HALT_DESIGN_REVIEW: "the design route needs the PM's recorded design approval",
+    HALT_EXEC_REFUSED: "the harness refused the scout's sizing-assemble exec",
+    HALT_REVIEW_BLOCKED: "the review gate blocked the run",
+    HALT_POST_LAND_TRIPWIRE_RED: "a tripwire went red after the run landed",
+    "criterion_not_met": "the plan's exit criterion was not met",
+    "co_tenant_dependency": "the run depends on a co-tenant run that has not landed",
+    "ledger_rows_unstarted": "ledger rows were never started",
+    "fire_ended": "the fire ended before the run finished; a refire resumes the kept work",
+}
+
+
+def halt_reason_for(halted: str) -> str:
+    """One-line meaning of halt kind `halted`; an unknown kind names the stage. Never "no reason recorded"."""
+    return _KIND_REASONS.get(halted) or f"run halted at stage {halted}; the halting stage gave no detail"
+
+
 def write_halt_marker(
     record_dir: Path,
     *,
@@ -498,10 +540,21 @@ def write_halt_marker(
     next_action: Optional[dict] = None,
     held_rows: Optional[list] = None,
     refused_paths: Optional[list] = None,
+    marker_only: bool = False,
+    waits_on: object = None,
 ) -> Path:
     """Write the `halted` marker into `record_dir` (created if absent); return its path.
 
-    `plan`, the blocking key, the blocking items, the reason, the next_action, the refused paths and the base are written only when given (the base
+    A `parked` halt always lands `reason`, `waits_on` (blocker run ids, else `{stop_after: plan}`) and a refire
+    `next_action` carrying the human text as `detail`; a given `reason` or `waits_on` is kept. Only a stage-wait
+    park (blockers) is resumed by the engine: a `stop_after` park's envelope is recorded, never spooled.
+
+    `marker_only` stops after the marker: no `run-stage.json` stamp and no resume build, so a halt of a run
+    that may still be live leaves every other file of the run untouched.
+
+    A halt with no given `reason` lands `halt_reason_for(halted)`, so no marker is written reasonless.
+
+    `plan`, the blocking key, the blocking items, the next_action, the refused paths and the base are written only when given (the base
     only when 40-hex; next_action only when `halt_refire.is_refire_next_action` or `is_exit_next_action` accepts it), so other halts' markers are unchanged.
     `refused_paths` (a landing refusal's differing paths) lands as `refused_paths: [{path, measured, landing}]`, every path kept (`refused_path_entries`).
     """
@@ -525,9 +578,22 @@ def write_halt_marker(
         if entries:
             payload[HALT_REFUSED_PATHS_FIELD] = entries
     accepted = next_action is not None and (is_refire_next_action(next_action) or is_exit_next_action(next_action))
+    if halted == HALT_PARKED:
+        waits_on = waits_on if waits_on else _parked_waits_on(Path(record_dir))
+        payload[HALT_WAITS_ON_FIELD] = waits_on
+        if not reason:
+            payload[HALT_REASON_FIELD] = parked_waits_on_reason(waits_on)
+        if not accepted and sizing_rel:
+            next_action, accepted = _parked_envelope(Path(record_dir), _norm(sizing_rel), plan_rel, waits_on, next_action), True
+    if HALT_REASON_FIELD not in payload:
+        payload[HALT_REASON_FIELD] = halt_reason_for(halted)
     if not accepted and halted == HALT_RAG_CORPUS_DOWN and sizing_rel:
         next_action, accepted = refire_next_action_for(
             halted, run_id=Path(record_dir).name, sizing_rel=_norm(sizing_rel), detail=RESTORE_MESSAGE
+        ), True
+    if not accepted and halted == HALT_JUDGE_MISSING and sizing_rel:
+        next_action, accepted = judge_missing_refire_next_action(
+            run_id=Path(record_dir).name, sizing_rel=_norm(sizing_rel)
         ), True
     if accepted:
         payload[HALT_NEXT_ACTION_FIELD] = next_action
@@ -535,6 +601,9 @@ def write_halt_marker(
     if run_base_sha:
         payload[HALT_RUN_BASE_FIELD] = run_base_sha
     from coordinator_core.ops.dispatch_emit import halt_resume_record
+    from coordinator_core.ops.dispatch_emit.halt_pauses import resume_command_for
+
+    payload[HALT_RESUME_COMMAND_FIELD] = resume_command_for(Path(record_dir).name)
 
     running_engine = halt_resume_record.engine_sha()
     if running_engine is not None:
@@ -547,10 +616,36 @@ def write_halt_marker(
     target = _write(Path(record_dir), payload)
     if splits and splits != prior:
         alert_live_gem(root, Path(record_dir).name, splits)
+    if marker_only:
+        return target
     stamp_run_stage_at(Path(record_dir), "halted")
     if sizing_rel:
         _schedule_resume_build(Path(record_dir))
     return target
+
+
+def _parked_waits_on(record_dir: Path) -> "list | dict":
+    """The blockers of the run's unstarted stage-wait record, else `{stop_after: plan}`."""
+    root = _target_root(record_dir)
+    try:
+        from coordinator_core.ops.dispatch_emit import stage_wait
+
+        record = stage_wait.read(root, record_dir.name) if root is not None else None
+        blockers = sorted({b["ref"] for b in stage_wait.typed_blockers(record)}) if record and not record.get("started") else []
+    except Exception:  # noqa: BLE001 -- an unreadable wait record reads as the stop-after park
+        blockers = []
+    return blockers or {STOP_AFTER_KEY: STOP_AFTER_PLAN}
+
+
+def _parked_envelope(record_dir: Path, sizing_rel: str, plan_rel: Optional[str], waits_on: object, given: object) -> dict:
+    """The refire envelope of a parked halt; a given string `next_action` is its detail when the envelope accepts it."""
+    for detail in (given if isinstance(given, str) and given.strip() else None, parked_waits_on_detail(waits_on, plan_rel)):
+        if detail is None:
+            continue
+        envelope = refire_next_action_for(HALT_PARKED, run_id=record_dir.name, sizing_rel=sizing_rel, detail=detail)
+        if is_refire_next_action(envelope):
+            return envelope
+    return refire_next_action_for(HALT_PARKED, run_id=record_dir.name, sizing_rel=sizing_rel, detail=parked_next_action(plan_rel))
 
 
 def _earliest_run_base(record_dir: Path, given: Optional[str]) -> Optional[str]:
@@ -811,6 +906,22 @@ def own_halt_named(repo_root: Path, run_id: object, sizing_rel: str) -> bool:
     if not isinstance(bound, str) or PurePosixPath(_norm(bound)).stem != PurePosixPath(_norm(sizing_rel)).stem:
         return False
     return halted_run_named(repo_root, run_id, sizing_rel) is not None
+
+
+def still_halted_for(repo_root: Path, run_id: object, sizing_rel: str) -> bool:
+    """True when `run_id` is a `halted` run of `sizing_rel`'s stem: a `warp-<stem>-` id, or an `ask-` id bound to the stem.
+    One marker read, no write: a `resumed` or closed run, and a run of another sizing, answer False."""
+    if not isinstance(run_id, str) or not run_id.startswith(("warp-", "ask-")) or not safe_id(run_id):
+        return False
+    stem = PurePosixPath(_norm(sizing_rel)).stem
+    if run_id.startswith("warp-") and not run_id.startswith(f"warp-{stem}-"):
+        return False
+    marker = _read(Path(repo_root) / RECORD_DIR_ROOT / run_id)
+    bound = marker.get("sizing_rel") if marker else None
+    return (
+        marker is not None and marker.get("status") == STATUS_HALTED
+        and isinstance(bound, str) and PurePosixPath(_norm(bound)).stem == stem
+    )
 
 
 class AmbiguousHaltedRuns(ValueError):
@@ -1088,15 +1199,15 @@ def rebind_blocker(repo_root: Path, run_id: str, session_id: str) -> Optional[st
 def _index_call(fn: str, record_dir: Path, *args, **kwargs) -> None:
     """Mirror a marker transition into the halted-withheld index of the checkout holding `record_dir`
     (`<root>/<RECORD_DIR_ROOT>/<run>`). Best-effort: the marker write is the truth, so an index
-    failure never fails the transition. Imported lazily: the index module imports this one."""
+    failure never fails the transition, but it is named on stderr. Imported lazily: the index module imports this one."""
     from coordinator_core.ops.dispatch_emit import halted_withheld_index as idx
 
     rd = Path(record_dir)
     target = {"add_run": idx.add_run, "remove_run": idx.remove_run}[fn]
     try:
         target(rd.parents[len(PurePosixPath(RECORD_DIR_ROOT).parts)], rd.name, *args, **kwargs)
-    except (OSError, ValueError, IndexError):
-        pass
+    except (OSError, ValueError, IndexError) as exc:
+        print(f"halted_withheld_index.{fn} failed for {rd.name}: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 def _live_index_drop(record_dir: Path) -> None:
@@ -1132,7 +1243,9 @@ def record_withheld(record_dir: Path, withheld: dict) -> bool:
     marker = _read(Path(record_dir))
     if not withheld or marker is None or marker.get("status") != STATUS_HALTED:
         return False
-    _write(Path(record_dir), {**marker, HALT_RUN_ARTIFACTS_FIELD: {"withheld": dict(sorted(withheld.items()))}})
+    _write(
+        Path(record_dir), {**marker, HALT_RUN_ARTIFACTS_FIELD: {"withheld": dict(sorted(withheld.items()))}}, mirror=False,
+    )
     _index_call(
         "add_run", record_dir, withheld,
         sizing_rel=marker.get("sizing_rel") or "", prints=_withheld_prints(record_dir, withheld),
@@ -1238,6 +1351,10 @@ def mark_halted(record_dir: Path, sizing_rel: str, marker: Optional[dict] = None
     record_dir = Path(record_dir)
     norm = _norm(sizing_rel)
     payload = {**marker, "status": STATUS_HALTED} if marker is not None else {"status": STATUS_HALTED, "sizing_rel": norm}
+    if not payload.get(HALT_RESUME_COMMAND_FIELD):
+        from coordinator_core.ops.dispatch_emit.halt_pauses import resume_command_for
+
+        payload[HALT_RESUME_COMMAND_FIELD] = resume_command_for(record_dir.name)
     _write(record_dir, payload)
     _index_call("add_run", record_dir, halted_withheld(record_dir), sizing_rel=norm)
 

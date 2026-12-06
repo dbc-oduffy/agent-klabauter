@@ -39,7 +39,7 @@ def _basic_two_row_body() -> str:
 def test_frontmatter_gate_with_row_withholds_named_row(tmp_path: Path) -> None:
     frontmatter = (
         "external_gate:\n"
-        "  - id: claude-klabauter-inbox-delivery\n"
+        "  - id: agent-klabauter-inbox-delivery\n"
         "    row: T1\n"
         "    owner_repo: some-other-repo\n"
         "    requires: commit-in-owner-repo\n"
@@ -55,7 +55,7 @@ def test_frontmatter_gate_with_row_withholds_named_row(tmp_path: Path) -> None:
 def test_frontmatter_gate_cleared_true_dispatches_the_row(tmp_path: Path) -> None:
     frontmatter = (
         "external_gate:\n"
-        "  - id: claude-klabauter-inbox-delivery\n"
+        "  - id: agent-klabauter-inbox-delivery\n"
         "    row: T1\n"
         "    owner_repo: some-other-repo\n"
         "    cleared: true\n"
@@ -70,7 +70,7 @@ def test_frontmatter_gate_cleared_true_dispatches_the_row(tmp_path: Path) -> Non
 def test_frontmatter_gate_naming_unknown_row_refuses(tmp_path: Path) -> None:
     frontmatter = (
         "external_gate:\n"
-        "  - id: claude-klabauter-inbox-delivery\n"
+        "  - id: agent-klabauter-inbox-delivery\n"
         "    row: NO-SUCH-ROW\n"
         "    cleared: false\n"
     )

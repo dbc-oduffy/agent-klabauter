@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any, Callable, Optional, Protocol
 
 from coordinator_core.box_memory import pressure
+from coordinator_core.group_em.capacity_record import TTL_S
 
 KEY_BUSY_PCT = "box.saturation_busy_pct"
 KEY_TICKS = "box.saturation_ticks"
@@ -28,6 +29,7 @@ DEFAULT_PROTECTED = (
     "claude", "claude.exe", "codex", "codex.exe",
 )
 MIN_ORPHAN_AGE_S = 5 * 60
+MIN_SAMPLE_GAP_S = 30.0
 
 
 def next_state(prev: Any, busy_pct: Optional[float], threshold: float, n: int = 3) -> tuple[dict, bool]:
@@ -51,23 +53,107 @@ def next_state(prev: Any, busy_pct: Optional[float], threshold: float, n: int = 
     return {"count": count}, count == n
 
 
-def saturation_line(alias: str, busy: Optional[float], ticks: int, top: Any) -> str:
-    """One `SATURATION` wake line naming the box and its top processes. `top` is a list of
-    `{name|comm, pid, cpu|pcpu}` dicts or preformatted strings; anything else renders as none."""
+def _num(value: Any) -> Optional[float]:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _pct_txt(value: Any) -> str:
+    n = _num(value)
+    return "?" if n is None else f"{n:.0f}"
+
+
+def saturation_line(
+    alias: str,
+    busy: Optional[float],
+    ticks: int,
+    top: Any,
+    load5: Optional[float] = None,
+    cores: Optional[int] = None,
+) -> str:
+    """One `SATURATION` wake line naming the box, its measured load and its top processes. `top` is a
+    list of `{name|comm, pid, cpu|pct|pcpu, session, repo}` dicts or preformatted strings; anything
+    else renders as none. Unknown busy, load5 or cores render `?`; busy over 100 stays as measured."""
     parts = []
     for p in top if isinstance(top, (list, tuple)) else ():
         if isinstance(p, dict):
             name = p.get("name") or p.get("comm") or "?"
-            cpu = p.get("cpu", p.get("pcpu", 0))
+            cpu = next((p[k] for k in ("cpu", "pct", "pcpu") if p.get(k) is not None), 0)
             pid = p.get("pid")
-            parts.append(f"{name}[{pid}]({cpu}%)" if pid is not None else f"{name}({cpu}%)")
+            text = f"{name}[{pid}]({_pct_txt(cpu)}%)" if pid is not None else f"{name}({_pct_txt(cpu)}%)"
+            if p.get("session") or p.get("repo"):
+                text += f" {p.get('session') or '?'}@{p.get('repo') or '?'}"
+            parts.append(text)
         else:
             parts.append(str(p))
-    busy_txt = f"{busy:.0f}%" if isinstance(busy, (int, float)) and not isinstance(busy, bool) else "?"
+    load_n = _num(load5)
+    core_n = _num(cores)
+    busy_txt = "?" if _num(busy) is None else f"{_pct_txt(busy)}%"
     return (
-        f"SATURATION box={alias} busy={busy_txt} ticks={ticks} "
-        f"top: {', '.join(parts) or 'none'}"
+        f"SATURATION box={alias} busy={busy_txt} load5={'?' if load_n is None else f'{load_n:.1f}'} "
+        f"cores={'?' if core_n is None else f'{core_n:.0f}'} ticks={ticks} "
+        f"top: {', '.join(parts) or 'none'} -- decide what to kill"
     )
+
+
+def box_busy_pct(row: Any) -> Optional[float]:
+    """Busy percent of a measured box row: a `local` row's measured `cpu_pct` first, else
+    load5/cores*100 for a non-Windows row carrying both, else `cpu_pct`, else None. `os` is the
+    `gpu_sample.host_system` spelling."""
+    if not isinstance(row, dict):
+        return None
+    if row.get("local") is True and _num(row.get("cpu_pct")) is not None:
+        return _num(row.get("cpu_pct"))
+    load5, cores = _num(row.get("load5")), _num(row.get("cores"))
+    if row.get("os") != "Windows" and load5 is not None and cores is not None and cores > 0:
+        return load5 / cores * 100.0
+    return _num(row.get("cpu_pct"))
+
+
+def _entry(raw: Any) -> tuple[int, Optional[float]]:
+    if not isinstance(raw, dict):
+        return 0, None
+    count = raw.get("count")
+    return (count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else 0), _num(
+        raw.get("sampled_at")
+    )
+
+
+def advance_boxes(
+    prev: Any,
+    rows: Any,
+    busy_pct: float,
+    ticks: int,
+    max_gap_s: float = TTL_S,
+) -> tuple[dict, list]:
+    """Advance every box's over-threshold streak: `(state, fired)`.
+
+    `state` is `{box_id: {count, sampled_at}}`, JSON-safe; `fired` lists a copy of each row (plus its
+    measured `busy`) whose streak just reached `ticks`. A sample counts only when fresh, measured and
+    newer than the last counted one; an over-threshold sample under `MIN_SAMPLE_GAP_S` after it holds
+    (a held loop does not fire on a burst); a below-threshold sample re-arms. A stale or unmeasured
+    row holds, a counted sample more than `max_gap_s` after the last restarts the streak at itself, an
+    absent box drops, and a malformed `prev` (including the old `{"count": n}` shape) is the initial state."""
+    old = prev if isinstance(prev, dict) else {}
+    state: dict = {}
+    fired: list = []
+    for row in rows if isinstance(rows, (list, tuple)) else ():
+        box_id = row.get("box_id") if isinstance(row, dict) else None
+        if not isinstance(box_id, str) or box_id in state:
+            continue
+        count, last = _entry(old.get(box_id))
+        sampled, busy = _num(row.get("sampled_at")), box_busy_pct(row)
+        counts = row.get("stale") is False and sampled is not None and busy is not None
+        if counts and (last is None or sampled > last):
+            if busy < busy_pct:
+                count, last = 0, sampled
+            elif last is None or sampled - last >= MIN_SAMPLE_GAP_S:
+                base = 0 if last is not None and sampled - last > max_gap_s else count
+                streak, hit = next_state({"count": base}, busy, busy_pct, ticks)
+                count, last = streak["count"], sampled
+                if hit:
+                    fired.append({**row, "busy": busy})
+        state[box_id] = {"count": count, "sampled_at": last}
+    return state, fired
 
 
 def is_cpu_orphan(

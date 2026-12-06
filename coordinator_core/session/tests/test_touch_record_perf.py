@@ -332,3 +332,96 @@ def test_full_read_at_realistic_length_is_under_the_bar(tmp_path):
     )
     print(detail)
     assert read_only_ms <= _BRIGHTLINE_MS, f"read seam OVER the brightline: {detail}"
+
+
+_MANY_CLAIMS = 3_000
+_DISTINCT_SIDS = 3
+_REGISTRY_DIRS = 2
+
+
+def _build_many_sid_claims(sink: Path) -> None:
+    sink.parent.mkdir(parents=True, exist_ok=True)
+    ts = 1_700_000_000.0
+    sink.write_bytes(
+        b"".join(
+            touch_record.encode_line(
+                session_id=f"sess-{i % _DISTINCT_SIDS}",
+                agent_id=None,
+                verb=touch_record.VERB_TOUCH,
+                path=f"claimed_{i}.py",
+                timestamp=ts + i,
+            )
+            for i in range(_MANY_CLAIMS)
+        )
+    )
+
+
+def test_registry_stats_are_bounded_by_distinct_sids_not_claims(tmp_path, monkeypatch):
+    """The guard's touched-file read stats the host-session registry once per
+    distinct session id per search dir, however many claims those sessions hold."""
+    from coordinator_core.session import external_registry
+
+    registry_dirs = [tmp_path / f"registry-{n}" for n in range(_REGISTRY_DIRS)]
+    for folder in registry_dirs:
+        folder.mkdir()
+    monkeypatch.setattr(external_registry, "_search_dirs", lambda directory=None: list(registry_dirs))
+
+    sink = tmp_path / "many" / "sess-reader" / "touch-record.jsonl"
+    _build_many_sid_claims(sink)
+
+    registry_stats = []
+    real_is_file = Path.is_file
+
+    def counting_is_file(self, *args, **kwargs):
+        if self.parent in registry_dirs:
+            registry_stats.append(self)
+        return real_is_file(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", counting_is_file)
+
+    projection = touch_record.project_live_claims(sink)
+
+    assert not projection.degraded
+    assert len(registry_stats) <= _DISTINCT_SIDS * _REGISTRY_DIRS, (
+        f"{len(registry_stats)} registry stats for {_MANY_CLAIMS} claims across "
+        f"{_DISTINCT_SIDS} sids and {_REGISTRY_DIRS} dirs"
+    )
+
+
+def test_many_live_claims_read_is_under_the_bar(tmp_path):
+    sink = tmp_path / "many-time" / "sess-reader" / "touch-record.jsonl"
+    _build_many_sid_claims(sink)
+    registry_root = tmp_path / "registry"
+    registry_root.mkdir()
+
+    def write_driver(path: Path, read: bool) -> None:
+        body = (
+            "from coordinator_core.session import touch_record, external_registry\n"
+            "from pathlib import Path\n"
+            f"external_registry._search_dirs = lambda directory=None: "
+            f"[Path({str(registry_root)!r})]\n"
+        )
+        if read:
+            body += f"touch_record.project_live_claims({str(sink)!r})\n"
+        path.write_text(
+            f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parents[3])!r})\n"
+            + body,
+            encoding="utf-8",
+        )
+
+    driver = tmp_path / "many-driver.py"
+    floor_driver = tmp_path / "many-floor-driver.py"
+    write_driver(driver, True)
+    write_driver(floor_driver, False)
+
+    floor = batched_process_time_ms([sys.executable, str(floor_driver)], k=_K_FULL_READ)
+    result = batched_process_time_ms([sys.executable, str(driver)], k=_K_FULL_READ)
+    assert floor["rc"] == 0 and result["rc"] == 0, f"{floor!r} {result!r}"
+    assert result["procs_per_call"] == pytest.approx(
+        _bare_interpreter_procs_per_call(tmp_path), abs=0.01
+    )
+
+    read_only_ms = round(result["process_time_ms"] - floor["process_time_ms"], 3)
+    assert read_only_ms <= _BRIGHTLINE_MS, (
+        f"{_MANY_CLAIMS}-claim read cost {read_only_ms}ms over the {_BRIGHTLINE_MS}ms bar"
+    )

@@ -10,8 +10,8 @@ opts a repo out of fleet iteration (relevant only for the meta-repo snapshot).
 PM ruling 2026-07-29 — GitHub API call removed. This section previously shelled out to
 ``gh repo view <slug> --json visibility,isArchived,isFork,defaultBranchRef,pushedAt`` per
 coordinator root (parity with bash:1311/1428, carried forward faithfully during the
-bash-to-Python port). That is a live remote call on claude-klabauter's emission path, which does not
-belong here — claude-klabauter emits authoritative disk-truth; GitHub repo metadata is remote state,
+bash-to-Python port). That is a live remote call on agent-klabauter's emission path, which does not
+belong here — agent-klabauter emits authoritative disk-truth; GitHub repo metadata is remote state,
 and the fleet query surface belongs to cockpit (see project CLAUDE.md § Project Overview).
 It was also an output-determinism defect: on any ``gh`` failure the code already degraded to
 the local_fs fallback below, so the emitted record already differed by network availability.
@@ -33,13 +33,13 @@ Port of: emit-cockpit-snapshot.sh (DoE 07eedcfb, 2026-07-19) — § SECTION 7,
   2026-07-29 per the PM ruling above).
 Spec backlink: pln-tc-3-emission-stack-python-por-c9595b § P07
 
-Consumer deduplication contract (S3-F7 deferral — NOT a claude-klabauter fix; cockpit's responsibility):
-Post-cutover, cockpit receives coordinator_roots entries for claude-klabauter from TWO sources:
-(1) the meta-repo's fleet census (working-repos.yaml walk), and (2) claude-klabauter's own
+Consumer deduplication contract (S3-F7 deferral — NOT a agent-klabauter fix; cockpit's responsibility):
+Post-cutover, cockpit receives coordinator_roots entries for agent-klabauter from TWO sources:
+(1) the meta-repo's fleet census (working-repos.yaml walk), and (2) agent-klabauter's own
 self-report (element [0] of its own snapshot). Cockpit MUST deduplicate coordinator_roots by
 ``repo`` slug across all ingested snapshots (latest-wins / self-report-authority). Failure to
-deduplicate would cause claude-klabauter to appear twice in the fleet-census view. This is a
-tracked follow-up on cockpit's side (self-report-authority model). Claude-klabauter emits correctly per
+deduplicate would cause agent-klabauter to appear twice in the fleet-census view. This is a
+tracked follow-up on cockpit's side (self-report-authority model). Agent-klabauter emits correctly per
 the plan; the deduplication contract lives at the consumer layer.
 """
 
@@ -147,7 +147,7 @@ def collect(ctx: EmitContext) -> tuple[list[dict], list[dict]]:
     """Build the CoordinatorRoots array (element [0] = emitting repo R, then the fleet when working-repos.yaml is present).
 
     Stale "local meta-repo" attribution corrected. Post-cutover,
-    element [0] is the EMITTING repo (claude-klabauter when claude-klabauter is emitting, ~/.claude
+    element [0] is the EMITTING repo (agent-klabauter when agent-klabauter is emitting, ~/.claude
     when ~/.claude is emitting). The old phrasing was only accurate for meta-repo snapshots.
 
     PM ruling 2026-07-29 — every record is now local_fs (no ``gh`` call); ``malformed`` stays

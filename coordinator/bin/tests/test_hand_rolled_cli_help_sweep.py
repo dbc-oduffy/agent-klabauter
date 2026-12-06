@@ -21,7 +21,7 @@ failure: it never got a chance to answer `--help` before DoE-clone
 resolution ran unconditionally first and failed. Fixed by answering
 `--help`/`-h` directly, ahead of any clone/registry resolution -- see
 `claude-author.py`'s `_USAGE` and the module header. The dedicated test class
-below exercises the registry-absent condition explicitly (`REPO_DOE_CLAUDE`
+below exercises the registry-absent condition explicitly (`REPO_CONTENT_ROOT`
 unset, `CLAUDE_AUTHOR_MACHINE_LOCAL_BIN` pointed at a nonexistent path), since
 that is the exact publish-sandbox shape the gate failure reproduced.
 
@@ -59,6 +59,11 @@ pytestmark = [
 # Every hand-rolled trampoline fixed by the 2026-08-14 publish-round chunk,
 # relative to coordinator/bin/, invoked as `python3 <file> --help`.
 _SWEPT_HELP_ENTRYPOINTS = (
+    "claude-coordinator.py",
+    "unimatrix-peer-vibe.py",
+    "unimatrix-vibe-hook-preagent-drain.py",
+    "unimatrix-vibe-hook-sessionstart.py",
+    "vibe-status-companion.py",
     "codex-coordinator.py",
     "coordinator-codex.py",
     "box-launch-windowless.py",
@@ -81,7 +86,7 @@ _SWEPT_HELP_ENTRYPOINTS = (
     "merge-assemble.py",
     "orient-assemble.py",
     "pickup-assemble.py",
-    "remove-claude-klabauter-precommit-hook.py",
+    "remove-agent-klabauter-precommit-hook.py",
     "review-assemble.py",
     "review-exec-auth-stamp.py",
     "roadmap-number-stubs.py",
@@ -179,9 +184,12 @@ _SEPARATELY_TESTED_ENTRYPOINTS = frozenset({
 # this already-large legacy population. Verifying/fixing any one of these is
 # a separate, scoped follow-up, not this guard's job.
 _LEGACY_UNVERIFIED_ENTRYPOINTS = frozenset({
+    "muse-coordinator.py",  # trap: --help execs the installed muse CLI; box-dependent
+    "vibe-coordinator.py",  # trap: --help execs the installed vibe CLI; box-dependent
     "baseline-export.py",  # --help rejected: demands -- runner argv first
     "coordinator-ensure-hooks-fleet.py",  # --help exits 0 with no stdout
     "statusline.py",  # harness status-line renderer: reads stdin JSON, has no --help surface
+    "unimatrix-vibe-hook-boot.py",  # hooks.toml launcher: argv[0] is the target script; --help is a missing target, exits 0
     "advance-tracker-status.py",
     "agent-worktree-sweep.py",
     "aggregate-chain-loe.py",
@@ -224,7 +232,7 @@ _LEGACY_UNVERIFIED_ENTRYPOINTS = frozenset({
     "check-harvest-debt.py",
     "check-machine-local-regeneratability.py",
     "check-machine-path-leak.py",
-    "check-claude-klabauter-doctor-sentinel.sh",
+    "check-agent-klabauter-doctor-sentinel.sh",
     "check-mcp-versions.py",
     "check-multi-event-hook-hardcoded-event.py",
     "check-no-illegal-paths.py",
@@ -605,7 +613,7 @@ class TestClaudeAuthorHelp(unittest.TestCase):
         import os
 
         env = dict(os.environ)
-        env.pop("REPO_DOE_CLAUDE", None)
+        env.pop("REPO_CONTENT_ROOT", None)
         # Simulate the publish sandbox: machine-local unresolvable, so any
         # rung that actually reaches the registry would fail loud rather
         # than silently succeeding via a real local registry on this box.

@@ -175,23 +175,23 @@ def _build_stub_tree(tmp_path: Path) -> Dict[str, Path]:
     (coord_root / "lib").mkdir(parents=True)
     (claude_home / ".claude" / "bin").mkdir(parents=True)
 
-    # `claude_klabauter_root` is a SEPARATE fixture tree from `coord_root` -- the
+    # `agent_klabauter_root` is a SEPARATE fixture tree from `coord_root` -- the
     # executable `bin/` surface (`claude-author`)
-    # migrated wholesale to claude-klabauter in commit `b644d5a9` (2026-07-22),
+    # migrated wholesale to agent-klabauter in commit `b644d5a9` (2026-07-22),
     # so production code now resolves these paths under
-    # `<claude_klabauter_root>/coordinator/bin/...`, distinct from the DoE clone's
+    # `<agent_klabauter_root>/coordinator/bin/...`, distinct from the DoE clone's
     # `coord_root` (which still correctly houses `templates/`). Mirroring
     # that split here (rather than leaving these files under `coord_root/bin`)
     # is what lets this fixture prove the real call sites resolve the right
     # root for each -- a stub tree that put both under one root could not
-    # distinguish "resolved coord_root" from "resolved claude_klabauter_root" by
+    # distinguish "resolved coord_root" from "resolved agent_klabauter_root" by
     # accident.
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
 
     # claude-author wrapper source -- installed via pure-Python cp+chmod, not a
     # subprocess call; content is irrelevant, executability + copy fidelity is.
-    wrapper_src = claude_klabauter_root / "coordinator" / "bin" / "claude-author.py"
+    wrapper_src = agent_klabauter_root / "coordinator" / "bin" / "claude-author.py"
     wrapper_src.write_text("#!/bin/sh\necho fake-claude-author\n")
     wrapper_src.chmod(0o755)
 
@@ -199,7 +199,7 @@ def _build_stub_tree(tmp_path: Path) -> Dict[str, Path]:
         "coord_root": coord_root,
         "doe_clone": doe_clone,
         "claude_home": claude_home,
-        "claude_klabauter_root": claude_klabauter_root,
+        "agent_klabauter_root": agent_klabauter_root,
     }
 
 
@@ -331,7 +331,7 @@ def test_unrecognized_argument_exits_two(capsys):
 
 def test_main_requires_plugin_root_and_doe_clone_env(monkeypatch):
     monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
-    monkeypatch.delenv("REPO_DOE_CLAUDE", raising=False)
+    monkeypatch.delenv("REPO_CONTENT_ROOT", raising=False)
     rc = maximalist.main([])
     assert rc == 1
 
@@ -345,7 +345,7 @@ def test_full_success_returns_zero_and_calls_every_phase_in_order(stub_env):
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -371,21 +371,21 @@ def test_full_success_returns_zero_and_calls_every_phase_in_order(stub_env):
 
 def test_registry_seeds_run_before_install_health_run(stub_env, capsys):
     """install-health-run's trusted-root guard anchors on the `repos.content_root`
-    and `repos.claude_klabauter` keys; on a fresh home it must run after they are
+    and `repos.agent_klabauter` keys; on a fresh home it must run after they are
     seeded or it refuses the coordinator clone and halts the chain
     (claude-klabauter#15)."""
     maximalist.run(
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
     out = capsys.readouterr().out
     health = out.index("install-health-run (Phase 3 Step 1b")
     assert out.index("Seed repos.content_root registry key") < health
-    assert out.index("Seed repos.claude_klabauter registry key") < health
+    assert out.index("Seed repos.agent_klabauter registry key") < health
 
 
 def test_standalone_plugin_clone_skips_the_doe_launch_chain(stub_env):
@@ -400,7 +400,7 @@ def test_standalone_plugin_clone_skips_the_doe_launch_chain(stub_env):
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(plugin),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -417,7 +417,7 @@ def test_halts_on_required_failure(stub_env, monkeypatch):
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -437,7 +437,7 @@ def test_advisory_failure_continues_chain_to_completion(stub_env, monkeypatch):
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -464,7 +464,7 @@ def test_step7_scaffold_raw_oserror_is_advisory_not_fatal(stub_env, monkeypatch)
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -482,7 +482,7 @@ def test_check_only_skips_mutating_not_singularity(stub_env):
         check_only=True,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -531,7 +531,7 @@ def test_compileall_failure_is_advisory_not_fatal(stub_env, monkeypatch):
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -553,7 +553,7 @@ def test_compileall_skipped_under_check_only(stub_env, monkeypatch):
         check_only=True,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -580,7 +580,7 @@ def test_compileall_runs_under_each_resolved_interpreter(stub_env, monkeypatch):
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -608,7 +608,7 @@ def test_claude_author_wrapper_symlinks_to_settings_bin_target(stub_env, monkeyp
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -641,7 +641,7 @@ def _run_install_claude_author_wrapper(stub_env, monkeypatch):
         str(stub_env["claude_home"]),
         False,
         orch,
-        str(stub_env["claude_klabauter_root"]),
+        str(stub_env["agent_klabauter_root"]),
         settings_bin,
     )
     return stub_env["claude_home"] / ".local" / "bin" / "claude-author"
@@ -762,14 +762,14 @@ def test_claude_author_wrapper_converges_foreign_root_body(stub_env, monkeypatch
     dst.write_text("#!/bin/sh\necho foreign-root-regular-file\n")
     dst.chmod(0o755)
 
-    claude_klabauter_root = stub_env["claude_klabauter_root"]
-    src = claude_author_wrapper_source(claude_klabauter_root)
+    agent_klabauter_root = stub_env["agent_klabauter_root"]
+    src = claude_author_wrapper_source(agent_klabauter_root)
 
     result = _run_install_claude_author_wrapper(stub_env, monkeypatch)
     assert result.is_symlink() and Path(os.readlink(result)) == target
     assert target.read_bytes() == src.read_bytes()
     assert target.stat().st_mode & stat.S_IXUSR
-    assert _byte_copied_body_matches_source("claude-author", target, claude_klabauter_root)
+    assert _byte_copied_body_matches_source("claude-author", target, agent_klabauter_root)
 
     inode = target.stat().st_ino
     _run_install_claude_author_wrapper(stub_env, monkeypatch)
@@ -777,12 +777,12 @@ def test_claude_author_wrapper_converges_foreign_root_body(stub_env, monkeypatch
 
 
 def test_claude_author_wrapper_missing_source_is_fatal(stub_env):
-    (stub_env["claude_klabauter_root"] / "coordinator" / "bin" / "claude-author.py").unlink()
+    (stub_env["agent_klabauter_root"] / "coordinator" / "bin" / "claude-author.py").unlink()
     rc = maximalist.run(
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -795,7 +795,7 @@ def test_defender_offer_skips_cleanly_on_non_windows_host(stub_env, monkeypatch)
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -900,7 +900,7 @@ def test_defender_offer_no_targets_never_calls_add_mppreference(monkeypatch):
 #
 # Step 3.5c used to run `bash <coord_root>/bin/gen-settings-hooks.sh`. That .sh
 # is itself only an sh/python polyglot trampoline that re-execs python and
-# imports THIS repo's coordinator_core.install.gen_settings_hooks -- so claude-klabauter
+# imports THIS repo's coordinator_core.install.gen_settings_hooks -- so agent-klabauter
 # was spawning a cold bash.exe (break-class on Windows, CLAUDE.md § Runtime
 # conventions) purely to round-trip back into its own module. The step now
 # calls generate() in-process.
@@ -922,7 +922,7 @@ def test_step35c_calls_python_generator_and_never_spawns_bash(stub_env, monkeypa
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -942,7 +942,7 @@ def test_step35c_generator_failure_is_still_fatal(stub_env, monkeypatch):
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -983,7 +983,7 @@ def test_step35c_honours_operator_kill_switch_through_new_call_path(stub_env, mo
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(sandbox_home),
     )
@@ -1019,7 +1019,7 @@ def test_step35c_marker_skip_surfaces_in_orchestrator_output_and_summary(stub_en
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(sandbox_home),
     )
@@ -1069,7 +1069,7 @@ def test_c13_no_phase_spawns_bash(stub_env, monkeypatch):
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -1085,7 +1085,7 @@ def test_c13_check_only_forwarded_to_each_native_phase(stub_env):
         check_only=True,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -1109,7 +1109,7 @@ def test_c13_register_coordinator_mirror_receives_resolved_live_path(stub_env, m
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -1128,7 +1128,7 @@ def test_c13_register_coordinator_mirror_unresolvable_live_path_is_fatal(stub_en
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -1143,7 +1143,7 @@ def _run_live(stub_env, **kw):
         check_only=kw.pop("check_only", False),
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
         **kw,
@@ -1182,7 +1182,7 @@ def test_completed_run_writes_stamp_and_receipt_after_skipped_summary(stub_env, 
     assert receipt["coordinator_version"] == "9.8.7"
     assert receipt["phases_ran"] and all(isinstance(d, str) for d in receipt["phases_ran"])
     assert "Phase 4 (~/.claude git-tracking offer)" in {e["id"] for e in receipt["phases_skipped"]}
-    assert out.index("SKIPPED PHASES") < out.index("Recorded setup_concluded_at")
+    assert out.index("SKIPPED PHASES") < out.index("Recorded successful setup receipt")
 
 
 def test_plugin_version_is_none_on_missing_or_malformed_plugin_json(stub_env):
@@ -1234,7 +1234,7 @@ def test_c13_platform_localize_failure_is_fatal_not_advisory(stub_env, monkeypat
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -1507,7 +1507,7 @@ def test_resolve_coordinator_live_path_falls_back_to_tier2_on_tier1_error(monkey
 
 
 # ---------------------------------------------------------------------------
-# Phase 3 Step 3 (partial) -- best-effort seed repos.claude_klabauter
+# Phase 3 Step 3 (partial) -- best-effort seed repos.agent_klabauter
 #
 # Cross-repo ask (claude-central-em, 2026-07-22, "Ask 1"): neither install
 # ordering ever wrote this registry key, so it has only ever resolved on this
@@ -1521,14 +1521,14 @@ from coordinator_core.install import _shared as _shared_module
 from coordinator_core import machine_resolver as _machine_resolver_module
 
 
-def _real_claude_klabauter_clone_root() -> Path:
+def _real_agent_klabauter_clone_root() -> Path:
     """The repo root maximalist.py's own in-process path derivation resolves
     to -- computed the same way the production code does, so tests assert
     against the real invariant rather than a hardcoded guess."""
     return Path(maximalist.__file__).resolve().parents[2]
 
 
-def test_seed_claude_klabauter_argv_composed_with_key_and_derived_path(stub_env, monkeypatch):
+def test_seed_agent_klabauter_argv_composed_with_key_and_derived_path(stub_env, monkeypatch):
     """(a) The seed argv is composed with the right registry key and a path
     whose coordinator_core/ subdir exists (this repo itself, since the
     derivation is based on maximalist.py's own on-disk location)."""
@@ -1543,27 +1543,26 @@ def test_seed_claude_klabauter_argv_composed_with_key_and_derived_path(stub_env,
 
     monkeypatch.setattr(maximalist, "_run", _recording_run)
     monkeypatch.setattr(_machine_resolver_module, "registry_get", lambda key: None)
-    monkeypatch.setattr(_machine_resolver_module, "retire_paired_content_root_key", lambda key: False)
 
     rc = maximalist.run(
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
     assert rc == 0
 
-    expected_root = _real_claude_klabauter_clone_root()
+    expected_root = _real_agent_klabauter_clone_root()
     assert (expected_root / "coordinator_core").is_dir()
-    claude_klabauter_seed_calls = [c for c in captured if "repos.claude_klabauter" in c]
-    assert claude_klabauter_seed_calls == [
-        ["fake-ml-cli", "set", "repos.claude_klabauter", str(expected_root)]
+    agent_klabauter_seed_calls = [c for c in captured if "repos.agent_klabauter" in c]
+    assert agent_klabauter_seed_calls == [
+        ["fake-ml-cli", "set", "repos.agent_klabauter", str(expected_root)]
     ]
 
 
-def test_seed_claude_klabauter_check_only_does_not_invoke_machine_local(stub_env, monkeypatch):
+def test_seed_agent_klabauter_check_only_does_not_invoke_machine_local(stub_env, monkeypatch):
     """(b) --check-only must not shell out to machine-local for this seed --
     resolve_machine_local_cli must never even be called."""
     resolve_calls = []
@@ -1586,20 +1585,20 @@ def test_seed_claude_klabauter_check_only_does_not_invoke_machine_local(stub_env
         check_only=True,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
     assert rc == 0
     assert resolve_calls == []
-    assert [c for c in captured if "repos.claude_klabauter" in c] == []
+    assert [c for c in captured if "repos.agent_klabauter" in c] == []
 
 
-def test_seed_claude_klabauter_machine_local_absent_degrades_to_note(stub_env, monkeypatch, capsys):
+def test_seed_agent_klabauter_machine_local_absent_degrades_to_note(stub_env, monkeypatch, capsys):
     """(c) When machine-local cannot be resolved at all (no sibling CLI, no
     PATH fallback), the block must print a NOTE and continue -- never raise.
     `shutil.which` is faked to miss ONLY "machine-local" (delegating every
-    other lookup, e.g. gen-claude-klabauter-live-root-pointer.py's own python3/python probe,
+    other lookup, e.g. gen-agent-klabauter-live-root-pointer.py's own python3/python probe,
     to the real resolver) so this test isolates the seed block's own
     degrade-to-NOTE path from unrelated advisory phases elsewhere in the chain."""
     monkeypatch.setattr(_shared_module, "resolve_machine_local_cli", lambda plugin_root: None)
@@ -1612,17 +1611,17 @@ def test_seed_claude_klabauter_machine_local_absent_degrades_to_note(stub_env, m
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
     assert rc == 0
     err = capsys.readouterr().err
     assert "NOTE: machine-local not yet on PATH" in err
-    assert "repos.claude_klabauter" in err
+    assert "repos.agent_klabauter" in err
 
 
-def test_seed_claude_klabauter_missing_coordinator_core_warns_and_skips(stub_env, monkeypatch, tmp_path, capsys):
+def test_seed_agent_klabauter_missing_coordinator_core_warns_and_skips(stub_env, monkeypatch, tmp_path, capsys):
     """Sanity guard: if the derived clone root has no coordinator_core/
     subdir (the wrong-directory trap named in the cross-repo ask -- an
     unrelated bin/ at repo root cannot be told apart from the real one by a
@@ -1635,13 +1634,13 @@ def test_seed_claude_klabauter_missing_coordinator_core_warns_and_skips(stub_env
     # never observe a miss). "some-unrelated-bin/install/maximalist.py" has no
     # coordinator_core ancestor at all, matching the wrong-directory trap this
     # guard exists to catch (an unrelated bin/ that isn't the real tree).
-    fake_file = tmp_path / "not-claude-klabauter" / "some-unrelated-bin" / "install" / "maximalist.py"
+    fake_file = tmp_path / "not-agent-klabauter" / "some-unrelated-bin" / "install" / "maximalist.py"
     fake_file.parent.mkdir(parents=True)
     monkeypatch.setattr(maximalist, "__file__", str(fake_file))
 
     # NOTE: resolve_machine_local_cli is also called by the sibling
     # repos.content_root seed block above this one in the same phase, so the
-    # discriminating assertion is "no repos.claude_klabauter _run call" (below),
+    # discriminating assertion is "no repos.agent_klabauter _run call" (below),
     # not "resolve_machine_local_cli was never called at all".
     captured = []
     real_run = maximalist._run
@@ -1656,12 +1655,12 @@ def test_seed_claude_klabauter_missing_coordinator_core_warns_and_skips(stub_env
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
     assert rc == 0
-    assert [c for c in captured if "repos.claude_klabauter" in c] == []
+    assert [c for c in captured if "repos.agent_klabauter" in c] == []
     err = capsys.readouterr().err
     assert "no coordinator_core/ subdir" in err
 
@@ -1712,7 +1711,7 @@ def _run_with_env_resolved_home(stub_env, tmp_path, monkeypatch, **env):
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
     )
 
@@ -1775,7 +1774,7 @@ def test_f2_path_prepend_uses_canonical_settings_home_not_claude_home_dir(
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -1834,7 +1833,7 @@ def _run_kwargs(stub_env):
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -2004,7 +2003,7 @@ def test_msys_mount_form_doe_clone_is_normalized_before_every_downstream_use(stu
     where it comes back as the MSYS mount form `/x/coordinator-content-repo`. Every consumer
     downstream of here is a native-Windows process that reads a leading `/x/` as
     drive-relative `C:\x\coordinator-content-repo`, so the form has to be repaired ONCE at
-    ingest — before the REPO_DOE_CLAUDE env overlay handed to child phases and
+    ingest — before the REPO_CONTENT_ROOT env overlay handed to child phases and
     before the `repos.content_root` registry seed that the trust anchor later
     reads back.
     """
@@ -2015,7 +2014,7 @@ def test_msys_mount_form_doe_clone_is_normalized_before_every_downstream_use(stu
         check_only=True,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=mount_form,
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -2049,7 +2048,7 @@ def test_seed_content_root_verify_mismatch_reports_named_failure(stub_env, monke
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=str(stub_env["doe_clone"]),
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -2075,7 +2074,7 @@ def test_seed_content_root_verify_match_reports_verified(stub_env, monkeypatch, 
         check_only=False,
         non_interactive=True,
         coord_root=str(stub_env["coord_root"]),
-        claude_klabauter_root=str(stub_env["claude_klabauter_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
         doe_clone=doe_clone,
         claude_home_dir=str(stub_env["claude_home"]),
     )
@@ -2464,7 +2463,7 @@ def test_setup_install_global_doctrine_files_prunes_retired_rules(tmp_path, monk
     import importlib.util
 
     repo_root = Path(__file__).resolve().parents[2]
-    spec = importlib.util.spec_from_file_location("claude_klabauter_setup_under_test", repo_root / "scripts" / "setup.py")
+    spec = importlib.util.spec_from_file_location("agent_klabauter_setup_under_test", repo_root / "scripts" / "setup.py")
     setup_mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = setup_mod
     spec.loader.exec_module(setup_mod)
@@ -2538,7 +2537,7 @@ def test_kill_switch_refuses_the_claude_author_wrapper_write(stub_env, monkeypat
         str(stub_env["claude_home"]),
         False,
         maximalist._Orchestrator(),
-        str(stub_env["claude_klabauter_root"]),
+        str(stub_env["agent_klabauter_root"]),
         str(stub_env["settings_bin"]),
     )
     assert not os.path.lexists(dst)

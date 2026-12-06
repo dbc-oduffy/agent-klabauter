@@ -13,8 +13,8 @@ import ast
 from pathlib import Path
 from typing import Dict, Iterable, List, Set
 
-BIN_ROW = "claude-klabauter-coordinator-bin"
-LIB_ROW = "claude-klabauter-coordinator-lib"
+BIN_ROW = "agent-klabauter-coordinator-bin"
+LIB_ROW = "agent-klabauter-coordinator-lib"
 
 
 def field7(targets_text: str, row: str) -> Set[str]:

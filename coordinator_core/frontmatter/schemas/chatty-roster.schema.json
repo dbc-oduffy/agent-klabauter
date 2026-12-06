@@ -3,7 +3,7 @@
   "$id": "https://coordinator.local/schemas/chatty-roster.schema.json",
   "x-schema-name": "chatty-roster",
   "x-schema-version": "2.1.0",
-  "x-bump-note": "2.1.0 adds optional members[].continued_by, written by a continuation-dispatch wake. 2.0.0 removed caps and counters (the send hook is advisory-only) and named the overseer as the roster writer. RE-VENDOR: claude-klabauter vendors this schema byte-exact (coordinator_core/frontmatter/schemas/chatty-roster.schema.json).",
+  "x-bump-note": "2.1.0 adds optional members[].continued_by, written by a continuation-dispatch wake. 2.0.0 removed caps and counters (the send hook is advisory-only) and named the overseer as the roster writer. RE-VENDOR: agent-klabauter vendors this schema byte-exact (coordinator_core/frontmatter/schemas/chatty-roster.schema.json).",
   "x-bump-class": "nested-field-additive",
   "applies_to": "<run-dir>/roster.json",
   "description": "Roster of an opt-in chatty workflow run, written to <run-dir>/roster.json. Absence of the file means the run is not chatty and the guard is a no-op. Read-side rule not expressible in JSON Schema: members[].nonce values must be unique within the roster (a reader must reject duplicates). There are no caps or counters and no counters writer. The overseer agent writes this file as its first act after nonce self-ID; the emitter cannot, since there is no runId at emit time.",

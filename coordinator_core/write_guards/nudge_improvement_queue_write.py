@@ -5,7 +5,7 @@ Originally an engine-ification of DoE's retired
 (Write|Edit|MultiEdit) hook (deleted 2026-07-16, DoE ``2f8b8450``). That
 fidelity claim is now VOID (2026-07-30 escape-mechanism rework): DoE no
 longer ships that reference hook at all, and ``COORDINATOR_QUEUE_PUNT``
-appears nowhere in their tree. Claude-klabauter is the sole owner of this guard going
+appears nowhere in their tree. Agent-klabauter is the sole owner of this guard going
 forward; there is no upstream parity left to preserve, and no future reader
 should go looking for one. What follows describes THIS module's own,
 independent design.
@@ -58,9 +58,9 @@ the payload returns a deny; any internal error fails OPEN (returns None).
 to the deny when trivial or absent.
 
 Negative-spec:
-  - Does NOT replicate the retired reference hook's claude-klabauter fast-path
-    re-dispatch (this module runs inside claude-klabauter's own engine; re-dispatching
-    to claude-klabauter from here would be a self-call).
+  - Does NOT replicate the retired reference hook's agent-klabauter fast-path
+    re-dispatch (this module runs inside agent-klabauter's own engine; re-dispatching
+    to agent-klabauter from here would be a self-call).
   - Does NOT apply the pipe-row entry-count gate to ``*.yaml`` paths — a
     field-level Edit to an existing YAML entry is legitimately lower-friction
     than a Write (no new queue entry is being created); only the legacy
@@ -80,15 +80,15 @@ Negative-spec:
 2026-09-22 fixes (P143-T56): the ``_FIVE_QUESTIONS_DOC`` citation in the deny
 text is engine-relative and does not resolve when the write it is nudging is
 happening in a consumer repo's own checkout — the citation now names the
-Claude-klabauter engine repo explicitly instead of a bare path. And
+Agent-klabauter engine repo explicitly instead of a bare path. And
 ``_extract_justification`` used to judge a YAML block-scalar
 (``justification: |-``) justification "trivial" because the regex only
 captured the header line, never the indented content lines that follow it —
 it now parses the block-scalar shape and gathers those lines as the value.
 
 Spec backlink: coordinator-content-repo coordinator/docs/wiki/coordinator-tripwires.md (improvement-queue admission rule)
-Five-question detail: docs/reference/queue-admission-five-questions.md (claude-klabauter engine repo)
-Override-key reference: docs/reference/guard-override-keys.md (claude-klabauter engine repo)
+Five-question detail: docs/reference/queue-admission-five-questions.md (agent-klabauter engine repo)
+Override-key reference: docs/reference/guard-override-keys.md (agent-klabauter engine repo)
 """
 
 from __future__ import annotations
@@ -138,7 +138,7 @@ _JUSTIFICATION_LINE_RE = re.compile(
 #: in the header itself.
 _BLOCK_SCALAR_HEADER_RE = re.compile(r"^[|>][+-]?\d*$")
 
-_FIVE_QUESTIONS_DOC = "docs/reference/queue-admission-five-questions.md (claude-klabauter engine repo)"
+_FIVE_QUESTIONS_DOC = "docs/reference/queue-admission-five-questions.md (agent-klabauter engine repo)"
 
 _TRIVIAL_JUSTIFICATION_HINT = """
 [hook] Found a `justification:` line but its value was trivial ("1", "ok",

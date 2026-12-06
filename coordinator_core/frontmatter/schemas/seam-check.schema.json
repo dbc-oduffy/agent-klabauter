@@ -4,7 +4,7 @@
   "x-schema-name": "seam-check",
   "x-schema-version": "1.2.0",
   "x-bump-class": "nested-field-additive",
-  "x-bump-note": "1.0.0 -> 1.1.0 adds the non-blocking `missing-seam` finding class; 1.1.0 -> 1.2.0 adds the `unreachable` finding class; history in coordinator/schemas/SCHEMA-BUMP-HISTORY.md. RE-VENDOR: claude-klabauter.",
+  "x-bump-note": "1.0.0 -> 1.1.0 adds the non-blocking `missing-seam` finding class; 1.1.0 -> 1.2.0 adds the `unreachable` finding class; history in coordinator/schemas/SCHEMA-BUMP-HISTORY.md. RE-VENDOR: agent-klabauter.",
   "applies_to": "docs/plans/**/*.seam.yaml",
   "description": "Per-plan seam-check sidecar written by plan.seam_record beside the plan. Overwritten on each run. Bare verdict enum values live only here and in the op reply; caller-facing text spells them SEAM-REFUSED / SEAM-DRIFT.",
   "type": "object",

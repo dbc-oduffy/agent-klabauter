@@ -46,7 +46,7 @@ _GATE_SCHEMA_LITERAL = (
 # Restated (not imported) from `dispatch_emit/emit.py :: _AGENT_MODEL_GRAMMAR`
 # -- importing `emit` would cycle, since `emit` imports `compose`. A test
 # pins the two grammars equal (Design D6).
-_AGENT_MODEL_GRAMMAR = r"^[A-Za-z0-9][A-Za-z0-9_-]*$"
+_AGENT_MODEL_GRAMMAR = r"^[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)*$"
 _AGENT_MODEL_GRAMMAR_RE = re.compile(_AGENT_MODEL_GRAMMAR)
 
 _VALID_EFFORTS = frozenset({"low", "medium", "high"})

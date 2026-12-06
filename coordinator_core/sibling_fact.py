@@ -1,5 +1,5 @@
 """
-coordinator_core.sibling_fact — claude-klabauter-owned primitive: resolve a declarative
+coordinator_core.sibling_fact — agent-klabauter-owned primitive: resolve a declarative
 predicate against a sibling repo, observations only.
 
 Purpose: `gate_evidence:` (docs/plans/2026-07-26-structured-sibling-evidence-

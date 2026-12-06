@@ -169,7 +169,7 @@ def test_flag_off_message_is_unchanged_bump_copy(env, monkeypatch):
 
 
 def test_sanctioned_settings_home_passes(env):
-    dest = env["settings"] / "claude-klabauter" / "ok.txt"
+    dest = env["settings"] / "agent-klabauter" / "ok.txt"
     dest.parent.mkdir(parents=True)
 
     assert _check(env, f"echo hi > {_posix(dest)}") is None

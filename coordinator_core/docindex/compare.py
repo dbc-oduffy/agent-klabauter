@@ -7,7 +7,7 @@ and the specific disagreement, plus a standalone digest primitive for AC6b's
 zero-spawn fast-tier leg.
 
 Spec backlink:
-  claude-klabauter: docs/plans/2026-08-14-registry-indexes-are-emitted-from-their-directory.md,
+  agent-klabauter: docs/plans/2026-08-14-registry-indexes-are-emitted-from-their-directory.md,
                   plan-spine id C2b
 
 HAZARD (state/lessons/0000-00-00-hand-edit-of-generated-artifact-survives-until-next-emit.yaml,

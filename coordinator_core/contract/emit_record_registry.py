@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Dict, Iterable, List, Tuple
 
+from coordinator_core.atomic_replace import atomic_write_bytes
+
 _REPO = Path(__file__).resolve().parents[2]
 _SCHEMA_DIR = _REPO / "coordinator_core" / "frontmatter" / "schemas"
 _MEMO_SCHEMAS = (
@@ -451,8 +453,7 @@ def main(argv: List[str] | None = None) -> int:
         return 1 if bad else 0
     for key, text in rendered.items():
         outputs[key].parent.mkdir(parents=True, exist_ok=True)
-        with open(outputs[key], "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
+        atomic_write_bytes(outputs[key], text.encode("utf-8"))
     return 0
 
 

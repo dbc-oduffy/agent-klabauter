@@ -89,6 +89,80 @@ def test_both_teammates_present_discharges_the_obligation(group_em_home):
     assert result["probe"] == "subagent-dispatch-record"
 
 
+def test_codex_presence_uses_exact_live_child_and_parent_ids(group_em_home):
+    repo_root, write_sidecar = group_em_home
+    write_sidecar("agent-stale", ASSISTANT_META)
+    parent = {"sessionId": SESSION_ID, "provider": "codex"}
+    child = {"provider": "codex", "role": "worker_leg", "parentSessionId": SESSION_ID}
+    watcher = {**child, "sessionId": "watch-id", "name": "fleet-watch"}
+    wrong_parent = {**child, "sessionId": "wrong-id", "name": "gem-assistant",
+                    "parentSessionId": SESSION_ID + "0"}
+    wrong_provider = {**child, "sessionId": "claude-id", "name": "gem-assistant",
+                      "provider": "claude"}
+    self_row = {**parent, "role": "subagent", "parentSessionId": SESSION_ID, "name": "gem-assistant"}
+    wrong_role = {**child, "sessionId": "em-id", "name": "gem-assistant", "role": "em"}
+    synthetic_worker = {**child, "sessionId": "codex:run-id", "name": "gem-assistant"}
+
+    result = teammates.presence(
+        repo_root, SESSION_ID,
+        [parent, self_row, watcher, wrong_parent, wrong_provider, wrong_role, synthetic_worker],
+    )
+
+    assert result["probe"] == "box-session-inventory"
+    assert result["subagents_dir"] is None
+    assert result["unreadable"] is False
+    assert result["agents"]["fleet_watch"]["dispatch_records"] == ["watch-id"]
+    assert result["missing"] == ["group_em_assistant"]
+
+    assistant = {**child, "sessionId": "assistant-id", "name": "gem-assistant", "role": "subagent"}
+    result = teammates.presence(repo_root, SESSION_ID, [parent, watcher, assistant])
+    assert result["agents"]["group_em_assistant"]["dispatch_records"] == ["assistant-id"]
+    assert result["dispatch_required"] is False
+
+
+@pytest.mark.parametrize(("role", "parent_id"), [("subagent", None), ("worker_leg", "root-id")])
+def test_codex_child_cannot_satisfy_root_teammate_obligation(group_em_home, role, parent_id):
+    repo_root, write_sidecar = group_em_home
+    write_sidecar("agent-old-watch", WATCH_META)
+    caller = {"sessionId": SESSION_ID, "provider": "codex", "role": role,
+              "parentSessionId": parent_id}
+    watcher = {"sessionId": "nested-watch", "provider": "codex", "role": "subagent",
+               "parentSessionId": SESSION_ID, "name": "fleet-watch"}
+
+    result = teammates.presence(repo_root, SESSION_ID, [caller, watcher])
+
+    assert result["probe"] == "box-session-inventory"
+    assert result["unreadable"] is True
+    assert result["missing"] == ["fleet_watch", "group_em_assistant"]
+
+
+@pytest.mark.parametrize("box_sessions", [None, []])
+def test_known_codex_parent_without_live_row_cannot_use_claude_sidecars(
+    group_em_home, monkeypatch, box_sessions,
+):
+    repo_root, write_sidecar = group_em_home
+    write_sidecar("agent-old-watch", WATCH_META)
+    write_sidecar("agent-old-assistant", ASSISTANT_META)
+    monkeypatch.setenv("CODEX_THREAD_ID", SESSION_ID)
+
+    result = teammates.presence(repo_root, SESSION_ID, box_sessions)
+
+    assert result["probe"] == "box-session-inventory"
+    assert result["unreadable"] is True
+    assert result["subagents_dir"] is None
+    assert result["missing"] == ["fleet_watch", "group_em_assistant"]
+
+
+def test_claude_sidecars_still_serve_a_session_with_no_codex_row(group_em_home):
+    repo_root, write_sidecar = group_em_home
+    write_sidecar("agent-aaaa1", ASSISTANT_META)
+
+    result = teammates.presence(repo_root, SESSION_ID, [{"sessionId": "other", "provider": "codex"}])
+
+    assert result["probe"] == "subagent-dispatch-record"
+    assert result["agents"]["group_em_assistant"]["present"] is True
+
+
 def test_absent_assistant_is_reported_alone(group_em_home):
     repo_root, write_sidecar = group_em_home
     write_sidecar("agent-aaaa2", WATCH_META)

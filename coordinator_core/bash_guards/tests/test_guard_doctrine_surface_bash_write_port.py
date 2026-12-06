@@ -1,5 +1,5 @@
 """Port of two coordinator-content-repo doctrine bash-write fixes into the live engine
-guard (IBMDT-C10, `docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-doe-thread.md`).
+guard (IBMDT-C10, `docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-doe-thread.md`).
 
 DoE source read (dead, read-only):
 `coordinator/hooks/scripts/guard-doctrine-surface-bash-write.py`, coordinator-content-repo
@@ -301,6 +301,36 @@ def test_unimatrix_send_with_governed_filename_in_quoted_prose_is_admitted() -> 
     )
     assert guard.is_denied_bash_write(cmd_single, ("claude.md", "agents.md")) is False
     assert guard.is_denied_bash_write(cmd_double, ("claude.md", "agents.md")) is False
+
+
+@pytest.mark.parametrize(
+    "words,expected",
+    [
+        (["git", "-C", "r", "ls-tree", "--name-only", "HEAD", "CLAUDE.md"], True),
+        (["git", "show", "HEAD:CLAUDE.md"], True),
+        (["git", "diff", "--no-index", "--stat", "a", "b"], True),
+        (["git", "diff", "--", "--output=x"], True),
+        (["git", "diff", "--output=x"], False),
+        (["git", "diff", "--outp", "x"], False),
+        (["git", "diff", "--ext-diff"], False),
+        (["git", "cat-file", "--textconv", "HEAD:x"], False),
+        (["git", "-c", "a=b", "log"], False),
+        (["git", "--paginate", "log"], False),
+        (["git", "commit", "-m", "x"], False),
+        (["git", "tag", "x"], False),
+        (["GIT_EXTERNAL_DIFF=x", "git", "diff"], False),
+        (["cat", "CLAUDE.md"], False),
+    ],
+)
+def test_git_substitution_read_predicate(words: "list[str]", expected: bool) -> None:
+    assert guard._is_git_substitution_read(words) is expected
+
+
+def test_git_substitution_allowed_and_write_variant_denied_through_is_denied_bash_write() -> None:
+    ids = ("claude.md",)
+    assert guard.is_denied_bash_write('echo "$(git -C r ls-tree --name-only HEAD CLAUDE.md)"', ids) is False
+    assert guard.is_denied_bash_write('echo "$(git -C r diff --output=CLAUDE.md)"', ids) is True
+    assert guard.is_denied_bash_write('echo "$(git -C r ls-tree HEAD CLAUDE.md | tee CLAUDE.md)"', ids) is True
 
 
 def test_unimatrix_send_with_redirect_or_substitution_or_tee_still_denies() -> None:

@@ -3,7 +3,7 @@ unguarded at module scope.
 
 Why this is a gate and not a convention: `coordinator/` (the coordinator-content-repo plugin
 tree's `bin/lib`, vendored alongside this engine) carries no `__init__.py`, so
-`import coordinator.bin.lib.win_argv` resolves ONLY while the claude-klabauter root
+`import coordinator.bin.lib.win_argv` resolves ONLY while the agent-klabauter root
 happens to be on `sys.path`. Callers such as `coordinator/bin/lib/cc_invoke.py`
 insert that root and pop it again around their own imports, so an engine module
 imported after that window — for example by
@@ -144,7 +144,7 @@ def test_no_unguarded_coordinator_package_import_at_module_scope() -> None:
 
     assert not violations, (
         "module-scope import of the `coordinator` namespace package with no "
-        "ImportError fallback — resolves only while the claude-klabauter root is on "
+        "ImportError fallback — resolves only while the agent-klabauter root is on "
         "sys.path, and poisons every op registered by the importing module "
         "when it is not:\n  " + "\n  ".join(violations)
     )

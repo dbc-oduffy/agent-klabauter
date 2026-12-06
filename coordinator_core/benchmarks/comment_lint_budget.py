@@ -21,14 +21,15 @@ EM_SESSION = "em-session-budget"
 REVIEW_SESSION = "review-session-budget"
 AGENT_SESSION = "11111111-2222-3333-4444-555555555555"
 COMMENT = "# because X"
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", *args], cwd=str(repo), capture_output=True, check=True, creationflags=_NO_WINDOW,
-    )
-    return proc.stdout.decode("utf-8", errors="replace").strip()
+    from coordinator_core.git.run import run_git
+
+    done = run_git(list(args), cwd=str(repo))
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, ["git", *args], done.stderr)
+    return done.stdout.strip()
 
 
 def _commit(repo: Path, rel: str, text: str, message: str) -> str:

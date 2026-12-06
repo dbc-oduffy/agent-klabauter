@@ -4,7 +4,7 @@ spawn resolving a repo root for a `scope="none"` op.
 
 For a `scope="none"` op, `cc_invoke.lib._should_pass_repo` discards the
 caller's root before spawn (never forwarded on argv), and the underlying
-`coordinator_core.invoke` child always runs `cwd=claude_klabauter_root` — a root the
+`coordinator_core.invoke` child always runs `cwd=agent_klabauter_root` — a root the
 caller computes is never transmitted, however it was obtained. Each CLI
 below used to violate this in a different, incompatible way:
 
@@ -170,7 +170,7 @@ _reap_findings = _load_by_path(
 )
 
 
-def test_reap_native_calls_cc_invoke_without_claude_klabauter_root_kwarg(monkeypatch):
+def test_reap_native_calls_cc_invoke_without_agent_klabauter_root_kwarg(monkeypatch):
     seen = {}
 
     def _fake_cc_invoke(op, params, repo_root, **kwargs):
@@ -186,4 +186,4 @@ def test_reap_native_calls_cc_invoke_without_claude_klabauter_root_kwarg(monkeyp
 
     assert rc == 0
     assert seen["op"] == "fleet.reap_integrated_findings"
-    assert "_claude_klabauter_root" not in seen["kwargs"]
+    assert "_agent_klabauter_root" not in seen["kwargs"]

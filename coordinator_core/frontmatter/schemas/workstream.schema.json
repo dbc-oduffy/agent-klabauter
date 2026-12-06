@@ -4,7 +4,7 @@
   "x-schema-name": "workstream",
   "x-schema-version": "1.1.0",
   "x-bump-class": "nested-field-additive",
-  "x-bump-note": "1.0.0 -> 1.1.0 declares the `deliverables` and `created` properties, which landed in the shape with the version unmoved. Every document valid under 1.0.0 still validates. Claude-klabauter re-vendors 1.1.0.",
+  "x-bump-note": "1.0.0 -> 1.1.0 declares the `deliverables` and `created` properties, which landed in the shape with the version unmoved. Every document valid under 1.0.0 still validates. Agent-klabauter re-vendors 1.1.0.",
   "applies_to": "state/workstreams/*.yaml",
   "description": "Workstream definition — one per-entry file per strategic workstream in the workstream store, which is queried directly; the markdown render it once fed is retired. Rewritten atomically (write-temp + rename, single writer, low-contention assumption); status/deliverable-completion mutations are field-scoped events (see workstream-event.schema.json), never in-place definition edits. Spec backlink: pln-project-tracker-render-from-qu-41e413 § Approach / § Substrate (definitions) / § Chunks C2.",
   "type": "object",

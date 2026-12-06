@@ -1,13 +1,13 @@
 """coordinator_core.write_guards.nudge_session_display_name_as_identifier —
 advisory guard.
 
-Catches a SESSION DISPLAY NAME (``claude-klabauter-49``, ``coordinator-content-repo-3a``,
+Catches a SESSION DISPLAY NAME (``agent-klabauter-49``, ``coordinator-content-repo-3a``,
 ``klabauter-7f`` — a repo-slug shortname plus a short, disambiguating
 suffix) used INSIDE a written record's body in an ATTRIBUTION or ADDRESS
 construction: the object of a crediting verb (``fixed by``, ``reported
 by``, ``credited to``, ...) or the value of a crediting frontmatter field
 (``author:``, ``found_by:``, ...). The live incident this guard exists
-for: a bug-backlog row said "ESTABLISHED AND FIXED BY claude-klabauter-49";
+for: a bug-backlog row said "ESTABLISHED AND FIXED BY agent-klabauter-49";
 two live sessions answered to that display name at the time, the wrong one
 got both the credit and the author's confirmation message, and nothing at
 write time prompted the author to record the one value that actually
@@ -18,7 +18,7 @@ aac212bc.../coordinatorexecutor.af9616168754bf1b1.md`): the first cut of
 this guard fired on ANY name-shaped token anywhere in the body — 441/3535
 in-scope records, 12.5%, most of them a session name mentioned in
 narrative ("coordinator-content-repo-3e hit real divergence...", "measured ... by
-Claude-klabauter-c0 and claude-klabauter-em jointly") rather than doing
+Agent-klabauter-c0 and agent-klabauter-em jointly") rather than doing
 identifier work. A guard that nags on narrative gets disabled, per the
 brief's own warning, and then catches nothing — so the predicate now
 requires an ATTRIBUTION/ADDRESS CONSTRUCTION (`_ATTRIB_VERB_RE`/
@@ -81,8 +81,8 @@ own negative-spec warns against for its own pattern list.
 
 SUFFIX SHAPE. A display name's disambiguating suffix is short (1-4
 alnum characters) and, empirically, always carries at least one digit
-(`claude-klabauter-49`, `coordinator-content-repo-3a`, `klabauter-7f`) — a plain
-letters-only trailing segment (`claude-klabauter-em`, a role suffix, not a
+(`agent-klabauter-49`, `coordinator-content-repo-3a`, `klabauter-7f`) — a plain
+letters-only trailing segment (`agent-klabauter-em`, a role suffix, not a
 disambiguator) reads as a different kind of token and is deliberately left
 alone; strengthening a real name-collision incident's own recorded shape
 into a bug against this guard's fire condition, rather than a target to
@@ -112,7 +112,7 @@ as terminal output or a literal log line an author is transcribing, not an
 attribution claim — firing there is exactly the "nags on pasted terminal
 output, gets turned off within a day" failure the brief warns about, so
 those spans are stripped before the scan runs. A name inside plain quoted
-prose (`"ESTABLISHED AND FIXED BY claude-klabauter-49"`, the live incident's
+prose (`"ESTABLISHED AND FIXED BY agent-klabauter-49"`, the live incident's
 own shape) is NOT excluded — that is precisely the crediting/attribution
 use this guard exists to catch; quoting the phrase does not change what
 work the name is doing in the sentence.
@@ -203,7 +203,7 @@ _OUT_OF_SCOPE_MARKERS = (
 #: DISPLAY-NAME SLUGS" for why narrowing this is a silent regression, not
 #: a tightening.
 _KNOWN_SLUGS = (
-    "claude-klabauter",
+    "agent-klabauter",
     "coordinator-content-repo",
     "klabauter",
     "project-rag",
@@ -237,7 +237,7 @@ _FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 
 #: Crediting/attributing verb phrases -- the name is their grammatical
-#: OBJECT ("FIXED BY claude-klabauter-49"). See module docstring
+#: OBJECT ("FIXED BY agent-klabauter-49"). See module docstring
 #: "ATTRIBUTION/ADDRESS CONSTRUCTION" for the rationale and the
 #: deliberately-non-exhaustive stance.
 _ATTRIB_VERB_PHRASES = (
@@ -261,14 +261,14 @@ _ATTRIB_VERB_PHRASES = (
 )
 
 #: Crediting frontmatter fields -- the name is their VALUE (`found_by:
-#: claude-klabauter-49`). See module docstring "ATTRIBUTION/ADDRESS
+#: agent-klabauter-49`). See module docstring "ATTRIBUTION/ADDRESS
 #: CONSTRUCTION".
 #:
 #: DELIBERATELY EXCLUDES `author` (2026-08-30 coordinator ruling, second
 #: pass). `author:` is not human-written on a plan/lesson: `coordinator/bin/
 #: coordinator-doc-new.py :: _resolve_plan_author()` stamps it automatically
 #: at SCAFFOLD time with the session's display name -- that mechanism, not
-#: a human crediting someone, is what put `author: claude-klabauter-49` into
+#: a human crediting someone, is what put `author: agent-klabauter-49` into
 #: `docs/plans/2026-08-29-the-265ms-floor-is-a-global-stanza.md`. Nudging on
 #: it fires on a line the author didn't write and can't act on at the write
 #: this guard sees (the offending line was already on disk before they

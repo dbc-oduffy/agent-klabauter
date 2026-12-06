@@ -22,7 +22,7 @@ def seeded(tmp_path, monkeypatch):
     monkeypatch.delenv(_data_root.ENV_OVERRIDE, raising=False)
     _data_root.reset_cache()
     root = tmp_path / "data-root"
-    record = root / "claude-klabauter" / "write-bump-anchor" / "sid-1" / "write_bump_launch_cwd"
+    record = root / "agent-klabauter" / "write-bump-anchor" / "sid-1" / "write_bump_launch_cwd"
     record.parent.mkdir(parents=True)
     record.write_text("/some/launch/cwd\n", encoding="utf-8")
     yield {_data_root.ENV_OVERRIDE: str(root)}
@@ -69,7 +69,7 @@ def test_registry_rung_resolves_without_spawning(tmp_path, monkeypatch, popen_ca
     monkeypatch.delenv(_data_root.ENV_OVERRIDE, raising=False)
     _data_root.reset_cache()
     try:
-        assert _data_root.engine_data_root() == root / "claude-klabauter"
+        assert _data_root.engine_data_root() == root / "agent-klabauter"
     finally:
         _data_root.reset_cache()
     assert popen_calls == []
@@ -84,7 +84,7 @@ def test_os_default_rung_resolves_without_spawning(tmp_path, monkeypatch, popen_
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     _data_root.reset_cache()
     try:
-        assert _data_root.engine_data_root() == tmp_path / "xdg" / "coordinator" / "claude-klabauter"
+        assert _data_root.engine_data_root() == tmp_path / "xdg" / "coordinator" / "agent-klabauter"
     finally:
         _data_root.reset_cache()
     assert popen_calls == []

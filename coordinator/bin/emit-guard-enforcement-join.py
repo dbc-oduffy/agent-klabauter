@@ -152,7 +152,7 @@ def build_document() -> dict:
         uncertain.update(row["uncertain_rule_ids"])
 
     return {
-        "source_repo": "claude-klabauter",
+        "source_repo": "agent-klabauter",
         "source_sha": source_sha(),
         "guard_population": GUARD_POPULATION,
         "complete_over_guards": True,

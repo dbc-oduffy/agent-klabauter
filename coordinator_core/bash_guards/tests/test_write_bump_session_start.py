@@ -14,7 +14,7 @@ in-repo record.
 Test isolation (binds AC13): every test here that exercises the anchor runs under the
 `_isolated_settings_home` autouse fixture below, which `setenv`s `COORDINATOR_SETTINGS_HOME`
 to a `tmp_path` subdirectory rather than leaving the developer's real
-`~/.coordinator-claude-settings/claude-klabauter/` reachable -- this module's
+`~/.coordinator-claude-settings/agent-klabauter/` reachable -- this module's
 `write_session_start_record` now ALWAYS attempts a settings-home write as a side effect
 (see that function's own docstring), so every test that calls it must be isolated, not only
 the ones that assert on the settings-home hub directly.
@@ -68,7 +68,7 @@ def _raise_unresolved(*_a, **_k):
 
 def _hub() -> Path:
     """The data-root anchor hub under the fixture's isolated override."""
-    return Path(os.environ[_ROOT_ENV]) / "claude-klabauter" / "write-bump-anchor"
+    return Path(os.environ[_ROOT_ENV]) / "agent-klabauter" / "write-bump-anchor"
 
 
 def _git(root: str, *args: str) -> None:
@@ -280,7 +280,7 @@ def test_write_lands_settings_home_record_at_the_forward_bound_path(tmp_path, mo
 
     record = _hub() / "sess-h1" / "write_bump_launch_cwd"
     assert record.is_file()
-    assert not (settings_home / "claude-klabauter").exists()
+    assert not (settings_home / "agent-klabauter").exists()
     assert not settings_home.exists() or not any(settings_home.rglob("write_bump_launch_cwd"))
     assert record.read_text(encoding="utf-8").strip() == str(root)
 
@@ -378,7 +378,7 @@ def test_write_and_read_honour_injected_env_over_process_environ(tmp_path, monke
     )
 
     injected_record = (
-        injected_home / "claude-klabauter" / "write-bump-anchor" / "sess-h7" / "write_bump_launch_cwd"
+        injected_home / "agent-klabauter" / "write-bump-anchor" / "sess-h7" / "write_bump_launch_cwd"
     )
     assert injected_record.is_file()
 
@@ -465,7 +465,7 @@ def test_settings_home_write_rejects_traversal_shaped_session_id(tmp_path, trave
     the settings-home anchor hub. Fail-open: the write returns whatever the in-repo write
     would return on its own, never raises, and lands no settings-home record at all."""
     root = _init_repo(tmp_path)
-    settings_home = Path(os.environ[_ROOT_ENV]) / "claude-klabauter"
+    settings_home = Path(os.environ[_ROOT_ENV]) / "agent-klabauter"
 
     assert session_start.write_session_start_record(traversal_id, launch_cwd=str(root)) is True
 

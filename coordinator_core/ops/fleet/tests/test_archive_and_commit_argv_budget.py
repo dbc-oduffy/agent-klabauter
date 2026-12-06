@@ -42,7 +42,7 @@ def test_budget_leaves_headroom_under_the_windows_cap() -> None:
 
 def test_every_chunk_fits_the_budget_at_the_observed_failing_scale() -> None:
     paths = [
-        Path(r"C:\claude-klabauter\cross-repo\inbox")
+        Path(r"C:\agent-klabauter\cross-repo\inbox")
         / f"2026-08-{(i % 28) + 1:02d}-coordinator-content-repo-em-a-memo-with-a-representative-slug-{i}.md"
         for i in range(335)
     ]

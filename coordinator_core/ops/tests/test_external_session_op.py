@@ -145,7 +145,7 @@ def test_recurring_lifecycle_recovers_only_the_live_local_em(tmp_path, monkeypat
     monkeypatch.setattr(session_context, "load_adapter", lambda _: SimpleNamespace(event_advisory=lambda *_: ""))
     monkeypatch.setattr(subprocess, "Popen", lambda *_a, **_k: pytest.fail("recovery spawned a child"))
     pid = os.getppid()
-    name = "claude-klabauter-codex-local-126"
+    name = "agent-klabauter-codex-local-126"
     identity = {"schema_version": 1, "address_version": 1, "provider": "codex", "session_id": SID,
                 "box": socket.gethostname(), "name": name, "role": "em", "pid": pid,
                 "start_epoch": psutil.Process(pid).create_time(), "cwd": str(tmp_path), **change}
@@ -186,3 +186,88 @@ def test_recurring_lifecycle_recovers_only_the_live_local_em(tmp_path, monkeypat
     assert event() == {"output": {}, "notices": []}
     assert peers.stat().st_mtime_ns == stamp
     assert json.loads(record.read_text(encoding="utf-8")) == identity
+
+
+CHILD = "aaaaaaaa-2222-4333-8444-555555555555"
+OWNER = "bbbbbbbb-2222-4333-8444-555555555555"
+
+
+@pytest.fixture
+def teammate_world(tmp_path, monkeypatch):
+    import json
+    import os
+    from types import SimpleNamespace
+
+    import psutil
+    from coordinator_core.host_hooks import codex_lifecycle, session_context
+    from coordinator_core.session import external_registry
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setattr(session_context, "context", lambda *a, **k: {})
+    monkeypatch.setattr(codex_lifecycle, "handle", lambda *a, **k: {})
+    monkeypatch.setattr(codex_lifecycle, "recover_peer", lambda *a, **k: None)
+    me = psutil.Process(os.getpid())
+    host = SimpleNamespace(pid=me.pid, name=lambda: "codex", cmdline=lambda: ["codex"],
+                           create_time=lambda: me.create_time())
+    real_process = psutil.Process
+    monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(parents=lambda: [host])
+                        if pid == 4242 else real_process(pid))
+    work = tmp_path / "w"
+    work.mkdir()
+    folder = external_registry.registry_dir()
+    folder.mkdir(parents=True)
+    (folder / f"{OWNER}.json").write_text(json.dumps({
+        "schema_version": 1, "provider": "codex", "session_id": OWNER, "role": "em", "pid": me.pid,
+        "start_epoch": me.create_time(), "cwd": str(work)}), encoding="utf-8")
+    rollout = tmp_path / "rollout.jsonl"
+    rollout.write_text(json.dumps({"type": "session_meta", "payload": {
+        "id": CHILD, "cwd": str(work),
+        "source": {"subagent": {"thread_spawn": {"parent_thread_id": OWNER, "agent_role": "fleet-watch"}}}}}) + "\n",
+        encoding="utf-8")
+    start = {"session_id": OWNER, "cwd": str(work), "agent_id": CHILD, "agent_type": "fleet-watch",
+             "transcript_path": str(rollout)}
+    return SimpleNamespace(folder=folder, start=start, row=folder / f"{CHILD}.json")
+
+
+def test_subagent_start_binds_the_named_teammate_under_its_parent(teammate_world):
+    import json
+    out = op.handle({"event": "SubagentStart", "payload": teammate_world.start, "env": {}, "caller_pid": 4242})
+    assert out["notices"] == []
+    row = json.loads(teammate_world.row.read_text(encoding="utf-8"))
+    assert (row["session_id"], row["parent_session_id"], row["name"]) == (CHILD, OWNER, "fleet-watch")
+
+
+def test_subagent_start_from_a_foreign_host_binds_nothing(teammate_world, monkeypatch):
+    from types import SimpleNamespace
+
+    import psutil
+    monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(parents=lambda: []))
+    op.handle({"event": "SubagentStart", "payload": teammate_world.start, "env": {}, "caller_pid": 4242})
+    assert not teammate_world.row.exists()
+
+
+def test_post_tool_use_close_agent_retires_the_bound_teammate(teammate_world):
+    import json
+    op.handle({"event": "SubagentStart", "payload": teammate_world.start, "env": {}, "caller_pid": 4242})
+    close = {"session_id": OWNER, "cwd": teammate_world.start["cwd"], "tool_name": "close_agent",
+             "tool_input": {"target": CHILD}, "tool_response": json.dumps({"previous_status": "running"})}
+    op.handle({"event": "PostToolUse", "payload": close, "env": {}, "caller_pid": 4242})
+    assert "ended_at" in json.loads(teammate_world.row.read_text(encoding="utf-8"))
+
+
+def test_a_close_that_was_not_successful_keeps_the_teammate(teammate_world):
+    import json
+    op.handle({"event": "SubagentStart", "payload": teammate_world.start, "env": {}, "caller_pid": 4242})
+    close = {"session_id": OWNER, "cwd": teammate_world.start["cwd"], "tool_name": "close_agent",
+             "tool_input": {"target": CHILD}, "tool_response": json.dumps({"error": "x"})}
+    op.handle({"event": "PostToolUse", "payload": close, "env": {}, "caller_pid": 4242})
+    assert "ended_at" not in json.loads(teammate_world.row.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("event", ["SubagentStart", "PostToolUse"])
+def test_teammate_binding_failure_is_a_notice(teammate_world, monkeypatch, event):
+    from coordinator_core.session import external_registry
+    name = "register_codex_teammate" if event == "SubagentStart" else "close_codex_teammate"
+    monkeypatch.setattr(external_registry, name, lambda *a, **k: (_ for _ in ()).throw(OSError("locked")))
+    out = op.handle({"event": event, "payload": teammate_world.start, "env": {}, "caller_pid": 4242})
+    assert out["notices"] == ["external session registration unavailable: OSError: locked"]

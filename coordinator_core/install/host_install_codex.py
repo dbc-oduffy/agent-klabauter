@@ -2,14 +2,17 @@
 
 apply() reads and writes one config file: the delimited managed block in $CODEX_HOME/config.toml.
 It never writes hooks.json (wiring is DoE's, and an edit would break
-Codex's hook-hash trust) and never touches a foreign [mcp_servers.project-rag] entry: one that
+Codex's hook-hash trust) and never touches a live foreign [mcp_servers.project-rag] entry: one that
 exists is reported present (same url) or drift (different), and config.toml is left byte-identical.
+A url-less entry whose absolute launcher path is missing is dead: it is replaced by the managed
+block after the prior file is saved beside config.toml as config.toml.bak-<stamp>.
 Everything outside the managed block is preserved byte for byte.
 """
 from __future__ import annotations
 
 import json
 import os
+import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +33,8 @@ MCP_CURRENT = "current"
 MCP_WOULD_WRITE = "would-write"
 MCP_PRESENT = "present"
 MCP_DRIFT = "drift"
+MCP_REPLACED = "replaced"
+MCP_WOULD_REPLACE = "would-replace"
 MCP_MALFORMED = "malformed"
 
 
@@ -43,9 +48,9 @@ class CodexApply:
 
 
 def expected_url(env: Mapping[str, str]) -> str:
-    """The example-retrieval-repo HTTP MCP address: EXAMPLE_RETRIEVAL_REPO_HTTP_HOST/PORT over the 127.0.0.1:8767 default."""
-    host = env.get("EXAMPLE_RETRIEVAL_REPO_HTTP_HOST") or DEFAULT_HOST
-    port = env.get("EXAMPLE_RETRIEVAL_REPO_HTTP_PORT") or DEFAULT_PORT
+    """The example-retrieval-repo HTTP MCP address: PROJECT_RAG_HTTP_HOST/PORT over the 127.0.0.1:8767 default."""
+    host = env.get("PROJECT_RAG_HTTP_HOST") or DEFAULT_HOST
+    port = env.get("PROJECT_RAG_HTTP_PORT") or DEFAULT_PORT
     return f"http://{host}:{port}/mcp"
 
 
@@ -94,6 +99,66 @@ def _atomic_write(path: Path, data: str) -> None:
         raise
 
 
+def _is_dead_launcher(entry: object) -> bool:
+    """True for a url-less stdio entry whose absolute `command` path no longer exists."""
+    if not isinstance(entry, dict) or entry.get("url") or not isinstance(entry.get("command"), str):
+        return False
+    command = entry["command"]
+    path = Path(command).expanduser()
+    return path.is_absolute() and not path.exists()
+
+
+def _is_entry_header(line: str) -> bool:
+    s = line.strip().replace(" ", "")
+    return any(s.startswith(f"[mcp_servers.{n}{c}") for n in (MCP_SERVER_NAME, f'"{MCP_SERVER_NAME}"') for c in ("]", "."))
+
+
+def _drop_entry_tables(text: str) -> str:
+    """Remove every [mcp_servers.project-rag] table (and subtable) section from `text`."""
+    out: list[str] = []
+    skipping = False
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("["):
+            skipping = _is_entry_header(line)
+        if not skipping:
+            out.append(line)
+    return "".join(out)
+
+
+def _strip_foreign_entry(before: str, after: str, data: dict) -> Optional[tuple[str, str]]:
+    """(before, after) without the foreign entry tables, or None when the entry is not a plain table we can cut."""
+    new_before, new_after = _drop_entry_tables(before), _drop_entry_tables(after)
+    try:
+        rest = tomllib.loads(new_before + new_after)
+    except tomllib.TOMLDecodeError:
+        return None
+    expected = {k: v for k, v in data.items() if k != "mcp_servers"}
+    servers = {k: v for k, v in (data.get("mcp_servers") or {}).items() if k != MCP_SERVER_NAME}
+    if servers:
+        expected["mcp_servers"] = servers
+    return (new_before, new_after) if rest == expected else None
+
+
+def _replace_dead_entry(hp, url, check, notes, text, block, stripped, entry) -> str:
+    new_before, new_after = stripped
+    command = entry.get("command")
+    if check:
+        notes.append(f"{hp.config_path}: foreign {MCP_SERVER_NAME} entry points at a missing launcher ({command}); would be replaced by the managed block")
+        return MCP_WOULD_REPLACE
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    backup = hp.config_path.with_name(f"{hp.config_path.name}.bak-{stamp}")
+    _atomic_write(backup, text)
+    wanted = render_block(url)
+    if block is not None:
+        _atomic_write(hp.config_path, new_before + wanted + new_after)
+    else:
+        body = new_before + new_after
+        sep = "" if not body else ("\n" if body.endswith("\n") else "\n\n")
+        _atomic_write(hp.config_path, body + sep + wanted)
+    notes.append(f"{hp.config_path}: foreign {MCP_SERVER_NAME} entry pointed at a missing launcher ({command}); replaced by the managed block, prior file saved as {backup.name}")
+    return MCP_REPLACED
+
+
 def _apply_mcp(hp: HostPlan, url: str, check: bool, notes: list[str]) -> str:
     try:
         text = hp.config_path.read_bytes().decode("utf-8") if hp.config_path.exists() else ""
@@ -112,9 +177,13 @@ def _apply_mcp(hp: HostPlan, url: str, check: bool, notes: list[str]) -> str:
         return MCP_MALFORMED
     entry = (data.get("mcp_servers") or {}).get(MCP_SERVER_NAME)
     if entry is not None:
+        got = entry.get("url") if isinstance(entry, dict) else None
+        if got != url and _is_dead_launcher(entry):
+            stripped = _strip_foreign_entry(before, after, data)
+            if stripped is not None:
+                return _replace_dead_entry(hp, url, check, notes, text, block, stripped, entry)
         if block is not None:
             notes.append(f"{hp.config_path}: managed block coexists with a foreign {MCP_SERVER_NAME} entry; left untouched")
-        got = entry.get("url") if isinstance(entry, dict) else None
         if got == url:
             return MCP_PRESENT
         notes.append(

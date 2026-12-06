@@ -56,9 +56,9 @@ NEGATIVE-SPEC.
     - It does NOT let a duration argue for membership. A slow tool on a hot
       path is not a bigger carve-out; it is a worse one.
     - It does NOT bound `git`. Every `git` spawn in the registered sites is a
-      claude-klabauter-constructed op leg governed by the central budget (§ G7 /
+      agent-klabauter-constructed op leg governed by the central budget (§ G7 /
       `coordinator_core/git/run.py`), not a third-party tool.
-    - It does NOT bound a spawn of claude-klabauter's own code. A child that runs
+    - It does NOT bound a spawn of agent-klabauter's own code. A child that runs
       `coordinator/bin/publish.py` is our process time and our defect if it is
       slow; see `docs/reference/external-tool-carve-outs.md` § "Considered and
       out of family".

@@ -432,8 +432,8 @@ def test_the_registry_resolves_the_address_when_it_has_the_session(
 ) -> None:
     _write(projects_dir, "8888aaaa-x", [_record(40, now)], mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"8888aaaa-x": "claude-klabauter-a9"}), "8888aaaa")
-    assert row["address"] == "claude-klabauter-a9 [8888aaaa]"
+                       names={"8888aaaa-x": "agent-klabauter-a9"}), "8888aaaa")
+    assert row["address"] == "agent-klabauter-a9 [8888aaaa]"
     assert row["report-to-group-em"] is False
 
 
@@ -441,10 +441,10 @@ def test_a_self_id_in_the_transcript_resolves_when_the_registry_cannot(
     tmp_path: Path, projects_dir, now
 ) -> None:
     _write(projects_dir, "9999aaaa-x", [
-        _said("claude-klabauter-a9 [9999aaaa] is next up.", 40, now)
+        _said("agent-klabauter-a9 [9999aaaa] is next up.", 40, now)
     ], mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now, names={"9999aaaa-x": None}), "9999aaaa")
-    assert row["address"] == "claude-klabauter-a9 [9999aaaa]"
+    assert row["address"] == "agent-klabauter-a9 [9999aaaa]"
 
 
 def test_unaddressable_when_nothing_states_the_name(tmp_path: Path, projects_dir, now) -> None:
@@ -458,7 +458,7 @@ def test_unaddressable_when_nothing_states_the_name(tmp_path: Path, projects_dir
 
 def test_a_name_is_never_inferred_from_the_session_id_prefix(tmp_path: Path, projects_dir, now) -> None:
     _write(projects_dir, "bbbb9999-x", [
-        _said("claude-klabauter-c7 [06b64587] is handling that.", 40, now)
+        _said("agent-klabauter-c7 [06b64587] is handling that.", 40, now)
     ], mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now, names={"bbbb9999-x": None}), "bbbb9999")
     assert row["address"] == idle_report.UNADDRESSABLE
@@ -469,7 +469,7 @@ def test_push_needs_a_named_move_and_no_named_reason(tmp_path: Path, projects_di
         _said("I'll now run the coverage sweep.", 40, now)
     ], mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"cccc9999-x": "claude-klabauter-a9"}), "cccc9999")
+                       names={"cccc9999-x": "agent-klabauter-a9"}), "cccc9999")
     assert row["nudge-shape"] == idle_report.SHAPE_PUSH
     assert row["named-next-move"]
 
@@ -481,7 +481,7 @@ def test_a_named_move_behind_a_named_reason_holds_rather_than_pushes(
         _said("Next I'll merge, but I'm blocked on the PM's ruling.", 40, now)
     ], mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"dddd9999-x": "claude-klabauter-a9"}), "dddd9999")
+                       names={"dddd9999-x": "agent-klabauter-a9"}), "dddd9999")
     assert row["nudge-shape"] == idle_report.SHAPE_HOLD
 
 
@@ -490,7 +490,7 @@ def test_no_named_move_asks_which_it_is(tmp_path: Path, projects_dir, now) -> No
         _said("Done with the refactor.", 40, now)
     ], mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"eeee9999-x": "claude-klabauter-a9"}), "eeee9999")
+                       names={"eeee9999-x": "agent-klabauter-a9"}), "eeee9999")
     assert row["nudge-shape"] == idle_report.SHAPE_ASK
 
 
@@ -505,7 +505,7 @@ def test_a_non_matching_phrase_is_unresolved_not_none(tmp_path: Path, projects_d
         _said("Done with the refactor.", 40, now)
     ], mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"ffff9999-x": "claude-klabauter-a9"}), "ffff9999")
+                       names={"ffff9999-x": "agent-klabauter-a9"}), "ffff9999")
     assert row["named-next-move"] == idle_report.NEXT_MOVE_UNRESOLVED
     assert row["named-next-move"] != idle_report.NEXT_MOVE_NONE
     assert row["nudge-shape"] == idle_report.SHAPE_ASK
@@ -526,7 +526,7 @@ def test_peer_blocked_wait_holds_not_asks(tmp_path: Path, projects_dir, now) -> 
         )
     ], mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"9999aaaa-x": "claude-klabauter-a9"}), "9999aaaa")
+                       names={"9999aaaa-x": "agent-klabauter-a9"}), "9999aaaa")
     assert row["nudge-shape"] == idle_report.SHAPE_HOLD
 
 
@@ -538,7 +538,7 @@ def test_present_participle_next_move_is_found(tmp_path: Path, projects_dir, now
         _said("Checking the rule next.", 40, now)
     ], mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"8888aaaa-x": "claude-klabauter-a9"}), "8888aaaa")
+                       names={"8888aaaa-x": "agent-klabauter-a9"}), "8888aaaa")
     assert row["named-next-move"]
     assert row["nudge-shape"] == idle_report.SHAPE_PUSH
 
@@ -548,7 +548,7 @@ def test_plain_modal_contraction_next_move_is_found(tmp_path: Path, projects_dir
         _said("I'll check the rule.", 40, now)
     ], mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"7777aaaa-x": "claude-klabauter-a9"}), "7777aaaa")
+                       names={"7777aaaa-x": "agent-klabauter-a9"}), "7777aaaa")
     assert row["named-next-move"]
     assert row["nudge-shape"] == idle_report.SHAPE_PUSH
 
@@ -560,7 +560,7 @@ def test_a_relayed_peer_quote_is_not_the_relayers_next_move(tmp_path: Path, proj
         _said('Peer reports: "I\'ll dispatch the wave now." Nothing else here.', 40, now)
     ], mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"5555aaaa-x": "claude-klabauter-a9"}), "5555aaaa")
+                       names={"5555aaaa-x": "agent-klabauter-a9"}), "5555aaaa")
     assert row["named-next-move"] == idle_report.NEXT_MOVE_UNRESOLVED
 
 
@@ -574,7 +574,7 @@ def test_last_said_is_capped_at_the_emitting_end(tmp_path: Path, projects_dir, n
         _said("x" * 5000, 40, now)
     ], mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"ffff9999-x": "claude-klabauter-a9"}), "ffff9999")
+                       names={"ffff9999-x": "agent-klabauter-a9"}), "ffff9999")
     assert len(row["last-said"]) == idle_report.LAST_SAID_CHARS
 
 
@@ -589,7 +589,7 @@ def test_a_completion_ceremony_is_out_of_work_and_assigned_not_nudged(
                 attributionSkill="coordinator:quick-wrap"),
     ], mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"1212aaaa-x": "claude-klabauter-a9"}), "1212aaaa")
+                       names={"1212aaaa-x": "agent-klabauter-a9"}), "1212aaaa")
     assert row["verdict"] == idle_report.VERDICT_OUT_OF_WORK
     assert row["nudge-shape"] == idle_report.SHAPE_ASSIGN
 
@@ -599,7 +599,7 @@ def test_merely_talking_about_the_ceremony_is_not_out_of_work(tmp_path: Path, pr
         _said("I should probably run workstream-complete soon.", 40, now)
     ], mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"1313aaaa-x": "claude-klabauter-a9"}), "1313aaaa")
+                       names={"1313aaaa-x": "agent-klabauter-a9"}), "1313aaaa")
     assert row["verdict"] == idle_report.VERDICT_ESCALATE
 
 
@@ -858,7 +858,7 @@ def test_the_clocks_contribute_nothing_to_the_exit_derivation(tmp_path: Path, pr
     and 45 minutes silent is ESCALATE, not EXITED."""
     _write(projects_dir, "2222cccc-x", [_record(45, now)], mtime_minutes_ago=45, now=now)
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"2222cccc-x": "claude-klabauter-a9"}), "2222cccc")
+                       names={"2222cccc-x": "agent-klabauter-a9"}), "2222cccc")
     assert row["verdict"] == idle_report.VERDICT_ESCALATE
 
 
@@ -887,7 +887,7 @@ def test_a_missing_offer_log_downgrades_to_reporting_not_to_sending(
     _write(projects_dir, "2525aaaa-x", [_record(40, now)], mtime_minutes_ago=40, now=now)
     monkeypatch.setattr(idle_report, "_read_group_em_log", lambda *a, **k: ([], False))
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"2525aaaa-x": "claude-klabauter-a9"},
+                       names={"2525aaaa-x": "agent-klabauter-a9"},
                        group_em_session_id="group-em-1"), "2525aaaa")
     assert row["verdict"] == idle_report.VERDICT_UNKNOWN
     assert row["reason"] == idle_report.REASON_SUPPRESSION_UNAVAILABLE
@@ -898,7 +898,7 @@ def test_an_empty_offer_log_is_an_answer_not_a_failure(tmp_path: Path, projects_
     _write(projects_dir, "2626aaaa-x", [_said("I'll now merge.", 40, now)],
            mtime_minutes_ago=40, now=now)
     row = _row(_report(tmp_path, projects_dir, now,
-                       names={"2626aaaa-x": "claude-klabauter-a9"},
+                       names={"2626aaaa-x": "agent-klabauter-a9"},
                        group_em_session_id="group-em-1"), "2626aaaa")
     assert row["verdict"] == idle_report.VERDICT_ESCALATE
     assert row["nudge-shape"] == idle_report.SHAPE_PUSH

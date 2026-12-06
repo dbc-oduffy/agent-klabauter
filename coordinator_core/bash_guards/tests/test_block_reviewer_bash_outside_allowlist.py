@@ -38,7 +38,7 @@ def _stub_roster_absence_leg(monkeypatch: pytest.MonkeyPatch) -> None:
 _CONFINED_TYPE = "coordinator:code-reviewer"
 _NON_CONFINED_TYPE = "coordinator:enricher"
 
-_CLAUDE_KLABAUTER_ABS_PATH = "/x/claude-klabauter/coordinator/bin/coordinator-doc-new.py"
+_AGENT_KLABAUTER_ABS_PATH = "/x/agent-klabauter/coordinator/bin/coordinator-doc-new.py"
 
 
 def _payload(
@@ -91,14 +91,14 @@ def test_non_confined_agent_type_allows(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_confined_absolute_path_invocation_allows(monkeypatch: pytest.MonkeyPatch) -> None:
     _confine(monkeypatch)
-    cmd = f"{_CLAUDE_KLABAUTER_ABS_PATH} --type review-findings --plan p.md"
+    cmd = f"{_AGENT_KLABAUTER_ABS_PATH} --type review-findings --plan p.md"
     payload = _payload(cmd, agent_type=_CONFINED_TYPE)
     assert guard.check(payload) is None
 
 
 def test_confined_python3_prefixed_invocation_allows(monkeypatch: pytest.MonkeyPatch) -> None:
     _confine(monkeypatch)
-    cmd = f"python3 {_CLAUDE_KLABAUTER_ABS_PATH} --type review-findings"
+    cmd = f"python3 {_AGENT_KLABAUTER_ABS_PATH} --type review-findings"
     payload = _payload(cmd, agent_type=_CONFINED_TYPE)
     assert guard.check(payload) is None
 
@@ -116,7 +116,7 @@ def test_confined_type_arg_at_end_of_command_allows(monkeypatch: pytest.MonkeyPa
     # distinct from the _REQUIRED_TYPE_ARG_MID substring branch.
     _confine(monkeypatch)
     payload = _payload(
-        f"{_CLAUDE_KLABAUTER_ABS_PATH} --type review-findings", agent_type=_CONFINED_TYPE
+        f"{_AGENT_KLABAUTER_ABS_PATH} --type review-findings", agent_type=_CONFINED_TYPE
     )
     assert guard.check(payload) is None
 
@@ -124,8 +124,8 @@ def test_confined_type_arg_at_end_of_command_allows(monkeypatch: pytest.MonkeyPa
 def test_confined_review_probe_scaffold_allows(monkeypatch: pytest.MonkeyPatch) -> None:
     _confine(monkeypatch)
     for cmd in (
-        f"{_CLAUDE_KLABAUTER_ABS_PATH} --type review-probe",
-        f"python3 {_CLAUDE_KLABAUTER_ABS_PATH} --type review-probe",
+        f"{_AGENT_KLABAUTER_ABS_PATH} --type review-probe",
+        f"python3 {_AGENT_KLABAUTER_ABS_PATH} --type review-probe",
     ):
         assert guard.check(_payload(cmd, agent_type=_CONFINED_TYPE)) is None
 
@@ -133,7 +133,7 @@ def test_confined_review_probe_scaffold_allows(monkeypatch: pytest.MonkeyPatch) 
 @pytest.mark.parametrize("out_form", ["--out /tmp/x.py", "--out=/tmp/x.py"])
 def test_confined_review_probe_with_out_denies(monkeypatch: pytest.MonkeyPatch, out_form) -> None:
     _confine(monkeypatch)
-    cmd = f"{_CLAUDE_KLABAUTER_ABS_PATH} --type review-probe {out_form}"
+    cmd = f"{_AGENT_KLABAUTER_ABS_PATH} --type review-probe {out_form}"
     result = guard.check(_payload(cmd, agent_type=_CONFINED_TYPE))
     assert result is not None
     assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -142,7 +142,7 @@ def test_confined_review_probe_with_out_denies(monkeypatch: pytest.MonkeyPatch, 
 
 def test_confined_review_probe_word_boundary_denies(monkeypatch: pytest.MonkeyPatch) -> None:
     _confine(monkeypatch)
-    cmd = f"{_CLAUDE_KLABAUTER_ABS_PATH} --type review-probeXYZ"
+    cmd = f"{_AGENT_KLABAUTER_ABS_PATH} --type review-probeXYZ"
     result = guard.check(_payload(cmd, agent_type=_CONFINED_TYPE))
     assert result is not None
     assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -150,19 +150,19 @@ def test_confined_review_probe_word_boundary_denies(monkeypatch: pytest.MonkeyPa
 
 def test_bash_prefixed_invocation_now_denies(monkeypatch: pytest.MonkeyPatch) -> None:
     _confine(monkeypatch)
-    cmd = f"bash {_CLAUDE_KLABAUTER_ABS_PATH} --type review-findings"
+    cmd = f"bash {_AGENT_KLABAUTER_ABS_PATH} --type review-findings"
     payload = _payload(cmd, agent_type=_CONFINED_TYPE)
     result = guard.check(payload)
     assert result is not None
     assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
     reason = result["hookSpecificOutput"]["permissionDecisionReason"]
     assert "bash" in reason
-    assert _CLAUDE_KLABAUTER_ABS_PATH in reason
+    assert _AGENT_KLABAUTER_ABS_PATH in reason
 
 
 def test_metacharacter_command_denies(monkeypatch: pytest.MonkeyPatch) -> None:
     _confine(monkeypatch)
-    cmd = f"{_CLAUDE_KLABAUTER_ABS_PATH} --type review-findings; rm -rf /"
+    cmd = f"{_AGENT_KLABAUTER_ABS_PATH} --type review-findings; rm -rf /"
     payload = _payload(cmd, agent_type=_CONFINED_TYPE)
     result = guard.check(payload)
     assert result is not None
@@ -175,7 +175,7 @@ def test_metacharacter_command_denies(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_missing_type_arg_denies(monkeypatch: pytest.MonkeyPatch) -> None:
     _confine(monkeypatch)
-    payload = _payload(_CLAUDE_KLABAUTER_ABS_PATH, agent_type=_CONFINED_TYPE)
+    payload = _payload(_AGENT_KLABAUTER_ABS_PATH, agent_type=_CONFINED_TYPE)
     result = guard.check(payload)
     assert result is not None
     assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -187,7 +187,7 @@ def test_missing_type_arg_denies(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_word_boundary_violation_denies(monkeypatch: pytest.MonkeyPatch) -> None:
     _confine(monkeypatch)
-    cmd = f"{_CLAUDE_KLABAUTER_ABS_PATH} --type review-findingsXYZ"
+    cmd = f"{_AGENT_KLABAUTER_ABS_PATH} --type review-findingsXYZ"
     payload = _payload(cmd, agent_type=_CONFINED_TYPE)
     result = guard.check(payload)
     assert result is not None
@@ -236,7 +236,7 @@ def test_unprefixed_lookalike_suffix_denies(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_windows_path_prefixed_invocation_allows(monkeypatch: pytest.MonkeyPatch) -> None:
     _confine(monkeypatch)
-    cmd = r"C:\claude-klabauter\coordinator\bin\coordinator-doc-new --type review-findings"
+    cmd = r"C:\agent-klabauter\coordinator\bin\coordinator-doc-new --type review-findings"
     payload = _payload(cmd, agent_type=_CONFINED_TYPE)
     assert guard.check(payload) is None
 
@@ -250,7 +250,7 @@ def test_bin_relative_path_invocation_allows(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_confined_quoted_absolute_path_invocation_allows(monkeypatch: pytest.MonkeyPatch) -> None:
     _confine(monkeypatch)
-    cmd = f'"{_CLAUDE_KLABAUTER_ABS_PATH}" --type review-findings'
+    cmd = f'"{_AGENT_KLABAUTER_ABS_PATH}" --type review-findings'
     payload = _payload(cmd, agent_type=_CONFINED_TYPE)
     assert guard.check(payload) is None
 
@@ -267,14 +267,14 @@ def test_confined_quoted_var_expanded_path_invocation_allows(monkeypatch: pytest
 
 def test_confined_python3_quoted_path_invocation_allows(monkeypatch: pytest.MonkeyPatch) -> None:
     _confine(monkeypatch)
-    cmd = f'python3 "{_CLAUDE_KLABAUTER_ABS_PATH}" --type review-findings'
+    cmd = f'python3 "{_AGENT_KLABAUTER_ABS_PATH}" --type review-findings'
     payload = _payload(cmd, agent_type=_CONFINED_TYPE)
     assert guard.check(payload) is None
 
 
 def test_confined_single_quoted_path_invocation_allows(monkeypatch: pytest.MonkeyPatch) -> None:
     _confine(monkeypatch)
-    cmd = f"'{_CLAUDE_KLABAUTER_ABS_PATH}' --type review-findings"
+    cmd = f"'{_AGENT_KLABAUTER_ABS_PATH}' --type review-findings"
     payload = _payload(cmd, agent_type=_CONFINED_TYPE)
     assert guard.check(payload) is None
 
@@ -452,8 +452,8 @@ def test_deny_reason_offers_resolved_absolute_path_form(monkeypatch: pytest.Monk
     result = guard.check(payload)
     assert result is not None
     reason = result["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "<claude-klabauter-live-root>/coordinator/bin/coordinator-doc-new.py" in reason
-    assert "python3 <claude-klabauter-live-root>/coordinator/bin/coordinator-doc-new.py" in reason
+    assert "<agent-klabauter-live-root>/coordinator/bin/coordinator-doc-new.py" in reason
+    assert "python3 <agent-klabauter-live-root>/coordinator/bin/coordinator-doc-new.py" in reason
     assert "  bin/coordinator-doc-new --type review-findings ...\n" not in reason
     assert "bash /abs/path/to/coordinator-doc-new" not in reason
     assert "  coordinator-doc-new --type review-findings ...\n" not in reason
@@ -1581,7 +1581,7 @@ def test_py_suffix_longer_extension_not_exact_suffix_denies(monkeypatch: pytest.
 
 def test_py_suffix_inside_semicolon_chain_denies_metacharacter(monkeypatch: pytest.MonkeyPatch) -> None:
     result = _deny(
-        f"ls; {_CLAUDE_KLABAUTER_ABS_PATH} --type review-findings", monkeypatch
+        f"ls; {_AGENT_KLABAUTER_ABS_PATH} --type review-findings", monkeypatch
     )
     reason = result["hookSpecificOutput"]["permissionDecisionReason"]
     assert "shell-chaining metacharacter" in reason
@@ -1589,7 +1589,7 @@ def test_py_suffix_inside_semicolon_chain_denies_metacharacter(monkeypatch: pyte
 
 def test_py_suffix_inside_pipeline_non_allowlisted_first_segment_denies(monkeypatch: pytest.MonkeyPatch) -> None:
     result = _deny(
-        f"rm -rf / | {_CLAUDE_KLABAUTER_ABS_PATH} --type review-findings", monkeypatch
+        f"rm -rf / | {_AGENT_KLABAUTER_ABS_PATH} --type review-findings", monkeypatch
     )
     reason = result["hookSpecificOutput"]["permissionDecisionReason"]
     assert "pipeline segment" in reason
@@ -1597,14 +1597,14 @@ def test_py_suffix_inside_pipeline_non_allowlisted_first_segment_denies(monkeypa
 
 def test_py_suffix_command_substitution_denies(monkeypatch: pytest.MonkeyPatch) -> None:
     result = _deny(
-        f"echo $({_CLAUDE_KLABAUTER_ABS_PATH} --type review-findings)", monkeypatch
+        f"echo $({_AGENT_KLABAUTER_ABS_PATH} --type review-findings)", monkeypatch
     )
     reason = result["hookSpecificOutput"]["permissionDecisionReason"]
     assert "shell-chaining metacharacter" in reason
 
 
 def test_py_suffix_missing_type_arg_still_denies(monkeypatch: pytest.MonkeyPatch) -> None:
-    result = _deny(_CLAUDE_KLABAUTER_ABS_PATH, monkeypatch)
+    result = _deny(_AGENT_KLABAUTER_ABS_PATH, monkeypatch)
     reason = result["hookSpecificOutput"]["permissionDecisionReason"]
     assert "--type review-findings" in reason
 

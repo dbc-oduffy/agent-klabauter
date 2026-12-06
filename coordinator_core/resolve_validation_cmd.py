@@ -69,7 +69,7 @@ validate the command string beyond the python-token normalization below. Runtime
 exit-code from the configured command, once actually executed by the caller, is
 the safety net.
 
-This module is authored as the claude-klabauter-side Python equivalent for future Python
+This module is authored as the agent-klabauter-side Python equivalent for future Python
 callers; it does not replace or alter any bash caller's own resolution path.
 """
 
@@ -749,8 +749,8 @@ def _shared_console_python() -> Optional[str]:
 
     Robustness note: `coordinator_core` and `coordinator/bin` publish to
     klabauter as TWO INDEPENDENT mirror rows
-    (`setup/publish-targets.portable` — `claude-klabauter` for
-    `coordinator_core`, `claude-klabauter-coordinator-bin` for
+    (`setup/publish-targets.portable` — `agent-klabauter` for
+    `coordinator_core`, `agent-klabauter-coordinator-bin` for
     `coordinator/bin`, including its `lib/` child, which the row's own
     exclude-list does not name). Neither row's sync is transactional with
     the other, so a partial or stale publish can leave this module present

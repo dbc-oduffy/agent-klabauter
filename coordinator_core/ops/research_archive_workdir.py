@@ -59,7 +59,7 @@ Scope: ``_OP_KEY_SCOPE`` will key this op ``"common_dir"`` (settlement A1
 ratifies the manifest's scope verdict) — ``repo_root`` arrives as the git common
 dir (``<main-worktree>/.git``); all paths derive from
 ``main_worktree_root(repo_root)``, never from ``repo_root`` directly, so the op
-archives against the CALLER's ``docs/research/``, not claude-klabauter's own clone.
+archives against the CALLER's ``docs/research/``, not agent-klabauter's own clone.
 Registration on the other three surfaces (``__init__``/``op_scopes``/
 ``_registry_map``) lands in the separate CC-3 serial pass, not in this module.
 

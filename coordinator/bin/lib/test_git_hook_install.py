@@ -153,7 +153,7 @@ def _normalize_baked_py(body: str) -> str:
 
 
 def test_hook_gen_stamp_bump_is_required_for_shape_changes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ghi, "_resolve_claude_klabauter_bin_sh", lambda bin_dir, script_name: None)
+    monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda bin_dir, script_name: None)
     monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda script_name: None)
     body = _shim_body("/fake/coord/bin", "coordinator-auto-push", 'exec "$_PY" "$SCRIPT" "$@"')
     checksum = hashlib.sha256(_normalize_baked_py(body).encode("utf-8")).hexdigest()
@@ -325,11 +325,11 @@ def test_ml_get_resolves_via_cmd_twin_on_windows(tmp_path: Path) -> None:
     ml_cmd = tmp_path / "machine-local.cmd"
     ml_cmd.write_text(
         "@echo off\r\n"
-        'if "%1"=="get" if "%2"=="repos.claude_klabauter" (echo dummy-resolved-value) else (exit /b 1)\r\n',
+        'if "%1"=="get" if "%2"=="repos.agent_klabauter" (echo dummy-resolved-value) else (exit /b 1)\r\n',
         encoding="utf-8",
     )
 
-    result = _ml_get(str(ml_bin), "repos.claude_klabauter")
+    result = _ml_get(str(ml_bin), "repos.agent_klabauter")
 
     assert result == "dummy-resolved-value"
 
@@ -346,19 +346,19 @@ def test_ml_get_exec_failure_warns_to_stderr_and_returns_none(tmp_path: Path, ca
 
 def test_container_registry_keys_are_not_heal_targets(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     fleet_root = tmp_path / "fleet"
-    (fleet_root / "claude-klabauter").mkdir(parents=True)
+    (fleet_root / "agent-klabauter").mkdir(parents=True)
     monkeypatch.setattr(
         ghi,
         "_merged_flat_registry",
         lambda: {
             "repos.fleet_root": str(fleet_root),
-            "repos.claude_klabauter": str(fleet_root / "claude-klabauter"),
+            "repos.agent_klabauter": str(fleet_root / "agent-klabauter"),
         },
     )
 
     roots = ghi._registry_repo_roots("")
 
-    assert [key for key, _ in roots] == ["repos.claude_klabauter"]
+    assert [key for key, _ in roots] == ["repos.agent_klabauter"]
     assert ghi._classify_target(str(fleet_root)) == "missing", (
         "guards the premise: fleet_root is excluded because it WOULD warn, "
         "not because it happens to classify cleanly"
@@ -792,7 +792,7 @@ def test_append_block_runs_an_installed_exe_forwarder_directly(tmp_path: Path) -
 
 
 def test_append_block_emits_no_shell_errors_when_nothing_resolves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ghi, "_resolve_claude_klabauter_bin_sh", lambda bin_dir, script_name: None)
+    monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda bin_dir, script_name: None)
     monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda script_name: None)
     hook = tmp_path / "post-commit"
     hook.write_text(
@@ -1094,7 +1094,7 @@ def test_pair_fixture_goes_red_without_the_native_probe(tmp_path: Path, monkeypa
         pytest.skip("POSIX-only: the control reproduces the POSIX-half defect")
 
     monkeypatch.setattr(ghi, "_NATIVE_PROBE_DEF", "")
-    monkeypatch.setattr(ghi, "_resolve_claude_klabauter_bin_sh", lambda bin_dir, script_name: None)
+    monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda bin_dir, script_name: None)
     monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda script_name: None)
     settings_home, _ = _install_native_image_as_this_platform_does(
         tmp_path, "coordinator-prepare-commit-msg"
@@ -1204,7 +1204,7 @@ def _run_shim(body, home, tmp_path) -> CompletedProcess[str]:
 
 
 def test_shim_resolves_the_installed_cache_root_at_run_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ghi, "_resolve_claude_klabauter_bin_sh", lambda b, s: None)
+    monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda b, s: None)
     monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda s: None)
     home = tmp_path / "home"
     cbin = home / ".claude/plugins/cache/coordinator-claude/coordinator/4.3.0/bin"
@@ -1218,7 +1218,7 @@ def test_shim_resolves_the_installed_cache_root_at_run_time(tmp_path: Path, monk
 
 
 def test_shim_exits_zero_when_no_root_resolves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ghi, "_resolve_claude_klabauter_bin_sh", lambda b, s: None)
+    monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda b, s: None)
     monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda s: None)
     home = tmp_path / "home"
     home.mkdir()
@@ -1243,7 +1243,7 @@ def _plant_cache_script(home, name):
 
 
 def test_shim_names_the_fallback_rung_it_resolved_through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ghi, "_resolve_claude_klabauter_bin_sh", lambda b, s: None)
+    monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda b, s: None)
     monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda s: None)
     home = tmp_path / "home"
     name = "coordinator-prepare-commit-msg"
@@ -1258,7 +1258,7 @@ def test_shim_names_the_fallback_rung_it_resolved_through(tmp_path: Path, monkey
 
 
 def test_shim_is_silent_when_the_first_rung_resolves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ghi, "_resolve_claude_klabauter_bin_sh", lambda b, s: None)
+    monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda b, s: None)
     monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda s: None)
     home = tmp_path / "home"
     name = "coordinator-prepare-commit-msg"
@@ -1280,7 +1280,7 @@ def _run_append_block(block, home, tmp_path) -> CompletedProcess[str]:
 
 
 def test_append_block_names_the_fallback_rung_it_resolved_through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ghi, "_resolve_claude_klabauter_bin_sh", lambda b, s: None)
+    monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda b, s: None)
     monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda s: None)
     home = tmp_path / "home"
     name = "coordinator-prepare-commit-msg"
@@ -1294,7 +1294,7 @@ def test_append_block_names_the_fallback_rung_it_resolved_through(tmp_path: Path
 
 
 def test_append_block_total_miss_warns_without_the_notice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ghi, "_resolve_claude_klabauter_bin_sh", lambda b, s: None)
+    monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda b, s: None)
     monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda s: None)
     home = tmp_path / "home"
     home.mkdir()
@@ -1306,7 +1306,7 @@ def test_append_block_total_miss_warns_without_the_notice(tmp_path: Path, monkey
 def test_append_to_a_shebangless_hook_gains_a_shebang(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ghi, "_resolve_coord_bin", lambda b, s: str(tmp_path))
     monkeypatch.setattr(ghi, "_helper_present", lambda d, s: True)
-    monkeypatch.setattr(ghi, "_resolve_claude_klabauter_bin_sh", lambda b, s: None)
+    monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda b, s: None)
     monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda s: None)
     hooks = tmp_path / "repo" / ".git" / "hooks"
     hooks.mkdir(parents=True)
@@ -1318,7 +1318,7 @@ def test_append_to_a_shebangless_hook_gains_a_shebang(tmp_path: Path, monkeypatc
 def test_fleet_heals_an_unregistered_repo_whose_hook_names_a_coordinator_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ghi, "_resolve_coord_bin", lambda b, s: str(tmp_path))
     monkeypatch.setattr(ghi, "_helper_present", lambda d, s: True)
-    monkeypatch.setattr(ghi, "_resolve_claude_klabauter_bin_sh", lambda b, s: None)
+    monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda b, s: None)
     monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda s: None)
     reg = tmp_path / "fleet" / "registered"
     other = tmp_path / "fleet" / "unregistered"

@@ -28,6 +28,7 @@ from coordinator_core.win_portability import no_console_creationflags
 
 FLEET_COLLECT_TIMEOUT_S = 45
 FLEET_COLLECT_TOTAL_BUDGET_S = 240
+FLEET_REPO_BUDGET_S = 120
 _DETAIL_CAP = 99
 
 _SCRATCH_DIRS = ("scratch", "scratchpad")
@@ -178,7 +179,8 @@ def _collect(key: str, py: str, root: Path, timeout: float) -> CheckItem:
 def fleet_test_env_items(bin_dir: Path, engine_py: str, *, install: bool) -> list:
     """One CheckItem per registered fleet worktree: does its test suite collect?
 
-    Repos run sequentially under one `FLEET_COLLECT_TOTAL_BUDGET_S` deadline; a repo reached after it
+    Repos run sequentially under one `FLEET_COLLECT_TOTAL_BUDGET_S` deadline, each capped at
+    `FLEET_REPO_BUDGET_S` for install plus collect; a repo reached after the deadline
     FAILs "never ran". `install=True` pip-installs declared deps into the repo's own `.venv` only.
     """
     from coordinator_core.install import git_perf_config
@@ -206,20 +208,23 @@ def fleet_test_env_items(bin_dir: Path, engine_py: str, *, install: bool) -> lis
         if remaining <= 0:
             items.append(CheckItem(name, False, "never ran: fleet budget exhausted"))
             continue
+        repo_deadline = min(deadline, time.monotonic() + FLEET_REPO_BUDGET_S)
         venv_py = _venv_python(root)
         if install and venv_py is not None:
             deps = _declared_test_deps(root)
             if deps:
-                failed = _install_deps(key, venv_py, root, deps, min(FLEET_TEST_DEP_INSTALL_SECS, remaining))
+                install_cap = min(FLEET_TEST_DEP_INSTALL_SECS, FLEET_REPO_BUDGET_S - FLEET_COLLECT_TIMEOUT_S)
+                failed = _install_deps(
+                    key, venv_py, root, deps, min(install_cap, repo_deadline - time.monotonic())
+                )
                 if failed is not None:
                     items.append(failed)
                     continue
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                if repo_deadline - time.monotonic() <= 0:
                     items.append(CheckItem(name, False, "never ran: fleet budget exhausted"))
                     continue
         py = str(venv_py) if venv_py is not None else engine_py
-        items.append(_collect(key, py, root, min(FLEET_COLLECT_TIMEOUT_S, remaining)))
+        items.append(_collect(key, py, root, min(FLEET_COLLECT_TIMEOUT_S, repo_deadline - time.monotonic())))
     return items
 
 

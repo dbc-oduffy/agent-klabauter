@@ -26,7 +26,7 @@ from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.locked_write import held_lock
 
 _RMW_TIMEOUT = 0.25
-PROVIDERS = ("codex", "agy", "grok", "mistral")
+PROVIDERS = ("codex", "agy", "grok", "mistral", "muse")
 
 
 def registry_dir(directory: Path | None = None, *, provider: str = "codex") -> Path:
@@ -117,6 +117,8 @@ _GROK_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-grok-[a-z0-9][a-z0-9-]{0,11
 _GROK_ROUTER_NAME = re.compile(r"grok-[A-Za-z0-9._-]{1,60}")
 _MISTRAL_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-mistral-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})")
 _MISTRAL_ROUTER_NAME = re.compile(r"mistral-[A-Za-z0-9._-]{1,60}")
+_MUSE_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-muse-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})")
+_MUSE_ROUTER_NAME = re.compile(r"muse-[A-Za-z0-9._-]{1,60}")
 _MAX_SEQUENCE = (1 << 63) - 1
 
 
@@ -135,6 +137,8 @@ def _valid_address_name(name: object, provider: str) -> bool:
         return _GROK_ADDRESS.fullmatch(name) is not None or _GROK_ROUTER_NAME.fullmatch(name) is not None
     if provider == "mistral":
         return _MISTRAL_ADDRESS.fullmatch(name) is not None or _MISTRAL_ROUTER_NAME.fullmatch(name) is not None
+    if provider == "muse":
+        return _MUSE_ADDRESS.fullmatch(name) is not None or _MUSE_ROUTER_NAME.fullmatch(name) is not None
     return False
 
 
@@ -148,11 +152,12 @@ def _retained_address(row, sid, provider: str = "codex"):
 def _allocate_address(directory: Path, cwd: str, *, provider: str = "codex", preferred_name: str | None = None) -> dict:
     """Caller holds record lock; sequence lock is always acquired second."""
     box = socket.gethostname()
-    if provider in ("agy", "grok", "mistral") and _valid_address_name(preferred_name, provider):
+    if provider in ("agy", "grok", "mistral", "muse") and _valid_address_name(preferred_name, provider):
         return {"address_version": 1, "name": preferred_name, "box": box}
     pattern = (_AGY_ADDRESS if provider == "agy"
                else _GROK_ADDRESS if provider == "grok"
-               else _MISTRAL_ADDRESS if provider == "mistral" else _ADDRESS)
+               else _MISTRAL_ADDRESS if provider == "mistral"
+               else _MUSE_ADDRESS if provider == "muse" else _ADDRESS)
     counter = directory / ".alias-sequence"
     with held_lock(counter, timeout=_RMW_TIMEOUT, holder_label="external-registry-alias-sequence"):
         try:
@@ -196,6 +201,13 @@ def _is_codex_host(process) -> bool:
     return len(argv) > 1 and Path(str(argv[1]).replace("\\", "/")).name.lower() == "codex.js"
 
 
+def _caller_shares_codex_host(caller_pid: int, binding: dict) -> bool:
+    import psutil
+
+    host = next((p for p in psutil.Process(caller_pid).parents() if _is_codex_host(p)), None)
+    return host is not None and (host.pid, int(host.create_time())) == (binding["pid"], int(binding["start_epoch"]))
+
+
 def _is_agy_host(process) -> bool:
     """True for the Agy CLI exe or its daemon (`agy`, `agy-*`, `agy_*`, `antigravity*`)."""
     try:
@@ -235,6 +247,15 @@ def _is_grok_host(process) -> bool:
     return len(argv) > 1 and "grok" in Path(str(argv[1]).replace("\\", "/")).name.lower()
 
 
+def _is_muse_host(process) -> bool:
+    """True for the Muse CLI: the `muse` launcher or the versioned `muse-bin-*` binary it execs."""
+    try:
+        stem = process.name().lower().removesuffix(".exe")
+    except Exception:
+        return False
+    return stem == "muse" or stem.startswith("muse-bin")
+
+
 _PYTHON_STEM = re.compile(r"python(?:[\d.]+)?(?:w)?")
 
 
@@ -243,18 +264,40 @@ def _python_like_stem(stem: str) -> bool:
 
 
 def _is_vibe_host(process) -> bool:
-    """True for the Vibe CLI: the `vibe` console script, or a python-like launcher
-    whose argv names a `vibe` entry script. Never a bare python without a vibe argv element."""
+    """True for the Vibe CLI: the `vibe` console script, the `vibe-rs` binary it execs, or a python-like
+    launcher whose argv names a `vibe` entry script. Never a bare python without a vibe argv element."""
     try:
         stem = process.name().lower().removesuffix(".exe")
-        if stem == "vibe":
+        if stem in ("vibe", "vibe-rs"):
             return True
         if not _python_like_stem(stem):
             return False
         argv = process.cmdline()
     except Exception:
         return False
-    return any(Path(str(arg).replace("\\", "/")).name.lower() == "vibe" for arg in argv[:2])
+    return any(Path(str(arg).replace("\\", "/")).name.lower() in ("vibe", "vibe.exe") for arg in argv[:2])
+
+
+def _vibe_host_at(process):
+    """The nearest Vibe host at or above `process` (the active lock names the `vibe-app-server` child), else None."""
+    if not process.is_running():
+        return None
+    return next((p for p in (process, *process.parents()) if _is_vibe_host(p)), None)
+
+
+def _vibe_host_from_active_lock(sid: str, environ: "Mapping[str, str]") -> "psutil.Process | None":
+    """invariant: the process is named by the session's own lock file and still classifies as a Vibe host."""
+    import psutil
+    home = environ.get("VIBE_HOME")
+    path = (Path(home) if home else Path.home() / ".vibe") / "logs" / "session" / "active" / f"{sid}.lock.json"
+    try:
+        row = json.loads(path.read_text(encoding="utf-8"))
+        pid = row.get("process_id") if isinstance(row, dict) and row.get("session_id") == sid else None
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            return None
+        return _vibe_host_at(psutil.Process(pid))
+    except (OSError, ValueError, psutil.Error):
+        return None
 
 
 def _vibe_cli_argv(argv: list[str]) -> list[str]:
@@ -292,10 +335,42 @@ def _heal_agy_role(row: dict) -> dict:
     return row
 
 
+def _generation_of(row, sid: str, provider: str) -> str | None:
+    if (isinstance(row, dict) and row.get("schema_version") == 1 and row.get("provider") == provider
+            and row.get("session_id") == sid):
+        token = row.get("registration_generation")
+        if isinstance(token, str) and token:
+            return token
+    return None
+
+
+def _retired_callback(prior, payload: dict | None, sid: str, provider: str) -> bool:
+    """invariant: a payload without the field is a pre-field caller and is never retired."""
+    claimed = payload.get("registration_generation") if isinstance(payload, dict) else None
+    current = _generation_of(prior, sid, provider)
+    return isinstance(claimed, str) and current is not None and (claimed != current or "ended_at" in prior)
+
+
+def _stamp_generation(prior, record: dict, sid: str, provider: str) -> None:
+    """invariant: the token is random per incarnation and survives only while the same host
+    process stays bound and un-ended; end, a rebound host or a legacy row without one mints anew
+    (a still-ended stale start keeps the prior token and mints none)."""
+    kept = _generation_of(prior, sid, provider)
+    if "ended_at" in record:
+        if kept is not None:
+            record["registration_generation"] = kept
+        return
+    if (kept is not None and "ended_at" not in prior
+            and prior.get("pid") == record["pid"] and prior.get("start_epoch") == record["start_epoch"]):
+        record["registration_generation"] = kept
+    else:
+        record["registration_generation"] = uuid.uuid4().hex
+
+
 def register_current(payload: dict, directory: Path | None = None, *,
                      host_pid: int | None = None, env: "Mapping[str, str] | None" = None,
                      host_process=None) -> dict:
-    """The sole external binding constructor; only observed Codex, Agy, or Grok ancestors qualify.
+    """The sole external binding constructor; only observed Codex, Agy, Grok, Vibe, or Muse ancestors qualify.
 
     `host_pid` is the process whose ancestors are searched (default: this process) and
     `env` the environment classified against (default: `os.environ`); the warm engine
@@ -316,8 +391,8 @@ def register_current(payload: dict, directory: Path | None = None, *,
     cwd = payload.get("cwd")
     if not isinstance(cwd, str) or not Path(cwd).is_absolute():
         raise ValueError("cwd must be absolute")
-    if host_process is not None and provider not in ("agy", "grok", "mistral"):
-        raise ValueError("host_process is only accepted for provider agy or grok")
+    if host_process is not None and provider not in ("agy", "grok", "mistral", "muse"):
+        raise ValueError("host_process is only accepted for provider agy, grok, mistral or muse")
     parents = [] if host_process is not None else list(
         psutil.Process(os.getpid() if host_pid is None else host_pid).parents())
     if provider == "agy":
@@ -330,8 +405,14 @@ def register_current(payload: dict, directory: Path | None = None, *,
             raise ValueError("no observed Grok ancestor")
     elif provider == "mistral":
         host = host_process if host_process is not None else next((p for p in parents if _is_vibe_host(p)), None)
+        if host is None and host_process is None:
+            host = _vibe_host_from_active_lock(sid, environ)
         if host is None:
             raise ValueError("no observed Vibe ancestor")
+    elif provider == "muse":
+        host = host_process if host_process is not None else next((p for p in parents if _is_muse_host(p)), None)
+        if host is None:
+            raise ValueError("no observed Muse ancestor")
     else:
         host = None
         for process in parents:
@@ -357,7 +438,9 @@ def register_current(payload: dict, directory: Path | None = None, *,
         if isinstance(turn, str) and turn.strip():
             evidence["turn_id"] = turn
         record["session_start_model_evidence"] = evidence
-    from coordinator_core.session.agent_role import classify, observed_agy_launch, observed_cli_launch, observed_grok_launch
+    from coordinator_core.session.agent_role import (
+        classify, observed_agy_launch, observed_cli_launch, observed_grok_launch, observed_muse_launch,
+        observed_vibe_launch)
     try:
         argv = host.cmdline()
     except (AttributeError, psutil.Error):
@@ -369,7 +452,9 @@ def register_current(payload: dict, directory: Path | None = None, *,
         classify_payload = {**payload, "session_id": sid}
         record["role"] = classify(classify_payload, environ, **observed_grok_launch(argv))
     elif provider == "mistral":
-        record["role"] = classify(payload, environ, **observed_cli_launch(_vibe_cli_argv(argv)))
+        record["role"] = classify(payload, environ, **observed_vibe_launch(_vibe_cli_argv(argv)))
+    elif provider == "muse":
+        record["role"] = classify(payload, environ, **observed_muse_launch(argv))
     else:
         if argv and Path(argv[0].replace("\\", "/")).stem.lower() == "node":
             argv = argv[1:]  # the launcher script stands in for the codex binary at argv[0]
@@ -430,13 +515,16 @@ def register_current(payload: dict, directory: Path | None = None, *,
                     record["role"] = prior["role"]
         except (OSError, ValueError):
             pass
+        if _retired_callback(prior, payload, sid, provider):
+            return prior
+        _stamp_generation(prior, record, sid, provider)
         if "session_start_model" in record and "session_start_model_initial" not in record:
             record["session_start_model_initial"] = record["session_start_model"]
         if record["role"] not in ("worker", "reviewer", "workflow-agent") and not record.get("parent_session_id"):
             if _retained_address(prior, sid, provider=provider):
                 record.update({field:prior[field] for field in ("address_version", "name", "box")})
             else:
-                preferred = payload.get("name") if provider in ("agy", "grok", "mistral") else None
+                preferred = payload.get("name") if provider in ("agy", "grok", "mistral", "muse") else None
                 record.update(_allocate_address(destination, cwd, provider=provider, preferred_name=preferred))
         atomic_write_bytes(destination / f"{sid}.json", (json.dumps(record) + "\n").encode("utf-8"))
         _invalidate_row(path)
@@ -517,6 +605,64 @@ def adopt_grok_session(session_id: str, env: "Mapping[str, str] | None" = None, 
         return None
 
 
+_MUSE_ANCESTOR_HOPS = 24
+
+
+def adopt_muse_session(session_id: str, env: "Mapping[str, str] | None" = None, directory: Path | None = None) -> dict | None:
+    """Bind a Muse session whose registration is `unknown` or never landed, from observed evidence.
+
+    Two evidence forms. With a muse row: its recorded pid is still a live Muse host whose argv
+    classifies `em`. With no row: `env` carries `MUSE_SESSION_ID` equal to the session id and the
+    nearest Muse host among this process's ancestors (at most `_MUSE_ANCESTOR_HOPS` hops; a process whose attributes
+    are denied is skipped) classifies `em`; its cwd becomes the row's. A headless or `exec` host
+    (never walking past it to an outer one), a dead pid or a pid reused by another program binds
+    nothing. Returns the row, or None.
+    """
+    import psutil
+    try:
+        from coordinator_core.session.agent_role import observed_muse_audience
+        sid = _sid(session_id)
+        row = lookup(sid, directory)
+        if row is None:
+            from coordinator_core.session import core
+            raw = (env or {}).get("MUSE_SESSION_ID")
+            if not raw or core.canonical_session_env_value("MUSE_SESSION_ID", raw) != sid:
+                return None
+            host, node = None, psutil.Process(os.getpid())
+            for _ in range(_MUSE_ANCESTOR_HOPS):
+                try:
+                    node = node.parent()
+                except (psutil.AccessDenied, psutil.NoSuchProcess):
+                    break
+                if node is None:
+                    break
+                if _is_muse_host(node):
+                    host = node
+                    break
+            if host is None or observed_muse_audience(host.cmdline()) != "em":
+                return None
+            cwd = host.cwd()
+            if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+                return None
+            payload = {"session_id": sid, "cwd": cwd, "provider": "muse", "hook_event_name": "SessionStart",
+                       "source": "startup"}
+            return register_current(payload, directory, env=dict(env), host_process=host)
+        if not isinstance(row, dict) or row.get("session_id") != sid or row.get("provider") != "muse":
+            return None
+        pid, cwd = row.get("pid"), row.get("cwd")
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0 or not isinstance(cwd, str) \
+                or not Path(cwd).is_absolute():
+            return None
+        host = psutil.Process(pid)
+        if not host.is_running() or not _is_muse_host(host) or observed_muse_audience(host.cmdline()) != "em":
+            return None
+        payload = {"session_id": sid, "cwd": cwd, "provider": "muse", "hook_event_name": "SessionStart",
+                   "source": "startup"}
+        return register_current(payload, directory, env=dict(env or {}), host_process=host)
+    except (psutil.Error, OSError, ValueError, TypeError, AttributeError, ImportError):
+        return None
+
+
 def adopt_vibe_session(session_id: str, env: "Mapping[str, str] | None" = None, directory: Path | None = None,
                        *, vibe_home_dir: Path | None = None) -> dict | None:
     """Bind an interactive Vibe session whose SessionStart registration never landed, from observed evidence.
@@ -530,7 +676,7 @@ def adopt_vibe_session(session_id: str, env: "Mapping[str, str] | None" = None, 
     import psutil
     try:
         from coordinator_core.session import core
-        from coordinator_core.session.agent_role import observed_cli_audience
+        from coordinator_core.session.agent_role import observed_vibe_audience
         sid = _sid(session_id)
         home = vibe_home_dir if vibe_home_dir is not None else Path(os.environ.get("VIBE_HOME") or Path.home() / ".vibe")
         meta = json.loads((home / "logs" / "session" / "unified" / sid / "meta.json").read_text(encoding="utf-8"))
@@ -545,9 +691,8 @@ def adopt_vibe_session(session_id: str, env: "Mapping[str, str] | None" = None, 
         pid = lock.get("process_id")
         if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
             return None
-        host = psutil.Process(pid)
-        if not host.is_running() or not _is_vibe_host(host) \
-                or observed_cli_audience(_vibe_cli_argv(host.cmdline())) != "em":
+        host = _vibe_host_at(psutil.Process(pid))
+        if host is None or observed_vibe_audience(_vibe_cli_argv(host.cmdline())) != "em":
             return None
         payload = {"session_id": sid, "cwd": cwd, "provider": "mistral", "hook_event_name": "SessionStart",
                    "source": "startup"}
@@ -570,6 +715,8 @@ def unregister(session_id: str, directory: Path | None = None, *, payload: dict 
                 continue
             if not isinstance(row, dict) or row.get("schema_version") != 1 or row.get("provider") not in PROVIDERS or row.get("session_id") != sid:
                 continue
+            if _retired_callback(row, payload, sid, row["provider"]):
+                return
             row["ended_at"] = time.time()
             atomic_write_bytes(path, (json.dumps(row) + "\n").encode("utf-8"))
             _invalidate_row(path)
@@ -595,28 +742,145 @@ def is_ended(session_id: str, directory: Path | None = None) -> bool:
         return False
 
 
+def _row_shape_ok(row, sid: str, allowed: tuple[str, ...]) -> bool:
+    """True when `row` is a well-formed, un-ended host binding for `sid` (pid and start_epoch valid)."""
+    if not isinstance(row, dict) or row.get("schema_version") != 1 or row.get("provider") not in allowed or row.get("session_id") != sid:
+        return False
+    if "ended_at" in row:
+        return False
+    pid, epoch = row.get("pid"), row.get("start_epoch")
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if isinstance(epoch, bool) or not isinstance(epoch, (int, float)) or not math.isfinite(epoch) or epoch <= 0:
+        return False
+    return True
+
+
+def host_gone(session_id: str, directory: Path | None = None) -> bool:
+    """invariant: True only when a well-formed un-ended binding exists and none for the sid has a live pid+start_epoch; every other case is False."""
+    try:
+        from coordinator_core.session import core
+        sid = _sid(session_id)
+        dead = False
+        for folder in _search_dirs(directory):
+            path = folder / f"{sid}.json"
+            if not path.is_file():
+                continue
+            row = json.loads(_read_row_text(path))
+            if not _row_shape_ok(row, sid, tuple(PROVIDERS)):
+                continue
+            if core.stable_pid_alive(row["pid"], stored_start_epoch=str(int(row["start_epoch"]))):
+                return False
+            dead = True
+        return dead
+    except Exception as exc:
+        print(f"external_registry: host_gone failed open for {session_id}: {exc!r}", file=sys.stderr)
+        return False
+
+
 def _verified_row(session_id, directory: Path, provider: str | tuple[str, ...], *, live: bool = False) -> dict | None:
     try:
         sid = _sid(session_id)
         allowed = (provider,) if isinstance(provider, str) else tuple(provider)
         row = json.loads(_read_row_text(directory / f"{sid}.json", live=live))
-        if not isinstance(row, dict) or row.get("schema_version") != 1 or row.get("provider") not in allowed or row.get("session_id") != sid:
-            return None
-        if "ended_at" in row:
-            return None
-        pid, epoch = row.get("pid"), row.get("start_epoch")
-        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
-            return None
-        if isinstance(epoch, bool) or not isinstance(epoch, (int, float)) or not math.isfinite(epoch) or epoch <= 0:
+        if not _row_shape_ok(row, sid, allowed):
             return None
         if not isinstance(row.get("cwd"), str) or not Path(row["cwd"]).is_absolute():
             return None
         from coordinator_core.session import core
-        if not core.stable_pid_alive(pid, stored_start_epoch=str(int(epoch))):
+        if not core.stable_pid_alive(row["pid"], stored_start_epoch=str(int(row["start_epoch"]))):
             return None
         return row
     except Exception:
         return None
+
+
+_CODEX_TEAMMATE_ROLES = {
+    "coordinator:fleet-watch": "fleet-watch",
+    "fleet-watch": "fleet-watch",
+    "fleetwatch": "fleet-watch",
+    "coordinator:group-em-assistant": "group-em-assistant",
+    "group-em-assistant": "group-em-assistant",
+    "gem-assistant": "group-em-assistant",
+}
+
+
+def register_codex_teammate(payload: dict, *, host_pid: int) -> None:
+    """Bind a named native child to the exact parent in its first rollout record."""
+    name = payload.get("agent_type")
+    transcript = payload.get("transcript_path")
+    cwd = payload.get("cwd")
+    if not isinstance(name, str) or name not in _CODEX_TEAMMATE_ROLES:
+        return
+    if not isinstance(transcript, str) or not Path(transcript).is_absolute():
+        return
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+        return
+    try:
+        child = _sid(payload.get("agent_id"))
+        folder = registry_dir()
+        path = folder / f"{child}.json"
+        rollout = Path(transcript)
+        if path.exists() or not rollout.is_file():
+            return
+        with rollout.open("rb") as handle:
+            header = handle.readline(64 * 1024)
+        if not header.endswith(b"\n"):
+            return
+        event = json.loads(header)
+        metadata = event["payload"]
+        if event["type"] != "session_meta" or _sid(metadata.get("id")) != child:
+            return
+        rollout_cwd = metadata.get("cwd")
+        if not isinstance(rollout_cwd, str) or not Path(rollout_cwd).is_absolute():
+            return
+        bound_cwd = Path(rollout_cwd).resolve()
+        if bound_cwd != Path(cwd).resolve():
+            return
+        spawn = metadata["source"]["subagent"]["thread_spawn"]
+        parent = _sid(spawn.get("parent_thread_id"))
+        if _sid(payload.get("session_id")) not in (child, parent):
+            return
+        if _CODEX_TEAMMATE_ROLES.get(spawn.get("agent_role")) != _CODEX_TEAMMATE_ROLES[name]:
+            return
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return
+    if child == parent:
+        return
+
+    owner = _verified_row(parent, folder, "codex")
+    if owner is None or not _caller_shares_codex_host(host_pid, owner):
+        return
+    with held_lock(path, timeout=_RMW_TIMEOUT, holder_label="external-registry-codex-teammate"):
+        if path.exists():
+            return
+        row = {"schema_version": 1, "provider": "codex", "session_id": child,
+               "agent_id": child, "parent_session_id": parent, "name": name, "role": "worker",
+               "pid": owner["pid"], "start_epoch": owner["start_epoch"], "cwd": str(bound_cwd),
+               "observed_at": time.time(), "transcript_path": transcript}
+        atomic_write_bytes(path, (json.dumps(row) + "\n").encode("utf-8"))
+        _invalidate_row(path)
+
+
+def close_codex_teammate(payload: dict, *, host_pid: int) -> None:
+    """Retire a direct child after a successful native close by its parent."""
+    if payload.get("agent_id") or payload.get("tool_name") not in ("close_agent", "multi_agent_v1close_agent"):
+        return
+    try:
+        args, result = payload["tool_input"], payload["tool_response"]
+        if isinstance(result, str):
+            result = json.loads(result)
+        if not isinstance(result, dict) or "previous_status" not in result:
+            return
+        child = _sid(args.get("target") or args.get("id"))
+        parent = _sid(payload.get("session_id"))
+    except (ValueError, AttributeError, KeyError):
+        return
+    folder = registry_dir()
+    row = _verified_row(child, folder, "codex")
+    if (row is not None and row.get("agent_id") == child and row.get("parent_session_id") == parent
+            and _caller_shares_codex_host(host_pid, row)):
+        unregister(child, folder)
 
 
 def lookup(session_id: str, directory: Path | None = None) -> dict | None:
@@ -626,6 +890,20 @@ def lookup(session_id: str, directory: Path | None = None) -> dict | None:
             row = _verified_row(session_id, folder, PROVIDERS)
             if row is not None:
                 return _heal_agy_role(row)
+        return None
+    except Exception:
+        return None
+
+
+def codex_thread_for_session(session_id: str, caller_pid: int, directory: Path | None = None) -> str | None:
+    """Canonical sid of the live, birth-verified Codex row named by `session_id` whose host is an
+    ancestor of `caller_pid`; any miss, mismatch or error is None."""
+    try:
+        sid = _sid(session_id)
+        for folder in _search_dirs(directory):
+            row = _verified_row(sid, folder, "codex")
+            if row is not None and _caller_shares_codex_host(caller_pid, row):
+                return sid
         return None
     except Exception:
         return None
@@ -772,13 +1050,13 @@ def snapshot(directory: Path | None = None) -> dict[str, dict]:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", choices=("SessionStart", "SessionEnd"), required=True)
-    parser.add_argument("--provider", choices=("codex", "claude", "grok", "mistral"), default="codex")
+    parser.add_argument("--provider", choices=("codex", "claude", "grok", "mistral", "muse"), default="codex")
     args = parser.parse_args(argv)
     try:
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):
             raise ValueError("hook payload must be an object")
-        if args.provider in ("grok", "mistral"):
+        if args.provider in ("grok", "mistral", "muse"):
             payload = {**payload, "provider": args.provider}
         claude = args.provider == "claude"
         if args.event == "SessionStart":

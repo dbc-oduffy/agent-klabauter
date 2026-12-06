@@ -64,13 +64,13 @@ from coordinator_core.ops.priority_set import set_priority  # noqa: E402
 @pytest.fixture(autouse=True)
 def _isolated_central_root(tmp_path, monkeypatch):
     """Redirect the op's central-state resolution to a per-test tmp dir so
-    concurrent test runs (and the real claude-klabauter central state) are never
+    concurrent test runs (and the real agent-klabauter central state) are never
     touched by this test module.
 
     ``git init`` the tmp dir: ``locked_rmw``'s lock-sidecar placement resolves
     ``git_common_dir(repo_root)`` (coordinator_core.lifecycle), which requires
     a real git repository — in production the central-state root always sits
-    inside claude-klabauter's own git checkout, so this mirrors that shape rather than
+    inside agent-klabauter's own git checkout, so this mirrors that shape rather than
     special-casing the op for a non-git test fixture.
     """
     fake_root = tmp_path / "central-state"

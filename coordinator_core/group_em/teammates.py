@@ -77,7 +77,7 @@ import os
 from typing import Any, Optional
 
 from coordinator_core.group_em.read_pass import _transcript_path_for
-from coordinator_core.session import machinery_paths
+from coordinator_core.session import machinery_paths, peer_roster
 
 _TEAMMATES: tuple[tuple[str, frozenset, frozenset], ...] = (
     (
@@ -120,12 +120,52 @@ def _sidecar_identity(path: str) -> tuple[Optional[str], Optional[str]]:
     )
 
 
-def presence(repo_root: str, session_id: Optional[str]) -> dict[str, Any]:
+def _codex_dispatch_records(session_id: str, box_sessions: list[dict]) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {key: [] for key, _types, _names in _TEAMMATES}
+    for child in box_sessions:
+        child_id = child.get("sessionId")
+        if (
+            child.get("provider") != "codex"
+            or child.get("role") not in (peer_roster.ROLE_WORKER_LEG, peer_roster.ROLE_SUBAGENT)
+            or child.get("parentSessionId") != session_id
+            or not machinery_paths.safe_session_id(child_id)
+            or child_id == session_id
+        ):
+            continue
+        name = child.get("name")
+        if not isinstance(name, str):
+            continue
+        for key, types, names in _TEAMMATES:
+            if (name in types or name in names) and child_id not in found[key]:
+                found[key].append(child_id)
+    return found
+
+
+def presence(
+    repo_root: str, session_id: Optional[str], box_sessions: Optional[list[dict]] = None
+) -> dict[str, Any]:
+    """Read dispatch evidence for the exact parent; box rows are already liveness-filtered."""
     found: dict[str, list[str]] = {key: [] for key, _types, _names in _TEAMMATES}
     unreadable = False
     directory: Optional[str] = None
+    probe = PROBE
 
-    if session_id and machinery_paths.safe_session_id(session_id):
+    codex_caller_rows = [
+        row
+        for row in box_sessions or ()
+        if row.get("sessionId") == session_id and row.get("provider") == "codex"
+    ]
+    if not session_id or not machinery_paths.safe_session_id(session_id):
+        unreadable = True
+    elif codex_caller_rows or session_id == os.environ.get("CODEX_THREAD_ID"):
+        probe = "box-session-inventory"
+        unreadable = not any(
+            row.get("role") != peer_roster.ROLE_SUBAGENT and not row.get("parentSessionId")
+            for row in codex_caller_rows
+        )
+        if not unreadable:
+            found = _codex_dispatch_records(session_id, box_sessions or [])
+    else:
         directory = subagents_dir(repo_root, session_id)
         try:
             entries = sorted(
@@ -146,8 +186,6 @@ def presence(repo_root: str, session_id: Optional[str]) -> dict[str, Any]:
                     break
             if all(found[key] for key, _t, _n in _TEAMMATES):
                 break
-    else:
-        unreadable = True
 
     agents = {
         key: {"present": bool(found[key]), "dispatch_records": found[key]}
@@ -155,7 +193,7 @@ def presence(repo_root: str, session_id: Optional[str]) -> dict[str, Any]:
     }
     missing = [key for key, _types, _names in _TEAMMATES if not found[key]]
     return {
-        "probe": PROBE,
+        "probe": probe,
         "subagents_dir": directory,
         "unreadable": unreadable,
         "agents": agents,

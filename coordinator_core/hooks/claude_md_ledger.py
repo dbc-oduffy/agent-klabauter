@@ -430,12 +430,13 @@ def resolve_governed_surface(
     `global-doctrine/CLAUDE.md`'s governance (same ledger, same predicate).
     """
     resolved = Path(abs_file_path).resolve()
+    sibling = resolved.with_name("CLAUDE.md") if resolved.name == "AGENTS.md" else resolved
     for surface in GOVERNED_AUTHORING_SURFACES:
-        if resolved == (repo_root / Path(surface)).resolve():
+        if sibling == (repo_root / Path(surface)).resolve():
             return surface
 
     home_dir = (home or Path.home()).resolve()
-    if resolved == (home_dir / ".claude" / "CLAUDE.md").resolve():
+    if sibling == (home_dir / ".claude" / "CLAUDE.md").resolve():
         return "global-doctrine/CLAUDE.md"
 
     return None

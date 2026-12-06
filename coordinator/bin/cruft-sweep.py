@@ -202,9 +202,9 @@ from typing import List, Optional
 
 # ---------------------------------------------------------------------------
 # Native coordinator_core bootstrap — replaces the bash oracle's
-# `source coordinator-claude-klabauter-root.sh` / `source coordinator-watchdog.sh` /
+# `source coordinator-agent-klabauter-root.sh` / `source coordinator-watchdog.sh` /
 # the resolve-coordinator-clone.py subprocess call with direct in-process
-# imports of the already-native, tested claude-klabauter peers. Retires all three
+# imports of the already-native, tested agent-klabauter peers. Retires all three
 # sourced/subprocess bash dependencies this script previously carried.
 # ---------------------------------------------------------------------------
 # coordinator/lib/ (distinct from coordinator/bin/lib/ above — the two lib
@@ -561,7 +561,7 @@ def _reject_rootless_defaults(
         " Cause: " + " / ".join(causes)
         if causes
         else " Cause: no state root is registered for this machine — "
-        "machine-local set repos.claude_klabauter <path-to-live-claude-klabauter>."
+        "machine-local set repos.agent_klabauter <path-to-live-agent-klabauter>."
     )
     sys.exit(
         _usage_error(

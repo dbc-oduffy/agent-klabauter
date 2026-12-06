@@ -69,9 +69,9 @@ def test_the_gate_is_seeded_from_the_resume_block_and_its_leg_never_runs_on_resu
     raw = _script(monkeypatch, launcher_child=True, raw=True)
     assert "let _gate = _STAGED_RESUME ? { arm: _STAGED_RESUME.arm, halt: null," in raw
     sizing = _script(monkeypatch, launcher_child=True, raw=False)
-    assert "let _gate = _STAGED_RESUME ? { arm: _STAGED_RESUME.arm, halt: null," in sizing
+    assert "let _gate = _gateUnwrap(_STAGED_RESUME ? { arm: _STAGED_RESUME.arm, halt: null," in sizing
     (gate_leg,) = _label_index(sizing, "gate")
-    seed = sizing.index("let _gate = _STAGED_RESUME ?")
+    seed = sizing.index("let _gate = _gateUnwrap(_STAGED_RESUME ?")
     assert seed < gate_leg < sizing.index("\n", seed)
 
 

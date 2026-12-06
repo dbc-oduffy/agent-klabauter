@@ -111,3 +111,35 @@ def test_brief_line_names_verb() -> None:
     assert "premise-record" in pg.PREMISE_RECORD_BRIEF_LINE
     assert "widened" in pg.PREMISE_RECORD_BRIEF_LINE
     assert "\n" not in pg.PREMISE_RECORD_BRIEF_LINE
+
+
+def _w(verdict="yes", writes=("a.py",)) -> dict:
+    entry = {"verdict": verdict, "ref": "docs/x.md"}
+    if writes is not None:
+        entry["writes"] = list(writes)
+    return {"C1": entry}
+
+
+def test_derived_writes_unions_sorted_over_yes_premises() -> None:
+    row = {"id": "C3", "depends_on": [
+        {"chunk": "C1", "gate_kind": "epistemic-premise"},
+        {"chunk": "C0", "gate_kind": "epistemic-premise"},
+    ]}
+    rows = {"C1": {"id": "C1", "disposition": "coded"}, "C0": {"id": "C0", "disposition": "coded"}}
+    verdicts = {"C1": {"verdict": "yes", "writes": ["b.py", "a.py"]}, "C0": {"verdict": True, "writes": ["a.py", "z.py"]}}
+    assert pg.derived_writes(row, rows, verdicts) == ["a.py", "b.py", "z.py"]
+
+
+def test_derived_writes_none_when_premise_open_lacks_writes_or_not_yes() -> None:
+    assert pg.derived_writes(DEP, _rows("open"), _w()) is None
+    assert pg.derived_writes(DEP, _rows(), _w(writes=None)) is None
+    assert pg.derived_writes(DEP, _rows(), _w(writes=())) is None
+    assert pg.derived_writes(DEP, _rows(), _w(verdict="widened")) is None
+    assert pg.derived_writes(DEP, _rows(), _w(verdict="no")) is None
+    assert pg.derived_writes({"depends_on": []}, _rows(), _w()) is None
+    assert pg.derived_writes(DEP, _rows(), _w()) == ["a.py"]
+
+
+def test_brief_line_asks_for_writes_when_dependent_undeclared() -> None:
+    assert "writes: [" in pg.PREMISE_RECORD_BRIEF_LINE
+    assert "UNDECLARED" in pg.PREMISE_RECORD_BRIEF_LINE

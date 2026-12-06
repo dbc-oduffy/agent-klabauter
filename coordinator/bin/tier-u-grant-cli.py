@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# tier-u-grant-cli — CLI trampoline over claude-klabauter
+# tier-u-grant-cli — CLI trampoline over agent-klabauter
 # coordinator_core.session.grant (the Tier-U full-suite authorization-grant
 # writer/reader — DR-088 layer 5: "Authorization grant — Tier U requires a
 # live token; qualifying ceremonies write an implicit one."). Direct-import
@@ -59,7 +59,7 @@
 # Exit codes: the mapped bool-returning function maps True->0, False->1
 # (matches session-liveness-cli's / session-claim-cli's convention). A
 # a missing/unresolvable engine root or an ImportError (this trampoline's own
-# transport failure) exits 3 (_TRANSPORT_FAIL — "the claude-klabauter engine could not
+# transport failure) exits 3 (_TRANSPORT_FAIL — "the agent-klabauter engine could not
 # be reached," never silently degraded to 0/1). A usage error (missing/
 # unknown subcommand, wrong arity, an invalid `grant` enum/cross-field value
 # caught as ValueError) exits 2.
@@ -80,7 +80,7 @@ def _import_module():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     import coordinator_core.session.grant as _mod
 
     return _mod
@@ -135,7 +135,7 @@ def _grant_directive_module():
         import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
         from cc_invoke import require_dispatch_engine_on_path
 
-        claude_klabauter_root = require_dispatch_engine_on_path()
+        agent_klabauter_root = require_dispatch_engine_on_path()
         import coordinator_core.session.grant_directive as _mod
 
     return _mod

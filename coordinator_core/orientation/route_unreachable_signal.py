@@ -58,7 +58,7 @@ import os
 #: NOT repo-relative, and the first version's being so is the reason this
 #: comment is long. A relative tuple both halves agreed on still resolved to two
 #: different files, because the publish transform rewrites the registry key that
-#: anchored it (`repos.claude_klabauter` -> `repos.claude_klabauter` in the
+#: anchored it (`repos.agent_klabauter` -> `repos.agent_klabauter` in the
 #: mirror), and this box runs its hooks from the mirror. Most events landed in
 #: the published twin while the reader watched the source and rendered nothing.
 #: A per-box base has no source/mirror to disagree about, and the pin test now

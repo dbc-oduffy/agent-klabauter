@@ -36,11 +36,28 @@ def caller_principal(cwd: str | None = None) -> Principal:
 
     env = effective_caller_env()
     sid = core.attributable_session_id(cwd)
+    if (not sid and not core.in_warm_served_request() and not env.get('CODEX_THREAD_ID')
+            and env.get('CODEX_SESSION_ID')):
+        import os
+        from coordinator_core.session import external_registry
+
+        thread = external_registry.codex_thread_for_session(env['CODEX_SESSION_ID'], os.getpid())
+        if thread:
+            sid = thread
+            env = {**env, 'CODEX_THREAD_ID': thread}
     try:
         role = role_for_caller(env, sid)
     except (ImportError, OSError, ValueError, TypeError):
         role = 'unknown'
     return Principal(sid or '', role, env)
+
+
+def _main() -> None:
+    """Read-only live replay: print the caller principal's session id and role and the resolved em_family as JSON."""
+    from coordinator_core.ops.dispatch_emit.em_family import em_family
+
+    principal = caller_principal()
+    print(json.dumps({'session_id': principal.session_id, 'role': principal.role, 'em_family': em_family(None)}))
 
 
 def require_submission_em(session_id: str, cwd: str) -> str | None:
@@ -62,6 +79,37 @@ def _record_non_em_submit(session_id: str, cwd: str) -> None:
         pass
 
 
+def _resolve_em(caller: Principal) -> Principal:
+    """Resolve an unknown caller through the legacy registry and interactive adoption paths."""
+    if caller.role == 'unknown' and _legacy_registry_em(caller):
+        caller = caller._replace(role='em')
+    if caller.role == 'unknown':
+        caller = _adopt_interactive_agy(caller)
+    if caller.role == 'unknown':
+        caller = _adopt_interactive_grok(caller)
+    if caller.role == 'unknown':
+        caller = _adopt_interactive_muse(caller)
+    if caller.role == 'unknown':
+        caller = _adopt_interactive_mistral(caller)
+    return caller
+
+
+def require_queue_authority(cwd: str | None, session_id: str | None) -> Principal:
+    """The verified principal a held submission fires with later, resolved now because the drain has no caller session.
+
+    Only an EM or a launcher-granted headless EM qualifies; `session_id` is a claim that must equal the
+    invoking session. Raises ValueError naming the refusal."""
+    caller = caller_principal(cwd)
+    if session_id is not None and caller.session_id != session_id:
+        raise ValueError('The submitted session must match the actual invoking session.')
+    caller = _resolve_em(caller)
+    if caller.role == 'em':
+        return caller
+    if _grant_verified_headless_em(caller):
+        return caller._replace(grant_verified=True)
+    raise ValueError('Queueing a run requires a verified EM or a granted headless EM; caller role is ' + caller.role)
+
+
 def require_fire_authority(script_path: str, expected: str | None, *, cwd: str | None,
                            native: bool, backend: str, submitted_session_id: str | None = None) -> Principal:
     """Protect native firing and explicit worker callers; retain legacy Claude admission.
@@ -72,12 +120,7 @@ def require_fire_authority(script_path: str, expected: str | None, *, cwd: str |
     caller = caller_principal(cwd)
     if submitted_session_id is not None and caller.session_id != submitted_session_id:
         raise ValueError('The submitted session must match the actual invoking session.')
-    if caller.role == 'unknown' and _legacy_registry_em(caller):
-        caller = caller._replace(role='em')
-    if caller.role == 'unknown':
-        caller = _adopt_interactive_agy(caller)
-    if caller.role == 'unknown':
-        caller = _adopt_interactive_grok(caller)
+    caller = _resolve_em(caller)
     if caller.role == 'em':
         return caller
     if caller.role == 'workflow-agent':
@@ -171,6 +214,48 @@ def _adopt_interactive_grok(caller: Principal) -> Principal:
     return caller._replace(role=role) if role == 'em' else caller
 
 
+def _adopt_interactive_muse(caller: Principal) -> Principal:
+    """Resolve an interactive Muse EM whose SessionStart registration classified `unknown`.
+
+    Only a caller whose carried `MUSE_SESSION_ID` is its own session id qualifies; the role is then
+    re-derived through `role_for_caller` from a row rebuilt off the live `muse` process, so a headless
+    `-p`/`exec` run, a worker marker, a parent-session marker or a dead process stays unresolved."""
+    from coordinator_core.session import core
+    sid, env = caller.session_id, caller.env
+    if not sid or _explicit_worker_marker(env) or env.get('COORDINATOR_PARENT_SESSION_ID'):
+        return caller
+    raw = env.get('MUSE_SESSION_ID')
+    if not raw or core.canonical_session_env_value('MUSE_SESSION_ID', raw) != sid:
+        return caller
+    try:
+        from coordinator_core.session import agent_role, external_registry
+        if external_registry.adopt_muse_session(sid, env) is None:
+            return caller
+        role = agent_role.role_for_caller(env, sid)
+    except (ImportError, OSError, ValueError, TypeError):
+        return caller
+    return caller._replace(role=role) if role == 'em' else caller
+
+
+def _adopt_interactive_mistral(caller: Principal) -> Principal:
+    """Re-resolve a caller as an EM through its own live interactive Vibe session binding."""
+    from coordinator_core.session import core
+    sid, env = caller.session_id, caller.env
+    if not sid or _explicit_worker_marker(env) or env.get('COORDINATOR_PARENT_SESSION_ID'):
+        return caller
+    raw = env.get('VIBE_SESSION_ID')
+    if not raw or core.canonical_session_env_value('VIBE_SESSION_ID', raw) != sid:
+        return caller
+    try:
+        from coordinator_core.session import agent_role, external_registry
+        if external_registry.adopt_vibe_session(sid, env) is None:
+            return caller
+        role = agent_role.role_for_caller(env, sid)
+    except (ImportError, OSError, ValueError, TypeError):
+        return caller
+    return caller._replace(role=role) if role == 'em' else caller
+
+
 def _grant_verified_headless_em(caller: Principal) -> bool:
     """True for a launcher-granted headless codex|agy|grok EM; an explicit worker marker always refuses."""
     if not caller.session_id or _explicit_worker_marker(caller.env):
@@ -223,3 +308,7 @@ def assigned_script_delegation(script_path: str, expected: str | None,
     except (OSError, ValueError, TypeError, AttributeError, fire.RepoRootUnresolvableError,
             fire.ScriptOutsideRepoRootError):
         return False, 'assigned script delegation evidence is unreadable or invalid'
+
+
+if __name__ == '__main__':
+    _main()

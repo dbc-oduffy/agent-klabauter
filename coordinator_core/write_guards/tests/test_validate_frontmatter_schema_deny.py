@@ -8,7 +8,7 @@ registry manifest) — skipped entirely when absent, mirroring the advisory
 sibling's suite and the coordinator_core.testing.content_root convention.
 
 `read_content_root` is monkeypatched to the resolved sibling root for
-every test (rather than relying on REPO_DOE_CLAUDE / machine-local at test
+every test (rather than relying on REPO_CONTENT_ROOT / machine-local at test
 time) so the suite is deterministic regardless of this machine's registry
 state.
 
@@ -199,7 +199,7 @@ class TestSchemaCorpusResolutionWithDoeSiblingAbsent:
 class TestSchemaCorpusSourcePinned:
     """AC3: pins the resolution SOURCE, not just behaviour — a behavioural
     test alone would silently pass again the moment DoE's live corpus and
-    claude-klabauter's vendored copy happen to agree, exactly the trap the plan names.
+    agent-klabauter's vendored copy happen to agree, exactly the trap the plan names.
     Asserts the guard's resolved schemas directory is the in-repo vendored
     path and is never derived from `read_content_root()`.
     """
@@ -227,7 +227,7 @@ class TestSchemaCorpusSourcePinned:
     def test_resolved_schemas_dir_is_never_derived_from_read_content_root(self):
         ctx = guard._load_context()
         assert ctx is not None
-        # The vendored corpus lives under claude-klabauter's own frontmatter/ tree,
+        # The vendored corpus lives under agent-klabauter's own frontmatter/ tree,
         # never under the coordinator-content-repo sibling's coordinator/schemas/.
         assert str(ctx.schemas_dir) != str(Path(_content_root) / "coordinator" / "schemas")
         assert ctx.schemas_dir.resolve().is_relative_to(
@@ -1168,7 +1168,7 @@ class TestPlanTasksSpineDeny:
             # Required by plan-tasks 1.6.0's allOf conditional on the two scope-cut
             # dispositions. Present so the ONLY variable this test isolates stays the
             # pm_approved-required branch. NOTE: this fixture tracks DoE's LIVE tree,
-            # not claude-klabauter's vendored copy -- these guards resolve schemas_dir from
+            # not agent-klabauter's vendored copy -- these guards resolve schemas_dir from
             # read_content_root(), so a DoE-side bump reaches them with no re-vendor.
             "  case_against: Superseded by the C4 rewrite; carrying it forward would\n"
             "    duplicate that surface.\n"
@@ -2113,13 +2113,13 @@ class TestQueueDeferralDenyFiresThroughCheck:
             'case_against: "Acting now costs more than the defect does."\n'
             'why_blocked: "Parked pending a third consumer."\n'
             "surface: coordinator_core/\n"
-            "from_repo: claude-klabauter-em\n"
+            "from_repo: agent-klabauter-em\n"
             "change_kind: script-edit\n"
         )
         assert guard.check(self._write_payload(granted, Path.cwd())) is None
 
 
-class TestQueueDeferralDenyIsClaudeKlabauterScoped:
+class TestQueueDeferralDenyIsAgentKlabauterScoped:
     """The deny must not reach into a sibling repo's corpus.
 
     C3's cross-field rule was scoped on SCHEMA provenance, which a write guard
@@ -2167,7 +2167,7 @@ class TestQueueDeferralDenyIsClaudeKlabauterScoped:
         }
 
     def test_a_sibling_repos_ceremony_park_is_not_denied(self, tmp_path, monkeypatch):
-        sibling = tmp_path / "coordinator-content-repo"
+        sibling = tmp_path / "DoE-claude"
         (sibling / "state" / "debt-backlog").mkdir(parents=True)
         monkeypatch.setattr(guard, "read_content_root", lambda: str(sibling))
         monkeypatch.setattr(advisory_guard, "read_content_root", lambda: str(sibling))
@@ -2175,7 +2175,7 @@ class TestQueueDeferralDenyIsClaudeKlabauterScoped:
 
     def test_the_same_payload_is_denied_in_our_own_tree(self, tmp_path, monkeypatch):
         """The other half — scoping must not have disabled the rule at home."""
-        sibling = tmp_path / "coordinator-content-repo"
+        sibling = tmp_path / "DoE-claude"
         (sibling / "state" / "debt-backlog").mkdir(parents=True)
         monkeypatch.setattr(guard, "read_content_root", lambda: str(sibling))
         result = guard.check(self._payload(Path.cwd()))
@@ -2183,7 +2183,7 @@ class TestQueueDeferralDenyIsClaudeKlabauterScoped:
         assert "case_against" in _assert_deny_shape(result)
 
     def test_evaluator_declines_on_a_doe_owned_root(self, tmp_path, monkeypatch):
-        sibling = tmp_path / "coordinator-content-repo"
+        sibling = tmp_path / "DoE-claude"
         sibling.mkdir(parents=True)
         monkeypatch.setattr(guard, "read_content_root", lambda: str(sibling))
         fm = {"status": "deferred", "pm_approved": True, "deferred_by": "/debt-triage x",
@@ -2453,14 +2453,14 @@ class TestPlanTasksSpineIntegrityDeny:
     enforcement was inverted, weakest on the worst class. Each test below is a
     real corpus shape, not an invented one:
 
-      * `## Spine` instead of `## Tasks` — claude-klabauter
+      * `## Spine` instead of `## Tasks` — agent-klabauter
         docs/plans/2026-09-07-dispatch-emit-runtime-pathspec-and-test-locator.md,
         authored the day before this landed, with both guards live.
       * an unparseable block — coordinator-content-repo
         docs/plans/2026-08-20-make-the-atlas-mechanical.md, where the lenient
         `parse_yaml` returned 9 rows of a 15-row spine and the guard validated
         the 9 it invented.
-      * a dangling `depends_on[].chunk` — claude-klabauter
+      * a dangling `depends_on[].chunk` — agent-klabauter
         docs/plans/2026-08-28-the-currency-signal-stops-one-hop-short-of-the-door.md.
 
     Mirrors TestPlanTasksSpineDeny's fixtures and drives `guard.check`, so the

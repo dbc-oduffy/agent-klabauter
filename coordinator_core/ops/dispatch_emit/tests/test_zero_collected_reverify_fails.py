@@ -4,16 +4,18 @@ interpreter ("No module named example_retrieval_repo_core") and a wrapper withou
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 from pathlib import Path
 
 import pytest
 
-from coordinator_core import engine_root
+from coordinator_core import pyresolve
 from coordinator_core.ops import review_reverify as rr
 from coordinator_core.ops import test_leg_run as tlr
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
 
+_PIN = f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n'
 _IMPORT_OUT = [
     "==== ERRORS ====",
     "ERROR collecting tests/test_x.py",
@@ -50,16 +52,23 @@ def test_indeterminate_zero_run_reverify_record_is_a_fail_not_indeterminate():
 TARGET = "tests/test_sees_engine_root.py::test_child_env_names_the_engine_root"
 
 
+def _no_engine_root(monkeypatch, tmp_path: Path, registered: Path | None) -> None:
+    """Make `pyresolve.engine_root` find no checkout of its own, and `repos.agent_klabauter` answer `registered`."""
+    monkeypatch.setattr(pyresolve, "__file__", str(tmp_path / "no-checkout" / "coordinator_core" / "pyresolve.py"))
+    monkeypatch.setattr(pyresolve, "_machine_local_get", lambda _key: str(registered) if registered else "")
+
+
 @pytest.fixture
 def far_repo(tmp_path, monkeypatch):
-    """A non-claude-klabauter repo checkout with a covered test, the ambient engine root unset."""
-    monkeypatch.delenv(tlr.ENGINE_ROOT_ENV, raising=False)
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
-    monkeypatch.setattr(engine_root, "ENGINE_CHECKOUT_ROOT", Path("no-such-checkout"))
+    """A non-agent-klabauter repo checkout with a covered test, the ambient engine root unset."""
+    monkeypatch.delenv(pyresolve.ENGINE_ROOT_ENV, raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
+    _no_engine_root(monkeypatch, tmp_path, None)
     repo = tmp_path / "far-repo"
     (repo / ".git").mkdir(parents=True)
     (repo / "tests").mkdir()
     (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (repo / "coordinator.local.md").write_text(_PIN, encoding="utf-8")
     (repo / "tests" / "test_sees_engine_root.py").write_text(
         "import os\n\n\ndef test_child_env_names_the_engine_root():\n"
         "    assert os.environ['COORDINATOR_ENGINE_ROOT'] == os.environ['EXPECTED_ENGINE_ROOT']\n",
@@ -82,23 +91,22 @@ def _reverify(repo: Path, out: Path) -> dict:
 
 @pytest.mark.spawns_process
 def test_unset_engine_root_on_a_far_repo_is_a_fail_naming_the_root_and_its_key(far_repo, tmp_path, monkeypatch):
-    monkeypatch.setattr(engine_root, "coordinator_engine_root_with_class", lambda: (None, "unresolved"))
     verdict = _reverify(far_repo, tmp_path / "o.json")
     assert verdict["tests_run"] == 0 and verdict["status_after"] == "fail"
     findings, check = ltt.failed_targeted_tests(verdict)
     assert check == "failed" and [f.reason for f in findings] == [ltt.TARGETED_TESTS_FAILED]
-    assert tlr.ENGINE_ROOT_ENV in findings[0].detail and "repos.claude_klabauter" in findings[0].detail
+    assert pyresolve.ENGINE_ROOT_ENV in findings[0].detail and "repos.agent_klabauter" in findings[0].detail
     record = {**verdict, "status_before": "indeterminate", "reverify_error": None}
     red = ltt.reverify_red_findings("/repo", {"inline_review": {"reverify": record}}, [])
     assert [f.reason for f in red] == [ltt.REVIEW_REVERIFY_FAILED]
-    assert "repos.claude_klabauter" in red[0].detail
+    assert "repos.agent_klabauter" in red[0].detail
 
 
 @pytest.mark.spawns_process
 def test_unset_engine_root_resolved_from_the_stamped_install_runs_the_covered_tests(far_repo, tmp_path, monkeypatch):
     stamped = tmp_path / "stamped-engine"
-    stamped.mkdir()
-    monkeypatch.setattr(engine_root, "coordinator_engine_root_with_class", lambda: (str(stamped), "resolved-engine"))
+    (stamped / "coordinator_core").mkdir(parents=True)
+    _no_engine_root(monkeypatch, tmp_path, stamped)
     monkeypatch.setenv("EXPECTED_ENGINE_ROOT", str(stamped))
     verdict = _reverify(far_repo, tmp_path / "o.json")
     assert verdict["tests_run"] > 0 and verdict["status"] == "pass", verdict
@@ -112,14 +120,38 @@ def test_flaky_rerun_runs_through_the_leg_runner_and_reads_its_pair(tmp_path, mo
 
 def test_flaky_rerun_with_no_engine_root_refuses_instead_of_vouching_nothing(tmp_path, monkeypatch):
     (tmp_path / "t.py").write_text("", encoding="utf-8")
-    monkeypatch.delenv(tlr.ENGINE_ROOT_ENV, raising=False)
-    monkeypatch.setattr(engine_root, "ENGINE_CHECKOUT_ROOT", Path("no-such-checkout"))
-    monkeypatch.setattr(engine_root, "coordinator_engine_root_with_class", lambda: (None, "unresolved"))
-    with pytest.raises(tlr.EngineRootUnresolved, match="repos.claude_klabauter"):
-        rr._rerun_alone(tmp_path, ["t.py::test_a"])
+    (tmp_path / "coordinator.local.md").write_text(_PIN, encoding="utf-8")
+    monkeypatch.delenv(pyresolve.ENGINE_ROOT_ENV, raising=False)
+    _no_engine_root(monkeypatch, tmp_path, None)
+    with pytest.raises(RuntimeError, match="repos.agent_klabauter"):
+        tlr._pytest(["t.py::test_a"], str(tmp_path), 5.0)
+    assert rr._rerun_alone(tmp_path, ["t.py::test_a"]) == []
 
 
 def test_engine_error_reverify_stays_indeterminate():
     record = {"status_before": "indeterminate", "reverify_error": "-32004 busy"}
     findings = ltt.reverify_red_findings("/repo", {"inline_review": {"reverify": record}}, [])
     assert [f.reason for f in findings] == [ltt.REVIEW_REVERIFY_INDETERMINATE]
+
+
+def test_deadline_with_zero_collected_stamps_the_named_cause_and_reads_as_a_defect(tmp_path, monkeypatch):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    (tmp_path / "coordinator.local.md").write_text(_PIN, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    def _deadline(*_a, **_k):
+        raise tlr.subprocess.TimeoutExpired("pytest", 0)
+
+    monkeypatch.setattr(tlr, "_cwd_phase", _deadline)
+    verdict = tlr._run_once(["tests/test_ok.py"], base_sha=None, head_sha=None, base_export_out=None,
+                            budget_s=5.0, cwd=str(tmp_path))
+    assert ltt.is_zero_collected(verdict)
+    assert verdict[ltt.ZERO_RUN_CAUSE_KEY] == ltt.ZERO_RUN_ZERO_COLLECTED == "zero-collected"
+    assert not verdict["summary"].startswith("timeout:")
+
+
+def test_a_cause_outside_the_zero_collected_set_is_not_a_defect():
+    base = {"tests_run": 0, ltt.ZERO_RUN_CAUSE_KEY: ltt.ZERO_RUN_BUDGET}
+    assert not ltt.is_zero_collected(base)
+    assert ltt.is_zero_collected({**base, ltt.ZERO_RUN_CAUSE_KEY: ltt.ZERO_RUN_ZERO_COLLECTED})

@@ -1,11 +1,11 @@
-# lib/detect-existing-claude-home.py — CLI trampoline over claude-klabauter
+# lib/detect-existing-claude-home.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.detect_existing_claude_home (three-state classifier
 # for Claude home directories: pristine / used-vanilla / configured).
 #
 # Full behavioral spec, decision-tier ordering, and the three-state rationale
-# now live in the claude-klabauter module's own docstring (this file is a thin,
+# now live in the agent-klabauter module's own docstring (this file is a thin,
 # argv-passthrough veneer) — see coordinator_core/ops/detect_existing_claude_home.py
-# in claude-klabauter. Read-only, idempotent contract carries over unchanged.
+# in agent-klabauter. Read-only, idempotent contract carries over unchanged.
 #
 # Usage:
 #   detect-existing-claude-home.py [<target-dir>]
@@ -16,7 +16,7 @@
 #
 # Exit codes:
 #   0 — always. Business classification never fails (it degrades to
-#       "pristine" on an empty/nonexistent target). A claude-klabauter-link (transport)
+#       "pristine" on an empty/nonexistent target). A agent-klabauter-link (transport)
 #       failure ALSO exits 0, loud on stderr — this is a best-effort,
 #       never-block advisory classifier (both callers already treat a
 #       non-zero exit as "continue anyway": install-maximalist.py warns and
@@ -40,14 +40,14 @@ def _import_main():
     """Resolve the engine root, put it on sys.path, and import the ported entrypoint.
 
     Reuses cc_invoke's battle-tested engine-root resolution ladder (env var ->
-    settings-home pointer file -> coordinator-claude-klabauter-root.sh) rather than
+    settings-home pointer file -> coordinator-agent-klabauter-root.sh) rather than
     re-deriving it -- this is a plain in-process import, not an RPC invoke, so
     cc_invoke's subprocess-spawn transport (cc_invoke()/route()) is
     deliberately NOT used here: the classifier is a handful of filesystem
     stat/listdir calls, and routing it through a JSON-RPC envelope would add a
     subprocess hop for a call this cheap.
     """
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.detect_existing_claude_home import main as _op_main
 
     return _op_main
@@ -57,10 +57,10 @@ def main() -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        # CLAUDE_KLABAUTER_ROOT resolution failed. This is a best-effort advisory
+        # AGENT_KLABAUTER_ROOT resolution failed. This is a best-effort advisory
         # classifier — never block the caller's install flow.
         print(
-            f"detect-existing-claude-home.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"detect-existing-claude-home.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
         return 0

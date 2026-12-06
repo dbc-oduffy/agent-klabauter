@@ -9,8 +9,8 @@ GENERATOR's `coordinator/bin/`. The image dials the PUBLISHED engine, and
 ways -- a publisher-side CLI excluded from the product it publishes (`publish`,
 `percolate-push`, `percolate-round`, `coordinator-publish`), and a
 repo-identifying name rewritten by `percolate-store.yaml`'s `substitute`
-section (`check-claude-klabauter-doctor-sentinel` lands as
-`check-claude-klabauter-doctor-sentinel`). Measured 2026-08-29: 14 names.
+section (`check-agent-klabauter-doctor-sentinel` lands as
+`check-agent-klabauter-doctor-sentinel`). Measured 2026-08-29: 14 names.
 
 Such a name fails BOTH ways -- warm raises a plain `ValueError` (-32603),
 which the door rightly declines to read as proof of non-dispatch, so it emits
@@ -300,9 +300,9 @@ def test_a_renamed_native_image_is_reaped_on_windows_not_only_posix(monkeypatch:
     binary and is silently skipped -- leaving every renamed-away native
     launcher on a Windows box unsweepable by construction. Four survivors
     were found on the reporting box, each an OSS-renamed name with a live
-    source-named counterpart (`check-claude-klabauter-doctor-sentinel.exe`,
-    `gen-claude-klabauter-root-pointer.exe`,
-    `remove-claude-klabauter-precommit-hook.exe`,
+    source-named counterpart (`check-agent-klabauter-doctor-sentinel.exe`,
+    `gen-agent-klabauter-root-pointer.exe`,
+    `remove-agent-klabauter-precommit-hook.exe`,
     `probe-cwd-example-retrieval-repo-relevance.exe`).
 
     POSIX passed throughout, because there `named_forwarder_path` adds no

@@ -30,9 +30,15 @@ GENERATES = []
 #: coordinator/bin without coordinator/hooks, so self-location alone fails there.
 def _root_pointers() -> tuple:
     home = Path.home()
+    new, legacy = home / ".agent-coordinator-settings", home / ".coordinator-claude-settings"
+    override = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if override and not (new.exists() and os.path.normcase(os.path.normpath(override)) == os.path.normcase(os.path.normpath(str(legacy)))):
+        settings_home = Path(override)
+    else:
+        settings_home = legacy if legacy.exists() and not new.exists() else new
     return (
         home / ".claude" / ".coordinator-content-root",
-        home / ".coordinator-claude-settings" / ".coordinator-content-root",
+        settings_home / ".coordinator-content-root",
     )
 
 
@@ -108,6 +114,7 @@ def _origin_record(result) -> tuple:
     if not upstream or reason.startswith("could not measure"):
         return None, reason or "ahead/behind not measured"
     return {
+        "deferred_to_roll": bool(getattr(result, "deferred_to_roll", False)),
         "upstream": str(upstream),
         "ahead": int(getattr(result, "ahead", 0) or 0),
         "behind": int(getattr(result, "behind", 0) or 0),
@@ -265,6 +272,8 @@ def _summary(data: dict, path: Path) -> str:
                 text += " fast-forwarded"
             elif eo.get("behind"):
                 text += f" origin behind {eo['behind']}"
+            if eo.get("deferred_to_roll"):
+                text += " deferred to roll"
         parts.append(text)
     return f"copy-currency-refresh: wrote {path} ({'; '.join(parts)})"
 

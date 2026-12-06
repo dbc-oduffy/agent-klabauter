@@ -91,7 +91,7 @@ def repo(tmp_path) -> _Repo:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "gate-recheck-readiness-test@claude-claude-klabauter.test")
+    _git("config", "user.email", "gate-recheck-readiness-test@claude-agent-klabauter.test")
     _git("config", "user.name", "Gate Recheck Readiness Test")
     _git("config", "commit.gpgsign", "false")
 

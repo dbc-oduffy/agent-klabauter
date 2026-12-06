@@ -111,8 +111,8 @@ session's own measurement is why: the Bash tool's executor is Git Bash,
 which consumes an unquoted backslash exactly as `shlex` does, so a payload
 this tokenizer fails to recognize is also a payload that does not execute
 <!-- abs-path-ok: verbatim probe path run this session to confirm the claim above -->
-(confirmed this session: `ls` on ``X:`` + backslash + ``claude-klabauter`` +
-backslash + ``CLAUDE.md`` errors `cannot access 'X:claude_klabauterCLAUDE.md'`,
+(confirmed this session: `ls` on ``X:`` + backslash + ``agent-klabauter`` +
+backslash + ``CLAUDE.md`` errors `cannot access 'X:agent_klabauterCLAUDE.md'`,
 and a redirect to ``sub`` + backslash + ``dir`` + backslash + ``out.txt``
 creates a file literally named `subdirout.txt`, not a nested path). This
 module's `dialect_from_tool_name` and BASH branch
@@ -397,11 +397,11 @@ _NO_CONSOLE = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
 def probe_armed(
-    interpreter: str, claude_klabauter_root: Union[str, Path], *, timeout: float = 10.0
+    interpreter: str, agent_klabauter_root: Union[str, Path], *, timeout: float = 10.0
 ) -> Tuple[bool, str]:
     probe_src = (
         "import sys\n"
-        f"sys.path.insert(0, {str(claude_klabauter_root)!r})\n"
+        f"sys.path.insert(0, {str(agent_klabauter_root)!r})\n"
         # Mirrors ipc._prepend_engine_site (stamp must match this interpreter's major.minor);
         # self-contained so the probe needs no other module of the engine-site change.
         "try:\n"

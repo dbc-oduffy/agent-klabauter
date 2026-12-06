@@ -15,6 +15,8 @@ from coordinator_core.ask_spool import drain, record
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
+_LATER = time.time() + 30 * 24 * 3600.0
+
 
 @pytest.fixture(autouse=True)
 def _isolated_settings_home(tmp_path, monkeypatch):
@@ -188,7 +190,8 @@ def test_refused_mint_keeps_the_entry_pending_with_attempts_and_a_failure_notice
     assert payload == _payload()
     (notice,) = _notices(tmp_path)
     assert notice["status"] == "failed" and notice["attempts"] == 1
-    again = drain.run(str(tmp_path), evaluate=Engine(tmp_path))
+    assert drain.run(str(tmp_path), evaluate=Engine(tmp_path))["minted"] == 0
+    again = drain.run(str(tmp_path), evaluate=Engine(tmp_path), now=_LATER)
     assert again["minted"] == 1
     assert not os.path.exists(path)
 
@@ -210,10 +213,10 @@ def test_a_run_id_with_no_run_dir_is_not_minted_and_the_entry_stays_pending(tmp_
     header, _ = record.read_entry(record.entry_path(str(tmp_path), sid))
     assert header["attempts"] == 1 and "no run dir" in header["last_error"]
     assert not os.path.exists(record.entry_path(str(tmp_path), sid, record.MINTED_SUFFIX))
-    assert drain.run(str(tmp_path), evaluate=Engine(tmp_path))["minted"] == 1
+    assert drain.run(str(tmp_path), evaluate=Engine(tmp_path), now=_LATER)["minted"] == 1
 
 
-def test_a_launcher_shaped_submission_is_withdrawn_after_the_attempt_cap_naming_the_cause(tmp_path):
+def test_a_launcher_shaped_submission_is_held_not_withdrawn_past_the_third_attempt(tmp_path):
     sid = _spool(tmp_path)
 
     def launcher(payload):
@@ -225,45 +228,22 @@ def test_a_launcher_shaped_submission_is_withdrawn_after_the_attempt_cap_naming_
             }
         }
 
-    for attempt in range(1, drain.FIRE_ATTEMPT_CAP):
-        counts = drain.run(str(tmp_path), evaluate=launcher)
+    for attempt in range(1, 6):
+        counts = drain.run(str(tmp_path), evaluate=launcher, now=_LATER * attempt)
         assert counts["failed"] == 1 and counts["withdrawn"] == 0
         header, _ = record.read_entry(record.entry_path(str(tmp_path), sid))
-        assert header["attempts"] == attempt
-    counts = drain.run(str(tmp_path), evaluate=launcher)
-    assert counts["withdrawn"] == 1 and counts["minted"] == 0
-    assert not os.path.exists(record.entry_path(str(tmp_path), sid))
-    withdrawn = [n for n in _notices(tmp_path) if n["status"] == "withdrawn"]
-    assert len(withdrawn) == 1
-    assert "has no run dir" in withdrawn[0]["reason"] and withdrawn[0]["reason"].startswith("unfireable: ")
-    assert withdrawn[0]["attempts"] == drain.FIRE_ATTEMPT_CAP
+        assert header["attempts"] == attempt and "has no run dir" in header["last_error"]
+    assert not [n for n in _notices(tmp_path) if n["status"] == "withdrawn"]
 
 
-def test_earlier_refusals_do_not_count_toward_the_no_run_dir_cap(tmp_path):
+def test_a_failed_entry_is_not_retried_before_its_next_attempt_and_is_never_withdrawn_for_attempts(tmp_path):
     sid = _spool(tmp_path)
-    for _ in range(drain.FIRE_ATTEMPT_CAP - 1):
-        drain.run(str(tmp_path), evaluate=Engine(tmp_path, refuse=True))
-
-    def dirless(payload):
-        return {
-            "hookSpecificOutput": {
-                "permissionDecision": "allow",
-                "updatedInput": {"scriptPath": "x"},
-                "permissionDecisionReason": "Submitted to the engine as run ask-20261104T140000-eeeeee.",
-            }
-        }
-
-    counts = drain.run(str(tmp_path), evaluate=dirless)
-    assert counts["failed"] == 1 and counts["withdrawn"] == 0
-    assert os.path.exists(record.entry_path(str(tmp_path), sid))
-
-
-def test_a_refused_mint_is_not_withdrawn_at_the_no_run_dir_cap(tmp_path):
-    sid = _spool(tmp_path)
-    for _ in range(drain.FIRE_ATTEMPT_CAP):
-        drain.run(str(tmp_path), evaluate=Engine(tmp_path, refuse=True))
+    for attempt in range(1, 6):
+        counts = drain.run(str(tmp_path), evaluate=Engine(tmp_path, refuse=True), now=_LATER * attempt)
+        assert counts["failed"] == 1 and counts["withdrawn"] == 0
+        assert drain.run(str(tmp_path), evaluate=Engine(tmp_path, refuse=True))["failed"] == 0
     header, _ = record.read_entry(record.entry_path(str(tmp_path), sid))
-    assert header["attempts"] == drain.FIRE_ATTEMPT_CAP
+    assert header["attempts"] == 5
     assert not [n for n in _notices(tmp_path) if n["status"] == "withdrawn"]
 
 
@@ -923,6 +903,35 @@ def test_the_spool_drain_runs_the_remote_run_blocker_check_with_its_repo_root(tm
     assert seen == [tmp_path]
 
 
+def test_the_spool_drain_caches_a_due_remote_run_blockers_far_status(tmp_path, monkeypatch):
+    from coordinator_core.group_em import box_registry
+    from coordinator_core.ops.dispatch_emit import blocker_check, stage_wait
+    from coordinator_core.remote_engine import background
+
+    ref = "ask-20261127T000000-aaaaaa"
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(box_registry, "read_boxes", lambda: [{"box_id": "far"}])
+    monkeypatch.setattr(background, "_query_box", lambda box, r, runner: {"status": "ended", "sha": "b" * 40})
+    stage_wait.park(tmp_path, "waiter", [{"kind": "remote_run", "ref": ref, "box": "far"}], [])
+    drain.run(str(tmp_path))
+    cached = json.loads(blocker_check.remote_result_path(tmp_path, ref).read_text(encoding="utf-8"))
+    assert cached["status"] == "ended" and cached["ref"] == ref and cached["box"] == "far"
+
+
+def test_a_remote_run_blocker_is_not_checked_when_the_drain_passes_no_root(tmp_path, monkeypatch):
+    from coordinator_core.group_em import box_registry
+    from coordinator_core.ops.dispatch_emit import blocker_check, stage_wait
+    from coordinator_core.remote_engine import background
+
+    ref = "ask-20261127T000000-aaaaaa"
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(box_registry, "read_boxes", lambda: [{"box_id": "far"}])
+    monkeypatch.setattr(background, "_query_box", lambda box, r, runner: {"status": "ended"})
+    stage_wait.park(tmp_path, "waiter", [{"kind": "remote_run", "ref": ref, "box": "far"}], [])
+    drain._drain_remote_failover()
+    assert not blocker_check.remote_result_path(tmp_path, ref).exists()
+
+
 def _spool_args(root, args, sid="sess1", tuid="tu1"):
     payload = json.dumps(
         {"tool_name": "Workflow", "session_id": sid, "tool_use_id": tuid, "cwd": str(root),
@@ -1048,26 +1057,29 @@ def test_a_fire_that_exits_before_execution_is_typed_and_retried_by_the_next_dra
     drain.run(str(tmp_path), evaluate=engine, fire=fire)
     header, _ = record.read_entry(record.entry_path(str(tmp_path), sid, record.MINTED_SUFFIX))
     assert "exited before execution" in header["fire_failed"] and header["fire_attempts"] == 1 and "fired" not in header
-    drain.run(str(tmp_path), evaluate=engine, fire=fire)
+    drain.run(str(tmp_path), evaluate=engine, fire=fire, now=_LATER)
     header, _ = record.read_entry(record.entry_path(str(tmp_path), sid, record.MINTED_SUFFIX))
     assert header["fired"] == "f2" and "fire_failed" not in header
 
 
-def test_exhausted_fire_attempts_halt_with_the_typed_cause_not_a_bare_abandon(tmp_path):
+def test_a_failing_fire_keeps_the_typed_cause_and_is_retried_past_the_deadline_on_its_backoff(tmp_path):
     sid = _spool(tmp_path)
 
     def fire(root, run_id):
         raise RuntimeError("no child")
 
     engine = _ScriptingEngine(tmp_path)
-    for _ in range(drain.FIRE_ATTEMPT_CAP):
-        drain.run(str(tmp_path), evaluate=engine, fire=fire)
-    header, _ = record.read_entry(record.entry_path(str(tmp_path), sid, record.MINTED_SUFFIX))
-    assert header["fire_attempts"] == drain.FIRE_ATTEMPT_CAP and header["fire_failed"].startswith("fire_preflight_failed")
-    later = time.time() + drain.MINTED_DISPATCH_DEADLINE_SECONDS + 5
+    now = time.time()
+    for attempt in range(1, 6):
+        drain.run(str(tmp_path), evaluate=engine, fire=fire, now=now)
+        header, _ = record.read_entry(record.entry_path(str(tmp_path), sid, record.MINTED_SUFFIX))
+        assert header["fire_attempts"] == attempt and header["fire_failed"].startswith("fire_preflight_failed")
+        now = float(header["next_attempt_at"])
     called = []
-    drain._fire_minted(str(tmp_path), lambda r, i: called.append(i), later)
+    drain._fire_minted(str(tmp_path), lambda r, i: called.append(i), now - 1)
     assert not called
+    drain._fire_minted(str(tmp_path), lambda r, i: called.append(i), now + drain.MINTED_DISPATCH_DEADLINE_SECONDS + 5)
+    assert len(called) == 1
 def test_two_identical_bare_entries_fire_once_and_the_second_is_marked_a_duplicate(tmp_path):
     a = _spool_ask(tmp_path, "tuA", "Fix the drain bug", sid="sessA")
     b = _spool_ask(tmp_path, "tuB", "fix  the DRAIN bug", sid="sessB")
@@ -1121,25 +1133,29 @@ def test_a_fire_that_exits_before_execution_is_typed_and_retried_by_the_next_dra
     drain.run(str(tmp_path), evaluate=engine, fire=fire)
     header, _ = record.read_entry(record.entry_path(str(tmp_path), sid, record.MINTED_SUFFIX))
     assert "exited before execution" in header["fire_failed"] and header["fire_attempts"] == 1 and "fired" not in header
-    drain.run(str(tmp_path), evaluate=engine, fire=fire)
+    drain.run(str(tmp_path), evaluate=engine, fire=fire, now=_LATER)
     header, _ = record.read_entry(record.entry_path(str(tmp_path), sid, record.MINTED_SUFFIX))
     assert header["fired"] == "f2" and "fire_failed" not in header
 
 
-def test_exhausted_fire_attempts_halt_with_the_typed_cause_not_a_bare_abandon(tmp_path):
+def test_a_failing_fire_keeps_the_typed_cause_and_is_retried_past_the_deadline_on_its_backoff(tmp_path):
     sid = _spool(tmp_path)
 
     def fire(root, run_id):
         raise RuntimeError("no child")
 
     engine = _ScriptingEngine(tmp_path)
-    for _ in range(drain.FIRE_ATTEMPT_CAP):
-        drain.run(str(tmp_path), evaluate=engine, fire=fire)
-    header, _ = record.read_entry(record.entry_path(str(tmp_path), sid, record.MINTED_SUFFIX))
-    assert header["fire_attempts"] == drain.FIRE_ATTEMPT_CAP and header["fire_failed"].startswith("fire_preflight_failed")
+    now = time.time()
+    for attempt in range(1, 6):
+        drain.run(str(tmp_path), evaluate=engine, fire=fire, now=now)
+        header, _ = record.read_entry(record.entry_path(str(tmp_path), sid, record.MINTED_SUFFIX))
+        assert header["fire_attempts"] == attempt and header["fire_failed"].startswith("fire_preflight_failed")
+        now = float(header["next_attempt_at"])
     called = []
-    drain._fire_minted(str(tmp_path), lambda r, i: called.append(i), time.time())
+    drain._fire_minted(str(tmp_path), lambda r, i: called.append(i), now - 1)
     assert not called
+    drain._fire_minted(str(tmp_path), lambda r, i: called.append(i), now + drain.MINTED_DISPATCH_DEADLINE_SECONDS + 5)
+    assert len(called) == 1
 
 
 def test_a_minted_ask_is_a_never_launched_candidate_and_a_landed_one_is_not(tmp_path):
@@ -1151,3 +1167,174 @@ def test_a_minted_ask_is_a_never_launched_candidate_and_a_landed_one_is_not(tmp_
     assert drain._never_launched_candidate(tmp_path, rd.name, read_run_stage(tmp_path, rd.name)) is True
     write_run_stage_at(rd, "landed")
     assert drain._never_launched_candidate(tmp_path, rd.name, read_run_stage(tmp_path, rd.name)) is False
+
+
+def _blitz_drain(tmp_path, monkeypatch, **hook_kwargs):
+    from coordinator_core.bug_blitz import continuation_fire
+    from coordinator_core.bug_blitz.tests.test_continuation_fire import PARENT, Hook, _park, _record
+    from coordinator_core.hooks import submit_bug_blitz
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.workflow_fire import headless
+
+    hook = Hook(tmp_path, **hook_kwargs)
+    monkeypatch.setattr(submit_bug_blitz, "evaluate", hook.evaluate)
+    monkeypatch.setattr(headless, "start", hook.start)
+    monkeypatch.setattr(run_token, "is_live", lambda root, stamp: False)
+    monkeypatch.setattr(run_token, "_read_rec", lambda root, stamp, **kind: None)
+    run_dir = _park(tmp_path, _record())
+    return hook, continuation_fire, run_dir, PARENT
+
+
+def test_a_blitz_continuation_entry_fires_one_child_and_never_reaches_the_ask_matching(tmp_path, monkeypatch):
+    hook, continuation_fire, run_dir, parent = _blitz_drain(tmp_path, monkeypatch)
+    assert continuation_fire.spool(tmp_path, parent) is True
+
+    def _never(*_a, **_k):
+        raise AssertionError("a continuation entry was matched as an ask")
+
+    monkeypatch.setattr(drain, "_find_run", _never)
+    monkeypatch.setattr(drain, "_mint", _never)
+    counts = drain.run(str(tmp_path))
+    assert counts == _counts(minted=1)
+    assert len(hook.started) == 1 and hook.evaluated[0]["continuation"]["parent_stamp"] == parent
+    assert record.list_pending(str(tmp_path)) == []
+    assert drain.run(str(tmp_path)) == _counts()
+    assert continuation_fire.spool(tmp_path, parent) is False
+    assert len(hook.started) == 1
+
+
+def test_the_drain_sweep_fires_a_dead_parents_child_that_never_spooled_and_only_once(tmp_path, monkeypatch):
+    hook, continuation_fire, run_dir, parent = _blitz_drain(tmp_path, monkeypatch)
+    assert drain.run(str(tmp_path)) == _counts(continued=1)
+    assert len(hook.started) == 1
+    assert drain.run(str(tmp_path)) == _counts()
+    assert len(hook.started) == 1
+
+
+def test_the_drain_sweep_leaves_a_live_parent_alone(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    hook, continuation_fire, run_dir, parent = _blitz_drain(tmp_path, monkeypatch)
+    monkeypatch.setattr(run_token, "is_live", lambda root, stamp: True)
+    assert drain.run(str(tmp_path)) == _counts()
+    assert hook.started == [] and continuation_fire.has_owed(tmp_path) is True
+
+
+def test_a_spooled_continuation_whose_fire_fails_is_held_noticed_once_and_fires_past_the_third_attempt(tmp_path, monkeypatch):
+    hook, continuation_fire, run_dir, parent = _blitz_drain(tmp_path, monkeypatch, fail_starts=4)
+    assert continuation_fire.spool(tmp_path, parent) is True
+    clock = time.time()
+    for attempt in range(1, 5):
+        assert drain.run(str(tmp_path), now=clock)["failed"] == 1
+        assert len(record.list_pending(str(tmp_path))) == 1 and len(hook.started) == attempt
+        assert drain.run(str(tmp_path), now=clock + 1)["failed"] == 0 and len(hook.started) == attempt
+        clock += 3600
+    notice_file = Path(record.spool_dir(str(tmp_path))) / drain.NOTICES_DIR / "sess-c.jsonl"
+    held = [n for n in map(json.loads, notice_file.read_text(encoding="utf-8").splitlines()) if n["status"] == "held"]
+    assert len(held) == 1 and "worker did not spawn" in held[0]["cause"]
+    assert drain.run(str(tmp_path), now=clock)["minted"] == 1
+    assert len(hook.started) == 5 and record.list_pending(str(tmp_path)) == []
+
+
+_REEMIT_NOW = 1_800_000_000.0  # fixed clock so run ages never depend on the wall clock
+_REEMIT_OWNER = "owner-sess"
+
+
+def _never_emitted(root, run_id="ask-20261201T200000-a224e4", *, spill_for="same"):
+    """A run minted by a premint deferral whose emit never ran: stage record only, no script, no state dir."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, write_run_stage_at
+
+    rd = root / RECORD_DIR_ROOT / run_id
+    rd.mkdir(parents=True, exist_ok=True)
+    write_run_stage_at(rd, "minted", session_id=_REEMIT_OWNER)
+    os.utime(rd, (_REEMIT_NOW - 1000, _REEMIT_NOW - 1000))
+    if spill_for:
+        warp = root / RUN_DIR_ROOT
+        warp.mkdir(parents=True, exist_ok=True)
+        named = run_id if spill_for == "same" else spill_for
+        (warp / "defer-params-0123456789ab.json").write_text(
+            json.dumps({"ask": "build the thing", "preminted_run_id": named, "target_root": root.as_posix()}),
+            encoding="utf-8",
+        )
+    return run_id, rd
+
+
+class _Reemit:
+    def __init__(self, root, run_id, answer=None):
+        self.root, self.run_id, self.answer, self.calls = root, run_id, answer, []
+
+    def __call__(self, root, params):
+        from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+        self.calls.append(params)
+        if self.answer is not None:
+            return self.answer
+        script = root / RUN_DIR_ROOT / f"{self.run_id}.workflow.mjs"
+        script.write_text("// emitted", encoding="utf-8")
+        return {"path": script.as_posix(), "run_id": self.run_id}
+
+
+class _Fire:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, root, run_id):
+        self.calls.append(run_id)
+        return {"fire_id": "fire-1", "state": "running"}
+
+
+def _reemit_notices(root):
+    return [n["action"] for n in _notices(root, _REEMIT_OWNER)]
+
+
+def test_a_run_minted_but_never_emitted_is_re_emitted_from_its_deferred_params_then_fired(tmp_path):
+    run_id, _ = _never_emitted(tmp_path)
+    reemit, fire = _Reemit(tmp_path, run_id), _Fire()
+
+    counts = drain.run(str(tmp_path), now=_REEMIT_NOW, fire=fire, reemit=reemit)
+
+    assert len(reemit.calls) == 1 and reemit.calls[0]["preminted_run_id"] == run_id
+    assert fire.calls == [run_id]
+    assert counts["refired"] == 1 and counts["closed"] == 0
+    assert _reemit_notices(tmp_path) == ["reemitted", "refired"]
+
+
+def test_a_re_emit_still_in_flight_is_retried_next_drain_and_never_closed_or_fired(tmp_path):
+    run_id, rd = _never_emitted(tmp_path)
+    reemit = _Reemit(tmp_path, run_id, answer={"run_id": run_id, "path": "", "status": "emit_pending"})
+    fire = _Fire()
+
+    counts = drain.run(str(tmp_path), now=_REEMIT_NOW, fire=fire, reemit=reemit)
+
+    assert len(reemit.calls) == 1 and fire.calls == []
+    assert "closed" not in counts and _reemit_notices(tmp_path) == []
+    assert not (rd / "halted.json").exists()
+
+
+def test_a_re_emit_that_keeps_failing_is_retried_on_its_backoff_and_never_closed_for_attempts(tmp_path):
+    run_id, rd = _never_emitted(tmp_path)
+    reemit = _Reemit(tmp_path, run_id, answer={"path": "", "error": "emit refused"})
+    fire = _Fire()
+    now = _REEMIT_NOW
+
+    for attempt in range(1, 6):
+        os.utime(rd, (now - 1000, now - 1000))
+        drain.run(str(tmp_path), now=now, fire=fire, reemit=reemit)
+        assert len(reemit.calls) == attempt
+        drain.run(str(tmp_path), now=now + 1, fire=fire, reemit=reemit)
+        assert len(reemit.calls) == attempt
+        assert not (rd / "halted.json").exists()
+        now += 400
+
+    assert fire.calls == [] and _reemit_notices(tmp_path) == []
+
+
+def test_a_spill_naming_another_run_never_re_emits_this_one_and_it_is_closed_as_unrefirable(tmp_path):
+    run_id, rd = _never_emitted(tmp_path, spill_for="ask-20261201T200000-bbbbbb")
+    reemit, fire = _Reemit(tmp_path, run_id), _Fire()
+
+    counts = drain.run(str(tmp_path), now=_REEMIT_NOW, fire=fire, reemit=reemit)
+
+    assert reemit.calls == [] and fire.calls == []
+    assert counts["closed"] == 1 and _reemit_notices(tmp_path) == ["unrefirable"]
+

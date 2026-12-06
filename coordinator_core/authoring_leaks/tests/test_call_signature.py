@@ -177,3 +177,59 @@ def test_crlf_checkout_of_an_unedited_callee_is_not_dirty_but_an_edit_is(repo) -
     assert call_signature._dirty_text(view, "pkg/b.py") is None
     _write(repo, "pkg/b.py", _DIRTY_B.replace("\n", "\r\n"))
     assert call_signature._dirty_text(view, "pkg/b.py") == _DIRTY_B
+
+
+_SPAWN_HEAD = (
+    "from typing import Sequence\n\n\n"
+    "def spawn_detached(\n"
+    "    repo_root: str,\n"
+    "    script_path: str,\n"
+    "    args: Sequence[str] | None = None,\n"
+    '    env_extra: "dict | None" = None,\n'
+    "    site_free: bool = False,\n"
+    '    stderr_path: "str | os.PathLike | None" = None,\n'
+    ") -> bool:\n"
+    '    """Spawn."""\n'
+    "    return True\n"
+)
+_SPAWN_DIRTY = _SPAWN_HEAD.replace(
+    "= None,\n) -> bool:", "= None,\n    *,\n    low_priority: bool = False,\n) -> bool:"
+)
+_RECOMPOSE_HEAD = (
+    "from pathlib import Path\n\n\n"
+    "def _spawn_recompose(root, run_id):\n"
+    "    from pkg.detached import spawn_detached\n\n"
+    '    script = Path("halt_resume_build.py")\n'
+    "    try:\n"
+    "        return bool(spawn_detached(str(root), str(script), [str(root), run_id]))\n"
+    "    except Exception:\n"
+    "        return False\n"
+)
+_RECOMPOSE_NEW = _RECOMPOSE_HEAD.replace("[str(root), run_id]))", "[str(root), run_id], low_priority=True))")
+
+
+@pytest.fixture
+def spawn_repo(repo: Path) -> Path:
+    _write(repo, "pkg/detached.py", _SPAWN_HEAD)
+    _write(repo, "pkg/caller.py", _RECOMPOSE_HEAD)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "spawn_detached and its caller")
+    _git(repo, "gc", "-q")
+    _write(repo, "pkg/detached.py", _SPAWN_DIRTY)
+    _write(repo, "pkg/caller.py", _RECOMPOSE_NEW)
+    return repo
+
+
+def test_a_function_local_import_call_of_a_keyword_only_param_only_the_dirty_callee_has_refuses(spawn_repo) -> None:
+    out = _gate(spawn_repo, ["pkg/caller.py"])
+    assert not out.passed
+    assert "call_signature" in out.diagnostics[0]
+    assert "pkg/caller.py:9" in out.diagnostics[0]
+    assert "unexpected keyword argument 'low_priority'" in out.diagnostics[0]
+    assert "add pkg/detached.py to this commit" in out.diagnostics[0]
+
+
+def test_the_same_spawn_call_passes_once_the_callee_is_in_the_commit_or_unedited(spawn_repo) -> None:
+    assert _gate(spawn_repo, ["pkg/caller.py", "pkg/detached.py"]).passed
+    _write(spawn_repo, "pkg/detached.py", _SPAWN_HEAD)
+    assert _gate(spawn_repo, ["pkg/caller.py"]).passed

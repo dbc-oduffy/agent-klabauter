@@ -37,7 +37,7 @@ import coordinator_core.baton_assemble as ba
 import coordinator_core.baton_assemble.apply as ba_apply
 from coordinator_core.test_baton_assemble import (
     _FAKE_OPERATOR_CONFIG,
-    _REPO_CLAUDE_KLABAUTER_BIN,
+    _REPO_AGENT_KLABAUTER_BIN,
     _init_repo,
     _seed_claimed_predecessor,
     _write_artifact,
@@ -54,7 +54,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 @pytest.fixture(autouse=True)
 def _stub_operator_config(monkeypatch):
     monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
-    monkeypatch.setattr(ba_apply, "_resolve_claude_klabauter_bin", lambda: _REPO_CLAUDE_KLABAUTER_BIN)
+    monkeypatch.setattr(ba_apply, "_resolve_agent_klabauter_bin", lambda: _REPO_AGENT_KLABAUTER_BIN)
 
 
 def _seed_handoff_claim(repo_root: Path, session_id: str, basename: str, claimed_at: str) -> None:

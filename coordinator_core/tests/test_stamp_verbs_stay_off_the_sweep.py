@@ -43,7 +43,7 @@ def _make_git_repo(tmp_path: Path, name: str) -> Path:
     repo = tmp_path / name
     repo.mkdir()
     _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "stamp-verbs-off-sweep-test@claude-klabauter.test")
+    _git(repo, "config", "user.email", "stamp-verbs-off-sweep-test@agent-klabauter.test")
     _git(repo, "config", "user.name", "Stamp Verbs Off Sweep Test")
     _git(repo, "config", "commit.gpgsign", "false")
     (repo / "state" / "handoffs").mkdir(parents=True, exist_ok=True)

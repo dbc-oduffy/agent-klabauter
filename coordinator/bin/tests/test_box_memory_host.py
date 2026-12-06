@@ -703,21 +703,21 @@ def _agent_rows(hexid: str, pid: int, cores: int = 1):
     return sup, child
 
 
-def test_workflow_agent_supervisor_and_child_rows_count_cores_once(tmp_path: Path) -> None:
+def test_workflow_agent_supervisor_and_child_rows_do_not_reserve_cores(tmp_path: Path) -> None:
     adm = _ledger(tmp_path, *_agent_rows("a" * 16, 5, cores=2))
-    assert host.reserved_cores(adm, **_LEGACY_KW) == 2
+    assert host.reserved_cores(adm, **_LEGACY_KW) == 0
 
 
 def test_distinct_workflow_agents_and_plain_rows_count_separately(tmp_path: Path) -> None:
     adm = _ledger(tmp_path, *_agent_rows("a" * 16, 5), *_agent_rows("b" * 16, 7),
                   _start("leg:9", 9, declared_cores=3, ts=999.0), _start("leg", 10, declared_cores=2, ts=999.0))
-    assert host.reserved_cores(adm, **_LEGACY_KW) == 1 + 1 + 3 + 2
+    assert host.reserved_cores(adm, **_LEGACY_KW) == 3 + 2
 
 
 def test_dead_workflow_agent_pids_contribute_zero_cores(tmp_path: Path) -> None:
     adm = _ledger(tmp_path, *_agent_rows("a" * 16, 5), *_agent_rows("b" * 16, 7))
     kw = dict(_LEGACY_KW, alive_fn=lambda p: p not in (5, 6))
-    assert host.reserved_cores(adm, **kw) == 1
+    assert host.reserved_cores(adm, **kw) == 0
     assert host.reserved_cores(adm, **dict(_LEGACY_KW, alive_fn=lambda p: False)) == 0
 
 
@@ -766,7 +766,7 @@ def test_stage_of_an_admitted_driver_admits_under_the_drivers_reservation_when_b
     host.register_command(adm, "headless-workflow-worker", 50, 1.0)  # the driver, admitted, budget now full
     stage, _ = host.admit_and_register(adm, "codex-workflow-stage", 50, 1.0, _ROOMY, cpu_budget=4, **_CPU_KW)
     assert stage.admit and stage.cpu_ok
-    stranger, _ = host.admit_and_register(adm, "other", 77, 1.0, _ROOMY, cpu_budget=4, **_CPU_KW)
+    stranger, _ = host.admit_and_register(adm, "other", 77, 1.0, _ROOMY, cpu_budget=3, **_CPU_KW)
     assert not stranger.admit and "cpu:" in stranger.hold_reason
 
 

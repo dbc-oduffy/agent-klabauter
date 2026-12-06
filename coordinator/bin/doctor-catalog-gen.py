@@ -47,17 +47,17 @@ from pathlib import Path
 # import regardless of caller cwd.
 _LIB_DIR = Path(__file__).resolve().parent / "lib"
 
-GENERATES = []  # --write targets coordinator-doctor.md at the resolved wiki path, which resolves to coordinator-content-repo's coordinator/docs/wiki/ tree (this repo has no coordinator/docs/) — a cross-repo write, never into claude-klabauter's own tree (see module docstring "Cross-repo write note")
+GENERATES = []  # --write targets coordinator-doctor.md at the resolved wiki path, which resolves to coordinator-content-repo's coordinator/docs/wiki/ tree (this repo has no coordinator/docs/) — a cross-repo write, never into agent-klabauter's own tree (see module docstring "Cross-repo write note")
 
 # ---------------------------------------------------------------------------
 # Sentinel markers (must stay byte-identical across all write/check operations)
 # ---------------------------------------------------------------------------
 
 # THE MARKER CARRIES NO REPO NAME, AND MUST NOT REGAIN ONE. It used to open
-# "from claude-klabauter coordinator/bin/doctor-probes.toml — regenerate via
-# claude-klabauter ...". Publish depersonalizes that name, so the mirror's copy of
-# this generator looked for a "from claude-klabauter ..." marker while the wiki
-# carried the claude-klabauter spelling. The two copies could never validate the same
+# "from agent-klabauter coordinator/bin/doctor-probes.toml — regenerate via
+# agent-klabauter ...". Publish depersonalizes that name, so the mirror's copy of
+# this generator looked for a "from agent-klabauter ..." marker while the wiki
+# carried the agent-klabauter spelling. The two copies could never validate the same
 # page: whichever one you did not run reported markers-not-found, and its own
 # message then told you to --write, which appends a SECOND block beside the
 # existing one rather than replacing it. Reported by coordinator-content-repo-b1 2026-09-02,
@@ -74,8 +74,8 @@ END_MARKER = "<!-- END generated-probe-metadata -->"
 #: LOCATING an existing block so a wiki written by either copy is migrated in
 #: place on the next --write, never appended beside. Never written back.
 LEGACY_BEGIN_MARKERS = (
-    "<!-- BEGIN generated-probe-metadata (from claude-klabauter coordinator/bin/doctor-probes.toml — regenerate via claude-klabauter coordinator/bin/doctor-catalog-gen.py; do not hand-edit) -->",
-    "<!-- BEGIN generated-probe-metadata (from claude-klabauter coordinator/bin/doctor-probes.toml — regenerate via claude-klabauter coordinator/bin/doctor-catalog-gen.py; do not hand-edit) -->",
+    "<!-- BEGIN generated-probe-metadata (from agent-klabauter coordinator/bin/doctor-probes.toml — regenerate via agent-klabauter coordinator/bin/doctor-catalog-gen.py; do not hand-edit) -->",
+    "<!-- BEGIN generated-probe-metadata (from agent-klabauter coordinator/bin/doctor-probes.toml — regenerate via agent-klabauter coordinator/bin/doctor-catalog-gen.py; do not hand-edit) -->",
 )
 
 

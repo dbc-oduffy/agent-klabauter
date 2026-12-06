@@ -2,9 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://coordinator.local/schemas/decision.schema.json",
   "x-schema-name": "decision",
-  "x-schema-version": "1.1.0",
+  "x-schema-version": "1.2.0",
   "x-bump-class": "nested-field-additive",
-  "x-bump-note": "1.0.0 -> 1.1.0 adds the optional `edited` date property (last in-place edit); no required list changed.",
+  "x-bump-note": "1.1.0 -> 1.2.0 adds the optional `topics`, `enforced_by` and `enforcement` properties (PM-ruling gate); no required list changed. HOLDING per DR-097: the published mirror carries 1.1.0 until agent-klabauter re-vendors 1.2.0 and publishes.",
   "applies_to": "docs/decisions/*.md",
   "description": "Decision record (DR) — records an architectural or process decision. Spec backlink: pln-example-initiative-tc-1-records-consolidation-9668e7 § D3, § D4",
   "type": "object",
@@ -49,6 +49,22 @@
     "id": {
       "type": "string",
       "description": "Canonical DR number string, e.g. 'DR-047'. Dominant spelling; do not use decision_id in new records."
+    },
+    "topics": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[^A-Z]+$", "minLength": 1 },
+      "description": "Lowercase terms naming what a PM ruling settles; check-pm-ruling-gate.py matches deferral text against them."
+    },
+    "enforced_by": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "minItems": 1,
+      "description": "Repo-relative paths of the tests or gates that fail when this ruling is broken. Mutually exclusive with enforcement."
+    },
+    "enforcement": {
+      "enum": ["prose-only-owed"],
+      "description": "Marks an accepted ruling that has no failing test yet; the check lists it as OWED. Mutually exclusive with enforced_by."
     }
-  }
+  },
+  "not": { "required": ["enforced_by", "enforcement"] }
 }

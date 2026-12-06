@@ -1,0 +1,146 @@
+"""A round given --source-ref runs its publisher from that commit, never the checkout HEAD, and
+refuses (naming both shas) when the checkout does not hold the ref. The clone is real: it is
+materialised from a tmp_path repo whose publish.py differs between HEAD and the source ref."""
+
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from coordinator_core.git.git_state import format_publish_trailers, parse_publish_trailers
+
+pytestmark = [pytest.mark.spawns_process, pytest.mark.complete]
+
+_BIN = Path(__file__).resolve().parent.parent
+_PUBLISH = "coordinator/bin/publish.py"
+
+
+@pytest.fixture()
+def rnd():
+    spec = importlib.util.spec_from_file_location("_pr_publisher_from_source_ref", _BIN / "percolate-round.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(autouse=True)
+def _managed_temp_under_tmp_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout.strip()
+
+
+@pytest.fixture()
+def checkout(tmp_path):
+    """(repo, shipped_sha, head_sha): publish.py reads SHIPPED at the source ref, HEAD-PUBLISHER at HEAD."""
+    repo = tmp_path / "checkout"
+    (repo / "coordinator" / "bin").mkdir(parents=True)
+    _git(repo, "init", "-q")
+    entry = repo / "coordinator" / "bin" / "percolate-round.py"
+    entry.write_text("# entry\n", encoding="utf-8")
+    (repo / _PUBLISH).write_text("PUBLISHER = 'SHIPPED'\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "shipped")
+    shipped = _git(repo, "rev-parse", "HEAD")
+    (repo / _PUBLISH).write_text("PUBLISHER = 'HEAD-PUBLISHER'\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "head")
+    return repo, shipped, _git(repo, "rev-parse", "HEAD")
+
+
+def _delegate(rnd, repo: Path, monkeypatch, source_ref):
+    """Drive `_delegate_to_commit_clone` with the clone's entry run captured rather than executed."""
+    cc = rnd._commit_clone_module()
+    monkeypatch.setattr(rnd, "_REPO_ROOT", repo)
+    ran: list[Path] = []
+    monkeypatch.setattr(cc, "run_entry_from_clone", lambda clone, entry, argv: ran.append(clone) or 0)
+    return rnd._delegate_to_commit_clone(["mirror"], source_ref), ran
+
+
+def test_publisher_runs_from_the_source_ref_clone_not_head(rnd, checkout, monkeypatch):
+    repo, shipped, head = checkout
+    rc, ran = _delegate(rnd, repo, monkeypatch, shipped)
+
+    assert rc == 0
+    [clone] = ran
+    assert clone.name == shipped != head
+    assert (clone / _PUBLISH).read_text(encoding="utf-8") == "PUBLISHER = 'SHIPPED'\n"
+
+
+def test_publish_trailer_names_the_commit_the_publisher_ran_from(rnd, checkout, monkeypatch):
+    repo, shipped, _head = checkout
+    _rc, ran = _delegate(rnd, repo, monkeypatch, shipped)
+    monkeypatch.setattr(rnd, "_REPO_ROOT", ran[0])
+
+    assert rnd._publisher_head() == shipped
+    message = "subject" + format_publish_trailers(
+        round_id="r1", source_head=shipped, signature=None, publisher_head=rnd._publisher_head()
+    )
+    assert parse_publish_trailers(message).publisher_head == shipped
+
+
+def test_a_live_tree_run_names_no_publisher_head(rnd, checkout, monkeypatch):
+    repo, _shipped, _head = checkout
+    monkeypatch.setattr(rnd, "_REPO_ROOT", repo)
+    assert rnd._publisher_head() == ""
+
+
+def test_a_source_ref_the_checkout_lacks_refuses_naming_both_shas(rnd, checkout, monkeypatch, capsys):
+    repo, _shipped, head = checkout
+    missing = "d" * 40
+    rc, ran = _delegate(rnd, repo, monkeypatch, missing)
+
+    err = capsys.readouterr().err
+    assert rc == rnd._EXIT_FAIL
+    assert not ran
+    assert missing in err and head in err
+    assert not (Path(tempfile.gettempdir()) / "agent-klabauter-commit-clone" / head).exists()
+
+
+def test_no_source_ref_still_runs_from_head(rnd, checkout, monkeypatch):
+    repo, _shipped, head = checkout
+    _rc, ran = _delegate(rnd, repo, monkeypatch, None)
+    assert ran[0].name == head
+
+
+def test_engine_stamp_pins_the_shipped_ref_not_the_checkout_head(tmp_path, monkeypatch):
+    """Source-head != shipped-head: the stamp names the last engine commit at the shipped ref."""
+    from types import SimpleNamespace
+
+    spec = importlib.util.spec_from_file_location("_pr_publish_stamp_pin", _BIN / "publish.py")
+    publish = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = publish
+    spec.loader.exec_module(publish)
+
+    repo = tmp_path / "percolate-root"
+    (repo / "coordinator_core").mkdir(parents=True)
+    _git(repo, "init", "-q")
+    (repo / "coordinator_core" / "a.py").write_text("one\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "engine at shipped ref")
+    shipped = _git(repo, "rev-parse", "HEAD")
+    (repo / "coordinator_core" / "a.py").write_text("two\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "later engine commit")
+    head = _git(repo, "rev-parse", "HEAD")
+    assert head != shipped
+
+    toplevel = str(Path(_git(repo, "rev-parse", "--show-toplevel")))
+    engine = SimpleNamespace(source_dir=repo)
+
+    monkeypatch.setattr(publish, "_SOURCE_REF_PINS", {toplevel: shipped})
+    assert publish._round_engine_stamp(engine, {}) == f"sha:{shipped}"
+
+    monkeypatch.setattr(publish, "_SOURCE_REF_PINS", {})
+    assert publish._round_engine_stamp(engine, {}) == f"sha:{head}"

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core import _claude_klabauter_root
+from coordinator_core import _agent_klabauter_root
 from coordinator_core.ops.test_workday_complete_backfill_scan import _commit_on, _make_repo
 from coordinator_core.ops.workday_complete_backfill_scan import DEFAULT_LOOKBACK, GapRow, GapScan
 from coordinator_core.session import record_homes
@@ -87,7 +87,7 @@ def test_brief_end_to_end_emits_the_point_from_the_scan(monkeypatch):
     monkeypatch.setattr(
         wc_brief,
         "resolve_operator_config",
-        lambda env=None: {"settings_home": "", "claude_klabauter_bin": "", "claude_klabauter_root": "", "content_root": ""},
+        lambda env=None: {"settings_home": "", "agent_klabauter_bin": "", "agent_klabauter_root": "", "content_root": ""},
     )
     monkeypatch.setattr(wc_brief, "_compute_open_day_goals", lambda: _GOALS)
     monkeypatch.setattr(wc_brief, "_compute_dirty_tree_verdict", lambda: _DIRTY)
@@ -131,8 +131,8 @@ def _scan_spawns(repo: Path, monkeypatch) -> dict[str, int]:
     monkeypatch.setenv("COORDINATOR_ROOT", str(repo))
     monkeypatch.setenv("COORDINATOR_ROOT_WARN_SUPPRESS", "1")
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
-    _claude_klabauter_root.clear_machine_local_cache()
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
+    _agent_klabauter_root.clear_machine_local_cache()
     counts = {"git": 0, "python": 0, "other": 0}
     orig = subprocess.run
 
@@ -146,7 +146,7 @@ def _scan_spawns(repo: Path, monkeypatch) -> dict[str, int]:
         result = wc_brief.backfill_scan(str(repo), DEFAULT_LOOKBACK, TODAY)
     finally:
         monkeypatch.setattr(subprocess, "run", orig)
-        _claude_klabauter_root.clear_machine_local_cache()
+        _agent_klabauter_root.clear_machine_local_cache()
     assert result.rows == [] and result.older_gaps == [], "all-covered fixture must report no gap"
     return counts
 

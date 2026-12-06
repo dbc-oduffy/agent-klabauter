@@ -55,7 +55,7 @@
 #   0. --content-root <path> / --content-root=<path> argv flag (alias: _ROOT_FLAG_ALIAS) (highest — explicit
 #      caller override, consumed, never forwarded to claude). Argv seam per
 #      DoE DR-087 — lets the DoE shim pass a pointer-derived root through
-#      argv instead of injecting it into the REPO_DOE_CLAUDE rung-1
+#      argv instead of injecting it into the REPO_CONTENT_ROOT rung-1
 #      authority slot (a value that CAN diverge from the registry). A
 #      missing value, an explicitly-empty value (either form), or a value
 #      that itself looks like a flag (starts with "--") all fail loud with
@@ -63,7 +63,7 @@
 #      --content-root is repeated (either form, in any combination), the LAST
 #      occurrence wins — same last-wins convention as most CLI argv parsers;
 #      not itself validated as an error.
-#   1. REPO_DOE_CLAUDE env var (explicit operator override)
+#   1. REPO_CONTENT_ROOT env var (explicit operator override)
 #   2. machine-local get repos.content_root  (registry — CANONICAL)
 #   2.5. machine-local get plugin.mirrors.coordinator-claude.live_path
 #        (registry — FALLBACK; plan C6/AC9 registry-namespace collision
@@ -352,11 +352,11 @@ _ENGINE_STAMP_RELATIVE_PARTS = ("coordinator_core", "_engine_stamp")
 
 #: Cheap pointer rung, read ahead of the registry: one file read, zero
 #: subprocesses, on a launch hot path.
-_PUBLISHED_ENGINE_POINTER = ".claude-klabauter-root"
+_PUBLISHED_ENGINE_POINTER = ".agent-klabauter-root"
 
 #: Registry key naming the published engine mirror. Same key
-#: `_resolve_claude_klabauter._resolve_published_engine` reads.
-_PUBLISHED_ENGINE_REGISTRY_KEY = "repos.claude_klabauter"
+#: `_resolve_agent_klabauter._resolve_published_engine` reads.
+_PUBLISHED_ENGINE_REGISTRY_KEY = "repos.agent_klabauter"
 
 
 def _is_stamped_engine_root(root: str) -> bool:
@@ -365,13 +365,13 @@ def _is_stamped_engine_root(root: str) -> bool:
 
     THIRD implementation of this predicate, and the duplication is forced, not
     sloppy: `coordinator_core.warm.engine_root :: is_engine_root` and
-    `coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py :: _is_stamped_engine_root`
+    `coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py :: _is_stamped_engine_root`
     already declare themselves twins of each other because the latter installs
     standalone into a bare bin/ with no package context. This file has the same
     constraint and one more besides -- it is byte-copied by
     `install.wrapper_onto_path` to the operator's PATH bin dir
     (`%LOCALAPPDATA%/Programs/bin`, POSIX `~/.local/bin`), which is NOT the
-    settings-home `bin/` where `_resolve_claude_klabauter.py` lands, so there is not even a
+    settings-home `bin/` where `_resolve_agent_klabauter.py` lands, so there is not even a
     sibling to path-load. See `_machine_local_argv` for the same no-import rule.
 
     All three must change in one move. A disagreement between them produces NO
@@ -392,7 +392,7 @@ def _is_stamped_engine_root(root: str) -> bool:
 def _settings_home_for_engine_lookup() -> str | None:
     """`COORDINATOR_SETTINGS_HOME`, else `<home>/.coordinator-claude-settings`.
 
-    Mirrors `_resolve_claude_klabauter._settings_home`'s precedence, reusing this file's
+    Mirrors `_resolve_agent_klabauter._settings_home`'s precedence, reusing this file's
     own `_resolve_home_for_clone_shim` for the CLAUDE_HOME -> HOME -> USERPROFILE
     rung rather than restating it. Returns None instead of raising when nothing
     resolves: this is a best-effort routing-key lookup, and a launch must never
@@ -407,9 +407,9 @@ def _settings_home_for_engine_lookup() -> str | None:
 
 
 def _published_engine_from_registry(ml_dir: Path, key: str = "") -> str:
-    """Read `repos.claude_klabauter` (or `key`) from `registry.local.toml` then
+    """Read `repos.agent_klabauter` (or `key`) from `registry.local.toml` then
     `registry.toml`, per-machine local winning on collision -- the same two files
-    and the same precedence `_resolve_claude_klabauter._registry_value` walks.
+    and the same precedence `_resolve_agent_klabauter._registry_value` walks.
 
     Reads with stdlib `tomllib` rather than shelling to `machine-local`. Rung 2
     of `coordinator_core.engine_root` DOES shell out, and must not be copied
@@ -417,7 +417,7 @@ def _published_engine_from_registry(ml_dir: Path, key: str = "") -> str:
     subprocess was already deleted once for exactly this reason (see the
     2026-07-20 note in this file's header). Two file reads, no spawn.
 
-    The keys are flat, dotted, and quoted in these files (`"repos.claude_klabauter"
+    The keys are flat, dotted, and quoted in these files (`"repos.agent_klabauter"
     = '...'`), so a top-level lookup is the whole read -- no nested-table walk.
     Returns "" on any miss or malformed file; never raises."""
     import tomllib
@@ -457,12 +457,12 @@ def _resolve_stamped_engine_root() -> str | None:
     the same function.
 
     Ladder, cheapest rung first:
-      1. `<settings-home>/machine-local/.claude-klabauter-root` -- one file read.
-      2. `repos.claude_klabauter` from the machine-local registry.
+      1. `<settings-home>/machine-local/.agent-klabauter-root` -- one file read.
+      2. `repos.agent_klabauter` from the machine-local registry.
     Each candidate must be a directory AND carry a valid stamp; an unstamped
     rung-1 pointer falls through to rung 2 rather than short-circuiting, since a
     stale pointer beside a good registry entry is the drift
-    `claude-klabauter-doctor-probe.py`'s root-channels-reconciled probe already watches for.
+    `agent-klabauter-doctor-probe.py`'s root-channels-reconciled probe already watches for.
 
     FAIL CLOSED on a miss -- returns None, and the caller then exports NOTHING.
     Exporting an unstamped path instead would answer `root_unstamped`, which
@@ -569,7 +569,7 @@ def _resolve_doe_clone(cli_content_root: str = "") -> str | None:
     if cli_content_root:
         return cli_content_root
 
-    repo_content_root = os.environ.get("REPO_DOE_CLAUDE", "")
+    repo_content_root = os.environ.get("REPO_CONTENT_ROOT", "")
     if repo_content_root:
         return repo_content_root
 
@@ -722,7 +722,7 @@ def _resolve_doe_clone(cli_content_root: str = "") -> str | None:
     # emitted after the fallback rung has also been exhausted.
     if ml_get_failed:
         sys.stderr.write("claude-author: machine-local get repos.content_root failed\n")
-        sys.stderr.write("  Remediation: set REPO_DOE_CLAUDE=<path>, or python3 <engine-clone>/scripts/setup.py\n")
+        sys.stderr.write("  Remediation: set REPO_CONTENT_ROOT=<path>, or python3 <engine-clone>/scripts/setup.py\n")
     else:
         sys.stderr.write(
             "claude-author: repos.content_root and plugin.mirrors.coordinator-claude.live_path "
@@ -1102,7 +1102,7 @@ def main(argv: list[str]) -> int:
     # Negative-spec, per DR-087, and unchanged by the correction: this must never
     # be derived from the settings-home `.coordinator-content-root` pointer that
     # `claude-author-shim.sh.tmpl` reads. That pointer is a demoted mirror, and
-    # exporting from it promotes it to rung-1 `REPO_DOE_CLAUDE` authority. It is
+    # exporting from it promotes it to rung-1 `REPO_CONTENT_ROOT` authority. It is
     # also simply the wrong repo now -- it names the consumer clone.
     #
     # `setdefault` for the same reason as the line above: an operator who

@@ -5,7 +5,10 @@ Run: python -m pytest coordinator/bin/tests/test_publish_round_door_stamp.py -q
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -89,18 +92,340 @@ def _door_union(tmp_path, *, core_text, recorded_core):
     return union
 
 
-def test_unrebuilt_door_with_drifted_provenance_is_refused(calls, tmp_path, capsys):
+def test_unrebuilt_door_with_drifted_provenance_is_held_back(calls, tmp_path, capsys):
     union = _door_union(tmp_path, core_text=b"scrubbed\n", recorded_core=b"original\n")
-    ok, files = publish._rebuild_round_door(tmp_path, union, warm=False)
-    assert (ok, files) == (False, {})
+    ok, files, held = publish._rebuild_round_door(tmp_path, union, warm=False)
+    assert (ok, files) == (True, {})
+    assert held == frozenset(publish._DOOR_INPUT_RELS + publish._DOOR_ARTIFACT_RELS)
     err = capsys.readouterr().err
-    assert "FATAL" in err and "door_core.c" in err
+    assert "WARN" in err and "FATAL" not in err and "door_core.c" in err and "holding back the door" in err
+
+
+def test_unrebuilt_door_with_unreadable_provenance_is_held_back(calls, tmp_path, capsys):
+    union = _door_union(tmp_path, core_text=b"same\n", recorded_core=b"same\n")
+    (union / publish._DOOR_ARTIFACT_RELS[1]).write_text("not json", encoding="utf-8")
+    ok, _files, held = publish._rebuild_round_door(tmp_path, union, warm=False)
+    assert ok is True and held == publish._DOOR_HOLD_RELS
+    err = capsys.readouterr().err
+    assert "WARN" in err and "FATAL" not in err
 
 
 def test_unrebuilt_door_with_matching_provenance_stays_ok(calls, tmp_path, capsys):
     union = _door_union(tmp_path, core_text=b"same\n", recorded_core=b"same\n")
-    assert publish._rebuild_round_door(tmp_path, union, warm=False) == (True, {})
-    assert "FATAL" not in capsys.readouterr().err
+    assert publish._rebuild_round_door(tmp_path, union, warm=False) == (True, {}, frozenset())
+    err = capsys.readouterr().err
+    assert "FATAL" not in err and "WARN" not in err
+
+
+@pytest.mark.parametrize("stale_image", [None, "door.exe", "door-w.exe"])
+def test_prebuilt_publish_checks_both_engine_stamps_and_images(calls, tmp_path, capsys, stale_image):
+    union = _door_union(tmp_path, core_text=b"same\n", recorded_core=b"same\n")
+    sources = json.loads((union / publish._DOOR_ARTIFACT_RELS[1]).read_bytes())["sources"]
+    stamp = "sha:abc123"
+    for image_rel in (f"{publish._DOOR_DIR_REL}/door.exe", f"{publish._DOOR_DIR_REL}/door-w.exe"):
+        image = union / image_rel
+        image.write_bytes(f"fixture {image.name}".encode())
+        record = {
+            "engine_stamp": "sha:old" if stale_image == image.name else stamp,
+            "image_sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
+            "sources": sources,
+        }
+        image.with_name(f"{image.name}.provenance.json").write_text(json.dumps(record), encoding="utf-8")
+
+    ok, files, held = publish._rebuild_round_door(tmp_path, union, warm=True, engine_stamp=stamp)
+    assert (ok, files, held) == (stale_image is None, {}, frozenset())
+    stderr = capsys.readouterr().err
+    if stale_image:
+        assert f"{stale_image}.provenance.json: does not attest engine stamp {stamp}" in stderr
+    else:
+        assert not stderr
+
+
+def test_windows_rebuild_carries_both_door_pairs(monkeypatch, tmp_path):
+    from coordinator_core.install import door_install
+
+    union = tmp_path / "union"
+    stamp = "sha:abc123"
+
+    def rebuild(mirror_root, root, *, engine_stamp):
+        assert engine_stamp == stamp
+        for image_rel in (f"{publish._DOOR_DIR_REL}/door.exe", f"{publish._DOOR_DIR_REL}/door-w.exe"):
+            image = mirror_root / image_rel
+            image.parent.mkdir(parents=True, exist_ok=True)
+            image.write_bytes(f"rebuilt {image.name}".encode())
+            record = {"engine_stamp": stamp, "image_sha256": hashlib.sha256(image.read_bytes()).hexdigest()}
+            image.with_name(f"{image.name}.provenance.json").write_text(json.dumps(record), encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(door_install, "rebuild_door_for_mirror", rebuild)
+    ok, files, held = publish._rebuild_round_door(tmp_path, union, warm=False, engine_stamp=stamp)
+    assert ok and not held
+    assert set(files) == {
+        f"{publish._DOOR_DIR_REL}/{name}"
+        for name in ("door.exe", "door.exe.provenance.json", "door-w.exe", "door-w.exe.provenance.json")
+    }
+
+
+@pytest.mark.parametrize("fault", [None, "manifest-hash", "artifact-hash", "missing", "stamp", "source"])
+def test_pinned_prebuilt_handoff_validates_complete_transformed_pair(tmp_path, monkeypatch, capsys, fault):
+    from coordinator_core.install import door_install
+    from coordinator_core.warm.door import build as builder
+
+    handoff = tmp_path / "handoff"
+    handoff.mkdir()
+    union = tmp_path / "transformed"
+    inputs = {}
+    for rel in publish._DOOR_INPUT_RELS:
+        source = union / rel
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(f"fixture {source.name}\n".encode())
+        if source.suffix != ".py":
+            inputs[source.name] = builder.source_sha256(source)
+
+    engine_stamp = "sha:abc123"
+    artifacts = {}
+    for image_name in ("door.exe", "door-w.exe"):
+        image = f"fixture {image_name}".encode()
+        artifacts[image_name] = image
+        record = {
+            "engine_stamp": "sha:old" if fault == "stamp" and image_name == "door-w.exe" else engine_stamp,
+            "image_sha256": hashlib.sha256(image).hexdigest(),
+            "sources": {**inputs, "door.c": "0" * 64} if fault == "source" else inputs,
+        }
+        artifacts[image_name + ".provenance.json"] = json.dumps(record).encode()
+    manifest = json.dumps({name: hashlib.sha256(data).hexdigest() for name, data in artifacts.items()}).encode()
+    for name, data in artifacts.items():
+        (handoff / name).write_bytes(data)
+    (handoff / "door-prebuilt.json").write_bytes(manifest)
+    digest = hashlib.sha256(manifest).hexdigest()
+    if fault == "manifest-hash":
+        digest = "0" * 64
+    elif fault == "artifact-hash":
+        (handoff / "door-w.exe").write_bytes(b"substituted")
+    elif fault == "missing":
+        (handoff / "door-w.exe.provenance.json").unlink()
+
+    if fault in {"manifest-hash", "artifact-hash", "missing"}:
+        error = FileNotFoundError if fault == "missing" else ValueError
+        expected = "door-w.exe.provenance.json" if fault == "missing" else "SHA-256 mismatch"
+        with pytest.raises(error, match=expected):
+            publish._read_door_prebuilt(handoff, digest)
+        return
+
+    prebuilt = publish._read_door_prebuilt(handoff, digest)
+    monkeypatch.setattr(publish, "_seed_union_from_head", lambda *a, **k: None)
+    monkeypatch.setattr(door_install, "rebuild_door_for_mirror", lambda *a, **k: pytest.fail("unexpected build"))
+
+    original = tmp_path / "staged-source-door"
+    original.write_bytes(b"source image")
+    (union / publish._DOOR_ARTIFACT_RELS[0]).hardlink_to(original)
+    ok, files, held = publish._rebuild_round_door(
+        tmp_path, union, warm=True, engine_stamp=engine_stamp, prebuilt=prebuilt
+    )
+    assert original.read_bytes() == b"source image"
+    assert not held
+    if fault == "stamp":
+        assert not ok and not files
+        assert "door-w.exe.provenance.json: does not attest engine stamp" in capsys.readouterr().err
+    elif fault == "source":
+        assert not ok and not files
+        assert "transformed door source mismatch: door.c" in capsys.readouterr().err
+    else:
+        assert ok
+        assert {rel: path.read_bytes() for rel, path in files.items()} == prebuilt
+
+
+def test_failed_door_rebuild_still_fails_the_round(monkeypatch, tmp_path, capsys):
+    from coordinator_core.install import door_install
+
+    def boom(*_a, **_k):
+        raise door_install.DoorInstallError("no compiler")
+
+    monkeypatch.setattr(door_install, "rebuild_door_for_mirror", boom)
+    monkeypatch.setattr(publish, "_seed_union_from_head", lambda *a, **k: None)
+    assert publish._rebuild_round_door(tmp_path, tmp_path / "u", warm=False) == (False, {}, frozenset())
+    assert "FATAL" in capsys.readouterr().err
+
+
+def _assemble(monkeypatch, tmp_path, *, staged_files, held, warm=False, head_files=None, door_files=None,
+              derived_stamp=None, door_calls=None, prebuilt=None):
+    """Drive `_assemble_root_union` with the door step stubbed to `held`; every union entry survives."""
+    publish._bootstrap_engine()
+    head_files = head_files or {}
+    assert not (tmp_path / "union").exists()
+    staging = tmp_path / "staging"
+    for rel, data in staged_files.items():
+        (staging / rel).parent.mkdir(parents=True, exist_ok=True)
+        (staging / rel).write_bytes(data)
+    union = tmp_path / "union"
+    union.mkdir()
+    monkeypatch.setattr(publish, "_source_deleted_paths", lambda _targets: set())
+    monkeypatch.setattr(publish, "_PastPublishedNames", lambda _repo: object())
+    monkeypatch.setattr(publish, "_source_repo", lambda: tmp_path)
+    monkeypatch.setattr(publish, "_row_publish_form", lambda _ctx: None)
+    monkeypatch.setattr(publish, "_create_publish_staging_dir", lambda _root: union)
+    monkeypatch.setattr(publish, "_head_tree_blob_shas", lambda _root: {})
+    monkeypatch.setattr(publish, "_source_declared_modes", lambda *a, **k: {})
+    monkeypatch.setattr(publish, "_ignore_reaped_dest_rels", lambda *a, **k: set())
+    monkeypatch.setattr(publish, "_reconcile_stale_shipped_dest", lambda *a, **k: None)
+    monkeypatch.setattr(
+        publish, "_round_engine_stamp",
+        lambda *a, **k: derived_stamp.decode().strip() if derived_stamp is not None else None,
+    )
+    monkeypatch.setattr(publish, "_head_blob_bytes", lambda _root, rel: head_files.get(rel))
+
+    def surviving(_root, entries, deletions, *a, **k):
+        data = {rel: SimpleNamespace(rel=rel, data=Path(p).read_bytes(), mode=0o100644) for rel, p in entries.items()}
+        return data, list(deletions)
+
+    monkeypatch.setattr(publish, "_surviving_writes", surviving)
+    def rebuild(*args, **kwargs):
+        if door_calls is not None:
+            door_calls.append(kwargs["warm"])
+        return True, dict(door_files or {}), frozenset(held)
+
+    if prebuilt is None:
+        monkeypatch.setattr(publish, "_rebuild_round_door", rebuild)
+    source_dir = tmp_path / ("coordinator_core" if derived_stamp is not None else "src")
+    target = SimpleNamespace(name="row", dest_dir=tmp_path, source_dir=source_dir, allowlist="")
+    if derived_stamp is not None:
+        stamp = tmp_path / "measured-stamp"
+        stamp.write_bytes(derived_stamp)
+        monkeypatch.setattr(
+            publish, "_engine_row_derived_writes",
+            lambda *a, **k: {"coordinator_core/_engine_stamp": stamp},
+        )
+    staged = SimpleNamespace(staging_dir=staging, row_removed_files=[], seed_manifest=None)
+    cold = None if warm else object()
+    plan = publish._RootPlan(cold=cold, warm=object() if warm else None, toplevel=None, head="h", signature=None)
+    if prebuilt is not None:
+        monkeypatch.setattr(publish, "_engine_toplevel_key", lambda: "engine")
+    return publish._assemble_root_union(
+        tmp_path, plan, [(target, staged)], root_targets=[target] if derived_stamp is not None else [],
+        succeeded_row_names=[target.name] if derived_stamp is not None else [],
+        rows_feeding_root={tmp_path: {"row"}} if prebuilt is not None else None,
+        round_pinned_shas={"engine": "frozen-source"} if prebuilt is not None else {},
+        door_prebuilt=prebuilt,
+    )
+
+
+@pytest.mark.parametrize("previous", [b"sha:old\n", b"sha:new\n"])
+def test_warm_round_refreshes_door_when_only_the_engine_stamp_changes(monkeypatch, tmp_path, previous):
+    refreshed = []
+    _assemble(
+        monkeypatch, tmp_path, staged_files={"coordinator_core/runtime.py": b"changed"}, held=(),
+        warm=True, head_files={"coordinator_core/_engine_stamp": previous},
+        derived_stamp=b"sha:new\n", door_calls=refreshed,
+    )
+    assert refreshed == ([True] if previous == b"sha:old\n" else [])
+
+
+def test_warm_prebuilt_handoff_replaces_source_artifacts_before_manifest(tmp_path, monkeypatch):
+    from coordinator_core.install import door_install
+
+    monkeypatch.setattr(door_install, "rebuild_door_for_mirror", lambda *a, **k: pytest.fail("unexpected build"))
+    tracked = {rel: f"{rel}\n".encode() for rel in publish._DOOR_INPUT_RELS}
+    sources = {Path(rel).name: hashlib.sha256(data).hexdigest()
+               for rel, data in tracked.items() if not rel.endswith(".py")}
+    prebuilt = {}
+    for image_rel in publish._DOOR_IMAGE_RELS:
+        image = f"new image: {image_rel}".encode()
+        prebuilt[image_rel] = image
+        prebuilt[f"{image_rel}.provenance.json"] = json.dumps({
+            "engine_stamp": "sha:new", "image_sha256": hashlib.sha256(image).hexdigest(), "sources": sources,
+        }).encode()
+    old = {rel: b"previous source artifact" for rel in publish._DOOR_ARTIFACT_RELS}
+    result = _assemble(
+        monkeypatch, tmp_path, staged_files=old, held=(), warm=True,
+        head_files={**tracked, **old, "coordinator_core/_engine_stamp": b"sha:old\n"},
+        derived_stamp=b"sha:new\n", prebuilt=prebuilt,
+    )
+    assert result.door_ok
+    manifest = json.loads(result.survivors[publish._EXPECTED_MANIFEST_REL].data)
+    assert manifest["source_head"] == "frozen-source"
+    for rel, blob in prebuilt.items():
+        assert result.survivors[rel].data == blob
+        assert manifest["paths"][rel] == publish._blob_sha1(blob)
+        assert (tmp_path / "staging" / rel).read_bytes() == old[rel]
+
+
+_NEW_DOOR = {rel: b"new:" + rel.encode() for rel in publish._DOOR_INPUT_RELS + publish._DOOR_ARTIFACT_RELS}
+_OLD_DOOR = {rel: b"old:" + rel.encode() for rel in publish._DOOR_INPUT_RELS + publish._DOOR_ARTIFACT_RELS}
+
+
+def test_cold_round_with_held_door_ships_the_rest_and_keeps_head_door_bytes(monkeypatch, tmp_path):
+    result = _assemble(
+        monkeypatch, tmp_path, staged_files={**_NEW_DOOR, "other.txt": b"x"}, held=publish._DOOR_HOLD_RELS,
+        head_files=_OLD_DOOR,
+    )
+    assert "other.txt" in result.survivors
+    assert not set(result.survivors) & publish._DOOR_HOLD_RELS
+    assert not set(result.deletions) & publish._DOOR_HOLD_RELS
+    for rel, data in _OLD_DOOR.items():
+        assert (result.union_root / rel).read_bytes() == data
+    declared = publish._declared_payload(result, [])
+    assert "other.txt" in declared
+
+
+def test_door_only_round_with_held_door_commits_nothing(monkeypatch, tmp_path):
+    result = _assemble(
+        monkeypatch, tmp_path, staged_files=dict(_NEW_DOOR), held=publish._DOOR_HOLD_RELS, head_files=_OLD_DOOR
+    )
+    assert result.survivors == {} and result.deletions == []
+
+
+def test_matching_door_round_ships_the_pair_and_sources(monkeypatch, tmp_path):
+    result = _assemble(
+        monkeypatch, tmp_path, staged_files={**_NEW_DOOR, "other.txt": b"x"}, held=frozenset(), head_files=_OLD_DOOR
+    )
+    assert publish._DOOR_HOLD_RELS <= set(result.survivors)
+
+
+def _rebuilt_copy(tmp_path, rel):
+    path = tmp_path / "rebuilt" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(_NEW_DOOR[rel])
+    return path
+
+
+def test_follow_up_round_with_the_widened_delta_ships_the_full_matching_pair(monkeypatch, tmp_path):
+    result = _assemble(
+        monkeypatch, tmp_path, staged_files=dict(_NEW_DOOR), held=frozenset(), warm=True, head_files=_OLD_DOOR,
+        door_files={rel: _rebuilt_copy(tmp_path, rel) for rel in publish._DOOR_ARTIFACT_RELS},
+    )
+    assert publish._DOOR_HOLD_RELS <= set(result.survivors)
+    assert all(result.survivors[rel].data == _NEW_DOOR[rel] for rel in publish._DOOR_HOLD_RELS)
+
+
+def _git(cwd, *args):
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def test_a_delta_of_only_the_door_pair_is_widened_with_the_door_sources(tmp_path):
+    publish._bootstrap_engine()
+    from percolate.publish_delta import WarmPlan
+
+    top = tmp_path / "top"
+    for rel in publish._DOOR_INPUT_RELS + publish._DOOR_ARTIFACT_RELS:
+        (top / rel).parent.mkdir(parents=True, exist_ok=True)
+        (top / rel).write_bytes(b"x")
+    (top / "README.md").write_bytes(b"x")
+    _git(tmp_path, "init", "-q", str(top))
+    _git(top, "add", "-A")
+    _git(top, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "c")
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=top, check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout.strip()
+    pair = frozenset(publish._DOOR_ARTIFACT_RELS)
+    plain = frozenset({"README.md"})
+    plan = WarmPlan(base=None, changed={"door": pair, "docs": plain}, deleted={"door": frozenset(), "docs": frozenset()})
+    widened = publish._with_door_sources_beside_artifacts(plan, top, head)
+    assert widened.changed["door"] == pair | frozenset(publish._DOOR_INPUT_RELS)
+    assert widened.changed["docs"] == plain
 
 
 def test_round_stamp_is_the_scoped_sha_of_the_round_pin(monkeypatch, tmp_path):

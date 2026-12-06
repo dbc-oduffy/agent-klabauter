@@ -186,7 +186,7 @@ def test_search_degraded_key_and_failed_attempt_never_halts_unused():
     assert rag_use.agent_rag_halt([row], tier=rag_use.TIER_RAG, roles=roles) is None
     silent = {**row, "rag_calls": 0, "rag_errors": 0}
     assert rag_use.agent_rag_halt([silent], tier=rag_use.TIER_RAG, roles=roles)["halted"] == \
-        rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED
+        rag_use.HALT_PROJECT_RAG_UNUSED
 
 
 def test_stage_verdict_all_calls_failed_is_degraded():
@@ -207,12 +207,12 @@ def _tier(tmp_path, *, mcp=(), plugins=(), settings_dir=False, root_sub="repo"):
 def test_halt_constants_pinned_and_classed():
     from coordinator_core.ops.dispatch_emit import halt_remedy_class as hrc
 
-    assert (rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED, rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE,
-            rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING, rag_use.HALT_UE_CORPUS_GAP) == (
+    assert (rag_use.HALT_PROJECT_RAG_UNUSED, rag_use.HALT_PROJECT_RAG_CADENCE,
+            rag_use.HALT_PROJECT_RAG_NOT_SERVING, rag_use.HALT_UE_CORPUS_GAP) == (
         "example_retrieval_repo_unused", "example_retrieval_repo_cadence", "example_retrieval_repo_not_serving", "ue_corpus_gap")
-    for kind in (rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED, rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE,
-                 rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING, rag_use.HALT_UE_CORPUS_GAP):
+    for kind in (rag_use.HALT_PROJECT_RAG_UNUSED, rag_use.HALT_PROJECT_RAG_NOT_SERVING, rag_use.HALT_UE_CORPUS_GAP):
         assert not hrc.is_mechanical(kind) and hrc.is_irreversible(kind)
+    assert hrc.is_mechanical(rag_use.HALT_PROJECT_RAG_CADENCE) and not hrc.is_irreversible(rag_use.HALT_PROJECT_RAG_CADENCE)
     assert rag_use.RAG_NOT_USED == "rag_not_used"
 
 
@@ -230,13 +230,27 @@ def test_tier_rag_when_installed_by_mcp_settings_dir_or_plugin(tmp_path):
     assert _tier(tmp_path, plugins=[plug]) == "rag"
 
 
-def test_tier_ue_for_ue_addon_example_game_repo_or_ue_repo(tmp_path):
-    assert _tier(tmp_path, mcp=["project-rag", "example-game-repo-control"]) == "ue"
-    assert _tier(tmp_path, mcp=["example-retrieval-repo-ue-addon"]) == "ue"
+_UE_BOX = ["project-rag", "example-retrieval-repo-ue-addon", "holodeck-control"]
+
+
+@pytest.mark.parametrize("mcp", [_UE_BOX, ["example-retrieval-repo-ue-addon"], ["holodeck-control"]])
+def test_a_non_ue_repo_on_a_ue_box_grades_rag(tmp_path, mcp):
+    assert _tier(tmp_path, mcp=mcp) == "rag"
+
+
+@pytest.mark.parametrize("mcp", [_UE_BOX, ["project-rag"]])
+def test_a_repo_with_a_uproject_grades_ue(tmp_path, mcp):
     ue_root = tmp_path / "uerepo"
     ue_root.mkdir()
     (ue_root / "Game.uproject").write_text("{}", encoding="utf-8")
-    assert _tier(tmp_path, mcp=["project-rag"], root_sub="uerepo") == "ue"
+    assert _tier(tmp_path, mcp=mcp, root_sub="uerepo") == "ue"
+
+
+def test_a_repo_declared_ue_without_a_uproject_grades_ue(tmp_path):
+    ue_root = tmp_path / "declared"
+    ue_root.mkdir()
+    (ue_root / "coordinator.local.md").write_text("---\nproject_type: unreal-engine\n---\n", encoding="utf-8")
+    assert _tier(tmp_path, mcp=_UE_BOX, root_sub="declared") == "ue"
 
 
 def test_ue_repo_without_an_install_stays_none(tmp_path):
@@ -249,16 +263,17 @@ def test_ue_repo_without_an_install_stays_none(tmp_path):
 def _roles_file(tmp_path, payload):
     d = tmp_path / "plug" / "coordinator" / "contract"
     d.mkdir(parents=True)
-    (d / "example-retrieval-repo-gated-roles.json").write_text(
+    (d / "project-rag-gated-roles.json").write_text(
         payload if isinstance(payload, str) else json.dumps(payload), encoding="utf-8")
     return tmp_path / "plug"
 
 
-def test_load_gated_roles_reads_the_doe_file(tmp_path):
+def test_load_gated_roles_reads_the_legacy_file(tmp_path):
     root = _roles_file(tmp_path, {"gated": ["plan-author", "*reviewer"], "exempt": ["executor"],
                                   "ue_cadence": {"window_tool_calls": 5, "min_rag_calls": 2}})
     roles = rag_use.load_gated_roles(root)
     assert roles["source"] == "file" and roles["gated"] == ["plan-author", "*reviewer"]
+    assert roles["exempt"] == ["executor"]
     assert roles["ue_cadence"] == {"window_tool_calls": 5, "min_rag_calls": 2}
     assert rag_use.is_gated("coordinator:plan-author", roles)
     assert not rag_use.is_gated("coordinator:executor", roles)
@@ -270,9 +285,12 @@ def test_missing_or_bad_roles_file_falls_back_to_the_r3_list_and_says_so(tmp_pat
     roles = rag_use.load_gated_roles(root)
     assert roles["source"] == "fallback" and roles["reason"]
     for t in ("sizing-scout", "plan-author", "enricher", "prior-art-checker", "premise-checker",
-              "coordinator:code-reviewer", "coordinator:staff-eng", "repo-specialist"):
+              "coordinator:code-reviewer", "coordinator:staff-eng", "repo-specialist",
+              "coordinator:research-specialist", "coordinator:research-synthesizer", "research-scout"):
         assert rag_use.is_gated(t, roles), t
-    for t in ("coordinator:executor", "test-runner", "op-relay", "", None, "something-else"):
+    for t in ("coordinator:executor", "test-runner", "op-relay", "", None, "something-else",
+              "coordinator:research-brief-author", "coordinator:notebooklm-research-scout",
+              "coordinator:repo-scout"):
         assert not rag_use.is_gated(t, roles), t
 
 
@@ -372,7 +390,7 @@ def _urow(label, ue_calls):
 
 def test_ue_verdict_cause_constants_pinned():
     assert (rag_use.HALT_UE_RETRIEVAL_MISSING, rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED,
-            rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED) == (
+            rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED) == (
         "ue_retrieval_missing", "ue_retrieval_check_failed", "example_retrieval_repo_outage_reported")
 
 
@@ -429,3 +447,22 @@ def test_agent_usage_counts_ue_calls_by_prefix_or_engine_band():
     assert flag("mcp__project-rag__project_semantic_search", {"bands": ["project", "Engine_runtime"]}) is True
     assert flag("mcp__project-rag__project_semantic_search", {"query": "x"}) is False
     assert flag("mcp__project-rag__project_semantic_search", {"band": "project"}) is False
+
+
+def test_ue_cadence_clause_reads_roles_and_only_on_ue_tier(tmp_path, monkeypatch):
+    roles = {"ue_cadence": {"window_tool_calls": 7, "min_rag_calls": 3}}
+    monkeypatch.setattr(rag_use, "rag_tier", lambda root, **kw: "ue")
+    clause = rag_use.ue_cadence_clause(tmp_path, roles)
+    assert "7 tool calls" in clause and "at least 3 " in clause and "12" not in clause
+    for tier in ("rag", "none"):
+        monkeypatch.setattr(rag_use, "rag_tier", lambda root, _t=tier, **kw: _t)
+        assert rag_use.ue_cadence_clause(tmp_path, roles) is None
+
+
+def test_ue_cadence_clause_never_raises(tmp_path, monkeypatch):
+    def boom(root, **kw):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(rag_use, "rag_tier", boom)
+    assert rag_use.ue_cadence_clause(tmp_path, {}) is None
+    assert rag_use.ue_cadence_clause(None) is None

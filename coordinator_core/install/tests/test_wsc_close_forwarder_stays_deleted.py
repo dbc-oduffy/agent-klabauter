@@ -31,7 +31,7 @@ import pytest
 from coordinator_core.engine_root import coordinator_engine_root_with_class
 
 
-@pytest.mark.real_home  # live-tree oracle: resolves the real CLAUDE_KLABAUTER_ROOT via the
+@pytest.mark.real_home  # live-tree oracle: resolves the real AGENT_KLABAUTER_ROOT via the
 def test_wsc_close_forwarder_and_cmd_sibling_stay_deleted() -> None:
     # The CLASS-AWARE resolver, not the class-less sibling: every module under
     # `coordinator_core/install/` must resolve through it
@@ -41,8 +41,8 @@ def test_wsc_close_forwarder_and_cmd_sibling_stay_deleted() -> None:
     # mirror's `coordinator/bin/`, which is the tree whose forwarder absence
     # actually matters there. The class-less form is gate-blind and would read
     # a live-tree path that box does not have.
-    claude_klabauter_root, _resolution_class = coordinator_engine_root_with_class()
-    bin_dir = Path(claude_klabauter_root) / "coordinator" / "bin"
+    agent_klabauter_root, _resolution_class = coordinator_engine_root_with_class()
+    bin_dir = Path(agent_klabauter_root) / "coordinator" / "bin"
     resurrected = [
         str(p) for p in (bin_dir / "wsc-close.py", bin_dir / "wsc-close.cmd") if p.exists()
     ]

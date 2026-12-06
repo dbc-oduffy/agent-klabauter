@@ -19,8 +19,8 @@ _ABSENT = object()
 def _install_fake_cc_invoke(route_fn):
     fake = types.ModuleType("cc_invoke")
     fake.route = route_fn
-    fake._resolve_claude_klabauter_root = lambda: "/fake/claude-klabauter/root"
-    fake.require_dispatch_engine_on_path = lambda: "/fake/claude-klabauter/root"
+    fake._resolve_agent_klabauter_root = lambda: "/fake/agent-klabauter/root"
+    fake.require_dispatch_engine_on_path = lambda: "/fake/agent-klabauter/root"
     prior = sys.modules.get("cc_invoke", _ABSENT)
     sys.modules["cc_invoke"] = fake
     return prior

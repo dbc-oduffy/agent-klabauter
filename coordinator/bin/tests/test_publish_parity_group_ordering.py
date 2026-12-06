@@ -3,7 +3,7 @@ test for the klabauter parity-group publish ordering (2026-08-15,
 docs/plans/2026-08-15-bind-the-klabauter-publish-rows-into-a-parity-group.md,
 chunk C3).
 
-`claude-klabauter` (source `coordinator_core`) COMPOSES argv and hands it to
+`agent-klabauter` (source `coordinator_core`) COMPOSES argv and hands it to
 five entrypoint-carrying klabauter rows, which PARSE it with strict
 `argparse.parse_args`. Each row in `setup/publish-targets.portable` stages
 then swaps independently, so a publish round is internally inconsistent for
@@ -57,17 +57,17 @@ def test_real_table_orders_every_entrypoint_row_before_the_emitter_row(monkeypat
     """`setup/publish-targets.portable`, parsed through the real `load_targets`
     seam, must place every `_KLABAUTER_PARITY_ENTRYPOINT_ROWS` name before
     `_KLABAUTER_PARITY_EMITTER_ROW`. This is the REASON C3 exists: the
-    2026-08-15 incident happened because the emitter (`claude-klabauter`)
+    2026-08-15 incident happened because the emitter (`agent-klabauter`)
     was the FIRST row in the table, publishing ahead of every row that
     parses the argv it composes. A future row insertion that puts the
     emitter back ahead of a parser row must fail this assertion.
     """
     # `load_targets` resolves each row's DEST from machine-local
-    # `publish.mirrors.claude_klabauter.path`; an unset key aborts the load on
+    # `publish.mirrors.agent_klabauter.path`; an unset key aborts the load on
     # any box without a configured mirror. The ordering under test does not
     # depend on the dest value, so supply a throwaway one through the
     # `MACHINE_LOCAL_<KEY>` env rung rather than reading the box's registry.
-    monkeypatch.setenv("MACHINE_LOCAL_PUBLISH_MIRRORS_CLAUDE_KLABAUTER_PATH", str(tmp_path))
+    monkeypatch.setenv("MACHINE_LOCAL_PUBLISH_MIRRORS_AGENT_KLABAUTER_PATH", str(tmp_path))
     rows = load_targets(_REPO_ROOT / "setup")
     index_by_name = {row.split("|", 1)[0]: i for i, row in enumerate(rows)}
 
@@ -91,7 +91,7 @@ def test_real_table_orders_every_entrypoint_row_before_the_emitter_row(monkeypat
 
 def test_synthetic_additive_ordering_passes_the_assert():
     synthetic_rows = [
-        f"{name}|mirror|publish-mirror:claude_klabauter|src|dst"
+        f"{name}|mirror|publish-mirror:agent_klabauter|src|dst"
         for name in (*publish._KLABAUTER_PARITY_ENTRYPOINT_ROWS, publish._KLABAUTER_PARITY_EMITTER_ROW)
     ]
     assert publish._assert_klabauter_parity_group_ordering(synthetic_rows) is True
@@ -99,7 +99,7 @@ def test_synthetic_additive_ordering_passes_the_assert():
 
 def test_synthetic_inverted_table_fails_the_assert_with_the_reason():
     synthetic_rows = [
-        f"{name}|mirror|publish-mirror:claude_klabauter|src|dst"
+        f"{name}|mirror|publish-mirror:agent_klabauter|src|dst"
         for name in (publish._KLABAUTER_PARITY_EMITTER_ROW, *publish._KLABAUTER_PARITY_ENTRYPOINT_ROWS)
     ]
     assert publish._assert_klabauter_parity_group_ordering(synthetic_rows) is False
@@ -107,14 +107,14 @@ def test_synthetic_inverted_table_fails_the_assert_with_the_reason():
 
 def test_synthetic_partial_target_subset_is_not_a_violation():
     synthetic_rows = [
-        f"{publish._KLABAUTER_PARITY_EMITTER_ROW}|mirror|publish-mirror:claude_klabauter|src|dst"
+        f"{publish._KLABAUTER_PARITY_EMITTER_ROW}|mirror|publish-mirror:agent_klabauter|src|dst"
     ]
     assert publish._assert_klabauter_parity_group_ordering(synthetic_rows) is True
 
 
 def test_mains_preflight_refuses_the_synthetic_inverted_table(monkeypatch, tmp_path, capsys):
     synthetic_rows = [
-        f"{name}|mirror|publish-mirror:claude_klabauter|src|dst"
+        f"{name}|mirror|publish-mirror:agent_klabauter|src|dst"
         for name in (publish._KLABAUTER_PARITY_EMITTER_ROW, *publish._KLABAUTER_PARITY_ENTRYPOINT_ROWS)
     ]
 

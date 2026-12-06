@@ -42,8 +42,8 @@ class Runner:
 
 def test_parse_accepts_launch_and_wake():
     c = load()
-    assert c.parse_mode("launch claude_klabauter") == ("launch", "claude_klabauter")
-    assert c.parse_mode("wake claude_klabauter-a1b2c3") == ("wake", "claude_klabauter-a1b2c3")
+    assert c.parse_mode("launch agent_klabauter") == ("launch", "agent_klabauter")
+    assert c.parse_mode("wake agent_klabauter-a1b2c3") == ("wake", "agent_klabauter-a1b2c3")
 
 
 @pytest.mark.parametrize("cmd", [
@@ -57,8 +57,8 @@ def test_parse_refuses_other_shapes(cmd):
 
 def test_launch_runs_claude_launcher_in_repo_and_returns_printed_id(tmp_path):
     c, run = load(), Runner()
-    reply = c.launch("claude_klabauter", resolve=lambda key: str(tmp_path), runner=run)
-    assert re.fullmatch(r"claude_klabauter-[0-9a-f]{6}", reply["session_name"])
+    reply = c.launch("agent_klabauter", resolve=lambda key: str(tmp_path), runner=run)
+    assert re.fullmatch(r"agent_klabauter-[0-9a-f]{6}", reply["session_name"])
     assert reply == {"ok": True, "session_name": reply["session_name"], "session_id": "sid-1", "pid": None,
                      "family": "claude"}
     cmd, kw = run.calls[0]
@@ -100,14 +100,15 @@ def test_wake_claude_resumes_recorded_id_in_recorded_cwd(tmp_path):
     assert not spawn.calls
 
 
+@pytest.mark.parametrize("vendor", ["grok", "mistral", "muse"])
 @pytest.mark.parametrize("platform", ["linux", "win32"])
-def test_wake_non_claude_vendor_still_detaches_under_recorded_id(platform, tmp_path):
+def test_wake_non_claude_vendor_still_detaches_under_recorded_id(platform, vendor, tmp_path):
     c, spawn, run = load(), Spawner(), Runner()
-    entry = {"sessionId": "abc-123", "cwd": str(tmp_path), "vendor": "grok"}
+    entry = {"sessionId": "abc-123", "cwd": str(tmp_path), "vendor": vendor}
     reply = c.wake("n-1", sessions=lambda name: [(entry, False)], spawner=spawn, platform=platform, runner=run)
-    assert reply["ok"] is True and reply["session_name"] == "n-1" and reply["family"] == "grok"
+    assert reply["ok"] is True and reply["session_name"] == "n-1" and reply["family"] == vendor
     cmd, _, kw = spawn.calls[0]
-    assert cmd[2:] == ["grok", "--session-id", "abc-123", "--name", "n-1"]
+    assert cmd[2:] == [vendor, "--session-id", "abc-123", "--name", "n-1"]
     assert kw["cwd"] == str(tmp_path) and kw["platform"] == platform
     assert not run.calls
 

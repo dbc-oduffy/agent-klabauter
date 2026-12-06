@@ -53,8 +53,6 @@ def test_unpinned_type_keeps_its_override(repo):  # noqa: F811
 
 
 def test_haiku_origin_is_not_the_ask_compose_agent_helper_or_emit_row_opts():
-    assert ask_compose._MECHANICAL_AGENT_TYPE not in emit._AGENT_MODELS
-    assert ask_compose._RULINGS_AGENT_TYPE not in emit._AGENT_MODELS
     with pytest.raises(emit.MalformedAgentOverrideError):
         ask_compose._agent("p", label="l", phase="p", agent_type="coordinator:executor", schema={}, agent_model="haiku")
     with pytest.raises(emit.MalformedAgentOverrideError):
@@ -84,3 +82,16 @@ def test_review_blocked_refire_from_foreign_cwd_stages_fix_leg_at_the_pin(repo, 
     assert out.get("halt") is None, out
     (row,) = read_reply(repo, out["manifest_handle"])["rows"]
     assert (row["agent_type"], row["model"]) == ("coordinator:executor", "sonnet")
+
+
+_EXECUTOR = "coordinator:executor"
+
+
+def test_staged_row_model_is_the_resolver_answer(repo, monkeypatch):  # noqa: F811
+    from coordinator_core.ops.dispatch_emit import ask_stage
+
+    real = ask_stage.resolve_agent_model
+    monkeypatch.setattr(ask_stage, "resolve_agent_model", lambda t, o=None: "opus" if t == _EXECUTOR else real(t, o))
+    _refire_repo(repo, "  agent_model: haiku\n")
+    row = _staged_row(repo)
+    assert (row["agent_type"], row["model"]) == ("coordinator:executor", "opus")

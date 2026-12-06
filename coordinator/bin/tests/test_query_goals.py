@@ -48,7 +48,7 @@ class TestMain(unittest.TestCase):
         with mock.patch.object(
             query_goals, "resolve_repo_root_or_exit", return_value="/repo/match"
         ), mock.patch.object(
-            query_goals, "resolve_claude_klabauter_root_or_exit", return_value=os.getcwd()
+            query_goals, "resolve_agent_klabauter_root_or_exit", return_value=os.getcwd()
         ), mock.patch(
             "coordinator_core.ops.emit.resolvers.resolve_context", return_value="fake-ctx"
         ), mock.patch(
@@ -76,11 +76,11 @@ class TestMain(unittest.TestCase):
         self.assertEqual(exit_code, 1)
         collect_mock.assert_not_called()
 
-    def test_claude_klabauter_root_resolution_failure_returns_1_without_calling_collect(self):
+    def test_agent_klabauter_root_resolution_failure_returns_1_without_calling_collect(self):
         with mock.patch.object(
             query_goals, "resolve_repo_root_or_exit", return_value="/repo/match"
         ), mock.patch.object(
-            query_goals, "resolve_claude_klabauter_root_or_exit", return_value=1
+            query_goals, "resolve_agent_klabauter_root_or_exit", return_value=1
         ), mock.patch(
             "coordinator_core.ops.emit.sections.goals.collect"
         ) as collect_mock:
@@ -93,7 +93,7 @@ class TestMain(unittest.TestCase):
         with mock.patch.object(
             query_goals, "resolve_repo_root_or_exit", return_value="/repo/match"
         ), mock.patch.object(
-            query_goals, "resolve_claude_klabauter_root_or_exit", return_value=os.getcwd()
+            query_goals, "resolve_agent_klabauter_root_or_exit", return_value=os.getcwd()
         ), mock.patch(
             "coordinator_core.ops.emit.resolvers.resolve_context", return_value="fake-ctx"
         ), mock.patch(
@@ -114,7 +114,7 @@ class TestMain(unittest.TestCase):
         with mock.patch.object(
             query_goals, "resolve_repo_root_or_exit", return_value="/repo/match"
         ), mock.patch.object(
-            query_goals, "resolve_claude_klabauter_root_or_exit", return_value=os.getcwd()
+            query_goals, "resolve_agent_klabauter_root_or_exit", return_value=os.getcwd()
         ), mock.patch(
             "coordinator_core.ops.emit.resolvers.resolve_context", return_value="fake-ctx"
         ), mock.patch(

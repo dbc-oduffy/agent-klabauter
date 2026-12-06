@@ -1,0 +1,137 @@
+{
+  "scope_run": "ask-20261203T232237-46908f",
+  "engine_source_sha": "35cba26ad09c1fb3389db3d7eed121aeaefa4bd3",
+  "host": "Machine-a",
+  "family": "codex",
+  "plugin_version": "4.6.28",
+  "plan_blitz_text_sha256": "1b5deabb4a109c36bcab9f6561b7aa8a2db5064c75b739d56cd7bba064d96438",
+  "composer": "coordinator_core.ops.dispatch_emit.ask_compose.compose_ask_script",
+  "final_renderer": "coordinator_core.ops.dispatch_emit.ask_staged_prompts.deliver_script",
+  "scope_override": "coordinator_core.ops.dispatch_emit.emit._HEADLESS_RUNNER",
+  "tool_byte_cap": 524288,
+  "input_flags": {
+    "launcher_child": true,
+    "headless_runner_present": false
+  },
+  "original_raw_carry": {
+    "run_id": "ask-20261203T210713-8b6792",
+    "carry_sha256": "b5c3a9a0a9954c2b56f69829b7c10ca987ad1579e9f087511bfeb0cf9916134b",
+    "brief_sha256": "84d18118971049fd1216b9d27a049bdb970aa9df6edf1a56872df03fc8a33847",
+    "run_id_source": "carry record directory",
+    "ask_source_present_in_carry": false,
+    "ask_input": "state/warp/ask-20261203T210713-8b6792/ask.md",
+    "sizing_rel": null,
+    "arm": null,
+    "staged_prompts": 84,
+    "tool": {"bytes": 442584, "accepted": true},
+    "headless": {"bytes": 442584, "accepted": true}
+  },
+  "later_sizing_selected_packet": {
+    "source_repo": "dbc-oduffy/example-game-workbench-repo",
+    "input_bundle_sha": "4a99d8761ea3f9c3d74da3cd76a0abe7ac2d8de5",
+    "input_bundle_path": "docs/research/ada-46908f-inputs/manifest.json",
+    "arm": "roadmap",
+    "tool": {"bytes": 526327, "accepted": false},
+    "headless": {"bytes": 526327, "accepted": true, "staged_prompts": 171}
+  },
+  "shared_probe_inputs": {
+    "in_run_commit": true,
+    "notes": "live carried notes read from the retained run records",
+    "review_inputs": "installed plan review roster and schemas",
+    "defaulted": [
+      "plan_blitz_args",
+      "writes",
+      "baton",
+      "agent_type_host",
+      "accept_pending",
+      "preamble",
+      "required_reviewers",
+      "prior_run_ids",
+      "run_base_sha"
+    ]
+  },
+  "historical_codex_headless_fire": {
+    "fire_id": "300cadc8231f492989d52a7612c3e7b8",
+    "reported_bytes": 572245,
+    "exact_output_reproduced": false
+  },
+  "emit_invoked": false,
+  "fire_invoked": false,
+  "runner_context_repair_replay": {
+    "repair_sha": "4814c3b944d0900837bf5ba34ae895340ea59fdd",
+    "parent_sha": "c44c5cabff55ca7a7cea47d42e0fbbd7618d8640",
+    "input_bundle_sha": "4a99d8761ea3f9c3d74da3cd76a0abe7ac2d8de5",
+    "verified_packet_blobs": 5,
+    "notes_count": 5,
+    "entrypoints": [
+      "headless._invoke_source paramsFile",
+      "dispatch emit validation and chain carry wrapper"
+    ],
+    "dispatch_body": "replaced by compose-only renderer",
+    "installed_launch": false,
+    "emit_side_effects": false,
+    "manual_runner_override": false,
+    "cases": [
+      {
+        "selection": "raw",
+        "caller": "native",
+        "bytes": 441954,
+        "parent_runner": "tool",
+        "fixed_runner": "tool",
+        "parent_accepted": true,
+        "fixed_accepted": true,
+        "fixed_staged": 84
+      },
+      {
+        "selection": "raw",
+        "caller": "headless legacy paramsFile",
+        "bytes": 441954,
+        "parent_runner": "tool",
+        "fixed_runner": "headless",
+        "parent_accepted": true,
+        "fixed_accepted": true,
+        "fixed_staged": 84
+      },
+      {
+        "selection": "sizing",
+        "caller": "native",
+        "bytes": 525413,
+        "parent_runner": "tool",
+        "fixed_runner": "tool",
+        "parent_accepted": false,
+        "fixed_accepted": false,
+        "fixed_staged": 0
+      },
+      {
+        "selection": "sizing",
+        "caller": "headless legacy paramsFile",
+        "bytes": 525413,
+        "parent_runner": "tool",
+        "fixed_runner": "headless",
+        "parent_accepted": false,
+        "fixed_accepted": true,
+        "fixed_staged": 171
+      },
+      {
+        "selection": "sizing",
+        "caller": "native-origin chain via native relay",
+        "bytes": 525280,
+        "parent_runner": "tool",
+        "fixed_runner": "tool",
+        "parent_accepted": false,
+        "fixed_accepted": false,
+        "fixed_staged": 0
+      },
+      {
+        "selection": "sizing",
+        "caller": "headless-origin chain via native relay",
+        "bytes": 525280,
+        "parent_runner": "tool",
+        "fixed_runner": "headless",
+        "parent_accepted": false,
+        "fixed_accepted": true,
+        "fixed_staged": 171
+      }
+    ]
+  }
+}

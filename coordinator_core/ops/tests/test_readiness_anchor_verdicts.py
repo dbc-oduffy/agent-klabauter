@@ -37,12 +37,28 @@ def _plan(root: Path) -> Path:
         "capabilities: []\n"
         f"anchor_premises:\n  - id: {ANCHOR_ID}\n    claim: the fixture holds one marker\n"
         f"    check: {{command: 'grep -c marker {REL}', expect: '1'}}\n"
-        "prime_exit_criterion:\n  statement: the op reports per class\n"
+        "prime_exit_criterion:\n  statement: '`coordinator-invoke plan.readiness_verdict` reports per class; "
+        "`python -m pytest coordinator_core/ops/tests/test_readiness_anchor_verdicts.py` passes'\n"
         "  derived_from: state/sizings/2026-10-15-fixture.yaml\n"
         "---\n\n# Fixture\n\n## Tasks\n\n```yaml plan-tasks\n" + _SPINE + "```\n",
         encoding="utf-8",
     )
     return root / ".git"
+
+
+def _commit_all(root: Path) -> None:
+    """Make ``root`` a real git repo with one commit so the default ``HEAD`` base ref is readable."""
+    import shutil
+    import subprocess
+
+    shutil.rmtree(root / ".git")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    for argv in (
+        ["init", "-q"],
+        ["add", "-A"],
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "fixture"],
+    ):
+        subprocess.run(["git", *argv], cwd=root, check=True, creationflags=flags)
 
 
 def _validate(reply: dict) -> None:
@@ -52,7 +68,7 @@ def _validate(reply: dict) -> None:
 
 
 def _evaluate(state: str, observed: str = "1", detail: str = "refused"):
-    return lambda command, expect, repo_root: {"state": state, "observed": observed, "detail": detail}
+    return lambda command, expect, repo_root, *_ref: {"state": state, "observed": observed, "detail": detail}
 
 
 def _entry(reply: dict) -> dict:
@@ -181,6 +197,7 @@ def test_lone_p2_two_e_anchor_is_evaluable_and_resolved_with_no_p1(tmp_path):
         "      expect: \"2\"\n"
     )
     plan.write_text(text[:start] + anchor + text[end:], encoding="utf-8")
+    _commit_all(tmp_path)
     reply = op._handler({"plan": REL}, common)
     (entry,) = reply["anchor_verdicts"]
     assert entry["id"] == "P2" and entry["source"] == "engine-check"

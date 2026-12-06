@@ -215,7 +215,7 @@ def git_root(cwd: Optional[str] = None) -> str:
     return show_toplevel(cwd) or ""
 
 
-#: Shape test for the MSYS/MinGW drive-mount spelling (`/x/claude-klabauter`)
+#: Shape test for the MSYS/MinGW drive-mount spelling (`/x/agent-klabauter`)
 #: Git-for-Windows' bash hands tools as `$PWD`. Deliberately a LOCAL regex and
 #: not a call into the translator itself: importing
 #: `bash_guards._write_bump_sink_shapes` costs a measured 15.6ms of process
@@ -230,9 +230,9 @@ def _normalize_cwd(cwd: Optional[str]) -> Optional[str]:
     """A caller-supplied ``cwd`` in MSYS/MinGW drive-mount spelling rendered
     as a native Windows path, or the input unchanged.
 
-    A session launched from Git Bash has a POSIX cwd (``/x/claude-klabauter``).
-    ``Path("/x/claude-klabauter").resolve()`` on Windows anchors that to the
-    CURRENT process drive and yields ``C:\\x\\claude-klabauter`` — a path that  # abs-path-ok: illustrative example shape, not a machine-specific citation
+    A session launched from Git Bash has a POSIX cwd (``/x/agent-klabauter``).
+    ``Path("/x/agent-klabauter").resolve()`` on Windows anchors that to the
+    CURRENT process drive and yields ``C:\\x\\agent-klabauter`` — a path that  # abs-path-ok: illustrative example shape, not a machine-specific citation
     exists nowhere, so the ``.git`` walk behind ``git_common_dir`` finds
     nothing and ``sessions_dir()`` answers ``""``. Every registry lookup
     layered on it then reports an empty hub, which reads identically to "this
@@ -670,7 +670,7 @@ def _win_create_time_epoch(pid_int: int) -> Optional[int]:
             "fallback without it — collapsing this into 'dead' would "
             "risk wrongful claim takeover across every session on this "
             "host. Install it (`pip install psutil` / `pip install -e .` "
-            "from the coordinator_core project root) or re-run claude-klabauter's "
+            "from the coordinator_core project root) or re-run agent-klabauter's "
             "setup (scripts/setup.py) to provision the engine venv."
         )
     try:
@@ -1122,7 +1122,7 @@ CLAUDE_SESSION_ENV_PRECEDENCE = (
 )
 NATIVE_SESSION_ENV_PRECEDENCE = (
     "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "GROK_SESSION_ID",
-    "COORDINATOR_AGENT_SESSION",
+    "VIBE_SESSION_ID", "MUSE_SESSION_ID", "COORDINATOR_AGENT_SESSION",
 )
 # An explicit coordinator identity wins; a native session wins over inherited Claude
 # launcher variables. Keep native read slots separate from the legacy write slots below:
@@ -1143,7 +1143,8 @@ def canonical_session_env_value(name: str, value: str, *, vendor: Optional[str] 
         return value
     import uuid
 
-    kind = {"CODEX_THREAD_ID": "codex", "ANTIGRAVITY_CONVERSATION_ID": "agy", "GROK_SESSION_ID": "grok"}.get(name)
+    kind = {"CODEX_THREAD_ID": "codex", "ANTIGRAVITY_CONVERSATION_ID": "agy", "GROK_SESSION_ID": "grok",
+            "VIBE_SESSION_ID": "mistral", "MUSE_SESSION_ID": "muse"}.get(name)
     kind = kind or vendor or os.environ.get("COORDINATOR_AGENT_VENDOR", "external")
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"klabauter:session:{kind}:{value}"))
 

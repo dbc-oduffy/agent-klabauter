@@ -13,10 +13,10 @@ stub at ``/workstream-complete`` time by joining on the ``(roadmap_id,
 stub_id)`` pair the governing plan / consumed handoff / roadmap-baton
 ancestor already carries.
 
-Spec backlink: cross-repo/archive/2026-07-14-claude-klabauter-em-wsc-close-origin-stub-join-and-session-shape-pickup-immutability.md
+Spec backlink: cross-repo/archive/2026-07-14-agent-klabauter-em-wsc-close-origin-stub-join-and-session-shape-pickup-immutability.md
 Also mirrors: coordinator-handoff-archive.sh (DoE c47b0268, 2026-07-19) ``--stamp-only`` path
-DR:            DR-059 (break-class script-surface bugs route to claude-klabauter migration,
-                docs/decisions/2026-07-14-break-class-script-surface-bugs-route-to-claude-klabauter-migration.md)
+DR:            DR-059 (break-class script-surface bugs route to agent-klabauter migration,
+                docs/decisions/2026-07-14-break-class-script-surface-bugs-route-to-agent-klabauter-migration.md)
 M1 spec backlink (in_flight liveness-gated admission + legible skip):
                 cross-repo/inbox/2026-08-01-example-cockpit-repo-em-close-origin-stub-skips-in-flight.md
 

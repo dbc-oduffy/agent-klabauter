@@ -50,6 +50,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import tempfile
 import threading
 import time
@@ -89,6 +90,7 @@ MAX_PRIOR = 7
 RETENTION_SECONDS = 7 * 24 * 3600
 #: The record fields every receipt (retired, spent, halted) copies from the record it replaces.
 _RECEIPT_KEYS = ("run_id", "sha256", "script_path", "minted_at", _PRIOR)
+_RETIRED_IDENTITY_KEYS = ("session_id", "sizing_rel", "kind", "ask_sha256")
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
 TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -103,11 +105,13 @@ class WriteGate:
     `mint` calls `begin` before the record write and `commit` after it, just ahead of the publishing
     replace; `cancel` (the caller, on its own thread) wins unless `commit` already ran. Every
     transition is a flag flip under one lock with no I/O inside it, so `cancel` never waits on a
-    stalled disk."""
+    stalled disk. `commit` records the run id it publishes; `published_ids` is the runs this gate's emit
+    made, the only ownership a submission holds over a run it did not name itself."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._state = "idle"
+        self._published: list = []
 
     def begin(self) -> bool:
         with self._lock:
@@ -116,12 +120,19 @@ class WriteGate:
             self._state = "writing"
             return True
 
-    def commit(self) -> bool:
+    def commit(self, run_id: Optional[str] = None) -> bool:
         with self._lock:
             if self._state == "cancelled":
                 return False
             self._state = "committed"
+            if run_id and run_id not in self._published:
+                self._published.append(run_id)
             return True
+
+    def published_ids(self) -> list:
+        """The run ids whose record this gate committed, in commit order; a copy."""
+        with self._lock:
+            return list(self._published)
 
     def cancel(self) -> str:
         """The state the mint was in: "writing" (record write in flight), "idle" (not reached), or
@@ -451,6 +462,7 @@ def mint(
     marker: bool = False,
     carry_prior: bool = False,
     ask_sha256: Optional[str] = None,
+    retired_cause: Optional[dict] = None,
 ) -> str:
     """Write the run's record and return the token. Raises ValueError when no git dir resolves,
     the run id is malformed, `script_path` is empty or `kind` is not one of `KINDS`: an unbound
@@ -474,7 +486,11 @@ def mint(
 
     `ask_sha256` is the normalized hash of a raw ask's text (`extant_work.normalized_ask_hash`),
     recorded so a refire of the same ask finds this run. A full mint passing None keeps the key of
-    the record it replaces."""
+    the record it replaces.
+
+    `retired_cause` ({by_run_id, matching_key}) is recorded on the receipt of the record this mint
+    replaces, with the caller's `module:function` as `path`."""
+    cause_path = _frame_path(sys._getframe(1))
     if not isinstance(script_path, str) or not script_path.strip():
         raise ValueError("run token: script_path is required")
     if kind not in KINDS:
@@ -482,6 +498,18 @@ def mint(
     path = _record_path(repo_root, run_id)
     if path is None:
         raise ValueError(f"run token: no git common dir under {repo_root} or a malformed run id {run_id!r}")
+    from dataclasses import asdict
+    from coordinator_core.ops.workflow_fire.issued_deadline import (
+        DeadlineRefused, bind_issued_run, current_issued_deadline, issued_run_binding,
+    )
+
+    context_bound = current_issued_deadline()
+    durable_bound = issued_run_binding(repo_root, run_id=run_id)
+    if context_bound is not None and durable_bound is not None and context_bound != durable_bound:
+        raise DeadlineRefused("binding-mismatch")
+    effective_bound = context_bound or durable_bound
+    if effective_bound is not None:
+        effective_bound.remaining_ns()
     token = secrets.token_hex(16)
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {
@@ -493,10 +521,14 @@ def mint(
         "sizing_rel": sizing_rel,
         "kind": kind,
     }
+    if effective_bound is not None:
+        record["issued_deadline"] = asdict(effective_bound)
     if ask_sha256:
         record["ask_sha256"] = ask_sha256
     if marker:
-        _publish_record(path, json.dumps(record, sort_keys=True))
+        _publish_record(path, json.dumps(record, sort_keys=True), issued_deadline=effective_bound)
+        if effective_bound is not None:
+            bind_issued_run(repo_root, run_id, script_path, effective_bound)
         return token
     # Receipt first: unlinking first would erase the remint case's receipt. The spent receipt stays:
     # it matches only the landed token's digest, so a re-mint still answers that token already_landed.
@@ -510,7 +542,7 @@ def mint(
         earlier = [d for d in (replaced.get(_PRIOR) or ()) if isinstance(d, str)]
         record[_PRIOR] = [replaced["sha256"], *earlier][:MAX_PRIOR]
     if replaced is not None:
-        _write_retired(repo_root, run_id, replaced)
+        _write_retired(repo_root, run_id, replaced, _cause(cause_path, retired_cause))
     else:
         _unlink_both(repo_root, run_id, retired=True)
     for stale in ({"claimed": True}, {"halted": True}, {"escrow": True}):
@@ -524,7 +556,9 @@ def mint(
         for stale_params in (_chan.params_path(repo_root, run_id), _chan.land_params_path(repo_root, run_id)):
             if stale_params is not None:
                 stale_params.unlink(missing_ok=True)
-    _publish_record(path, json.dumps(record, sort_keys=True))
+    _publish_record(path, json.dumps(record, sort_keys=True), issued_deadline=effective_bound)
+    if effective_bound is not None:
+        bind_issued_run(repo_root, run_id, script_path, effective_bound)
     _drop_legacy(repo_root, run_id)
     _index("index_mint", repo_root, run_id, record["minted_at"])
     return token
@@ -541,7 +575,7 @@ def _assert_creatable(directory: str) -> None:
     os.remove(probe)
 
 
-def _publish_record(path: Path, text: str) -> None:
+def _publish_record(path: Path, text: str, *, issued_deadline: object = None) -> None:
     """Write `text` to a sibling temp file and replace `path` with it, unless the context's `WriteGate`
     was cancelled meanwhile: a write that outlives its abandoned caller leaves no record, only a
     removed temp file. Raises `RecordWriteCancelled` then."""
@@ -550,12 +584,20 @@ def _publish_record(path: Path, text: str) -> None:
     gate = WRITE_GATE.get()
     if gate is not None and not gate.begin():
         raise RecordWriteCancelled(path.stem)
+    if issued_deadline is None:
+        from coordinator_core.ops.workflow_fire.issued_deadline import current_issued_deadline
+
+        issued_deadline = current_issued_deadline()
+    if issued_deadline is not None:
+        issued_deadline.remaining_ns()
     _assert_creatable(str(path.parent))
     fd, tmp = tempfile.mkstemp(prefix=".mint.", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        if gate is not None and not gate.commit():
+        if issued_deadline is not None:
+            issued_deadline.remaining_ns()
+        if gate is not None and not gate.commit(path.stem):
             raise RecordWriteCancelled(path.stem)
         _replace_with_retry(tmp, str(path))
     except BaseException:
@@ -566,15 +608,40 @@ def _publish_record(path: Path, text: str) -> None:
         raise
 
 
-def _write_retired(repo_root: Path, run_id: str, record: Optional[dict]) -> None:
-    """Leave `retired/<run_id>.json` ({run_id, sha256, script_path, minted_at}) for a record about
-    to be removed without a landed commit. Never raises: a missing receipt only costs the halt admit."""
+def _frame_path(frame: object) -> str:
+    """`module:function` of a caller frame; the public entry reads `sys._getframe(1)` itself, so the
+    name is the caller's, never this module's."""
+    try:
+        return f"{frame.f_globals.get('__name__', '?')}:{frame.f_code.co_name}"  # type: ignore[attr-defined]
+    except AttributeError:
+        return "?:?"
+
+
+def _cause(path: str, retired_cause: Optional[dict]) -> dict:
+    """The `retired_cause` a receipt carries: the caller `path` plus any `by_run_id` / `matching_key`."""
+    cause = {"path": path}
+    if isinstance(retired_cause, dict):
+        cause.update({k: v for k, v in retired_cause.items() if k != "path"})
+    return cause
+
+
+def _write_retired(repo_root: Path, run_id: str, record: Optional[dict], cause: Optional[dict] = None) -> None:
+    """Leave `retired/<run_id>.json` (`_RECEIPT_KEYS` plus the record's `session_id`, `sizing_rel`, `kind`,
+    `ask_sha256`, then `retired_at` and `retired_cause`) for a record about to be removed without a landed
+    commit. `cause` is the dict `_cause` built from the public entry's caller frame. Never raises: a missing
+    receipt only costs the halt admit."""
     target = _record_path(repo_root, run_id, retired=True)
     if record is None or target is None:
         return
     from coordinator_core.atomic_replace import atomic_write_bytes
 
     receipt = {k: record.get(k) for k in _RECEIPT_KEYS if record.get(k) is not None}
+    for key in _RETIRED_IDENTITY_KEYS:
+        if record.get(key) is not None:
+            receipt[key] = record[key]
+    receipt["retired_at"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + f".{int(time.time() * 1e6) % 1000000:06d}Z"
+    if cause is not None:
+        receipt["retired_cause"] = cause
     chain = _retired_chain(record, _read_rec(repo_root, run_id, retired=True))
     if chain:
         receipt[_PRIOR] = chain
@@ -1049,7 +1116,18 @@ def is_live(repo_root: Path, run_id: str) -> bool:
 
 def _listed(repo_root: Path, *, claimed: bool) -> list[dict]:
     """Records in the settings-home dir (`claimed/` or the live dir), then those only the legacy
-    dir holds (bounded listing; sunset per `_read_legacy`). A run id in both reads from the new root."""
+    dir holds (bounded listing; sunset per `_read_legacy`). A run id in both reads from the new root.
+    Inside `listing_snapshot` one listing per (root, claimed) is replayed."""
+    snapshot = _LISTING_SNAPSHOT.get()
+    if snapshot is None:
+        return _list_records(repo_root, claimed=claimed)
+    key = (str(repo_root), claimed)
+    if key not in snapshot:
+        snapshot[key] = _list_records(repo_root, claimed=claimed)
+    return [dict(r) for r in snapshot[key]]
+
+
+def _list_records(repo_root: Path, *, claimed: bool) -> list[dict]:
     home = _record_home(repo_root)
     if home is None:
         return []
@@ -1066,6 +1144,34 @@ def _listed(repo_root: Path, *, claimed: bool) -> list[dict]:
                 if legacy is not None:
                     records.append(legacy)
     return records
+
+
+_LISTING_SNAPSHOT: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar("run_token_listing_snapshot", default=None)
+
+
+class listing_snapshot:
+    """Within this block `live_records` lists the token dirs once per root and replays that listing.
+    Trap: a token minted, claimed or expired inside the block is not seen by it; wrap one read, never a write."""
+
+    __slots__ = ("_cache", "_token")
+
+    def __init__(self, cache: Optional[dict] = None) -> None:
+        self._cache = cache
+
+    def __enter__(self) -> None:
+        outer = _LISTING_SNAPSHOT.get()
+        self._token = _LISTING_SNAPSHOT.set(self._cache if self._cache is not None else ({} if outer is None else outer))
+
+    def __exit__(self, *exc_info: object) -> None:
+        _LISTING_SNAPSHOT.reset(self._token)
+
+
+def live_record(repo_root: Path, run_id: str) -> Optional[dict]:
+    """Read the exact unclaimed token while fresh, without listing either token directory."""
+    record = _read_rec(repo_root, run_id)
+    if record is not None and record.get("run_id") == run_id and _fresh(record):
+        return record
+    return None
 
 
 def live_records(repo_root: Path) -> Iterator[dict]:
@@ -1148,7 +1254,8 @@ def note_halt_landing(
 ) -> None:
     """Record the landed halted-run record commit (`landed`: sha, paths, halted kind) beside the
     token without spending it: the live record stays, so the resumed run's product commit can
-    still redeem. Writes nothing when the token no longer matches the live record. A write past
+    still redeem. Writes nothing when the token no longer matches the live record. The halt frees the stages
+    parked behind the run (`_wake_stage_waiters`). A write past
     `HALT_WRITE_DEADLINE_MS` raises `HaltWriteIndeterminate` when `raise_on_stall`, else is left running."""
     if not _well_formed(run_id, token, script_path):
         return
@@ -1166,7 +1273,8 @@ def note_halt_landing(
             target, json.dumps(receipt, sort_keys=True).encode("utf-8"), HALT_WRITE_DEADLINE_MS, preserve_mode=False
         )
     except OSError:  # the commit already landed; a missing receipt only costs the repeat-call answer
-        return
+        stalled = None
+    _wake_stage_waiters(repo_root, str(run_id))
     if stalled is halt_resume_record.STALLED and raise_on_stall:
         raise HaltWriteIndeterminate(str(target), landed, started=admitted)
 
@@ -1183,15 +1291,22 @@ def halt_landing(repo_root: Path, run_id: object, token: object, script_path: ob
     return landed if isinstance(landed, dict) else None
 
 
-def consume(repo_root: Path, run_id: str, *, landed: Optional[dict] = None) -> None:
+def consume(
+    repo_root: Path, run_id: str, *, landed: Optional[dict] = None, retired_cause: Optional[dict] = None
+) -> None:
     """Remove the run's live and claimed records (the commit landed, or the run ended); a
     missing record is already consumed, and nothing is left for `release` to restore.
 
     `landed` (a dict: sha, rows, paths) first writes the spent receipt `spent_receipt` reads, from
     the claimed record (else the live one). No record to copy, no receipt."""
-    record = _read_rec(repo_root, run_id, claimed=True) or _read_rec(repo_root, run_id)
+    cause_path = _frame_path(sys._getframe(1))
+    claimed = _read_rec(repo_root, run_id, claimed=True)
+    record = claimed or _read_rec(repo_root, run_id)
     if landed is None:
-        _write_retired(repo_root, run_id, record)
+        cause = _cause(cause_path, retired_cause)
+        if claimed is not None:
+            cause["was_claimed"] = True
+        _write_retired(repo_root, run_id, record, cause)
     else:
         spent = _record_path(repo_root, run_id, spent=True)
         if record is not None and spent is not None:
@@ -1227,12 +1342,41 @@ def _wake_stage_waiters(repo_root: Path, ended_run_id: str) -> None:
     except Exception:  # noqa: BLE001 -- a wake must never fail the blocker's own removal
         log.warning("stage wake after %s ended failed", ended_run_id, exc_info=True)
         return
+    _resume_woken(repo_root, waiters, ended_run_id)
+
+
+def _resume_woken(repo_root: Path, waiters: list, ended_run_id: Optional[str]) -> None:
+    import logging
+
+    log = logging.getLogger(__name__)
     for waiter in waiters:
         try:
-            sha = _landed_sha(repo_root, ended_run_id) if waiter.get("resume_action") == "close_landed" else None
+            sha = None
+            if waiter.get("resume_action") == "close_landed":
+                landed_run = ended_run_id or next(
+                    (b["ref"] for b in waiter.get("typed_blockers") or () if b.get("kind") == "run_landed"), None
+                )
+                sha = _landed_sha(repo_root, landed_run) if landed_run else None
             _resume_stage_waiter(repo_root, waiter, sha=sha)
         except Exception:  # noqa: BLE001
             log.warning("stage resume of %s after %s ended failed", waiter.get("run_id"), ended_run_id, exc_info=True)
+
+
+def sweep_terminal_waiters(repo_root: Path) -> list[dict]:
+    """Start and resume every parked stage whose blockers already read terminal-cleared
+    (`stage_wait.sweep_terminal`); returns the started waiters. Spool only, like `_wake_stage_waiters`;
+    never raises: a failure is a logged advisory and an empty list."""
+    import logging
+
+    try:
+        from coordinator_core.ops.dispatch_emit import stage_wait
+
+        waiters = stage_wait.sweep_terminal(repo_root)
+    except Exception:  # noqa: BLE001 -- a sweep must never fail its caller
+        logging.getLogger(__name__).warning("stage-wait terminal sweep failed", exc_info=True)
+        return []
+    _resume_woken(repo_root, waiters, None)
+    return waiters
 
 
 def _landed_sha(repo_root: Path, run_id: str) -> Optional[str]:
@@ -1326,7 +1470,7 @@ def _refire_stage_waiter(repo_root: Path, waiter: dict) -> bool:
     if escrowed(repo_root, run_id) is not None:
         return False
     sizing_rel = (_read_rec(repo_root, run_id) or {}).get("sizing_rel") or waiter.get("sizing_rel")
-    discard(repo_root, run_id)
+    discard(repo_root, run_id, wake=False)
     if not (isinstance(sizing_rel, str) and sizing_rel):
         logging.getLogger(__name__).warning("stage-wait %s has no sizing to refire; its token is retired", run_id)
         return False
@@ -1367,21 +1511,26 @@ def _run_landed(repo_root: Path, run_id: str) -> bool:
     return bool(marker) and marker.get("status") == halted_run.STATUS_LANDED
 
 
-def discard(repo_root: Path, run_id: str) -> Optional[dict]:
+def discard(
+    repo_root: Path, run_id: str, *, wake: bool = True, retired_cause: Optional[dict] = None
+) -> Optional[dict]:
     """Peer-facing release: remove the run's unclaimed record only and return what it held (None
-    when absent or the id is malformed). The claimed path is never touched, so a terminal commit
-    in flight keeps its claim. No liveness check: discarding a genuinely running run's record
+    when absent or the id is malformed). `wake=False` leaves the stage waiters behind this run parked: a
+    refire retires the token of a run that is not over. The claimed path is never touched, so a terminal
+    commit in flight keeps its claim. No liveness check: discarding a genuinely running run's record
     leaves its later terminal commit nothing to redeem. Not atomic against a concurrent `redeem`:
     a record claimed between the read and the unlink is still reported."""
+    cause_path = _frame_path(sys._getframe(1))
     path = _record_path(repo_root, run_id)
     if path is None:
         return None
     record = _read_rec(repo_root, run_id)
-    _write_retired(repo_root, run_id, record)
+    _write_retired(repo_root, run_id, record, _cause(cause_path, retired_cause))
     _unlink_both(repo_root, run_id)
     _unlink_both(repo_root, run_id, escrow=True)
     _index("index_remove", repo_root, run_id)
-    _wake_stage_waiters(repo_root, run_id)
+    if wake:
+        _wake_stage_waiters(repo_root, run_id)
     return record
 
 

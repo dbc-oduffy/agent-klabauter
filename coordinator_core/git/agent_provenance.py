@@ -161,7 +161,10 @@ def strip_agent_trailers(message: str) -> str:
 def admission_advisory(repo_root: "str | Path", p: Optional[AgentProvenance]) -> Optional[str]:
     """One-line advisory when `p` is non-Claude and the repo marker closes it to non-Claude agents.
 
-    An absent, unreadable or malformed marker means open: None.
+    An absent, unreadable or malformed marker means open: None. `admitted_vendors`
+    (a list of vendor names) names non-Claude vendors the repo accepts as first-class
+    EMs (the fleet's named-harness set); a listed vendor gets no advisory, every
+    other non-Claude vendor still does.
     """
     if p is None:
         return None
@@ -170,6 +173,9 @@ def admission_advisory(repo_root: "str | Path", p: Optional[AgentProvenance]) ->
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or data.get("closed_to_non_claude") is not True:
+        return None
+    admitted = data.get("admitted_vendors")
+    if isinstance(admitted, list) and p.vendor in (v for v in admitted if isinstance(v, str)):
         return None
     return (
         f"{p.vendor} commit into a repo closed to non-Claude agents ({ADMISSION_MARKER}). "

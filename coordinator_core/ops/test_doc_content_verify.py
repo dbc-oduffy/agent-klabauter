@@ -103,8 +103,8 @@ class TestPositiveSurface:
 class TestNegativeSurface:
     @pytest.mark.real_home
     def test_known_good_cross_repo_citation_does_not_produce_finding(self):
-        claude_klabauter_root = Path(coordinator_engine_root())
-        assert (claude_klabauter_root / "coordinator" / "lib" / "install-substrate.py").exists(), (
+        agent_klabauter_root = Path(coordinator_engine_root())
+        assert (agent_klabauter_root / "coordinator" / "lib" / "install-substrate.py").exists(), (
             "test fixture assumption: install-substrate.py must exist under the engine root "
             "for this to be a meaningful negative-surface check"
         )
@@ -114,7 +114,7 @@ class TestNegativeSurface:
             "INSTALL.md",
             text,
             repo_exists=lambda token: False,
-            sibling_checkers=[lambda token: (claude_klabauter_root / token).exists()],
+            sibling_checkers=[lambda token: (agent_klabauter_root / token).exists()],
         )
         assert findings == []
 
@@ -138,7 +138,7 @@ class TestNegativeSurface:
         assert is_excluded("coordinator/.../deep/path.py") is True
 
     def test_exclusion_dollar_prefixed(self):
-        assert is_excluded("$CLAUDE_KLABAUTER_ROOT/coordinator/bin/foo.py") is True
+        assert is_excluded("$AGENT_KLABAUTER_ROOT/coordinator/bin/foo.py") is True
 
     def test_exclusion_dollar_brace_prefixed(self):
         assert is_excluded("${COORDINATOR_SETTINGS_HOME}/bin/cross-repo-memo") is True
@@ -160,7 +160,7 @@ class TestNegativeSurface:
         assert findings == []
 
     def test_exclusion_dollar_prefixed_end_to_end(self):
-        text = "```bash\npython3 $CLAUDE_KLABAUTER_ROOT/coordinator/bin/foo.py\n```\n"
+        text = "```bash\npython3 $AGENT_KLABAUTER_ROOT/coordinator/bin/foo.py\n```\n"
         findings = verify_doc("README.md", text, repo_exists=lambda token: False)
         assert findings == []
 
@@ -313,7 +313,7 @@ class TestAC13HistoricalReplay:
         is "absent everywhere" at b644d5a9 — absent from coordinator-content-repo AND absent
         under the engine root. The first half holds (verified below via
         `git ls-tree`); the second half does not: `git log --follow --diff-filter=A`
-        against claude-klabauter shows the file landed there at commit `8a28a6ca`,
+        against agent-klabauter shows the file landed there at commit `8a28a6ca`,
         2026-07-22T16:28:43+01:00 — five minutes BEFORE b644d5a9 itself
         (2026-07-22T16:33:51+01:00) — and has existed there continuously since,
         including at the current engine root checked by this test suite. So with
@@ -321,7 +321,7 @@ class TestAC13HistoricalReplay:
         `resolves-cross-repo`, exactly like `install-substrate.py` below — the
         mechanism cannot tell the two apart, because at the moment b644d5a9
         landed there was no gap: the executable surface migration added the
-        claude-klabauter-side file before removing the DoE-side one.
+        agent-klabauter-side file before removing the DoE-side one.
 
         What actually made this a live defect on 2026-07-28 was that the
         README's cold-bootstrap section is explicitly for a machine with NO
@@ -329,7 +329,7 @@ class TestAC13HistoricalReplay:
         install` doesn't exist yet") — i.e. exactly the case where NO sibling
         root is resolvable at all, so cross-repo re-resolution has nothing to
         check against. That is the faithful replay: no sibling_checkers, matching
-        a bare clone with no machine-local registry entry for claude-klabauter.
+        a bare clone with no machine-local registry entry for agent-klabauter.
         Recorded in this plan's C8 wiki chunk as a v1 limitation, not silently
         dropped: on a machine where the engine root IS already configured, this
         specific citation resolves cross-repo and is correctly NOT flagged —
@@ -359,14 +359,14 @@ class TestAC13HistoricalReplay:
     def test_install_maximalist_resolves_cross_repo_when_sibling_root_available(self):
         content_root = _content_root()
         text = _git_show(content_root, _B644D5A9_SHA, "README.md")
-        claude_klabauter_root = Path(coordinator_engine_root())
-        assert (claude_klabauter_root / "coordinator" / "scripts" / "install-maximalist.py").exists()
+        agent_klabauter_root = Path(coordinator_engine_root())
+        assert (agent_klabauter_root / "coordinator" / "scripts" / "install-maximalist.py").exists()
 
         findings = verify_doc(
             "README.md",
             text,
             repo_exists=self._repo_exists_at_commit(content_root, _B644D5A9_SHA),
-            sibling_checkers=[lambda token: (claude_klabauter_root / token).exists()],
+            sibling_checkers=[lambda token: (agent_klabauter_root / token).exists()],
         )
 
         flagged_tokens = {f.token for f in findings}
@@ -379,14 +379,14 @@ class TestAC13HistoricalReplay:
         assert not _git_ls_tree_exists(
             content_root, _B644D5A9_SHA, "coordinator/lib/install-substrate.py"
         )
-        claude_klabauter_root = Path(coordinator_engine_root())
-        assert (claude_klabauter_root / "coordinator" / "lib" / "install-substrate.py").exists()
+        agent_klabauter_root = Path(coordinator_engine_root())
+        assert (agent_klabauter_root / "coordinator" / "lib" / "install-substrate.py").exists()
 
         findings = verify_doc(
             "INSTALL.md",
             text,
             repo_exists=self._repo_exists_at_commit(content_root, _B644D5A9_SHA),
-            sibling_checkers=[lambda token: (claude_klabauter_root / token).exists()],
+            sibling_checkers=[lambda token: (agent_klabauter_root / token).exists()],
         )
 
         flagged_tokens = {f.token for f in findings}

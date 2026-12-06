@@ -12,7 +12,7 @@ the-op-clis-spawn-an-interpreter-to-reac.yaml`, measured pre-C1):
     bare interpreter floor           :  26.0 ms process / 1.0 procs
     same, with warm DOWN             : 218.8 ms process / 5.0 procs
 
-RE-MEASURED THIS SESSION (2026-08-26, this box, k=6, cwd=C:/claude-klabauter,
+RE-MEASURED THIS SESSION (2026-08-26, this box, k=6, cwd=C:/agent-klabauter,
 `coordinator_core.benchmarks.process_time.batched_process_time_ms`), against
 this SAME clone's OWN `cross-repo-memo list` in its DEFAULT (ambient,
 un-overridden) resolution:
@@ -27,7 +27,7 @@ the number, not a figure to round toward the AC"): **on THIS repo's own
 default resolution, procs_per_call did not move at all.** Root cause, read
 at source and confirmed live (`coordinator_core.warm.engine_root.
 current_engine_clone`, `coordinator_core.warm.skew.compute_client_token`):
-`C:/claude-klabauter` (this dev checkout) itself carries no
+`C:/agent-klabauter` (this dev checkout) itself carries no
 `coordinator_core/_engine_stamp` -- by DR-315 s2 ruling ("an engine root is
 a stamped build; no stamp, no engine"), this clone is not a warm-server
 HOST, and a call FROM it as a CLIENT goes cold unconditionally, printing
@@ -43,7 +43,7 @@ reason: neither reaches a live server no matter how the caller-side helper
 is wired, because THIS clone was never eligible to be one.
 
 MECHANISM VERIFIED SEPARATELY, against a REAL stamped, live-served clone
-(`C:/claude-klabauter`, this box's ambient fleet server,
+(`C:/agent-klabauter`, this box's ambient fleet server,
 `state/audits/...` / `%LOCALAPPDATA%/coordinator/warm/<hash>/warm.json`
 confirms a live pid at measurement time), via `COORDINATOR_ENGINE_ROOT`
 override (rung 1 of `cc_invoke.resolve_engine_root`, outranks self-location
@@ -159,8 +159,8 @@ _PY_CLI = _BIN_DIR / "cross-repo-memo.py"
 def _klabauter_root() -> Path | None:
     """This box's ambient stamped, live-served fleet clone -- read-only
     access only (never mutated by this file). Resolved via the
-    machine-local registry (`repos.claude_klabauter`, the same key
-    `machine-local get repos.claude_klabauter` reports on this box) rather
+    machine-local registry (`repos.agent_klabauter`, the same key
+    `machine-local get repos.agent_klabauter` reports on this box) rather
     than a hardcoded drive-letter path, so this file stays correct on a
     differently-laid-out clone. Used solely as a `COORDINATOR_ENGINE_ROOT`
     override target to prove the in-process warm reach mechanism against a
@@ -168,7 +168,7 @@ def _klabauter_root() -> Path | None:
     checkout. `None` (skip, never fail) when unresolvable."""
     from coordinator_core.machine_resolver import registry_get
 
-    value = registry_get("repos.claude_klabauter")
+    value = registry_get("repos.agent_klabauter")
     if not value:
         return None
     return Path(value)

@@ -1,4 +1,4 @@
-"""host_install_mistral.apply: managed [[mcp_servers]] block in <home>/.vibe/config.toml, existing bytes kept, check mode."""
+"""host_install_mistral.apply: managed [[mcp_servers]] block in <home>/.vibe/config.toml and managed AGENTS.md instruction block, existing bytes kept, check mode."""
 from __future__ import annotations
 
 import tomllib
@@ -14,6 +14,128 @@ from coordinator_core.install.host_install_agy import HostInstallRefused
 def _mutation_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
     # The suite sets COORDINATOR_DISABLE_MACHINE_MUTATION=1; these tests write only under tmp_path.
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    monkeypatch.delenv("VIBE_HOME", raising=False)
+    monkeypatch.setattr(him, "_default_checkouts", lambda: [])
+
+
+def _trusted(tmp_path: Path) -> Path:
+    return tmp_path / ".vibe" / "trusted_folders.toml"
+
+
+def _seed_trusted(tmp_path: Path, text: str) -> bytes:
+    _trusted(tmp_path).parent.mkdir(exist_ok=True)
+    _trusted(tmp_path).write_bytes(text.encode())
+    return text.encode()
+
+
+ROOTS = [Path("/r/one"), Path("/r/two")]
+
+
+def test_trusted_appends_roots_and_keeps_every_prior_byte(tmp_path: Path) -> None:
+    pre = _seed_trusted(tmp_path, '# mine\ntrusted = ["/b", "/a"]\nuntrusted = ["/c"]\n')
+    r = him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert r.trusted == him.MCP_WRITTEN and r.trusted_path == _trusted(tmp_path)
+    assert _trusted(tmp_path).read_bytes() == pre.replace(b'"/a"]', b'"/a", "/r/one", "/r/two"]')
+    doc = tomllib.loads(_trusted(tmp_path).read_text())
+    assert doc["trusted"] == ["/b", "/a", "/r/one", "/r/two"] and doc["untrusted"] == ["/c"]
+    assert _trusted(tmp_path) in r.written_paths
+
+
+def test_trusted_multiline_array_gets_whole_lines_and_a_missing_comma(tmp_path: Path) -> None:
+    pre = _seed_trusted(tmp_path, 'trusted = [\n    "/a",\n    "/b"  # last\n]\nuntrusted = []\n')
+    him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert _trusted(tmp_path).read_bytes() == (
+        b'trusted = [\n    "/a",\n    "/b",  # last\n    "/r/one",\n    "/r/two",\n]\nuntrusted = []\n'
+    )
+    assert pre.startswith(b'trusted = [\n    "/a",\n    "/b"')
+
+
+def test_trusted_repeat_is_byte_identical(tmp_path: Path) -> None:
+    _seed_trusted(tmp_path, 'trusted = ["/a"]\n')
+    him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    first = _trusted(tmp_path).read_bytes()
+    r = him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert r.trusted == him.MCP_CURRENT and _trusted(tmp_path).read_bytes() == first
+
+
+def test_trusted_skips_roots_in_untrusted_and_roots_already_trusted(tmp_path: Path) -> None:
+    pre = _seed_trusted(tmp_path, 'trusted = ["/r/two/"]\nuntrusted = ["/r/one"]\n')
+    r = him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert r.trusted == him.MCP_CURRENT and _trusted(tmp_path).read_bytes() == pre
+    assert any("/r/one is in untrusted" in n for n in r.notes)
+
+
+def test_trusted_check_mode_writes_nothing(tmp_path: Path) -> None:
+    pre = _seed_trusted(tmp_path, 'trusted = ["/a"]\n')
+    r = him.apply(tmp_path, _env(tmp_path), check=True, checkouts=ROOTS)
+    assert r.trusted == him.MCP_WOULD_WRITE and _trusted(tmp_path) in r.written_paths
+    assert _trusted(tmp_path).read_bytes() == pre
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    him.apply(fresh, _env(fresh), check=True, checkouts=ROOTS)
+    assert not (fresh / ".vibe" / "trusted_folders.toml").exists()
+
+
+def test_trusted_unparseable_file_is_left_alone_with_a_note(tmp_path: Path) -> None:
+    pre = _seed_trusted(tmp_path, 'trusted = ["/a"\n')
+    r = him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert r.trusted == him.MCP_MALFORMED and _trusted(tmp_path).read_bytes() == pre
+    assert any("not valid TOML" in n for n in r.notes)
+
+
+def test_trusted_multiline_string_array_is_left_alone(tmp_path: Path) -> None:
+    pre = _seed_trusted(tmp_path, "trusted = ['''/a''']\n")
+    r = him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert r.trusted == him.MCP_MALFORMED and _trusted(tmp_path).read_bytes() == pre
+
+
+@pytest.mark.parametrize("seed", ['trusted = "x"\n', 'untrusted = [1]\n', 'trusted = ["/a"]\nuntrusted = "y"\n'])
+def test_trusted_non_string_array_is_left_alone_with_a_note(tmp_path: Path, seed: str) -> None:
+    pre = _seed_trusted(tmp_path, seed)
+    r = him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert r.trusted == him.MCP_MALFORMED and _trusted(tmp_path).read_bytes() == pre
+    assert any("not string arrays" in n for n in r.notes)
+
+
+def test_trusted_new_file_and_missing_key(tmp_path: Path) -> None:
+    him.apply(tmp_path, _env(tmp_path), checkouts=ROOTS)
+    assert tomllib.loads(_trusted(tmp_path).read_text())["trusted"] == ["/r/one", "/r/two"]
+    other = tmp_path / "o"
+    other.mkdir()
+    _seed_trusted(other, "untrusted = ['/x']\n")
+    him.apply(other, _env(other), checkouts=ROOTS)
+    got = _trusted(other).read_bytes()
+    assert got.endswith(b"untrusted = ['/x']\n")
+    assert tomllib.loads(got.decode())["trusted"] == ["/r/one", "/r/two"]
+
+
+def test_trusted_backslashes_survive_toml_escaping(tmp_path: Path) -> None:
+    class Raw:
+        def __str__(self) -> str:
+            return "dir\\sub\\repo"
+
+    him.apply(tmp_path, _env(tmp_path), checkouts=[Raw()])
+    assert tomllib.loads(_trusted(tmp_path).read_text())["trusted"] == ["dir\\sub\\repo"]
+
+
+def test_trusted_default_checkouts_come_from_the_grok_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(him, "_default_checkouts", lambda: [tmp_path])
+    him.apply(tmp_path, _env(tmp_path))
+    assert tomllib.loads(_trusted(tmp_path).read_text())["trusted"] == [str(tmp_path)]
+
+
+def test_inherited_vibe_home_never_escapes_an_explicit_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    sentinel = outer / "config.toml"
+    sentinel.write_text("# personal\n")
+    monkeypatch.setenv("VIBE_HOME", str(outer))
+    home = tmp_path / "private"
+    home.mkdir()
+    him.apply(home, {"PATH": "", "HOME": str(home), "USERPROFILE": str(home)}, catalog_root=home / "c")
+    assert sentinel.read_text() == "# personal\n"
+    assert not (outer / "AGENTS.md").exists()
+    assert (home / ".vibe" / "config.toml").is_file()
 
 
 def _env(tmp_path: Path, **extra: str) -> dict[str, str]:
@@ -84,14 +206,14 @@ def test_foreign_example_retrieval_repo_different_url_is_drift_and_never_overwri
 
 
 def test_existing_managed_block_with_a_stale_url_is_rewritten_in_place(tmp_path: Path) -> None:
-    him.apply(tmp_path, _env(tmp_path, EXAMPLE_RETRIEVAL_REPO_HTTP_PORT="8768"))
+    him.apply(tmp_path, _env(tmp_path, PROJECT_RAG_HTTP_PORT="8768"))
     first = _file(tmp_path).read_bytes()
-    r = him.apply(tmp_path, _env(tmp_path, EXAMPLE_RETRIEVAL_REPO_HTTP_PORT="8769"))
+    r = him.apply(tmp_path, _env(tmp_path, PROJECT_RAG_HTTP_PORT="8769"))
     assert r.mcp == him.MCP_WRITTEN
     got = _file(tmp_path).read_bytes()
     assert b"8769" in got and b"8768" not in got
     doc = tomllib.loads(got.decode())
-    assert [e for e in doc["mcp_servers"] if e["name"] == "project-rag"][0]["url"] == him.expected_url({"EXAMPLE_RETRIEVAL_REPO_HTTP_PORT": "8769"})
+    assert [e for e in doc["mcp_servers"] if e["name"] == "project-rag"][0]["url"] == him.expected_url({"PROJECT_RAG_HTTP_PORT": "8769"})
 
 
 def test_managed_block_coexisting_with_a_foreign_entry_is_reported_and_left(tmp_path: Path) -> None:
@@ -132,7 +254,7 @@ def test_vibe_home_override_wins(tmp_path: Path) -> None:
 
 
 def test_url_env_override(tmp_path: Path) -> None:
-    r = him.apply(tmp_path, _env(tmp_path, EXAMPLE_RETRIEVAL_REPO_HTTP_HOST="10.0.0.5", EXAMPLE_RETRIEVAL_REPO_HTTP_PORT="9001"))
+    r = him.apply(tmp_path, _env(tmp_path, PROJECT_RAG_HTTP_HOST="10.0.0.5", PROJECT_RAG_HTTP_PORT="9001"))
     assert r.mcp == him.MCP_WRITTEN
     doc = tomllib.loads(_file(tmp_path).read_text())
     assert [e for e in doc["mcp_servers"] if e["name"] == "project-rag"][0]["url"] == "http://10.0.0.5:9001/mcp"
@@ -179,3 +301,86 @@ def test_healthy_models_entry_produces_no_health_note(tmp_path: Path) -> None:
     f.write_text('[[models]]\nname = "mistral-large-4-0"\nalias = "mistral-large-4-0"\ninput_price = 0.7\n')
     r = him.apply(tmp_path, _env(tmp_path))
     assert not any("model entry" in n for n in r.notes)
+
+
+def _agents(tmp_path: Path) -> Path:
+    return tmp_path / ".vibe" / "AGENTS.md"
+
+
+def test_no_catalog_root_writes_no_instruction_block(tmp_path: Path) -> None:
+    r = him.apply(tmp_path, _env(tmp_path))
+    assert r.instructions == him.INSTR_SKIPPED and r.instructions_path is None
+    assert not _agents(tmp_path).exists()
+
+
+def test_instruction_block_names_the_catalog_root_and_keeps_personal_text(tmp_path: Path) -> None:
+    _agents(tmp_path).parent.mkdir()
+    _agents(tmp_path).write_bytes(b"# mine\nkeep this line\n")
+    root = tmp_path / "catalog" / "skills"
+    r = him.apply(tmp_path, _env(tmp_path), catalog_root=root)
+    assert r.instructions == him.MCP_WRITTEN and r.instructions_path == _agents(tmp_path)
+    text = _agents(tmp_path).read_text()
+    assert text.startswith("# mine\nkeep this line\n")
+    assert f"Coordinator skill catalog (full): {root}" in text
+    assert r.written_paths == (r.config_path, _agents(tmp_path))
+
+
+def test_instruction_block_states_what_claude_plugin_root_means(tmp_path: Path) -> None:
+    from coordinator_core.install import host_install_mistral as him_
+
+    root = tmp_path / "plugin" / "skills"
+    block = him_.render_instruction_block(root)
+    assert f"${{CLAUDE_PLUGIN_ROOT}}` in a skill or command means {root.parent}" in block
+    assert block.startswith(him_.INSTR_BEGIN) and block.endswith(him_.INSTR_END + "\n")
+
+
+def test_instruction_block_repeat_is_byte_identical_and_reapply_with_new_root_keeps_personal_text(tmp_path: Path) -> None:
+    _agents(tmp_path).parent.mkdir()
+    _agents(tmp_path).write_bytes(b"before\n")
+    him.apply(tmp_path, _env(tmp_path), catalog_root=tmp_path / "a")
+    first = _agents(tmp_path).read_bytes()
+    r = him.apply(tmp_path, _env(tmp_path), catalog_root=tmp_path / "a")
+    assert r.instructions == him.MCP_CURRENT and r.written_paths == ()
+    assert _agents(tmp_path).read_bytes() == first
+    _agents(tmp_path).write_bytes(first + b"personal tail\n")
+    r = him.apply(tmp_path, _env(tmp_path), catalog_root=tmp_path / "b")
+    assert r.instructions == him.MCP_WRITTEN
+    got = _agents(tmp_path).read_text()
+    assert got.startswith("before\n") and got.endswith("personal tail\n")
+    assert str(tmp_path / "b") in got and str(tmp_path / "a") not in got
+
+
+def test_instruction_block_check_mode_writes_nothing(tmp_path: Path) -> None:
+    r = him.apply(tmp_path, _env(tmp_path), check=True, catalog_root=tmp_path / "c")
+    assert r.instructions == him.MCP_WOULD_WRITE
+    assert not (tmp_path / ".vibe").exists()
+
+
+def test_incomplete_instruction_block_is_left_byte_identical(tmp_path: Path) -> None:
+    _agents(tmp_path).parent.mkdir()
+    _agents(tmp_path).write_bytes(f"{him.INSTR_BEGIN}\nno end\n".encode())
+    r = him.apply(tmp_path, _env(tmp_path), catalog_root=tmp_path / "c")
+    assert r.instructions == him.MCP_MALFORMED
+    assert _agents(tmp_path).read_bytes() == f"{him.INSTR_BEGIN}\nno end\n".encode()
+    assert r.written_paths == (r.config_path,)
+
+
+def test_vibe_home_destination_holds_both_files(tmp_path: Path) -> None:
+    vh = tmp_path / "elsewhere"
+    r = him.apply(tmp_path, _env(tmp_path, VIBE_HOME=str(vh)), catalog_root=tmp_path / "c")
+    assert r.written_paths == (vh / "config.toml", vh / "AGENTS.md")
+    assert not (tmp_path / ".vibe").exists()
+
+
+def test_repeat_install_keeps_personal_comment_and_config_hash(tmp_path: Path) -> None:
+    import hashlib
+
+    _file(tmp_path).parent.mkdir()
+    _file(tmp_path).write_bytes(b"# my personal note\ntheme = \"x\"\n")
+    him.apply(tmp_path, _env(tmp_path), catalog_root=tmp_path / "c")
+    first = _file(tmp_path).read_bytes()
+    assert first.startswith(b"# my personal note\n")
+    digest = hashlib.sha256(first).hexdigest()
+    r = him.apply(tmp_path, _env(tmp_path), catalog_root=tmp_path / "c")
+    assert (r.mcp, r.instructions) == (him.MCP_CURRENT, him.MCP_CURRENT)
+    assert hashlib.sha256(_file(tmp_path).read_bytes()).hexdigest() == digest

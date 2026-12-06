@@ -2769,8 +2769,8 @@ def _registered_sibling_repo_named_in_prose(prose: str) -> Optional[str]:
     Token shape: prose is scanned for identifier-like runs
     (`[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*`), each lowercased and
     hyphen-normalised to underscore to match this repo's own `repos.<id>`
-    naming convention (e.g. "coordinator-content-repo" -> "content_root", "claude-klabauter"
-    -> "claude_klabauter" — the same convention CLAUDE.md's own prose uses
+    naming convention (e.g. "coordinator-content-repo" -> "content_root", "agent-klabauter"
+    -> "agent_klabauter" — the same convention CLAUDE.md's own prose uses
     throughout). `_SIBLING_PROSE_ALIASES` covers the one documented bare-word
     exception (see its own docstring).
     """

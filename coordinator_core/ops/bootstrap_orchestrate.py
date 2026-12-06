@@ -8,7 +8,7 @@ Purpose: reads `~/.claude/working-repos.yaml`, resolves the repo list,
 presents the EXPRESS/CUSTOM two-choice surface, then delegates each selected
 repo to `coordinator_core.ops.bootstrap_repo.main` (the already-ported Wave-1
 primitive — called by DIRECT in-process import, not subprocess: both this
-module and bootstrap_repo now live in the same claude-klabauter process, so a subprocess
+module and bootstrap_repo now live in the same agent-klabauter process, so a subprocess
 hop buys nothing). After a successful bootstrap, stamps coordinator currency
 natively (C19 — see "Currency stamp — native port" below; no longer shells
 out to the DoE-resident `lib/coordinator-currency.sh`).
@@ -193,8 +193,8 @@ def _import_bootstrap_repo_main():
     """Import coordinator_core.ops.bootstrap_repo.main (direct in-process import).
 
     Replaces the bash oracle's subprocess-shape ("$BOOTSTRAP_REPO" --root ...)
-    with a plain function call — both modules are claude-klabauter-resident, so the
-    subprocess hop the bash oracle needed (crossing the DoE/claude-klabauter process
+    with a plain function call — both modules are agent-klabauter-resident, so the
+    subprocess hop the bash oracle needed (crossing the DoE/agent-klabauter process
     boundary) no longer applies here. Raises ImportError on failure, mirroring
     the oracle's own "bootstrap-repo.sh not found" prerequisite-check exit 1.
     """

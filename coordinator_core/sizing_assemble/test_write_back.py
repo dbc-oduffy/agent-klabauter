@@ -371,7 +371,7 @@ def test_write_embeds_pm_verbatims_once_and_keeps_em_curation(repo: Path, monkey
     assert [e["turn"] for e in _load(path)["pm_verbatims"]] == [1, 9]
 
 
-def test_relayed_ask_registers_its_text_and_every_uncovered_pm_turn_as_a_row(
+def test_relayed_ask_registers_its_text_and_embeds_no_unquoted_session_turn(
     repo: Path, monkeypatch
 ) -> None:
     import coordinator_core.ops.baton_pm_turns as pm_turns
@@ -380,21 +380,20 @@ def test_relayed_ask_registers_its_text_and_every_uncovered_pm_turn_as_a_row(
     window = [{"turn": n, "ts": "2026-10-08T10:00:00Z", "text": f"session chatter {n}"}
               for n in range(44, 48)]
     monkeypatch.setattr(pm_turns, "bound_window", lambda *_a, **_k: list(window))
+    monkeypatch.setattr(pm_turns, "read_turns", lambda start, end, cwd=None: {
+        "turns": [{"turn": start, "prompt": f"session chatter {start}"}]})
     path = _sizing(repo)
     rel = _rel(repo)
     sizing_assemble.write_back(repo, rel, _decision("M"), relayed_ask_text="  fix the relayed thing\n")
     doc = _load(path)
     register = doc["requirement_register"]
-    assert [r["source_text"] for r in register["rows"]] == [
-        "fix the relayed thing", *[f"session chatter {n}" for n in range(44, 48)]
-    ]
-    assert [r["id"] for r in register["rows"]] == ["R1", "T44", "T45", "T46", "T47"]
+    assert [r["source_text"] for r in register["rows"]] == ["fix the relayed thing"]
+    assert [r["id"] for r in register["rows"]] == ["R1"]
     assert register["rows"][0]["anchor"] == "relayed"
     assert all(r["status"] == "open" for r in register["rows"])
     assert "unrelated_turns" not in register
-    assert [e["turn"] for e in doc["pm_verbatims"]] == [44, 45, 46, 47]
+    assert "pm_verbatims" not in doc
     assert rr.coverage_gaps(doc) == []
-    assert rr.unrelated_turn_errors(doc, register) == []
 
 
 def test_pm_verbatims_round_trip_yaml_hostile_prompts_from_the_real_log(

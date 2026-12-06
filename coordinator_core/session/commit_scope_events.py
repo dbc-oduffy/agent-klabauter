@@ -64,7 +64,7 @@ Negative-spec:
 
 Accepted cost: ``locked_rmw``'s lock sidecar resolution (``_lock_dir`` ->
 ``lifecycle.git_common_dir``) spawns one ``git`` subprocess per commit
-attempt, unamortized since claude-klabauter is spawn-per-call with no resident daemon.
+attempt, unamortized since agent-klabauter is spawn-per-call with no resident daemon.
 This is inherent to the mandated write primitive, not a defect here; if
 per-commit latency becomes a measured problem, this aggregator's
 subprocess-free ``_git_common_dir`` walk (``coordinator/bin/commit-scope-report.py``)

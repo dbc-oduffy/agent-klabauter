@@ -111,7 +111,25 @@ def test_mistral_named_review_is_streaming_headless_with_model():
     assert argv[:2] == ["vibe", "-p"] and "P" in argv
     assert argv.count("--output") == 1 and argv[argv.index("--output") + 1] == "streaming"
     assert "--auto-approve" in argv
-    assert argv[-2:] == ["--model", "mistral-large-4"]
+    assert argv.count("--model") == argv.count("--thinking") == 1
+    assert argv[-4:] == ["--model", "mistral-large-4", "--thinking", "max"]
+
+
+def test_muse_named_review_is_read_only_json_headless_with_model():
+    argv = reviewer_run._muse_argv("P", "muse-wonder-1.0")
+    assert argv[:3] == ["muse", "exec", "--json"] and argv[-1] == "P"
+    assert "--disable-write" in argv and "--disable-shell" in argv
+    assert "--yolo" not in argv and "--session-id" not in argv
+    assert argv[argv.index("--model") + 1] == "muse-wonder-1.0"
+
+
+def test_muse_reply_is_read_from_the_recorded_event_stream():
+    from pathlib import Path
+
+    fixture = Path(__file__).parents[2] / "codex_runner" / "tests" / "fixtures" / "muse-exec.jsonl"
+    build_argv, make_adapter = reviewer_run._PROVIDERS["muse"]
+    assert build_argv is reviewer_run._muse_argv
+    assert reviewer_run._last_message(fixture.read_text(encoding="utf-8"), make_adapter()) == "PONG"
 
 
 def test_agy_argv_carries_model_flag(monkeypatch):

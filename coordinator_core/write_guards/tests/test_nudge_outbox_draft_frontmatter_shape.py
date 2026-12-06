@@ -22,7 +22,7 @@ from pathlib import Path
 _VALID_DRAFT = (
     "---\n"
     "title: \"a memo\"\n"
-    "from: \"claude-klabauter-em\"\n"
+    "from: \"agent-klabauter-em\"\n"
     "to: \"some-em\"\n"
     "created: 2026-08-07\n"
     "status: draft\n"

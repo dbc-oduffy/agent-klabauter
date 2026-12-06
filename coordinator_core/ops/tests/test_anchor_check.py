@@ -272,6 +272,29 @@ def test_distinct_literal_alternation_stays_evaluable(root):
     assert _state(root, "grep -cE '(foo|bar)+' a.txt", "3") == "MATCH"
 
 
+@pytest.mark.parametrize(
+    "cmd, count",
+    [
+        ("grep -c 'f(a+b)*' m.txt", 1),
+        ("grep -c 'f(a|b)+' m.txt", 1),
+        ("grep -c 'z(a.*)+' m.txt", 1),
+        ("grep -cE 'f\\(a+b\\)*' m.txt", 1),
+        ("grep -cE 'z\\(a\\.\\*\\)+' m.txt", 1),
+        ("grep -cF 'f(a+b)*' m.txt", 1),
+    ],
+)
+def test_literal_metacharacters_in_escaped_or_bre_groups_evaluate(root, cmd, count):
+    (root / "m.txt").write_text("f(a+b)*\nf(a|b)+\nz(a.*)+\nf(aab)\n", encoding="utf-8")
+    got = evaluate(cmd, str(count), root)
+    assert got["state"] == "MATCH", got
+    assert got["observed"] == str(count)
+
+
+def test_real_nested_group_still_refused_beside_literal_one(root):
+    assert _state(root, "grep -cE '\\(a+\\)(b+)+' a.txt", "0") == "NOT_EVALUABLE"
+    assert _state(root, "grep -cE '(a|aa)+\\(' a.txt", "0") == "NOT_EVALUABLE"
+
+
 def test_bad_regex(root):
     assert _state(root, "grep -cE 'foo[' a.txt", "0") == "NOT_EVALUABLE"
 

@@ -9,7 +9,7 @@ needs arrives pre-resolved by its caller (C3's ``docindex_emit.py`` op, or
 module) — never here.
 
 Spec backlink:
-  claude-klabauter: docs/plans/2026-08-14-registry-indexes-are-emitted-from-their-directory.md,
+  agent-klabauter: docs/plans/2026-08-14-registry-indexes-are-emitted-from-their-directory.md,
                   plan-spine id C2a
 
 SENTINEL FORMAT (AC12): the delimited region is bounded by an HTML-comment

@@ -49,6 +49,16 @@ def installed_plugin_paths(claude_home: Path) -> dict[str, str]:
     Later records for one name win, matching how the platform itself reads a
     list whose last entry is the live one.
     """
+    return {name: paths[-1] for name, paths in installed_plugin_install_paths(claude_home).items()}
+
+
+def installed_plugin_install_paths(claude_home: Path) -> dict[str, list[str]]:
+    """Every ``installPath`` the platform records per bare plugin name, in
+    record order, across every marketplace and scope.
+
+    Same best-effort contract as ``installed_plugin_paths``: an absent,
+    unreadable, or malformed manifest yields ``{}``.
+    """
     record_path = claude_home.joinpath(*_INSTALLED_PLUGINS_REL)
     try:
         data = json.loads(record_path.read_text(encoding="utf-8"))
@@ -57,7 +67,7 @@ def installed_plugin_paths(claude_home: Path) -> dict[str, str]:
     plugins = data.get("plugins") if isinstance(data, dict) else None
     if not isinstance(plugins, dict):
         return {}
-    found: dict[str, str] = {}
+    found: dict[str, list[str]] = {}
     for key, records in plugins.items():
         if not isinstance(key, str) or not isinstance(records, list):
             continue
@@ -69,7 +79,7 @@ def installed_plugin_paths(claude_home: Path) -> dict[str, str]:
                 continue
             path = record.get("installPath")
             if isinstance(path, str) and path:
-                found[name] = path
+                found.setdefault(name, []).append(path)
     return found
 
 

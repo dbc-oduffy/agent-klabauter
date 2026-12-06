@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# session-reachability-cli — CLI trampoline over claude-klabauter
+# session-reachability-cli — CLI trampoline over agent-klabauter
 # coordinator_core.session.reachability / peer_roster / artifact_owner (the
 # live UUID -> SendMessage-address resolver, the cwd-filtered peer roster,
 # and the artifact-keyed "who's on this?" read). Direct-import variant,
@@ -79,7 +79,7 @@ def _import_modules():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     import coordinator_core.session.reachability as reachability_mod
     import coordinator_core.session.peer_roster as peer_roster_mod
     import coordinator_core.session.artifact_owner as artifact_owner_mod
@@ -135,6 +135,8 @@ def _peer_row_to_dict(row) -> dict:
         "is_self": row.is_self,
         "self_determination": row.self_determination,
         "messaging_available": row.messaging_available,
+        "kind": row.kind,
+        "send_via": row.send_via,
     }
 
 
@@ -155,7 +157,7 @@ def main(argv: list[str]) -> int:
             messaging_gate_mod,
         ) = _import_modules()
     except RuntimeError as exc:
-        print(f"session-reachability-cli: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"session-reachability-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
         print(f"session-reachability-cli: coordinator_core.session reachability modules not importable: {exc}", file=sys.stderr)
@@ -182,7 +184,7 @@ def main(argv: list[str]) -> int:
         elif args:
             return _usage("session-reachability-cli peer-roster [--repo <repo_root>]")
         try:
-            rows = peer_roster_mod.build_roster(repo_root, raise_on_failure=True)
+            rows = peer_roster_mod.build_roster(repo_root, raise_on_failure=True, discovery=True)
         except Exception as exc:
             print(f"session-reachability-cli: peer-roster: {exc}", file=sys.stderr)
             return _TRANSPORT_FAIL

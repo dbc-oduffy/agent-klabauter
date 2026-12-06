@@ -11,8 +11,8 @@ NOT imported by the DoE-side trampoline. The trampoline lives at
 `coordinator/dist/publish-repo-setup/name-personas.sh`, which percolates verbatim
 (`sync_flat_mirror`) into the standalone OSS `coordinator-claude` publish repo as
 `setup/name-personas.sh` -- a bootstrap-time script that runs BEFORE (and with no
-guarantee of) a `claude-klabauter` sibling clone, `coordinator_core`, or a
-`.claude-klabauter-live-root` machine-local pointer. A `from coordinator_core.ops.name_personas
+guarantee of) a `agent-klabauter` sibling clone, `coordinator_core`, or a
+`.agent-klabauter-live-root` machine-local pointer. A `from coordinator_core.ops.name_personas
 import main` trampoline would resolve the engine root on a Claude-Central/DoE
 developer machine but raise/no-op for every OSS installer -- silently defeating the
 "customize persona names" install step for every real end user. This module exists
@@ -71,7 +71,7 @@ from typing import List, Optional, Tuple
 PROG = "name-personas.sh"
 
 # Rewrites plugins/*.md,*.sh and docs/customization.md under the resolved
-# repo root; neither exists as a tracked path in claude-klabauter's own tree (no
+# repo root; neither exists as a tracked path in agent-klabauter's own tree (no
 # tracked plugins/ dir, no tracked docs/customization.md), so a default
 # in-repo run writes nothing here. Real production use is via
 # NAME_PERSONAS_REPO_ROOT pointed at an external publish-repo checkout.

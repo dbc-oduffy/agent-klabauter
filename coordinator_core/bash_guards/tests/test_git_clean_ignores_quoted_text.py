@@ -38,6 +38,14 @@ def _check(cmd: str, repo: Path):
         'echo "git clean -fd"',
         'echo "a; git clean -fd"',
         "echo 'x && git clean -fdx'",
+        'python3 bin/unimatrix-send.py --to peer "the git tree needs a clean-overlay"',
+        'env UNIMATRIX=1 python3 bin/unimatrix-send.py --to peer "the git tree needs a clean-overlay"',
+        'timeout 20 python3 bin/unimatrix-send.py --to peer "the git tree needs a clean-overlay"',
+        'sudo python3 bin/unimatrix-send.py --to peer "the git tree needs a clean-overlay"',
+        'nohup python3 bin/unimatrix-send.py --to peer "the git tree needs a clean-overlay" &',
+        'timeout 20 python3 bin/unimatrix-send.py "a; the git tree needs a clean-overlay"',
+        "bash -c \"python3 bin/unimatrix-send.py 'the git tree needs a clean-overlay'\"",
+        "eval 'python3 bin/unimatrix-send.py \"the git tree needs a clean-overlay\"'",
     ],
 )
 def test_quoted_mention_is_not_denied(repo: Path, cmd: str) -> None:
@@ -58,6 +66,13 @@ def test_quoted_mention_is_not_denied(repo: Path, cmd: str) -> None:
         "FOO=1 git clean -fd",
         'sh -c "git clean -fdx"',
         'eval "git clean -fdx"',
+        "timeout 5 git clean -fd",
+        "env X=1 git -C . clean -fd",
+        "nice -n 5 git clean -fd",
+        'sudo sh -c "git clean -fd"',
+        'sh -c "git -C . clean -fd"',
+        'sh -c "echo; git clean -fd"',
+        'timeout 20 python3 bin/unimatrix-send.py "msg"; timeout 5 git clean -fd',
         'grep -n "git clean" some_file.py; git clean -fd',
     ],
 )

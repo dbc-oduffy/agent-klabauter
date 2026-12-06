@@ -79,7 +79,7 @@ def test_a_receipt_after_the_first_poll_is_queued_then_delivered_and_still_passe
 
 
 def test_a_probe_that_never_lands_exits_nonzero_naming_the_box(capsys):
-    rc, out = run_main(World({"mini": "silent", "example-fleet": "ok"}))
+    rc, out = run_main(World({"mini": "silent", "example-fleet": "ok"}), required={"mini", "example-fleet"})
     assert rc == 1
     assert "mini: missing (hop relay-in" in out
     assert "example-fleet: arrived" in out
@@ -193,9 +193,9 @@ def test_the_default_target_prefers_a_session_name_no_other_session_shares():
 
 def test_the_default_target_is_the_publishing_session_then_the_group_em(monkeypatch):
     rows = [{"name": "example-game-repo-em", "sessionId": "h"}, {"name": "group-em-3d", "sessionId": "g"},
-            {"name": "claude-klabauter-em", "sessionId": "me"}]
+            {"name": "agent-klabauter-em", "sessionId": "me"}]
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "me")
-    assert gate.local_target(rows) == ("claude-klabauter-em", "me")
+    assert gate.local_target(rows) == ("agent-klabauter-em", "me")
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
     assert gate.local_target(rows) == ("group-em-3d", "g")
 
@@ -297,11 +297,18 @@ def test_route_comes_from_the_control_alias_and_key_never_unimatrix_zero(tmp_pat
     assert "zero" not in "".join(gate.control_route("gipsy", tmp_path))
 
 
+def test_the_alias_takes_the_key_files_own_spelling_on_a_case_insensitive_filesystem(tmp_path):
+    (tmp_path / "unimatrix_control_machine_b").write_text("k")
+    assert gate.control_route("Machine-b", tmp_path) == (
+        "unimatrix-control-machine-b", str(tmp_path / "unimatrix_control_machine_b"))
+
+
 def test_a_box_with_no_control_key_is_missing_at_the_route_hop_never_a_fake_arrive(tmp_path):
     reason = gate.control_route("Machine-b", tmp_path)
     assert isinstance(reason, str) and "no control key" in reason and "--control-key Machine-b" in reason
     w = World({"mini": "ok", "example-fleet": "ok"})
-    rc, out = run_main(w, route_for=lambda m: reason if m["box"] == "example-fleet" else route(m))
+    rc, out = run_main(w, required={"mini", "example-fleet"},
+                       route_for=lambda m: reason if m["box"] == "example-fleet" else route(m))
     assert rc == 1 and "example-fleet: missing (hop route: no control key" in out and "mini: arrived" in out
     assert [b for b, _, _ in w.ssh] == ["mini"]
 
@@ -413,11 +420,19 @@ def _main_with_unset_key(monkeypatch, world):
                      local_box="machine-a", sleep=lambda s: None)
 
 
-def test_an_unset_required_key_requires_every_far_box_and_names_the_key(monkeypatch, capsys):
-    assert _main_with_unset_key(monkeypatch, World({"mini": "ok", "example-fleet": "silent"})) == 1
+@pytest.mark.parametrize("behaviour, rc", [
+    ({"mini": "ok", "example-fleet": "ok"}, 0),
+    ({"mini": "ok", "example-fleet": "silent"}, 0),
+    ({"mini": "ssh-down", "example-fleet": "late"}, 0),
+    ({"mini": "ssh-down", "example-fleet": "silent"}, 1),
+])
+def test_an_unset_required_key_passes_on_any_one_far_box_and_names_the_key(monkeypatch, capsys, behaviour, rc):
+    world = World(behaviour)
+    assert _main_with_unset_key(monkeypatch, world) == rc
     err = capsys.readouterr().err
-    assert "unimatrix.inbound_gate_boxes" in err and "example-fleet" in err
-    assert _main_with_unset_key(monkeypatch, World({"mini": "ok", "example-fleet": "ok"})) == 0
+    assert "unimatrix.inbound_gate_boxes" in err
+    assert ("mini, example-fleet" in err) is bool(rc)
+    assert [b for b, _, _ in world.ssh] == ["mini", "example-fleet"]
 
 
 def test_the_required_key_parses_commas_and_spaces_case_folded():
@@ -476,3 +491,204 @@ def test_windows_probe_runs_the_installed_sender_under_powershell(tmp_path, monk
     assert len(calls) == expected
     assert [args[1] for args in calls] == [name + ".machine-b", name][:expected]
     assert all(args[0] == "--to" and args[2] == calls[0][2] for args in calls)
+
+
+PINNED = "192.168.0.9"
+MACHINE_A_AND_MINI = [{"box": "machine-a", "host": "machine-a.local", "user": "me"},
+                    {"box": "mini", "host": "mini.local", "user": "me"}]
+STALE_ERR = b"ssh: connect to host 192.168.0.9 port 22: Connection timed out"
+WRONG_KEY_ERR = b"Host key verification failed."
+
+
+class StaleWorld:
+    """The default ssh runner and live_routes against a subprocess.run stub: `ssh -G` gives the pinned HostName,
+    a dial without HostName= times out, and HostName=<a> dials by `answers[a]` ('ok' or 'wrong-machine')."""
+
+    def __init__(self, monkeypatch, answers, mdns=(), listed="", lan=None, live_tcp=None, stale_err=STALE_ERR,
+                 healthy=False):
+        self.healthy = healthy
+        self.answers, self.dials, self.fields_calls, self.mdns_calls, self.rows = answers, [], 0, [], []
+        self.stale_err = stale_err
+        self.tcp_asked = []
+        autolink = gate._sibling("unimatrix-autolink.py", "unimatrix_inbound_gate_autolink")
+        far = gate._sibling("lib/unimatrix_far_addresses.py", "unimatrix_inbound_gate_far")
+        mux = gate._sibling("lib/unimatrix_box_mux.py", "unimatrix_inbound_gate_mux")
+
+        def mdns_a_records(name):
+            self.mdns_calls.append(name)
+            return list(mdns)
+
+        def tcp_connect(address, port=22, timeout=1.0):
+            self.tcp_asked.append(address)
+            return address in (live_tcp if live_tcp is not None else answers)
+
+        monkeypatch.setattr(autolink, "mdns_a_records", mdns_a_records)
+        monkeypatch.setattr(autolink, "ssh_hostname", lambda roster, alias: lan)
+        monkeypatch.setattr(far, "tcp_connect", tcp_connect)
+        monkeypatch.setattr(mux, "machine_local_value", lambda name: listed if name == "unimatrix.addresses.mini" else "")
+        monkeypatch.setattr(mux, "far_platform", lambda box: "darwin")
+        monkeypatch.setattr(gate.subprocess, "run", self.run)
+
+    def run(self, argv, **kw):
+        if argv[:2] == ["ssh", "-G"]:
+            self.fields_calls += 1
+            return subprocess.CompletedProcess(argv, 0, f"hostname {PINNED}\nport 22\n".encode(), b"")
+        if argv[0] != "ssh":
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        self.dials.append(argv)
+        opts = [argv[i + 1] for i, a in enumerate(argv) if a == "-o"]
+        host = next((o.split("=", 1)[1] for o in opts if o.startswith("HostName=")), None)
+        if host is None and self.healthy:
+            self.rows.append({"digest": "d-healthy"})
+            return subprocess.CompletedProcess(argv, 0, b"sent", b"")
+        if host is None:
+            return subprocess.CompletedProcess(argv, 255, b"", self.stale_err)
+        if self.answers.get(host) == "ok":
+            self.rows.append({"digest": f"d{len(self.dials)}"})
+            return subprocess.CompletedProcess(argv, 0, b"sent", b"")
+        return subprocess.CompletedProcess(argv, 255, b"", WRONG_KEY_ERR)
+
+    def main(self, required=None, **kw):
+        out = io.StringIO()
+        rc = gate.main(["--timeout", "1", "--interval", "1"], out=out, fetch_receipts=lambda sid, since: list(self.rows),
+                       route_for=route, members=MACHINE_A_AND_MINI, entries=ENTRIES, local_box="machine-a",
+                       sleep=lambda s: None, required=required, **kw)
+        return rc, out.getvalue()
+
+
+def _redial(world):
+    return [d for d in world.dials if any(a.startswith("HostName=") for a in d)]
+
+
+def test_stale_hostname_reaches_the_box_at_its_live_mdns_address(monkeypatch):
+    w = StaleWorld(monkeypatch, {"10.0.0.5": "ok"}, mdns=["10.0.0.5"])
+    rc, out = w.main()
+    assert rc == 0
+    assert out.splitlines() == [f"mini: arrived (reached at 10.0.0.5 (pinned HostName {PINNED} stale))"]
+    argv = _redial(w)[0]
+    assert argv[-2] == "unimatrix-control-mini"
+    opts = [argv[i + 1] for i, a in enumerate(argv) if a == "-o"]
+    assert {"HostName=10.0.0.5", "StrictHostKeyChecking=yes", f"HostKeyAlias={PINNED}"} <= set(opts)
+    assert "mini.local" in w.mdns_calls
+    assert len(w.dials) == 2 and w.fields_calls == 1
+
+
+def test_stale_hostname_reaches_the_box_at_a_listed_address(monkeypatch):
+    w = StaleWorld(monkeypatch, {"10.0.0.7": "ok"}, mdns=[], listed="10.0.0.6, 10.0.0.7, fe80::1")
+    rc, out = w.main()
+    assert rc == 0 and "reached at 10.0.0.7" in out
+    assert w.tcp_asked == ["10.0.0.6", "10.0.0.7"]
+
+
+def test_stale_hostname_reaches_the_box_by_its_dot_local_name(monkeypatch):
+    w = StaleWorld(monkeypatch, {"mini.local": "ok"}, mdns=[])
+    rc, out = w.main()
+    assert rc == 0 and "reached at mini.local" in out
+
+
+def test_stale_hostname_reaches_the_box_at_its_lan_alias_hostname(monkeypatch):
+    w = StaleWorld(monkeypatch, {"10.0.0.9": "ok"}, mdns=[], lan="10.0.0.9")
+    rc, out = w.main()
+    assert rc == 0 and "reached at 10.0.0.9" in out
+
+
+def test_stale_hostname_address_held_by_another_machine_is_skipped_for_the_live_one(monkeypatch):
+    w = StaleWorld(monkeypatch, {"10.0.0.5": "wrong-machine", "10.0.0.8": "ok"}, mdns=["10.0.0.5", "10.0.0.8"])
+    rc, out = w.main()
+    assert rc == 0 and "reached at 10.0.0.8" in out
+    assert [a for d in _redial(w) for a in d if a.startswith("HostName=")] == ["HostName=10.0.0.5", "HostName=10.0.0.8"]
+
+
+def test_stale_hostname_never_accepts_an_address_whose_host_key_does_not_verify(monkeypatch, capsys):
+    w = StaleWorld(monkeypatch, {"10.0.0.5": "wrong-machine"}, mdns=["10.0.0.5"], live_tcp={"10.0.0.5"})
+    rc, out = w.main(required={"mini"})
+    assert rc == 1
+    assert "mini: missing (hop ssh: " in out and "live addresses tried: 10.0.0.5" in out
+    assert w.rows == []
+    assert all("StrictHostKeyChecking=yes" in d for d in _redial(w))
+    assert not any("StrictHostKeyChecking=no" in d or "StrictHostKeyChecking=accept-new" in d for d in w.dials)
+
+
+def test_stale_hostname_a_box_answering_at_its_alias_costs_no_lookup(monkeypatch):
+    w = StaleWorld(monkeypatch, {}, mdns=["10.0.0.5"], healthy=True)
+    rc, out = w.main()
+    assert rc == 0 and out.splitlines() == ["mini: arrived"]
+    assert len(w.dials) == 1 and w.fields_calls == 0 and w.mdns_calls == [] and w.tcp_asked == []
+
+
+def test_stale_hostname_with_no_live_address_is_missing_at_ssh_and_still_retries_once(monkeypatch):
+    w = StaleWorld(monkeypatch, {}, mdns=["10.0.0.5"], live_tcp=set())
+    rc, out = w.main(required={"mini"})
+    assert rc == 1
+    assert "mini: missing (hop ssh: " in out and gate.RETRY_NOTE in out
+    assert len(w.dials) == 2 and not _redial(w)
+
+
+def test_stale_hostname_not_required_box_with_no_live_address_still_exits_zero_when_another_passes(monkeypatch):
+    w = StaleWorld(monkeypatch, {}, mdns=[], live_tcp=set())
+    rc, out = w.main(required=set())
+    assert rc == 0 and "mini: missing (hop ssh: " in out
+
+
+def test_stale_hostname_redials_are_capped(monkeypatch):
+    addrs = [f"10.0.1.{n}" for n in range(1, 8)]
+    w = StaleWorld(monkeypatch, {a: "wrong-machine" for a in addrs}, mdns=addrs)
+    rc, _ = w.main(required={"mini"})
+    assert rc == 1 and len(_redial(w)) == gate.ROUTES_TRIED
+
+
+def test_stale_hostname_a_failing_source_drops_only_itself(monkeypatch):
+    w = StaleWorld(monkeypatch, {"10.0.0.7": "ok"}, listed="10.0.0.7")
+    autolink = gate._sibling("unimatrix-autolink.py", "unimatrix_inbound_gate_autolink")
+    monkeypatch.setattr(autolink, "mdns_a_records", lambda name: (_ for _ in ()).throw(UnicodeError("bad")))
+    rc, out = w.main()
+    assert rc == 0 and "reached at 10.0.0.7" in out
+
+
+@pytest.mark.parametrize("stderr", [b"Permission denied (publickey).", b"Connection reset by 192.168.0.9 port 22",
+                                    b"client_loop: send disconnect: Broken pipe", b"Connection refused",
+                                    b"TimeoutExpired: timed out after 60 seconds"])
+def test_stale_hostname_a_fault_after_connect_causes_no_fallback(monkeypatch, stderr):
+    w = StaleWorld(monkeypatch, {"10.0.0.5": "ok"}, mdns=["10.0.0.5"], stale_err=stderr)
+    rc, out = w.main(required={"mini"})
+    assert rc == 1 and w.fields_calls == 0 and w.mdns_calls == [] and not _redial(w)
+
+
+@pytest.mark.parametrize("stderr, matches", [
+    (b"ssh: connect to host 1.2.3.4 port 22: Connection timed out", True),
+    (b"ssh: Could not resolve hostname mini.local: nodename nor servname provided", True),
+    (b"Connection timed out during banner exchange", True),
+    (b"Host key verification failed.", True),
+    (b"Warning: x\nHost key verification failed.", True),
+    (b"Permission denied (publickey).", False),
+    (b"Connection reset by 1.2.3.4 port 22", False),
+    (b"remote said: ssh: connect to host x", False)])
+def test_not_connected_matches_only_ssh_pre_command_lines(stderr, matches):
+    assert bool(gate._NOT_CONNECTED.search(stderr.decode())) is matches
+
+
+def test_the_ssh_argv_carries_the_redial_options_before_the_alias(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(gate.subprocess, "run", lambda argv, **kw: seen.update(argv=argv) or subprocess.CompletedProcess(argv, 0, b"", b""))
+    gate._ssh_runner()({"box": "mini", "alias": "unimatrix-control-mini", "ssh_options": ["HostName=10.0.0.5", "HostKeyAlias=h"]},
+                       "/k/id", "cmd")
+    argv = seen["argv"]
+    assert argv[-2:] == ["unimatrix-control-mini", "cmd"]
+    assert argv[argv.index("HostName=10.0.0.5") - 1] == "-o" and argv.index("HostName=10.0.0.5") < len(argv) - 2
+
+
+def test_live_routes_yields_nothing_when_ssh_g_fails(monkeypatch):
+    roster = gate._sibling("unimatrix-roster.py", "unimatrix_inbound_gate_roster")
+    monkeypatch.setattr(roster, "ssh_fields", lambda alias: (_ for _ in ()).throw(OSError("no ssh")))
+    assert list(gate.live_routes({"box": "mini", "alias": "a"})) == []
+
+
+def test_live_routes_identity_is_the_configured_host_key_alias_else_the_bracketed_port_form(monkeypatch):
+    w = StaleWorld(monkeypatch, {"10.0.0.5": "ok"}, mdns=["10.0.0.5"])
+    roster = gate._sibling("unimatrix-roster.py", "unimatrix_inbound_gate_roster")
+    monkeypatch.setattr(roster, "ssh_fields", lambda alias: {"hostname": "Mini.Example", "port": "2222"})
+    (_, opts), = list(gate.live_routes({"box": "mini", "alias": "a", "host": ""}))[:1]
+    assert "HostKeyAlias=[mini.example]:2222" in opts
+    monkeypatch.setattr(roster, "ssh_fields", lambda alias: {"hostname": "x", "port": "22", "hostkeyalias": "mini-key"})
+    (_, opts), = list(gate.live_routes({"box": "mini", "alias": "a", "host": ""}))[:1]
+    assert "HostKeyAlias=mini-key" in opts

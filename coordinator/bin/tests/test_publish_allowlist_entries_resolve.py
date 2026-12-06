@@ -16,19 +16,19 @@ silently unpublished (state/audits/2026-08-16-percolate-round-open-issue-
 register.md, issue 7). The failure therefore lands on whoever next reads the
 published mirror, not on whoever deleted the file.
 
-That has now happened three times against the `claude_klabauter` mirror:
+That has now happened three times against the `agent_klabauter` mirror:
 
   - `coordinator_core/chain_ancestry_waivers.py`, deleted in `9d16080dc`, left
-    in the `claude-klabauter` row — fixed in `2e3a3b3db`.
+    in the `agent-klabauter` row — fixed in `2e3a3b3db`.
   - `coordinator/bin/review-coverage-gate.py`, deleted by K-001 (`55e64be13`),
-    left in the `claude-klabauter-coordinator-bin` row (along with an orphaned
+    left in the `agent-klabauter-coordinator-bin` row (along with an orphaned
     `.cmd` launcher for it).
   - The mirror those two rows feed went SPLIT-VERSION as a result: its
     `wsc-coverage-gate-runner.py` landed from a round where the
     `coordinator_core` row had already started refusing, so the published
     runner imported `ChainAttributionWindow` from a `directives_review.py`
     three commits older than itself. Every repo on the box resolving the
-    published engine (`claude_klabauter_root.py :: repos.claude_klabauter`) lost the
+    published engine (`agent_klabauter_root.py :: repos.agent_klabauter`) lost the
     plan-execution lock, the coverage gate, and the chain brightline gate to
     an `ImportError`.
 

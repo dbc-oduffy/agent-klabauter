@@ -1,8 +1,6 @@
-"""Split a sizing that carries a research block and file writes into a research doc and a build doc.
+"""Split a research/build sizing into a research evidence contract and a build contract.
 
-The research doc keeps the `research` block and drops `writes`; the build doc keeps the writes and drops
-`research` (the same result as `_research_sizing.drop_research_block`, applied to a copy). The gate mints
-the pair as `ask_fanout` siblings: research `ready`, build `after` the research run.
+The gate mints the pair as `ask_fanout` siblings: research `ready`, build `after` the research run.
 
 Negative-spec: pure; reads and writes no file, spawns no process, mutates neither input.
 """
@@ -13,7 +11,11 @@ import copy
 import re
 from typing import Mapping, Optional, Sequence
 
+from coordinator_core.ops._research_contract import SPIKE_CLASS
 from coordinator_core.sizing_route_table import _BASE_ROUTE_BY_TSHIRT
+
+# Sizing-local register ID credited when the reserved child's evidence is verified.
+RESEARCH_EVIDENCE_ROW_ID = "research-evidence"
 
 _NOTEBOOKLM = "notebooklm"
 _DATE_PREFIX = re.compile(r"^(\d{4}-\d{2})-\d{2}-")
@@ -35,16 +37,31 @@ def split_research_build(
 ) -> tuple[dict, dict]:
     """Return `(research_sizing_doc, build_sizing_doc)` as deep copies of `sizing`.
 
-    Research doc: `research` kept, `writes` removed. Build doc: `research` removed, `writes` set to the
-    non-empty entries of `writes`, or dropped when there are none (a research-then-build ask whose
-    writes the research has yet to determine). `sizing_rel` is only named in the ValueError for a
-    sizing with no research block, which has nothing to split."""
+    Research carries its own evidence criterion and row. Build keeps the parent criterion and
+    register, with `research` removed and `writes` set to the non-empty entries supplied by the gate.
+    `sizing_rel` identifies the source of the derived evidence row."""
     research = sizing.get("research")
     if not (isinstance(research, Mapping) and research):
         raise ValueError(f"sizing {sizing_rel}: no research block to split")
     research_doc = copy.deepcopy(dict(sizing))
     research_doc.pop("writes", None)
+    research_doc.pop("acceptance_rows", None)
     research_doc["research"].pop("then_build", None)
+    criterion = _research_evidence_criterion(research)
+    context = str(research_doc.get("intent") or "").strip()
+    research_doc["intent"] = f"{criterion}\n\nOriginal ask for context:\n{context}" if context else criterion
+    research_doc["exit_criterion"] = {"statement": criterion, "accepted": None}
+    research_doc["requirement_register"] = {
+        "sources": [{"doc": sizing_rel, "ref": "research"}],
+        "rows": [{
+            "id": RESEARCH_EVIDENCE_ROW_ID,
+            "source_text": criterion,
+            "anchor": "research",
+            "surface": "internal",
+            "status": "open",
+            "claimed_by": [],
+        }],
+    }
     build_doc = copy.deepcopy(dict(sizing))
     build_doc.pop("research", None)
     build_doc["route"] = _build_route(build_doc)
@@ -56,6 +73,24 @@ def split_research_build(
     for doc in (research_doc, build_doc):
         _drop_ask_parent(doc)
     return research_doc, build_doc
+
+
+def _research_evidence_criterion(research: Mapping) -> str:
+    output = "verdict.md" if research.get("value_class") == SPIKE_CLASS else "synthesis.md"
+    questions = research_answer_headings(research)
+    headings = ", ".join(f"`## {question}`" for question in questions)
+    return (
+        f"`coordinator-invoke research.close` records `trail.yaml` for the reserved research child "
+        f"with a `{output}` containing an answer under each heading {headings}. "
+        "In each section add `Evidence: outputs/<file>` for a supporting file included in the close outputs. "
+        "Check the recorded trail with `git show <close-sha>:<trail-path>`."
+    )
+
+
+def research_answer_headings(research: Mapping) -> tuple[str, ...]:
+    """Headings required in the canonical answer for a reserved split child."""
+    questions = (" ".join(str(raw).split()) for raw in research.get("questions") or ())
+    return tuple(dict.fromkeys(filter(None, questions))) or ("Research answer",)
 
 
 def _build_route(build_doc: Mapping) -> str:

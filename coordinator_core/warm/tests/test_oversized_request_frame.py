@@ -67,7 +67,7 @@ class _FakeVersionState:
 
 
 def _pipe_name() -> str:
-    return r"\\.\pipe\claude-klabauter-oversized-frame-test-" + uuid.uuid4().hex
+    return r"\\.\pipe\agent-klabauter-oversized-frame-test-" + uuid.uuid4().hex
 
 
 def _frame(payload_bytes: int) -> bytes:

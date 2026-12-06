@@ -4,14 +4,14 @@ reap.
 
 Arrival note (W4-C10, docs/plans/2026-09-18-doe-holds-no-scripts.md): ported
 from coordinator-content-repo `coordinator/hooks/scripts/sweep-boot.py` — a doctrine-plane
-TRAMPOLINE whose whole job was resolving a sibling claude-klabauter checkout and
+TRAMPOLINE whose whole job was resolving a sibling agent-klabauter checkout and
 subprocess-exec'ing into it. Every leg it trampolined into is now a same-repo
 sibling call, so the subprocess machinery this row exists to remove (Popen,
 process-group kill, jitter, timeout reaping) collapses to plain in-process
 calls:
 
   1. Forwarder self-heal — DoE's copy execed
-     `<claude_klabauter_root>/coordinator/bin/sweep-boot.py`, whose OWN docstring
+     `<agent_klabauter_root>/coordinator/bin/sweep-boot.py`, whose OWN docstring
      records that the composite it used to run (`session.boot_sweep`) is a
      GRAVESTONE (killed 2026-08-xx, 30017ms against a 2000ms bar) and that
      CLI now does exactly one thing:

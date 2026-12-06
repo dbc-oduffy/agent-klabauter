@@ -2,7 +2,7 @@
 coordinator_core.ops.tests.test_registry_map_sync
 
 Regression coverage for OP_MODULE_MAP (coordinator_core/ops/_registry_map.py),
-the op-name -> owning-module lazy-import seam added for F6 / claude-klabauter-windows-
+the op-name -> owning-module lazy-import seam added for F6 / agent-klabauter-windows-
 portability section C4 (lazy op registration).
 
 Coverage:
@@ -32,7 +32,7 @@ Coverage:
              (_eager_import_all()) covers a map gap and dispatch is never
              worse than pre-C4 eager-import correctness.
 
-Spec backlink: pln-claude-klabauter-windows-portability-a48fac section C4
+Spec backlink: pln-agent-klabauter-windows-portability-a48fac section C4
 """
 
 from __future__ import annotations
@@ -186,7 +186,7 @@ _UNMAPPED_OP_SUBPROCESS_SCRIPT = textwrap.dedent(
 
 
 def _run_subprocess_script(script: str) -> subprocess.CompletedProcess:
-    # PYTHONPATH must point at the claude-klabauter repo root so the subprocess can
+    # PYTHONPATH must point at the agent-klabauter repo root so the subprocess can
     # import coordinator_core regardless of the parent process's cwd (this
     # test file may be collected as part of a larger pytest run rooted
     # elsewhere) -- mirrors coordinator_core/tests/test_invoke_main.py's

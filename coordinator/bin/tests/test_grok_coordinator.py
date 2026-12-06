@@ -1,10 +1,12 @@
 """grok-coordinator launches grok as a child and does not shadow a bare grok."""
 
 import importlib.util
+import io
 import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,14 +18,14 @@ spec.loader.exec_module(gc)
 
 
 def test_interactive_argv_skips_permissions_and_does_not_resume():
-    from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, model_for_role
+    from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, resolve
 
     argv = gc.interactive_argv("grok", ["--cwd", "/tmp/work"])
     assert argv[:2] == ["grok", "--dangerously-skip-permissions"]
     assert "-p" not in argv and "-r" not in argv
     assert argv[-2:] == ["--cwd", "/tmp/work"]
-    assert argv[argv.index("--model") + 1] == model_for_role("grok", "em")
-    assert argv[argv.index("--reasoning-effort") + 1] == GROK_EM_EFFORT
+    assert argv[argv.index("--model") + 1] == resolve("grok", 3)[1]
+    assert argv[argv.index("--reasoning-effort") + 1] == GROK_EM_EFFORT == "medium"
 
 
 def test_interactive_argv_keeps_a_caller_model():
@@ -33,19 +35,180 @@ def test_interactive_argv_keeps_a_caller_model():
 
 
 def test_headless_argv_is_one_turn_without_resume():
-    from coordinator_core.agent_pipe.model_tiers import model_for_role
+    from coordinator_core.agent_pipe.model_tiers import resolve
 
     argv = gc.headless_argv("grok", "/work", "hello")
     assert "--dangerously-skip-permissions" in argv
     assert argv[argv.index("-p") + 1] == "hello"
     assert argv[argv.index("--cwd") + 1] == "/work"
-    assert argv[argv.index("--model") + 1] == model_for_role("grok", "em")
+    assert argv[argv.index("--model") + 1] == resolve("grok", 3)[1]
     assert "-r" not in argv and "--fork-session" not in argv
 
 
 def test_strip_coordinator_is_not_forwarded():
     assert gc.strip_coordinator(["--coordinator", "--cwd", "/tmp/work"]) == ["--cwd", "/tmp/work"]
     assert "--coordinator" not in gc.interactive_argv("grok", gc.strip_coordinator(["--coordinator"]))
+
+
+@pytest.mark.parametrize("single, with_prompt", [
+    ("-p", True), ("--single", True), ("--single=", True),
+    ("-p", False), ("--single", False),
+])
+@pytest.mark.parametrize("output_format", ["streaming-json", "streaming-messages-json"])
+def test_public_single_preserves_native_flags_and_tracks_streaming(
+    single, with_prompt, output_format, monkeypatch, tmp_path, capsysbinary,
+):
+    seen = []
+    recorded = []
+    output = b'{"type":"text","text":"hello"}\r\n{"type":"result","session_id":"native"}\n'
+
+    def vendor(argv, **kwargs):
+        seen.append((argv, kwargs))
+        return type("Child", (), {
+            "stdout": io.BytesIO(output),
+            "wait": lambda self: 0,
+            "__enter__": lambda self: self,
+            "__exit__": lambda self, *exc: None,
+        })()
+
+    session_id_from_launch = gc.load_grok_adapter().session_id_from_launch
+    monkeypatch.setattr(gc, "load_grok_adapter", lambda: type("Adapter", (), {
+        "grok_home": staticmethod(lambda: tmp_path),
+        "session_id_from_launch": staticmethod(session_id_from_launch),
+        "record_launch": staticmethod(lambda home, stdout, cwd: recorded.append((json.loads(stdout), cwd))),
+    }))
+    monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
+    monkeypatch.setattr(gc, "sweep_tmp_sessions", lambda *args: 0)
+    monkeypatch.setattr(gc, "_inherit_redirected_stdio", lambda: {"stdin": 0, "stdout": 1, "stderr": 2})
+    monkeypatch.setattr(gc.subprocess, "Popen", vendor)
+    work = tmp_path / "work with spaces"
+    work.mkdir()
+    prompt = 'Literal "--coordinator" and --permission-mode words\nsecond line'
+    prompt_args = [single]
+    if single.endswith("="):
+        prompt_args[0] += prompt
+    elif with_prompt:
+        prompt_args.append(prompt)
+    extra = [
+        "--permission-mode", "plan", "--output-format", output_format,
+        "--cwd", str(work), "--model", "caller-model", "--deny", "Write",
+        "--disallowed-tools", "Bash", *prompt_args,
+    ]
+    assert gc.main(["--coordinator", *extra]) == 0
+    argv, kwargs = seen[0]
+    assert argv[0] == "grok" and argv[-len(extra):] == extra
+    assert "--dangerously-skip-permissions" not in argv
+    assert argv.count("--permission-mode") == argv.count("--output-format") == argv.count("--model") == 1
+    assert kwargs["cwd"] == os.getcwd()
+    assert (kwargs["stdin"], kwargs["stdout"], kwargs["stderr"]) == (0, subprocess.PIPE, 2)
+    assert capsysbinary.readouterr().out == output
+    assert recorded == [({"type": "result", "session_id": "native"}, str(work))]
+
+
+def test_public_headless_equals_and_default_controls(monkeypatch, tmp_path, capsysbinary):
+    seen = []
+    recorded = []
+    monkeypatch.setattr(gc, "load_grok_adapter", lambda: type("Adapter", (), {
+        "grok_home": staticmethod(lambda: tmp_path),
+        "record_launch": staticmethod(lambda *args: recorded.append(args)),
+    }))
+    monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
+    monkeypatch.setattr(gc, "sweep_tmp_sessions", lambda *args: 0)
+    monkeypatch.setattr(gc, "_inherit_redirected_stdio", lambda: {"stdin": 0, "stdout": 1, "stderr": 2})
+    monkeypatch.setattr(gc.subprocess, "run", lambda argv, **kwargs: (
+        seen.append((argv, kwargs)) or subprocess.CompletedProcess(argv, 23, b"out\r\n", b"err\n")
+    ))
+    flags = ["--single=--coordinator", "--permission-mode=plan", "--model=explicit", "--output-format=plain"]
+    assert gc.main(flags) == 23
+    argv, kwargs = seen[-1]
+    assert argv[-len(flags):] == flags
+    for flag in ("--dangerously-skip-permissions", "--model", "--output-format"):
+        assert flag not in argv
+    assert kwargs["stdin"] == 0 and kwargs["capture_output"] is True
+    assert capsysbinary.readouterr() == (b"out\r\n", b"err\n")
+    assert not recorded
+
+    for restrictions in (
+        ["--deny", "Write"], ["--disallowed-tools=Bash"], ["--tools", "Read"], ["--sandbox=read-only"],
+    ):
+        assert gc.main([*restrictions, "--single"]) == 23
+        argv, kwargs = seen[-1]
+        assert argv[-len(restrictions) - 1:] == [*restrictions, "--single"]
+        assert "--dangerously-skip-permissions" not in argv
+        assert kwargs["stdin"] == 0
+
+    assert gc.main(["-p", "hello"]) == 23
+    argv, _ = seen[-1]
+    assert argv.count("--dangerously-skip-permissions") == 1
+    assert argv[argv.index("--output-format") + 1] == "json"
+    assert argv[argv.index("--cwd") + 1] == os.getcwd()
+    assert argv[-2:] == ["-p", "hello"]
+
+
+def test_public_short_attached_prompt_and_model(monkeypatch):
+    seen = []
+    monkeypatch.setattr(gc, "run_interactive", lambda extra: pytest.fail(f"unexpected interactive argv {extra}"))
+    monkeypatch.setattr(gc, "_run_headless", lambda extra, options: (
+        seen.append(gc._headless_argv("grok", "/work", extra, options)) or 23
+    ))
+    assert gc.main(["-phello world", "-mcaller-model"]) == 23
+    argv = seen[0]
+    assert argv[-2:] == ["-phello world", "-mcaller-model"]
+    assert "--model" not in argv
+
+
+def test_public_interactive_preserves_explicit_permission_and_argument_boundaries(monkeypatch):
+    seen = []
+    monkeypatch.setattr(gc, "run_interactive", lambda extra: (
+        seen.append(gc.interactive_argv("grok", extra)) or 23
+    ))
+    extra = ["--permission-mode=plan", "--rules", "--single", "--", "--coordinator", "-p"]
+    assert gc.main(["--coordinator", *extra]) == 23
+    assert seen[0][-len(extra):] == extra
+    assert "--dangerously-skip-permissions" not in seen[0]
+
+
+def test_streaming_headless_writes_and_flushes_a_line_before_the_child_emits_the_next(monkeypatch, tmp_path):
+    go = tmp_path / "go"
+    child_script = tmp_path / "child.py"
+    child_script.write_text(
+        "import pathlib, sys, time\n"
+        "go = pathlib.Path(sys.argv[1])\n"
+        "print('first', flush=True)\n"
+        "deadline = time.time() + 20\n"
+        "while not go.exists() and time.time() < deadline:\n"
+        "    time.sleep(0.02)\n"
+        "print('second-after-go' if go.exists() else 'second-without-go', flush=True)\n",
+        encoding="utf-8",
+    )
+
+    class Sink:
+        def __init__(self):
+            self.chunks = []
+            self.pending = []
+
+        def write(self, data):
+            self.pending.append(data)
+
+        def flush(self):
+            self.chunks.extend(self.pending)
+            if self.pending and not go.exists():
+                go.write_text("x", encoding="utf-8")
+            self.pending = []
+
+    sink = Sink()
+    monkeypatch.setattr(gc.sys, "stdout", type("Out", (), {"buffer": sink})())
+    monkeypatch.setattr(gc, "load_grok_adapter", lambda: type("Adapter", (), {
+        "grok_home": staticmethod(lambda: tmp_path),
+        "session_id_from_launch": staticmethod(lambda line: None),
+        "record_launch": staticmethod(lambda *args: None),
+    }))
+    monkeypatch.setattr(gc, "grok_binary", lambda: sys.executable)
+    monkeypatch.setattr(gc, "sweep_tmp_sessions", lambda *args: 0)
+    monkeypatch.setattr(gc, "_inherit_redirected_stdio", lambda: {})
+    monkeypatch.setattr(gc, "_headless_argv", lambda *a: [sys.executable, str(child_script), str(go)])
+    assert gc._run_headless(["-p", "x"], {"--output-format": "streaming-json"}) == 0
+    assert [c.strip() for c in sink.chunks] == [b"first", b"second-after-go"]
 
 
 def test_stop_hook_file_names_the_script(tmp_path):
@@ -258,3 +421,258 @@ def test_session_for_pid_keeps_the_latest_row_when_the_pid_is_shared():
     assert gc.session_for_pid([newer, older], 5)["session_id"] == "new"
     assert gc.session_for_pid(
         [{"session_id": "a", "pid": 5}, {"session_id": "b", "pid": 5}], 5)["session_id"] == "b"
+
+
+def _peer_home(tmp_path, monkeypatch, *, new, legacy, override=None):
+    home = tmp_path / "home"
+    home.mkdir()
+    for flag, name in ((new, ".agent-coordinator-settings"), (legacy, ".coordinator-claude-settings")):
+        if flag:
+            peer = home / name / "unimatrix"
+            peer.mkdir(parents=True)
+            (peer / "unimatrix-peer-grok.py").write_text(f"WHERE = {name!r}\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(gc, "__file__", str(tmp_path / "bin" / "grok-coordinator.py"))
+    if override is None:
+        monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    else:
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(override))
+    return home
+
+
+def test_peer_adapter_prefers_new_settings_home(tmp_path, monkeypatch):
+    _peer_home(tmp_path, monkeypatch, new=True, legacy=True)
+    assert gc.load_grok_adapter().WHERE == ".agent-coordinator-settings"
+
+
+def test_peer_adapter_falls_back_to_legacy_only_when_new_is_absent(tmp_path, monkeypatch):
+    _peer_home(tmp_path, monkeypatch, new=False, legacy=True)
+    assert gc.load_grok_adapter().WHERE == ".coordinator-claude-settings"
+
+
+def test_peer_adapter_honours_override_but_not_a_legacy_override_when_new_exists(tmp_path, monkeypatch):
+    custom = tmp_path / "custom"
+    (custom / "unimatrix").mkdir(parents=True)
+    (custom / "unimatrix" / "unimatrix-peer-grok.py").write_text("WHERE = 'custom'\n", encoding="utf-8")
+    _peer_home(tmp_path, monkeypatch, new=True, legacy=True, override=custom)
+    assert gc.load_grok_adapter().WHERE == "custom"
+    home = tmp_path / "home"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home / ".coordinator-claude-settings"))
+    assert gc.load_grok_adapter().WHERE == ".agent-coordinator-settings"
+
+
+def _bar_mod(tmp_path):
+    return type("M", (), {"grok_home": staticmethod(lambda: tmp_path / "home"),
+                          "coordinator_worker": staticmethod(lambda: False)})
+
+
+def test_interactive_posix_launch_goes_through_run_with_bar(monkeypatch, tmp_path):
+    from _unimatrix import pty_bar
+    seen, held = {}, []
+
+    def fake_run(command, line_for, *, env=None, on_start=None):
+        seen["command"], seen["line_for"] = command, line_for
+        on_start(type("P", (), {"pid": 77})())
+        return 5
+
+    monkeypatch.setattr(gc.os, "name", "posix")
+    monkeypatch.setattr(pty_bar, "run_with_bar", fake_run)
+    monkeypatch.setattr(gc, "load_grok_adapter", lambda: _bar_mod(tmp_path))
+    monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
+    monkeypatch.setattr(gc, "ensure_stop_hook", lambda home: None)
+    monkeypatch.setattr(gc, "ensure_context_window", lambda *a, **k: None)
+    monkeypatch.setattr(gc, "sweep_tmp_sessions", lambda *a, **k: 0)
+    monkeypatch.setattr(gc, "_hold_inbox", lambda m, pid, stop: held.append((pid, stop)))
+    monkeypatch.setattr(gc.subprocess, "Popen", lambda *a, **k: pytest.fail("plain launch used"))
+
+    assert gc.run_interactive([]) == 5
+    assert seen["command"][0] == "grok"
+    assert held[0][0] == 77 and held[0][1].is_set()
+
+
+def test_none_from_run_with_bar_keeps_the_plain_launch(monkeypatch, tmp_path):
+    from _unimatrix import pty_bar
+    child = type("C", (), {"pid": 9, "wait": lambda self: 2})()
+    monkeypatch.setattr(gc.os, "name", "posix")
+    monkeypatch.setattr(pty_bar, "run_with_bar", lambda *a, **k: None)
+    monkeypatch.setattr(gc, "load_grok_adapter", lambda: _bar_mod(tmp_path))
+    monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
+    monkeypatch.setattr(gc, "ensure_stop_hook", lambda home: None)
+    monkeypatch.setattr(gc, "ensure_context_window", lambda *a, **k: None)
+    monkeypatch.setattr(gc, "sweep_tmp_sessions", lambda *a, **k: 0)
+    monkeypatch.setattr(gc, "_hold_inbox", lambda m, pid, stop: None)
+    monkeypatch.setattr(gc.subprocess, "Popen", lambda *a, **k: child)
+    monkeypatch.setattr(gc, "bind_kill_on_close", lambda pid: None)
+    monkeypatch.setenv("COORDINATOR_STATUS_BAR_OWNED", "1")
+    assert gc.run_interactive([]) == 2
+    assert "COORDINATOR_STATUS_BAR_OWNED" not in os.environ
+
+
+def test_windows_launch_never_calls_run_with_bar(monkeypatch, tmp_path):
+    from _unimatrix import pty_bar
+    child = type("C", (), {"pid": 9, "wait": lambda self: 4})()
+    monkeypatch.setattr(gc, "os", type("OS", (), {"name": "nt", "__getattr__": lambda self, n: getattr(os, n)})())
+    monkeypatch.setattr(pty_bar, "run_with_bar", lambda *a, **k: pytest.fail("bar used on Windows"))
+    monkeypatch.setattr(gc, "_inherit_redirected_stdio", lambda: {})
+    monkeypatch.setattr(gc, "load_grok_adapter", lambda: _bar_mod(tmp_path))
+    monkeypatch.setattr(gc, "grok_binary", lambda: "grok")
+    monkeypatch.setattr(gc, "ensure_stop_hook", lambda home: None)
+    monkeypatch.setattr(gc, "ensure_context_window", lambda *a, **k: None)
+    monkeypatch.setattr(gc, "sweep_tmp_sessions", lambda *a, **k: 0)
+    monkeypatch.setattr(gc, "_hold_inbox", lambda m, pid, stop: None)
+    monkeypatch.setattr(gc.subprocess, "Popen", lambda *a, **k: child)
+    monkeypatch.setattr(gc, "bind_kill_on_close", lambda pid: 1)
+    assert gc.run_interactive([]) == 4
+
+
+def test_a_missing_unimatrix_package_keeps_the_plain_launch(monkeypatch):
+    monkeypatch.setitem(sys.modules, "_unimatrix", None)
+    assert gc._run_with_status_bar(object(), ["grok"], False) is None
+
+
+def test_the_bar_paints_the_name_the_roster_lists_not_the_registry_address(monkeypatch, tmp_path):
+    from _unimatrix import pty_bar, status_bar_line as sbl
+    adapter = gc.load_grok_adapter()
+    home, repo = tmp_path / "grokhome", tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    nested = repo / "sub" / "deep"
+    nested.mkdir(parents=True)
+    sid = "0123abcd-4567-89ef-0123-456789abcdef"
+    home.mkdir()
+    (home / "active_sessions.json").write_text(
+        json.dumps([{"session_id": sid, "cwd": str(nested), "pid": os.getpid()}]), encoding="utf-8")
+    row = {"session_id": sid, "provider": "grok", "pid": os.getpid(), "name": "loc-14", "observed_at": 1.0}
+    registry = type("R", (), {"snapshot": lambda self: {sid: row}, "lookup": lambda self, s: row})()
+    monkeypatch.setattr(sbl, "_registry", lambda: registry)
+    monkeypatch.setattr(sbl, "_lines", {})
+    monkeypatch.setattr(sbl, "_matched", {})
+    monkeypatch.setattr(sbl, "_workflow_token", lambda s: None)
+    monkeypatch.setattr(adapter, "grok_home", lambda: home)
+    monkeypatch.setattr(adapter, "coordinator_worker", lambda: False)
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+
+    def fake_run(command, line_for, *, env=None, on_start=None):
+        seen["line_for"] = line_for
+        return 0
+
+    monkeypatch.setattr(gc.os, "name", "posix")
+    monkeypatch.setattr(pty_bar, "run_with_bar", fake_run)
+    assert gc._run_with_status_bar(adapter, ["grok"], False) == 0
+
+    roster = adapter.discover_peers(home=home)
+    assert [p["target"] for p in roster] == [sid]
+    line = seen["line_for"](os.getpid())
+    assert roster[0]["name"] in line
+    assert "loc-14" not in line, line
+    assert roster[0]["name"] == "grok-repo"
+
+
+def test_the_bar_name_comes_from_a_fresh_discovery_and_is_empty_for_a_worker_row(monkeypatch, tmp_path):
+    from _unimatrix import pty_bar, status_bar_line as sbl
+    adapter = gc.load_grok_adapter()
+    home, repo = tmp_path / "grokhome", tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    home.mkdir()
+    first, second = "aaaa1111-0000-0000-0000-000000000001", "bbbb2222-0000-0000-0000-000000000002"
+    (home / "active_sessions.json").write_text(json.dumps(
+        [{"session_id": first, "cwd": str(repo), "pid": 11}, {"session_id": second, "cwd": str(repo), "pid": 22}]),
+        encoding="utf-8")
+    monkeypatch.setattr(adapter._proc, "proc_start", lambda pid: str(pid))
+    monkeypatch.setattr(adapter._proc, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(adapter, "grok_home", lambda: home)
+    monkeypatch.setattr(adapter, "native_subagent", lambda *a: False)
+    monkeypatch.setattr(adapter, "_worker_pid", lambda pid: pid == 22)
+    seen = {}
+    monkeypatch.setattr(sbl, "line_for_pid", lambda vendor, pid, render: seen.setdefault("render", render) and "")
+    monkeypatch.setattr(gc.os, "name", "posix")
+    monkeypatch.setattr(pty_bar, "run_with_bar", lambda command, line_for, **k: line_for(1) or 0)
+    gc._run_with_status_bar(adapter, ["grok"], False)
+    render = seen["render"]
+    assert render(first) == "grok-repo"
+    assert render(second) == ""
+    monkeypatch.setattr(adapter, "_worker_pid", lambda pid: False)
+    assert render(second) == "grok-repo-2"
+    monkeypatch.setattr(adapter, "_worker_pid", lambda pid: pid == 11)
+    assert render(second) == "grok-repo"
+
+
+@pytest.mark.parametrize("text", [
+    "[example-game-repo] ping\n\nFrom agent example-game-repo, not the PM.",
+    "unannounced line with no peer trailer",
+])
+def test_inbound_mail_waits_on_the_shown_spool_and_spawns_no_process(monkeypatch, tmp_path, text):
+    import types
+    import threading
+    adapter = gc.load_grok_adapter()
+    home, sid = tmp_path / "home", "0123abcd-4567-89ef-0123-456789abcdef"
+    home.mkdir()
+    (home / "active_sessions.json").write_text(
+        json.dumps([{"session_id": sid, "pid": 4242, "cwd": str(tmp_path)}]), encoding="utf-8")
+    inboxes = []
+
+    class FakeInbox:
+        on_text = None
+
+        def __init__(self, *a, **k):
+            inboxes.append(self)
+
+        def start(self):
+            stop.set()
+
+        def stop(self):
+            pass
+
+    stop = threading.Event()
+    mod = types.SimpleNamespace(
+        grok_home=lambda: home, native_subagent=lambda *a: False, mark_resumable=lambda *a: pytest.fail("live root marked resumable"),
+        AgentInbox=FakeInbox, append_shown=adapter.append_shown, shown_line=adapter.shown_line)
+    spawned = []
+    for name in ("run", "Popen", "check_output", "call"):
+        monkeypatch.setattr(subprocess, name, lambda *a, **k: spawned.append(a) or pytest.fail("spawned"))
+    monkeypatch.setattr(gc, "register_host_binding", lambda s: None)
+
+    gc._hold_inbox(mod, 4242, stop)
+
+    inboxes[0].on_text(text)
+    assert adapter.take_shown(home, sid) == "UNIMATRIX-AGENT-MAIL " + text.replace("\n", "\\n")
+    assert spawned == []
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_inbound_wrapped_mail_shows_sender_and_body_only(monkeypatch, tmp_path, platform):
+    import types
+    import threading
+    adapter = gc.load_grok_adapter()
+    router_spec = importlib.util.spec_from_file_location(
+        "router_for_grok_seam", Path(gc.__file__).parent / "unimatrix-peer-router.py")
+    router = importlib.util.module_from_spec(router_spec)
+    router_spec.loader.exec_module(router)
+    monkeypatch.setattr(router.sys, "platform", platform)
+    home, sid = tmp_path / "home", "0123abcd-4567-89ef-0123-456789abcdef"
+    home.mkdir()
+    (home / "active_sessions.json").write_text(
+        json.dumps([{"session_id": sid, "pid": 4242, "cwd": str(tmp_path)}]), encoding="utf-8")
+    inboxes = []
+    stop = threading.Event()
+
+    class FakeInbox:
+        on_text = None
+
+        def __init__(self, *a, **k):
+            inboxes.append(self)
+
+        def start(self):
+            stop.set()
+
+        def stop(self):
+            pass
+
+    mod = types.SimpleNamespace(
+        grok_home=lambda: home, native_subagent=lambda *a: False, mark_resumable=lambda *a: None,
+        AgentInbox=FakeInbox, append_shown=adapter.append_shown, shown_line=adapter.shown_line)
+    monkeypatch.setattr(gc, "register_host_binding", lambda s: None)
+    gc._hold_inbox(mod, 4242, stop)
+    inboxes[0].on_text(router.wrap_inbound("example-game-repo", "n0nce one fact"))
+    shown = adapter.take_shown(home, sid)
+    assert shown == "UNIMATRIX-AGENT-MAIL [example-game-repo] n0nce one fact"

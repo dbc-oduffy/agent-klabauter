@@ -198,6 +198,9 @@ def test_a_mint_makes_the_sessions_next_nag_name_the_fire_not_a_submit(repos, mo
         assert warp_fire.fire_command(host=host) not in text
     assert warp_fire.nag_text("sess-mint") == ""
     assert warp_fire.nag_text("sess-mint", repeat=True) == "[engine-ask nag #4] call `" + warp_fire.fire_command() + "`, once."
+    repeated = warp_fire.nag_text("sess-mint", host="codex", repeat=True)
+    assert repeated.startswith("[engine-ask nag #5] Reconcile any prior mint or fire receipt first.")
+    assert "For new work after admission" in repeated
 
 
 def test_another_sessions_nag_and_a_stale_mint_still_name_the_submit(repos, monkeypatch, tmp_path):

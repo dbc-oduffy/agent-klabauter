@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://claude-klabauter/coordinator_core/contract/wake-digest.schema.json",
+  "$id": "https://agent-klabauter/coordinator_core/contract/wake-digest.schema.json",
   "x-schema-version": "1.2.0",
   "x-bump-class": "nested-field-additive",
   "x-bump-note": "1.2.0: next_action.params gains optional targeted_test_paths; every 1.1.0 document still validates.",

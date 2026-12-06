@@ -64,7 +64,8 @@ def refresh_status_warm(payload: dict, event: str) -> bool:
     worker.start()
     worker.join(WARM_DIAL_BUDGET_SECS)
     response = box.get("response")
-    return isinstance(response, dict) and "error" not in response and isinstance(response.get("result"), dict)
+    return (isinstance(response, dict) and "error" not in response
+            and isinstance(result := response.get("result"), dict) and result.get("accepted") is not False)
 
 
 def refresh_status(payload: dict, event: str) -> bool:

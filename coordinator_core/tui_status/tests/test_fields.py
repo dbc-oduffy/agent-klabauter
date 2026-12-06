@@ -4,7 +4,8 @@ import json
 
 from coordinator_core.session import external_registry
 from coordinator_core.tui_status import fields
-from coordinator_core.tui_status.fields import format_line, resolve_name
+from coordinator_core.tui_status.fields import (canonical_line, payload_effort, payload_model, resolve_name,
+                                                spend_text)
 from pathlib import Path
 import pytest
 
@@ -56,7 +57,7 @@ def test_grok_session_absent_from_peers_resolves_from_active_sessions(tmp_path: 
     peers(tmp_path, monkeypatch, [])
     home = tmp_path / "grokhome"
     home.mkdir()
-    repo = tmp_path / "coordinator-content-repo"
+    repo = tmp_path / "DoE-claude"
     (repo / ".git").mkdir(parents=True)
     sid = "01a1c2d6-f3c4-7340-92bd-257341b50f06"
     (home / "active_sessions.json").write_text(json.dumps(
@@ -81,7 +82,7 @@ def test_agy_leg_record_resolves_roster_name(tmp_path: Path, monkeypatch: pytest
     peers(tmp_path, monkeypatch, [])
     legs = tmp_path / "unimatrix" / "agy-legs"
     legs.mkdir()
-    repo = tmp_path / "coordinator-content-repo"
+    repo = tmp_path / "DoE-claude"
     (repo / ".git").mkdir(parents=True)
     conv = "11111111-2222-3333-4444-555555555555"
     (legs / f"{conv}.json").write_text(json.dumps(
@@ -91,18 +92,25 @@ def test_agy_leg_record_resolves_roster_name(tmp_path: Path, monkeypatch: pytest
     assert resolve_name("agy", ["99999999-2222-3333-4444-555555555555"]) is None
 
 
-def test_format_line_unknown_slots_never_zero_or_full() -> None:
-    line = format_line(None, None, None)
-    assert line == "unknown · unknown · unknown"
+def test_canonical_line_unknown_slots_never_zero_or_full() -> None:
+    line = canonical_line()
+    assert line == "unknown · unknown · unknown · ▱▱▱▱▱ – · unknown"
     assert "0" not in line and "▰" not in line
 
 
-def test_format_line_observed_values_and_middle() -> None:
-    line = format_line("me", 40, 1.5, middle=("gpt", "high"))
-    assert line == "me · gpt · high · ▰▰▱▱▱ 40% ctx · ~$1.50"
-    assert format_line("me", 0, 0.0).endswith("▱▱▱▱▱ 0% ctx · ~$0.00")
+def test_canonical_line_observed_values_and_workflow() -> None:
+    line = canonical_line("me", "gpt", "high", 40, spend_text(1.5), "wf run-1 C1")
+    assert line == "me · gpt · high · ▰▰▱▱▱ 40% · ~$1.50 · wf run-1 C1"
+    assert canonical_line("me", "gpt", "high", 0, spend_text(0.0)).endswith("▱▱▱▱▱ 0% · ~$0.00")
 
 
-def test_format_line_partial_marks_cost_only_when_observed() -> None:
-    assert format_line("me", None, 2, partial=True).endswith("~$2.00+ [coverage incomplete]")
-    assert "incomplete" not in format_line("me", None, None, partial=True)
+def test_spend_partial_marks_cost_only_when_observed() -> None:
+    assert spend_text(2, partial=True) == "~$2.00+"
+    assert spend_text(None, partial=True) is None and spend_text(float("nan")) is None
+
+
+def test_payload_model_and_effort_read_every_host_key() -> None:
+    assert payload_model({"model": {"display_name": "Opus", "id": "o"}}) == "Opus"
+    assert payload_model({"model": "grok-5"}) == "grok-5" and payload_model({}) is None
+    assert payload_effort({"effort": {"level": "high"}}) == "high"
+    assert payload_effort({"model": {"reasoning_effort": "low"}}) == "low" and payload_effort({}) is None

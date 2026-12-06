@@ -183,12 +183,28 @@ def test_source_head_mirror_trailer(tmp_path):
     assert (got.sha, got.basis, got.engine_head) == (_SRC, "mirror-stamp", head)
 
 
-def test_source_head_mirror_subject_stamp(tmp_path):
+def _empty_subject_stamped_over_hand_commit(path: Path) -> str:
+    """The 96b6c73fd shape: an empty subject-stamped commit, no trailers, over a hand commit."""
+    _repo_with_commit(path, "hand landing", marker=True)
+    _git(path, "commit", "-q", "--allow-empty", "-m", f"publish [source-head {_SRC[:12]}]")
+    return _git(path, "rev-parse", "HEAD")
+
+
+def test_source_head_mirror_subject_only_stamp_is_unstamped(tmp_path):
     from coordinator_core.engine_version import resolve_engine_source_head
 
-    head = _repo_with_commit(tmp_path / "m", f"publish [source-head {_SRC[:12]}]", marker=True)
+    head = _empty_subject_stamped_over_hand_commit(tmp_path / "m")
     got = resolve_engine_source_head(tmp_path / "m")
-    assert (got.sha, got.basis, got.engine_head) == (_SRC[:12], "mirror-stamp", head)
+    assert (got.sha, got.basis, got.engine_head) == (None, "mirror-stamp", head)
+
+
+def test_source_head_mirror_subject_only_stamp_falls_to_the_stamp_file(tmp_path):
+    from coordinator_core.engine_version import resolve_engine_source_head
+
+    head = _empty_subject_stamped_over_hand_commit(tmp_path / "m")
+    _stamp(tmp_path / "m", f"sha:{_NEWER}\n")
+    got = resolve_engine_source_head(tmp_path / "m")
+    assert (got.sha, got.basis, got.engine_head) == (_NEWER, "stamp-file", head)
 
 
 def test_source_head_mirror_unstamped(tmp_path):

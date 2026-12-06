@@ -27,6 +27,22 @@ def _script(monkeypatch, *, prompt: str | None = None) -> str:
     )
 
 
+def test_a_ledger_beside_resume_rows_is_dropped_before_the_resume_binds_and_a_genuine_ledger_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
+    script = _script(monkeypatch)
+    misplaced = script.index("const _ledgerMisplaced = Array.isArray(_gate.resume_rows) && !!_gate.resume_ledger;")
+    drop = script.index("if (_ledgerMisplaced) { _gate = { ..._gate, resume_ledger: null }; }")
+    assert misplaced < drop < script.index("const _resumeLedger = !_halted && !!_gate.resume_ledger;")
+    assert "if (!_pivotResume && (_ledgerUnlanded.length || _ledgerDerived.length)) { _ledgerExec = true; }" in script
+
+
+def test_the_no_executor_halt_exempts_a_genuine_ledger_resume_and_sits_before_review_prep(monkeypatch: pytest.MonkeyPatch) -> None:
+    script = _script(monkeypatch)
+    guard = "_execLaunched === 0 && _unlaunched.length && (!_resumeLedger || _ledgerMisplaced)"
+    assert guard in script
+    assert script.index(guard) < script.index("const _reviewPaths = ")
+    assert "&& !r.kept_from) _execLaunched++;" in script
+
+
 def test_the_gate_schema_carries_resume_ledger() -> None:
     assert _GATE_SCHEMA["properties"]["resume_ledger"] == {"type": ["object", "null"]}
 
@@ -35,7 +51,7 @@ def test_resume_binds_the_plan_and_takes_the_xs_tail_before_any_plan_or_executor
     script = _script(monkeypatch)
     bind = script.index("const _resumeLedger = !_halted && !!_gate.resume_ledger;")
     assert (
-        "_planRel = _gate.resume_ledger.plan; if (_ledgerUnlanded.length || _ledgerDerived.length) { _ledgerExec = true; } "
+        "_planRel = _gate.resume_ledger.plan; if (!_pivotResume && (_ledgerUnlanded.length || _ledgerDerived.length)) { _ledgerExec = true; } "
         "else if (!_ledgerOwes) { _xsTail = true; }"
     ) in script[bind:]
     assert bind < script.index("label: 'plan'")

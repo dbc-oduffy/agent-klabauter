@@ -712,3 +712,28 @@ def test_query_specs_keeps_the_relay_containment(monkeypatch):
     monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(RELAY_BOX)])
     bad = {**RELAY_BOX, "transport": {**RELAY_BOX["transport"], "relay_key": "-oProxyCommand=x"}}
     assert box_transport.query_specs(bad, runner=_relay_runner([], SPECS_REPLY))["reason"] == "relay_key_invalid"
+
+
+def test_send_outcome_enqueued_is_not_an_ack():
+    reply = json.dumps({"sent": True, "box_id": "box-mac", "path": "p"})
+    out = box_transport.send_outcome(BOX, "s1", "hi", runner=_runner(reply))
+    assert out["outcome"] == "enqueued"
+    assert (out["transport_ok"], out["enqueued"], out["acked"]) == (True, True, False)
+
+
+def test_send_outcome_far_declined_reads_transport_ok_not_enqueued():
+    reply = json.dumps({"sent": False, "reason": "no_such_session"})
+    out = box_transport.send_outcome(BOX, "s1", "hi", runner=_runner(reply))
+    assert out["outcome"] == "far_declined"
+    assert (out["transport_ok"], out["enqueued"], out["acked"]) == (True, False, False)
+    assert out["reason"] == "no_such_session"
+
+
+def test_send_outcome_transport_failure_never_raises_or_claims_enqueue():
+    out = box_transport.send_outcome(BOX, "s1", "hi", runner=_runner("", returncode=255))
+    assert out["outcome"] == "transport_failed"
+    assert (out["transport_ok"], out["enqueued"], out["acked"]) == (False, False, False)
+    assert out["reason"] == "ssh_exit_255"
+    refused = box_transport.send_outcome({"box_id": "b"}, "s", "t", runner=_runner("{}"))
+    assert refused["outcome"] == "transport_failed"
+    assert refused["reason"] == "not_ssh_transport"

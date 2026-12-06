@@ -68,9 +68,9 @@ def test_data_root_colocated_hit(tmp_path, monkeypatch) -> None:
 
 
 def test_data_root_doe_resident_fallback(tmp_path, monkeypatch) -> None:
-    colocated_miss = tmp_path / "claude-klabauter-coordinator"
+    colocated_miss = tmp_path / "agent-klabauter-coordinator"
     colocated_miss.mkdir()
-    content_root_dir = tmp_path / "coordinator-content-repo"
+    content_root_dir = tmp_path / "DoE-claude"
     (content_root_dir / "coordinator" / "snippets").mkdir(parents=True)
 
     monkeypatch.setattr(cdr, "_colocated_root", lambda: colocated_miss)
@@ -83,7 +83,7 @@ def test_data_root_doe_resident_fallback(tmp_path, monkeypatch) -> None:
 
 
 def test_data_root_fail_loud_when_neither_rung_resolves(tmp_path, monkeypatch) -> None:
-    colocated_miss = tmp_path / "claude-klabauter-coordinator"
+    colocated_miss = tmp_path / "agent-klabauter-coordinator"
     colocated_miss.mkdir()
 
     monkeypatch.setattr(cdr, "_colocated_root", lambda: colocated_miss)
@@ -104,9 +104,9 @@ def test_data_root_fail_loud_when_neither_rung_resolves(tmp_path, monkeypatch) -
 
 
 def test_data_root_fail_loud_doe_candidate_missing(tmp_path, monkeypatch) -> None:
-    colocated_miss = tmp_path / "claude-klabauter-coordinator"
+    colocated_miss = tmp_path / "agent-klabauter-coordinator"
     colocated_miss.mkdir()
-    content_root_dir = tmp_path / "coordinator-content-repo"
+    content_root_dir = tmp_path / "DoE-claude"
     content_root_dir.mkdir()
 
     monkeypatch.setattr(cdr, "_colocated_root", lambda: colocated_miss)
@@ -122,7 +122,7 @@ def test_data_root_fail_loud_doe_candidate_missing(tmp_path, monkeypatch) -> Non
 
 
 def test_f2_oss_flat_layout_fallback_when_private_join_absent(tmp_path, monkeypatch) -> None:
-    colocated_miss = tmp_path / "claude-klabauter-coordinator"
+    colocated_miss = tmp_path / "agent-klabauter-coordinator"
     colocated_miss.mkdir()
     content_root_dir = tmp_path / "flat-content-root"
     (content_root_dir / "snippets").mkdir(parents=True)
@@ -136,7 +136,7 @@ def test_f2_oss_flat_layout_fallback_when_private_join_absent(tmp_path, monkeypa
 
 
 def test_f2_private_layout_still_wins_when_both_would_resolve(tmp_path, monkeypatch) -> None:
-    colocated_miss = tmp_path / "claude-klabauter-coordinator"
+    colocated_miss = tmp_path / "agent-klabauter-coordinator"
     colocated_miss.mkdir()
     content_root_dir = tmp_path / "both-content-root"
     (content_root_dir / "coordinator" / "snippets").mkdir(parents=True)
@@ -159,7 +159,7 @@ def test_f6_marketplace_cache_rung_claude_home_matches_registry_twin(tmp_path, m
     derived `.claude` dir, not under `CLAUDE_HOME` directly."""
     claude_home_env = tmp_path / "f6-claude-home-set-directly"
     claude_dir = claude_home_env / ".claude"
-    version_dir = claude_dir / "plugins" / "cache" / "coordinator-claude" / "coordinator" / "4.0.0"
+    version_dir = claude_dir / "plugins" / "cache" / "agent-coordinator" / "coordinator" / "4.0.0"
     (version_dir / "schemas").mkdir(parents=True)
     (version_dir / "schemas" / "coordinator-registry.manifest.json").write_text("{}")
 
@@ -177,7 +177,7 @@ def test_f6_marketplace_cache_rung_claude_home_matches_registry_twin(tmp_path, m
 
 def test_cdr_marketplace_cache_rung_excludes_unparseable_version_dirs(tmp_path, monkeypatch) -> None:
     claude_home_env = tmp_path / "hash-shaped-cache"
-    cache_parent = claude_home_env / ".claude" / "plugins" / "cache" / "coordinator-claude" / "coordinator"
+    cache_parent = claude_home_env / ".claude" / "plugins" / "cache" / "agent-coordinator" / "coordinator"
     (cache_parent / "0371a29ed35d").mkdir(parents=True)
     (cache_parent / "021d0d725330").mkdir(parents=True)
     (cache_parent / "1.2.3").mkdir(parents=True)
@@ -212,7 +212,7 @@ def test_f6_flat_layout_rung_claude_home_matches_registry_twin(tmp_path, monkeyp
 
 
 def test_codename_free_ladder_wins_before_registry_rung_real_delegation(tmp_path, monkeypatch) -> None:
-    colocated_miss = tmp_path / "claude-klabauter-coordinator"
+    colocated_miss = tmp_path / "agent-klabauter-coordinator"
     colocated_miss.mkdir()
 
     empty_claude_home = tmp_path / "isolated-claude-home"
@@ -250,7 +250,7 @@ def test_c1e_plugin_root_content_root_normalized_to_repo_root(tmp_path, monkeypa
     `<repo_root>/coordinator/coordinator/<dir_name>` -- a path that exists
     nowhere -- instead of the real `<repo_root>/coordinator/<dir_name>`.
     """
-    colocated_miss = tmp_path / "claude-klabauter-coordinator"
+    colocated_miss = tmp_path / "agent-klabauter-coordinator"
     colocated_miss.mkdir()
 
     empty_claude_home = tmp_path / "c1e-isolated-claude-home"

@@ -40,7 +40,7 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
 def _init_git_repo(root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "publish-dest-restore-test@claude-klabauter.test")
+    _git(root, "config", "user.email", "publish-dest-restore-test@agent-klabauter.test")
     _git(root, "config", "user.name", "Publish Dest Restore Test")
     _git(root, "config", "commit.gpgsign", "false")
 

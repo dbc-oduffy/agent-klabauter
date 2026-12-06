@@ -202,6 +202,37 @@ def test_repos_filter_accepts_hyphenated_and_dir_name_spellings_and_refusal_name
     assert _memo_sweep_ref_only({"repos": ["nope"]}, repo_root=None)["exit_code"] == 1
 
 
+def test_repos_filter_resolves_a_receiver_em_id_to_its_registry_key_and_still_refuses_unknown_ids(fleet, monkeypatch):
+    sub = fleet["tmp"] / "em-home"
+    sub.mkdir()
+    home = _make_claude_home(sub, {"agent_klabauter": fleet["alpha"], "beta": fleet["beta"]})
+    monkeypatch.setenv("CLAUDE_HOME", str(home))
+
+    got = _memo_sweep_ref_only({"repos": ["agent-klabauter-em"]}, repo_root=None)
+    assert list(got["repos"]) == ["agent_klabauter"]
+
+    assert _memo_sweep_ref_only({"repos": ["nope-em"]}, repo_root=None)["exit_code"] == 1
+
+
 @pytest.mark.parametrize("params", [{"dry_run": "no"}, {"limit": 0}, {"repos": "alpha"}, {"surprise": 1}])
 def test_bad_params_are_setup_errors(params, fleet):
     assert _memo_sweep_ref_only(params, repo_root=None)["exit_code"] == 1
+
+
+def test_send_hint_names_the_registry_key_the_sweep_accepts(capsys):
+    import importlib.util
+    import sys
+    from importlib.machinery import SourceFileLoader
+
+    script = Path(__file__).resolve().parents[4] / "coordinator" / "bin" / "cross-repo-memo.py"
+    if str(script.parent) not in sys.path:
+        sys.path.insert(0, str(script.parent))
+    loader = SourceFileLoader("cross_repo_memo_sweep_hint", str(script))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+
+    assert mod._print_receiver_file_absent("/x/inbox/m.md", {"to": "agent-klabauter-em", "anchored": True}) is True
+    hint = capsys.readouterr().out
+    assert "--repo agent_klabauter`" in hint
+    assert "agent-klabauter-em" not in hint

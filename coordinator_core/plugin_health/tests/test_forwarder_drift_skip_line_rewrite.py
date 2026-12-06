@@ -29,5 +29,5 @@ def test_extension_axis_skip_line_never_names_content_root_literally(tmp_path: P
     lines, _mismatch = fd._check_extension_axis(None, settings_bin)
 
     joined = "\n".join(lines)
-    assert "coordinator-content-repo" not in joined
+    assert "DoE-claude" not in joined
     assert "coordinator-content-repo" not in joined.lower()

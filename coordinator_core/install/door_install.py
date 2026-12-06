@@ -50,7 +50,7 @@ Verified live on this box (2026-08-21), not assumed:
     hazard, and removing it uniformly (not just under `sys.platform ==
     "win32"`) is simpler than adding a platform branch to a one-line
     unlink for a file this module already knows the exact name of.
-  - `~/.coordinator-claude-settings/bin` sits EARLIER on PATH than
+  - `~/.agent-coordinator-settings/bin` sits EARLIER on PATH than
     `<interpreter>/Scripts`, where the pip/editable-install
     `coordinator-invoke.exe` console-script entrypoint already lives
     (`docs/install/agent-install-manifest.json`'s own
@@ -143,7 +143,11 @@ import time
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
 
-from coordinator_core._settings_home import FORBID_REAL_SETTINGS_HOME_ENV
+from coordinator_core._settings_home import (
+    FORBID_REAL_SETTINGS_HOME_ENV,
+    LEGACY_SETTINGS_DIR_NAME,
+    SETTINGS_DIR_NAME,
+)
 from coordinator_core.install.engine_root_for_install import is_scratch_engine_root
 from coordinator_core.warm.door import build as door_build
 from coordinator_core.warm.engine_root import is_engine_root
@@ -234,6 +238,7 @@ class ScratchEngineRootRefused(DoorInstallError):
 
 
 _FORBID_REAL_SETTINGS_HOME_ENV = FORBID_REAL_SETTINGS_HOME_ENV
+_SETTINGS_DIR_NAMES = (SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME)
 
 
 def _under_test_or_sandbox() -> bool:
@@ -254,14 +259,15 @@ def _real_settings_homes() -> "list[str]":
         try:
             import pwd
 
-            homes.append(str(Path(pwd.getpwuid(os.getuid()).pw_dir) / ".coordinator-claude-settings"))
+            account_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+            homes.extend(str(account_home / n) for n in _SETTINGS_DIR_NAMES)
         except (KeyError, ImportError, OSError):
             pass
     elif not forbidden:
         # No account-home database on Windows; a quarantined run names the live home through
         # the forbid env above, so only an unquarantined run falls back to the profile.
         try:
-            homes.append(str(Path.home() / ".coordinator-claude-settings"))
+            homes.extend(str(Path.home() / n) for n in _SETTINGS_DIR_NAMES)
         except (RuntimeError, KeyError):
             pass
     return [os.path.normcase(os.path.realpath(h)) for h in homes]
@@ -370,7 +376,7 @@ def _current_source_fingerprint() -> "dict[str, str]":
 
     return {
         path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in (*build_posix._SOURCES, build_posix._HEADER)
+        for path in (*build_posix._SOURCES, build_posix._HEADER, build_posix._ENV_SET_HEADER)
     }
 
 
@@ -950,6 +956,19 @@ def _remove_shadowing_forwarder_siblings(bin_dst: Path) -> "list[Path]":
     return removed
 
 
+def _land_record(source: Path, dest: Path) -> None:
+    """Makes `dest` describe the image just installed beside it: copies `source` over it, or
+    removes `dest` when `source` is absent so a record of the replaced image never outlives it."""
+    if source.exists():
+        shutil.copy2(source, dest)
+        return
+    print(f"[door-install] WARNING: no prebuilt provenance at {source} -- installing without one", file=sys.stderr)
+    try:
+        dest.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def _install_windowless_image(bin_dst: Path, image: Path, provenance: Path) -> None:
     """Lands the windowless twin and its provenance beside the door. A source
     that does not exist is skipped with a warning: the `hook-run` slot then
@@ -962,8 +981,7 @@ def _install_windowless_image(bin_dst: Path, image: Path, provenance: Path) -> N
         return
     dest = windowless_image_path(bin_dst)
     _replace_possibly_running_image(image, dest)
-    if provenance.exists():
-        shutil.copy2(provenance, bin_dst / (WINDOWLESS_IMAGE_NAME + ".provenance.json"))
+    _land_record(provenance, bin_dst / (WINDOWLESS_IMAGE_NAME + ".provenance.json"))
 
 
 LaunchProbe = Callable[[Path], "tuple[bool, str]"]
@@ -1055,16 +1073,26 @@ def _decline_native_door(bin_dst: Path, why: str, *, degrade: bool) -> "DoorRout
 
 
 def _raise_if_installed_images_stale(bin_dst: Path, dest_exe: Path) -> None:
-    """Raises `DoorInstallError` naming each installed image whose bytes differ
-    from the committed prebuilt (main door, and the windowless twin where one is
-    installed), with both short hashes. Writes nothing.
+    """Raises `DoorInstallError` naming each installed image that is a build
+    behind. Writes nothing.
 
-    Windows only: POSIX ships no committed prebuilt (`_current_source_fingerprint`).
-    An image that is not the prebuilt's bytes still passes when its own
-    sidecar records this tree's current door sources (a compile-fresh install,
-    main door and windowless twin alike).
-    An unreadable prebuilt is no oracle: the presence verdict stands."""
+    Windows: images whose bytes differ from the committed prebuilt (main door,
+    and the windowless twin where one is installed), with both short hashes. An
+    image that is not the prebuilt's bytes still passes when its own sidecar
+    records this tree's current door sources (a compile-fresh install, main door
+    and windowless twin alike). An unreadable prebuilt is no oracle: the
+    presence verdict stands.
+
+    POSIX: ships no committed prebuilt (`_current_source_fingerprint`), so the
+    verdict is `verify_installed_provenance`'s `"stale"` leg -- the sidecar's
+    recorded door sources differ from this tree's. Any other status keeps the
+    presence verdict."""
     if sys.platform != "win32":
+        verdict = verify_installed_provenance(bin_dst)
+        if verdict.status == "stale":
+            raise DoorInstallError(
+                f"door_install: check failed -- STALE: {verdict.detail} (in {bin_dst}; would reinstall)"
+            )
         return
     pairs = [(dest_exe, _PREBUILT_DOOR_EXE)]
     windowless = windowless_image_path(bin_dst)
@@ -1127,7 +1155,9 @@ def install_door(
     convention `substrate.py`'s own forwarder writers use. On Windows it
     also compares the installed door (and `door-w.exe`, where installed)
     against the committed prebuilt and raises `STALE` on a difference; it
-    does not rebuild (that is `rebuild_and_verify_prebuilt()`'s job).
+    does not rebuild (that is `rebuild_and_verify_prebuilt()`'s job). On POSIX
+    it raises `STALE` when the sidecar's recorded door sources differ from
+    `engine_root`'s.
     A real install from an engine root under a repo `scratch/` dir raises
     `ScratchEngineRootRefused` before writing.
 
@@ -1280,7 +1310,7 @@ def install_door(
                 _gate_on_launch(_PREBUILT_DOOR_EXE)
                 _replace_possibly_running_image(_PREBUILT_DOOR_EXE, dest_exe)
                 print(f"[door-install] copied prebuilt {_PREBUILT_DOOR_EXE} -> {dest_exe}")
-                shutil.copy2(_PREBUILT_PROVENANCE, dest_provenance)
+                _land_record(_PREBUILT_PROVENANCE, dest_provenance)
                 _install_windowless_image(bin_dst, _PREBUILT_WINDOWLESS_EXE, _WINDOWLESS_PREBUILT_PROVENANCE)
             else:
                 from coordinator_core.temp_layout import managed_temp_dir
@@ -1304,27 +1334,10 @@ def install_door(
             _gate_on_launch(_PREBUILT_DOOR_EXE)
             _replace_possibly_running_image(_PREBUILT_DOOR_EXE, dest_exe)
             print(f"[door-install] copied prebuilt {_PREBUILT_DOOR_EXE} -> {dest_exe}")
+            # invariant: the door's record is rewritten before the windowless twin, so a twin
+            # failure cannot leave the new image beside the old record.
+            _land_record(_PREBUILT_PROVENANCE, dest_provenance)
             _install_windowless_image(bin_dst, _PREBUILT_WINDOWLESS_EXE, _WINDOWLESS_PREBUILT_PROVENANCE)
-            if _PREBUILT_PROVENANCE.exists():
-                shutil.copy2(_PREBUILT_PROVENANCE, dest_provenance)
-            else:
-                # A missing prebuilt sidecar next to a present prebuilt exe used
-                # to be a SILENT skip while the exe copy above is unconditional
-                # -- that asymmetry is exactly how a destination keeps a stale
-                # record: the binary changes, nothing tells the sidecar to. A
-                # record describing a different binary is worse than no record
-                # at all, so any pre-existing destination sidecar is removed
-                # rather than left to misdescribe the binary this call just
-                # installed.
-                print(
-                    f"[door-install] WARNING: no prebuilt provenance at "
-                    f"{_PREBUILT_PROVENANCE} -- installing without one",
-                    file=sys.stderr,
-                )
-                try:
-                    dest_provenance.unlink()
-                except FileNotFoundError:
-                    pass
         else:
             door_build.build(engine_root, output=dest_exe)
             _gate_on_launch(dest_exe)
@@ -1842,8 +1855,8 @@ def engine_carries_entrypoint_script(engine_root: Path, name: str) -> bool:
         it.
       - RENAME. `setup/percolate-hooks/percolate-store.yaml`'s `substitute`
         section rewrites repo-identifying names at publish time, so
-        `check-claude-klabauter-doctor-sentinel.sh` lands as
-        `check-claude-klabauter-doctor-sentinel.py`. The script IS published;
+        `check-agent-klabauter-doctor-sentinel.sh` lands as
+        `check-agent-klabauter-doctor-sentinel.py`. The script IS published;
         the NAME the door would ask for is not.
 
     Measured 2026-08-29: 14 of 365 door-eligible names had no script under
@@ -1857,7 +1870,7 @@ def engine_carries_entrypoint_script(engine_root: Path, name: str) -> bool:
     fall_through` spawns `<engine_root>\\coordinator\\bin\\<name>.py` -- the
     same absent path. And on Windows the `.exe` outranks the `.cmd` in
     PATHEXT, so the broken image SHADOWS the `publish.cmd` forwarder that
-    does work (it resolves claude-klabauter's own tree via `_resolve_claude_klabauter.py`). The
+    does work (it resolves agent-klabauter's own tree via `_resolve_agent_klabauter.py`). The
     net effect is a name that worked before it was cut over and fails after.
 
     Checked at INSTALL time, against the root actually being installed from,
@@ -1989,7 +2002,7 @@ def launcher_is_installable(engine_root: Path, name: str) -> bool:
       1. THE EXCLUDED AND THE RENAMED. `coordinator/bin/<name>.py` exists HERE
          and not in the engine -- the publisher chain that produces the mirror
          (`publish`, `percolate-push`, `percolate-round`,
-         `coordinator-publish`), claude-klabauter's own migrations and probes, and the
+         `coordinator-publish`), agent-klabauter's own migrations and probes, and the
          names `percolate-store.yaml`'s `substitute` section rewrites. These
          get no launcher: they are repo-side tools, run from their own
          checkout, and PM-ruled 2026-08-29 ("we shouldn't need a publish.exe

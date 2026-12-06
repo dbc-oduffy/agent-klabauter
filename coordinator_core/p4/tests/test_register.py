@@ -265,9 +265,9 @@ class TestRootContainsCaseHandling:
             assert result is False
 
     def test_sibling_directory_sharing_a_name_prefix_is_still_refused(self, tmp_path):
-        real_repo = tmp_path / "claude-klabauter"
+        real_repo = tmp_path / "agent-klabauter"
         real_repo.mkdir()
-        sibling = tmp_path / "claude-klabauter-other"
+        sibling = tmp_path / "agent-klabauter-other"
         sibling.mkdir()
 
         assert register._root_contains(str(sibling), real_repo.resolve()) is False

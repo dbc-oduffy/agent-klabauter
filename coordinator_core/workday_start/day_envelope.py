@@ -45,9 +45,9 @@ LIVE_STUB_STATES = frozenset({"ready_to_fire", "in_flight"})
 SHIPPED_PLAN_STATUSES = frozenset({"implemented", "shipped"})
 CLEAN_WORKTREE_STATES = frozenset({"empty-clean", "dirty-benign", "commits-clean"})
 
-_WORKING_REPO_KEY = "engine.working_repos.claude_klabauter"
-_CLAUDE_KLABAUTER_REPO_ID = "claude-klabauter"
-_KLABAUTER_MARKER = "# claude-klabauter"
+_WORKING_REPO_KEY = "engine.working_repos.agent_klabauter"
+_AGENT_KLABAUTER_REPO_ID = "agent-klabauter"
+_KLABAUTER_MARKER = "# agent-klabauter"
 _MODEL_RE = re.compile(r'"model":\s*"([^"]*)"')
 _AGENT_MARKER = "/.claude/worktrees/agent-"
 
@@ -240,12 +240,12 @@ def _is_readable_file(path: Path) -> bool:
 def _bin_sentinel(repo_root: Path) -> Result:
     sentinel = _BIN_DIR / "archive-stamp-cli.py"
     if not _BIN_DIR.is_dir():
-        detail = f"CLAUDE-KLABAUTER-BIN PROBE: '{_BIN_DIR}' missing; wrong checkout or stale clone"
+        detail = f"AGENT-KLABAUTER-BIN PROBE: '{_BIN_DIR}' missing; wrong checkout or stale clone"
     elif not _is_readable_file(sentinel):
-        detail = f"CLAUDE-KLABAUTER-BIN PROBE: sentinel '{sentinel}' missing or unreadable; restore it with `git checkout -- {sentinel}`"
+        detail = f"AGENT-KLABAUTER-BIN PROBE: sentinel '{sentinel}' missing or unreadable; restore it with `git checkout -- {sentinel}`"
     else:
         return [], []
-    return [build_directive("d-claude-klabauter-bin-sentinel", _PROBES_CLI, ["claude-klabauter-bin-sentinel"], detail)], []
+    return [build_directive("d-agent-klabauter-bin-sentinel", _PROBES_CLI, ["agent-klabauter-bin-sentinel"], detail)], []
 
 
 def _is_engine_authoring_tree(repo_root: Path) -> bool:
@@ -259,7 +259,7 @@ def _is_engine_authoring_tree(repo_root: Path) -> bool:
         manifest = json.loads((repo_root / "docs" / "install" / "agent-install-manifest.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return isinstance(manifest, dict) and manifest.get("repo_id") == _CLAUDE_KLABAUTER_REPO_ID
+    return isinstance(manifest, dict) and manifest.get("repo_id") == _AGENT_KLABAUTER_REPO_ID
 
 
 def _same_path(a: str, b: str) -> bool:

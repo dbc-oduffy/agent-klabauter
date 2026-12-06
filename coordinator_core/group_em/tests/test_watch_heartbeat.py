@@ -254,7 +254,7 @@ def test_every_successful_write_populates_writer_session_id(tmp_path: Path) -> N
 def _armed(tmp_path, now, subscribed_peers: int = 1, declinations=None):
     watch_heartbeat.stamp(
         str(tmp_path), holder_session_id="group-em-1", declinations=list(declinations or []),
-        interval_seconds=30.0, holder_name="claude-klabauter-ad", now_epoch=now,
+        interval_seconds=30.0, holder_name="agent-klabauter-ad", now_epoch=now,
         writer_session_id="w1", subscribed_peers=subscribed_peers,
     )
     return watch_heartbeat.read_liveness(str(tmp_path), now_epoch=now + 3.0)
@@ -263,7 +263,7 @@ def _armed(tmp_path, now, subscribed_peers: int = 1, declinations=None):
 def test_a_quiet_live_watch_reads_alive_not_idle(tmp_path: Path) -> None:
     text = watch_heartbeat.human_verdict(_armed(tmp_path, time.time()))
     assert text.startswith("ALIVE")
-    assert "claude-klabauter-ad" in text
+    assert "agent-klabauter-ad" in text
     assert "Quiet is the normal state" in text
 
 
@@ -605,12 +605,12 @@ def test_process_confirmed_alive_none_with_a_pid_but_no_birth_epoch() -> None:
 def test_human_verdict_names_both_the_holder_and_its_session_id(tmp_path: Path) -> None:
     watch_heartbeat.stamp(
         str(tmp_path), holder_session_id="session-a", declinations=[],
-        interval_seconds=30.0, holder_name="claude-klabauter-em",
+        interval_seconds=30.0, holder_name="agent-klabauter-em",
         writer_session_id="w1",
     )
     liveness = watch_heartbeat.read_liveness(str(tmp_path))
     text = watch_heartbeat.human_verdict(liveness)
-    assert "claude-klabauter-em" in text
+    assert "agent-klabauter-em" in text
     assert "session-a" in text
 
 
@@ -628,12 +628,12 @@ def test_human_verdict_disambiguates_two_holders_sharing_one_name(tmp_path: Path
 
     watch_heartbeat.stamp(
         str(repo_a), holder_session_id="session-a", declinations=[],
-        interval_seconds=30.0, holder_name="claude-klabauter-em",
+        interval_seconds=30.0, holder_name="agent-klabauter-em",
         writer_session_id="w1",
     )
     watch_heartbeat.stamp(
         str(repo_b), holder_session_id="session-b", declinations=[],
-        interval_seconds=30.0, holder_name="claude-klabauter-em",
+        interval_seconds=30.0, holder_name="agent-klabauter-em",
         writer_session_id="w2",
     )
 
@@ -875,3 +875,59 @@ def test_destroyed_tick_trace_renders_only_for_a_destroyed_tick_with_declination
     assert watch_heartbeat.destroyed_tick_trace({**base, "prior_tick_source": "monitor"}) is None
     assert watch_heartbeat.destroyed_tick_trace({**base, "prior_declination_count": 0}) is None
     assert watch_heartbeat.destroyed_tick_trace({"tick_source": "monitor"}) is None
+
+
+def _holder_row(**over) -> dict:
+    return {
+        "box_id": "box-far", "session_id": "sid-new", "peer_name": "new-em", "nominated_at": "2026-11-30T10:00:00Z",
+        "remote": True, "live": True, "entry_status": "verified", **over,
+    }
+
+
+def _network(row, holder="sid-old", local="box-near"):
+    return watch_heartbeat.displacement_record(
+        "/unused", holder, "writer", network_holder=row, local_box_id=local
+    )
+
+
+def test_network_holder_on_another_box_displaces_and_is_shaped_like_a_watch_record() -> None:
+    record = _network(_holder_row())
+    assert record == {
+        "holder_session_id": "sid-new", "holder_name": "new-em", "box_id": "box-far", "source": "network",
+    }
+
+
+def test_same_session_id_on_a_different_box_is_a_different_holder() -> None:
+    assert _network(_holder_row(session_id="sid-old"), holder="sid-old") is not None
+
+
+def test_own_box_and_session_never_displaces_even_when_the_row_omits_box_id() -> None:
+    assert _network(_holder_row(box_id="box-near", session_id="sid-old", remote=False)) is None
+    assert _network(_holder_row(box_id=None, session_id="sid-old")) is None
+
+
+def test_a_local_successor_on_this_box_displaces() -> None:
+    assert _network(_holder_row(box_id="box-near", remote=False)) is not None
+
+
+@pytest.mark.parametrize(
+    "over", [{"entry_status": "pending"}, {"entry_status": "rejected"}, {"live": False}, {"session_id": ""}]
+)
+def test_an_unverified_ended_or_nameless_network_row_leaves_the_holder_standing(over) -> None:
+    assert _network(_holder_row(**over)) is None
+
+
+def test_network_mode_needs_a_known_local_box_and_holder() -> None:
+    assert _network(_holder_row(), local=None) is None
+    assert _network(_holder_row(), holder="") is None
+    assert _network("not-a-row") is None
+
+
+def test_network_mode_does_not_read_the_watch_file(tmp_path: Path) -> None:
+    watch_heartbeat.stamp(
+        str(tmp_path), holder_session_id="them", declinations=[], interval_seconds=1380.0, writer_session_id="w"
+    )
+    own = _holder_row(box_id="box-near", session_id="me")
+    assert watch_heartbeat.displacement_record(
+        str(tmp_path), "me", "x", network_holder=own, local_box_id="box-near"
+    ) is None

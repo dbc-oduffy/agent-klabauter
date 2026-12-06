@@ -12,7 +12,7 @@ from cc_invoke import require_dispatch_engine_on_path  # noqa: E402
 
 
 def _import_main():
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.register_discovered_repos import main as _op_main
     return _op_main
 
@@ -22,7 +22,7 @@ def main() -> None:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"register-discovered-repos.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"register-discovered-repos.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         sys.exit(0)
     except ImportError as exc:
         print(

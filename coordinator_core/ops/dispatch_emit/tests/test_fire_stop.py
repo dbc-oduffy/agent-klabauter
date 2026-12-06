@@ -29,9 +29,10 @@ class FakePs:
     NoSuchProcess = _Gone
     AccessDenied = _Denied
 
-    def __init__(self, table, immortal=(), vanish_on_ppid=()):
+    def __init__(self, table, immortal=(), vanish_on_ppid=(), listed=()):
         self.table, self.immortal, self.ended = dict(table), set(immortal), []
         self.vanish_on_ppid = set(vanish_on_ppid)
+        self.listed = list(listed)
         ps = self
 
         class Process:
@@ -58,7 +59,8 @@ class FakePs:
                     kids = [p for p, row in ps.table.items() if row["ppid"] in frontier]
                     out += [Process(p) for p in kids]
                     frontier = kids if recursive else []
-                return out
+                have = {q.pid for q in out}
+                return out + [Process(p) for p in ps.listed if p in ps.table and p not in have]
 
             def terminate(self):
                 if self.pid not in ps.immortal and self.pid in ps.table:
@@ -121,6 +123,53 @@ def test_vanished_child_mid_walk_does_not_abort_the_driver_stop(tmp_path):
     assert DRIVER in ps.ended and 401 in ps.ended and 301 in ps.ended
     assert out["survivors"] == [] and DRIVER in out["stopped"]
     assert 900 in ps.table
+
+
+def test_child_born_before_the_driver_is_never_ended_or_listed(tmp_path):
+    path, record = _fire(tmp_path)
+    table = _table(path)
+    table[24016] = {"ppid": DRIVER, "argv": ["grok-coordinator.exe"], "created": BORN - 3600}
+    ps = FakePs(table)
+    out = fire_stop.stop_fire(path, record, ps)
+    assert 24016 in ps.table and 24016 not in ps.ended
+    assert 24016 not in out["stopped"] and 24016 not in out["survivors"] and out["refused"] == [24016]
+    assert out["stopped"] == [DRIVER, 201, 301, 401]
+
+
+def test_listed_pid_outside_the_driver_tree_is_never_ended_or_listed(tmp_path):
+    path, record = _fire(tmp_path)
+    ps = FakePs(_table(path), listed=[900])
+    out = fire_stop.stop_fire(path, record, ps)
+    assert 900 in ps.table and 900 not in ps.ended and 900 not in out["stopped"]
+    assert out["stopped"] == [DRIVER, 201, 301, 401]
+
+
+def test_descendant_of_a_refused_child_is_refused_too(tmp_path):
+    path, record = _fire(tmp_path)
+    table = _table(path)
+    table[24016] = {"ppid": DRIVER, "argv": ["old"], "created": BORN - 3600}
+    table[24017] = {"ppid": 24016, "argv": ["child"], "created": BORN + 5}
+    ps = FakePs(table)
+    out = fire_stop.stop_fire(path, record, ps)
+    assert {24016, 24017} <= set(ps.table) and out["refused"] == [24016, 24017]
+
+
+def test_pid_absent_before_it_is_signalled_is_not_reported_stopped(tmp_path):
+    path, record = _fire(tmp_path)
+    ps = FakePs(_table(path), vanish_on_ppid={201})
+    out = fire_stop.stop_fire(path, record, ps)
+    assert 201 not in out["stopped"] and 201 not in ps.ended
+    assert DRIVER in out["stopped"] and 301 in out["stopped"]
+
+
+def test_cancel_through_stop_run_fires_skips_foreign_pids(tmp_path):
+    path, _ = _fire(tmp_path)
+    table = _table(path)
+    table[24016] = {"ppid": DRIVER, "argv": ["grok-coordinator.exe"], "created": BORN - 3600}
+    ps = FakePs(table, listed=[900])
+    out = fire_stop.stop_run_fires(tmp_path, RUN, ps)
+    assert out["stopped"] == [DRIVER, 201, 301, 401] and out["survivors"] == []
+    assert {24016, 900} <= set(ps.table)
 
 
 def test_driver_surviving_terminate_and_kill_is_a_survivor_not_stopped(tmp_path):

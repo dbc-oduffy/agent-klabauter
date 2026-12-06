@@ -12,7 +12,7 @@ _MODULE_PATH = (
     pathlib.Path(__file__).resolve().parents[3]
     / "dist"
     / "mirror-native"
-    / "claude-klabauter"
+    / "agent-klabauter"
     / ".github"
     / "scripts"
     / "check-persona-names.py"
@@ -29,28 +29,28 @@ def _load_module():
 
 def test_home_directory_path_is_a_finding():
     module = _load_module()
-    text = "/Users/dbc-example-operator/repos/claude-klabauter"
+    text = "/Users/dbc-example-operator/repos/agent-klabauter"
     spans = module.permitted_spans(text, "some/file.py")
     assert spans == [], f"home-directory path was wrongly permitted: {spans}"
 
 
 def test_backslash_predecessor_home_path_is_a_finding():
     module = _load_module()
-    text = r"C:\Users\dbc-example-operator/claude-klabauter"
+    text = r"C:\Users\dbc-example-operator/agent-klabauter"
     spans = module.permitted_spans(text, "some/file.py")
     assert spans == [], f"backslash-predecessor home path was wrongly permitted: {spans}"
 
 
 def test_tilde_predecessor_home_path_is_a_finding():
     module = _load_module()
-    text = "~/dbc-example-operator/repos/claude-klabauter"
+    text = "~/dbc-example-operator/repos/agent-klabauter"
     spans = module.permitted_spans(text, "some/file.py")
     assert spans == [], f"tilde-predecessor home path was wrongly permitted: {spans}"
 
 
 def test_genuine_owner_repo_slug_still_permitted():
     module = _load_module()
-    text = "See dbc-oduffy/claude-klabauter for details."
+    text = "See dbc-oduffy/agent-klabauter for details."
     spans = module.permitted_spans(text, "some/file.py")
     assert len(spans) == 1
     start, end = spans[0]
@@ -59,7 +59,7 @@ def test_genuine_owner_repo_slug_still_permitted():
 
 def test_github_url_still_permitted():
     module = _load_module()
-    text = "Clone from https://github.com/dbc-oduffy/claude-klabauter.git"
+    text = "Clone from https://github.com/dbc-oduffy/agent-klabauter.git"
     spans = module.permitted_spans(text, "some/file.py")
     assert len(spans) == 1
     start, end = spans[0]
@@ -68,7 +68,7 @@ def test_github_url_still_permitted():
 
 def test_slug_at_start_of_line_still_permitted():
     module = _load_module()
-    text = "dbc-oduffy/claude-klabauter is the source repo."
+    text = "dbc-oduffy/agent-klabauter is the source repo."
     spans = module.permitted_spans(text, "some/file.py")
     assert len(spans) == 1
     start, end = spans[0]
@@ -78,7 +78,7 @@ def test_slug_at_start_of_line_still_permitted():
 def test_slug_after_punctuation_still_permitted():
     module = _load_module()
     for prefix, suffix in [("(", ")"), ('"', '"'), ("[", "]"), (": ", "")]:
-        text = f"see {prefix}dbc-oduffy/claude-klabauter{suffix} for details"
+        text = f"see {prefix}dbc-oduffy/agent-klabauter{suffix} for details"
         spans = module.permitted_spans(text, "some/file.py")
         assert len(spans) == 1, f"prefix {prefix!r} unexpectedly excluded: {spans}"
         start, end = spans[0]

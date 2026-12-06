@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# quick-wrap-assemble — CLI trampoline over claude-klabauter
+# quick-wrap-assemble — CLI trampoline over agent-klabauter
 # coordinator_core.quick_wrap_assemble (the computed-skill assembler for
 # `/quick-wrap`'s four-condition entry test). Direct-import variant
 # (template-variant #1, mirrors coordinator/bin/pickup-assemble).

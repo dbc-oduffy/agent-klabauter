@@ -1,4 +1,4 @@
-"""A relayed-memo ask registers its own text as R1; each session PM turn it does not cover is an open row."""
+"""A relayed-memo ask registers its own text as R1 and embeds no session PM turn its text does not quote."""
 
 from __future__ import annotations
 
@@ -38,6 +38,8 @@ def test_relayed_ask_registers_only_its_text(tmp_path: Path, monkeypatch: pytest
     Path(record_homes.home_dir(str(tmp_path), "sizings")).mkdir(parents=True)
     window = [{"turn": n, "ts": "2026-10-08T10:00:00Z", "text": f"session chatter {n}"} for n in range(44, 48)]
     monkeypatch.setattr(pm_turns, "bound_window", lambda *_a, **_k: list(window))
+    monkeypatch.setattr(pm_turns, "read_turns", lambda start, end, cwd=None: {
+        "turns": [{"turn": start, "prompt": f"session chatter {start}"}]})
     path = Path(record_homes.record_path(str(tmp_path), "sizings", "2026-10-14-relayed.yaml"))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(_DRAFT, encoding="utf-8")
@@ -50,12 +52,10 @@ def test_relayed_ask_registers_only_its_text(tmp_path: Path, monkeypatch: pytest
 
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     register = doc["requirement_register"]
-    assert [r["source_text"] for r in register["rows"]] == [
-        ASK, *[f"session chatter {n}" for n in range(44, 48)]
-    ]
+    assert [r["source_text"] for r in register["rows"]] == [ASK]
     assert "unrelated_turns" not in register
-    assert [e["turn"] for e in doc["pm_verbatims"]] == [44, 45, 46, 47]
+    assert "pm_verbatims" not in doc
     assert rr.coverage_gaps(doc) == []
     items = rl.read_ledger(tmp_path, tmp_path / RECORD_DIR_ROOT / RUN).items
-    assert [i.id for i in items] == ["R1", "T44", "T45", "T46", "T47"]
+    assert [i.id for i in items] == ["R1"]
     assert items[0].origin == "relayed"

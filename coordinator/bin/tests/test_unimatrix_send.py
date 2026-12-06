@@ -20,7 +20,14 @@ _ENTRIES = [
 
 
 def _rows(out):
-    return [ln.split("\t") for ln in out.strip().split("\n")[1:-1]]
+    return [ln.split("\t") for ln in out.strip().split("\n")[1:] if "\t" in ln]
+
+
+@pytest.fixture(autouse=True)
+def _isolated_host_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    for key, sub in (("CLAUDE_CONFIG_DIR", "claude"), ("VIBE_HOME", "vibe"), ("COORDINATOR_SETTINGS_HOME", "settings"),
+                     ("XDG_DATA_HOME", "xdg")):
+        monkeypatch.setenv(key, str(tmp_path / "host" / sub))
 
 
 def test_list_names_a_far_box_by_member_host_never_an_ip_octet(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -46,12 +53,12 @@ def test_list_without_router_lists_sessions_dir_and_succeeds(monkeypatch: pytest
         rc = us.main(["--list", "--endpoint-dir", d])
     cap = capsys.readouterr()
     rows = _rows(cap.out)
-    assert rc == 0 and cap.out.split("\n")[0] == "NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tPENDING"
+    assert rc == 0 and cap.out.split("\n")[0] == "NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tALIVE\tPENDING"
     assert [r[0] for r in rows] == ["mac-claude", "codex-x", "dp-claude"]
     assert [r[3] for r in rows] == ["claude", "codex", "claude"]
     assert rows[2][1] == "machine-b" and rows[0][1] == rows[1][1] != "machine-b"
     assert [r[2] for r in rows] == ["yes", "yes", "no"]
-    assert all(r[4] == "local record" for r in rows)
+    assert all(r[4] == "local record" and r[5] == "-" for r in rows)
     assert "When the router is reachable, use unimatrix-send.py --to <listed-name> <message>" in cap.out
 
 
@@ -241,8 +248,8 @@ def test_list_prints_agents_rows_with_box_and_vendor(monkeypatch: pytest.MonkeyP
                        {"name": "sess", "box": "machine-b", "vendor": "claude", "this_box": True}]}
     rc, fake = _run(monkeypatch, resp, ["--list"])
     out = capsys.readouterr().out.split("\n")
-    assert out[0] == "NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tPENDING"
-    assert rc == 0 and out[1:3] == ["p\tmac\tno\tcodex\tready\t-", "sess\tmachine-b\tyes\tclaude\tsession\t-"]
+    assert out[0] == "NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tALIVE\tPENDING"
+    assert rc == 0 and out[1:3] == ["p\tmac\tno\tcodex\tready\t-\t-", "sess\tmachine-b\tyes\tclaude\tsession\tunknown\t-"]
     assert "stale" not in "".join(out) and "q" not in out
     assert "unimatrix-send.py --to <listed-name> <message>" in out[-2]
     assert fake.reqs[0]["as"] == "cli"
@@ -256,7 +263,7 @@ def test_list_renders_each_codex_peers_pending_count_and_oldest_age(monkeypatch:
                               "idle": {"pending": 0, "oldest_age_s": 0.0, "failed": []}}}
     rc, _ = _run(monkeypatch, resp, ["--list"])
     out = capsys.readouterr().out.split("\n")
-    assert rc == 0 and [row.split("\t")[5] for row in out[1:4]] == ["7, oldest 2m05s", "0", "-"]
+    assert rc == 0 and [row.split("\t")[6] for row in out[1:4]] == ["7, oldest 2m05s", "0", "-"]
 
 
 def test_send_the_router_held_prints_held_not_sent_and_exits_zero(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -278,7 +285,7 @@ def test_list_marks_a_router_stale_agent_row_stale(monkeypatch: pytest.MonkeyPat
                        {"name": "q", "box": "mac", "vendor": "codex", "stale": False}]}
     rc, _ = _run(monkeypatch, resp, ["--list"])
     out = capsys.readouterr().out.split("\n")
-    assert rc == 0 and out[1:3] == ["p\tmac\t-\tcodex\tstale\t-", "q\tmac\t-\tcodex\tready\t-"]
+    assert rc == 0 and out[1:3] == ["p\tmac\t-\tcodex\tstale\tno\t-", "q\tmac\t-\tcodex\tready\t-\t-"]
 
 
 def test_send_the_router_refuses_exits_nonzero_with_nothing_sent(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -291,7 +298,7 @@ def test_list_from_older_router_renders_dashes(monkeypatch: pytest.MonkeyPatch, 
     resp = {"ok": True, "peers": ["p"], "reachable": ["p", "sess"]}
     rc, _ = _run(monkeypatch, resp, ["--list"])
     out = capsys.readouterr().out.split("\n")
-    assert rc == 0 and out[1:3] == ["p\t-\t-\t-\tready\t-", "sess\t-\t-\t-\tsession\t-"]
+    assert rc == 0 and out[1:3] == ["p\t-\t-\t-\tready\t-\t-", "sess\t-\t-\t-\tsession\t-\t-"]
 
 
 def test_list_without_reachable_field_fails(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -300,12 +307,25 @@ def test_list_without_reachable_field_fails(monkeypatch: pytest.MonkeyPatch, cap
     assert rc == 1 and cap.out == "" and "reachable" in cap.err
 
 
-def test_send_without_router_names_sendmessage_and_fails(capsys: pytest.CaptureFixture[str]) -> None:
-    with tempfile.TemporaryDirectory() as d:
+def test_send_without_router_says_router_not_running_names_start_and_doctor_never_sendmessage(capsys: pytest.CaptureFixture[str]) -> None:
+    with tempfile.TemporaryDirectory(dir="/tmp" if Path("/tmp").is_dir() else None) as d:  # a short root keeps the unix socket path under its length limit
         rc = us.main(["--to", "x", "hi", "--endpoint-dir", d])
     err = capsys.readouterr().err
     assert rc != 0
-    assert "SendMessage" in err
+    assert "router not running on this box" in err
+    assert "unimatrix-peer-router.py" in err and "unimatrix-doctor.py" in err
+    assert "SendMessage" not in err
+
+
+def test_send_with_a_non_missing_oserror_points_at_doctor_not_a_start_command(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    class Denied(_FakeRouter):
+        def request_line(self, ctl, req):
+            raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(us, "_router", lambda: Denied({}))
+    assert us.main(["--to", "x", "hi"]) == 1
+    err = capsys.readouterr().err
+    assert "unimatrix-doctor.py" in err and "start it with" not in err and "SendMessage" not in err
 
 
 class _DownRouter(_FakeRouter):
@@ -326,7 +346,105 @@ def test_send_with_router_down_names_a_missing_endpoint_not_a_bare_winerror(monk
     monkeypatch.setattr(us, "_router", lambda: _DownRouter({}))
     assert us.main(["--to", "x", "hi"]) == 1
     err = capsys.readouterr().err
-    assert "no router is listening on ctl" in err and "SendMessage" in err
+    assert "no router is listening on ctl" in err and "router not running on this box" in err and "SendMessage" not in err
+
+
+def _bridges(monkeypatch, down) -> None:
+    monkeypatch.setattr(us, "_down_bridges", lambda: down)
+
+
+def test_list_names_each_far_box_whose_bridge_is_down_with_the_router_up(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _bridges(monkeypatch, [("Machine-c", "thislaptop@Machine-c.local", "link down since 2026-12-01T19:54:42Z: timed out")])
+    rc, _ = _run(monkeypatch, {"ok": True, "peers": [], "reachable": ["p"],
+                               "agents": [{"name": "p", "box": "mac", "vendor": "codex", "this_box": True}]}, ["--list"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    line = next(ln for ln in out.split("\n") if ln.startswith("bridge to Machine-c is down"))
+    assert "thislaptop@Machine-c.local" in line and "timed out" in line and "unimatrix-doctor.py" in line
+    assert out.index(line) > out.index("p\tmac")
+
+
+def test_list_without_router_also_names_a_down_bridge(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _bridges(monkeypatch, [("Machine-c", "b@x", "bridge supervisor is not running")])
+    monkeypatch.setattr(us, "_session_entries", lambda: _ENTRIES[:1])
+    monkeypatch.setattr(us, "_router", lambda: _DownRouter({}))
+    assert us.main(["--list"]) == 0
+    assert "bridge to Machine-c is down (b@x): bridge supervisor is not running" in capsys.readouterr().out
+
+
+def test_list_prints_no_bridge_line_when_every_bridge_is_up(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _bridges(monkeypatch, [])
+    _run(monkeypatch, {"ok": True, "peers": [], "reachable": ["p"]}, ["--list"])
+    assert "bridge to" not in capsys.readouterr().out
+
+
+class _Link:
+    """The autolink/roster/doctor trio `_down_bridges` reads, with one up link, one down link and one dead supervisor."""
+
+    def __init__(self) -> None:
+        self.states = {"u@a": {"state": "up"}, "u@b": {"state": "down", "since": "S", "reason": "R"}, "u@c": {"state": "up"}}
+
+    def split_members(self, roster):
+        return "ok", {"u@a": "A", "u@b": "B", "u@c": "C"}, [], 1, None
+
+    def link_state_path(self, remote):
+        return remote
+
+    def read_record(self, key):
+        return self.states[key]
+
+    def supervisor_record(self, al, roster, remote):
+        return {"bridge": {"live": remote != "u@c"}}
+
+    def supervisor_live(self, roster, rec):
+        return bool(rec.get("live"))
+
+
+def test_down_bridges_reads_link_state_and_the_bridge_supervisor(monkeypatch: pytest.MonkeyPatch) -> None:
+    link = _Link()
+    monkeypatch.setattr(us, "_sibling", lambda f, m: link)
+    assert us._down_bridges() == [("B", "u@b", "link down since S: R"), ("C", "u@c", "bridge supervisor is not running")]
+
+
+def test_down_bridges_is_empty_when_membership_is_unusable(monkeypatch: pytest.MonkeyPatch) -> None:
+    link = _Link()
+    link.split_members = lambda roster: ("bad", {}, [], None, "x")
+    monkeypatch.setattr(us, "_sibling", lambda f, m: link)
+    assert us._down_bridges() == []
+
+
+def test_a_far_on_box_name_stamped_with_this_box_is_labelled_with_its_owning_box() -> None:
+    assert us._owning_box("grok-r-12345678-on-machine-a", "machine-c", "machine-c") == "machine-a"
+    assert us._owning_box("grok-r-12345678-on-machine-a", "-", "machine-c") == "machine-a"
+    assert us._owning_box("grok-r-12345678-on-machine-c", "machine-c", "machine-c") == "machine-c"
+    assert us._owning_box("plain-session", "machine-c", "machine-c") == "machine-c"
+    assert us._owning_box("grok-r-12345678-on-machine-a", "machine-b", "machine-c") == "machine-b"
+
+
+def test_list_labels_a_machine_a_peer_with_machine_a_never_the_local_box(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _bridges(monkeypatch, [])
+    contract = us._sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send_box")
+    monkeypatch.setattr(contract, "local_box", lambda: "machine-c")
+    monkeypatch.setattr(us, "_sibling", lambda f, m: contract)
+    resp = {"ok": True, "peers": ["grok-r-12345678-on-machine-a", "local-one"],
+            "reachable": ["grok-r-12345678-on-machine-a", "local-one"],
+            "agents": [{"name": "grok-r-12345678-on-machine-a", "box": "machine-c", "vendor": "grok", "this_box": True},
+                       {"name": "local-one", "box": "machine-c", "vendor": "codex", "this_box": True}]}
+    rc, _ = _run(monkeypatch, resp, ["--list"])
+    rows = _rows(capsys.readouterr().out)
+    assert rc == 0
+    assert rows[0][:3] == ["grok-r-12345678-on-machine-a", "machine-a", "no"]
+    assert rows[1][:3] == ["local-one", "machine-c", "yes"]
+
+
+def test_list_from_sessions_labels_a_far_on_box_name_with_its_owning_box(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _bridges(monkeypatch, [])
+    monkeypatch.setattr(us, "_session_entries", lambda: [{"name": "grok-r-12345678-on-machine-a", "pid": 1, "sessionId": "s"}])
+    contract = us._sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send_box2")
+    monkeypatch.setattr(contract, "local_box", lambda: "machine-c")
+    monkeypatch.setattr(us, "_sibling", lambda f, m: contract)
+    us._list_from_sessions()
+    assert _rows(capsys.readouterr().out)[0][:3] == ["grok-r-12345678-on-machine-a", "machine-a", "no"]
 
 
 def test_a_non_missing_oserror_keeps_its_own_text_only() -> None:
@@ -344,9 +462,9 @@ def test_send_to_a_mirror_whose_far_relay_failed_is_undelivered_not_sent(monkeyp
 
 def test_send_to_a_mirror_the_relay_delivered_is_sent(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
-    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True})
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
-    assert rc == 0 and "sent to fe" in capsys.readouterr().out
+    assert rc == 0 and "delivered to fe" in capsys.readouterr().out
 
 
 def test_list_never_calls_a_mirror_only_route_ready(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -357,6 +475,39 @@ def test_list_never_calls_a_mirror_only_route_ready(monkeypatch: pytest.MonkeyPa
     rc, _ = _run(monkeypatch, resp, ["--list"])
     rows = {r[0]: r[4] for r in _rows(capsys.readouterr().out)}
     assert rc == 0 and rows == {"p": "ready", "m": "mirror-only", "live": "session"}
+
+
+def test_queued_muse_send_prints_pending_condition_and_custody_path(monkeypatch, capsys):
+    rc, _ = _run(monkeypatch, {"ok": True, "queued": True, "msg_id": "m9", "custody": "/c/m9.queued",
+                               "delivers_on": "next-prompt"}, ["--to", "muse-leg", "ping"])
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == (
+        "queued for muse-leg: m9 (delivers on the leg's next prompt; custody /c/m9.queued)")
+
+
+def test_queued_muse_send_without_custody_string_prints_custody_not_written(monkeypatch, capsys):
+    rc, _ = _run(monkeypatch, {"ok": True, "queued": True, "msg_id": "m9", "delivers_on": "next-prompt"},
+                 ["--to", "muse-leg", "ping"])
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == (
+        "queued for muse-leg: m9 (delivers on the leg's next prompt; custody not written)")
+
+
+def test_queued_non_muse_send_keeps_bare_line_even_with_a_custody_key(monkeypatch, capsys):
+    rc, _ = _run(monkeypatch, {"ok": True, "queued": True, "msg_id": "m1", "custody": "/x"}, ["--to", "agy-local", "ping"])
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == "queued for agy-local: m1"
+
+
+def test_native_receipt_keeps_custody_on_queued_and_drops_other_keys() -> None:
+    router_spec = importlib.util.spec_from_file_location("unimatrix_peer_router_receipt_t", Path(__file__).resolve().parents[1] / "unimatrix-peer-router.py")
+    pr = importlib.util.module_from_spec(router_spec)
+    router_spec.loader.exec_module(pr)
+    muse = {"queued": True, "msg_id": "m9", "custody": "/c/m9.queued", "delivers_on": "next-prompt", "extra": 1}
+    assert pr._native_receipt("muse-leg", muse) == {"ok": True, "queued": True, "msg_id": "m9",
+                                                    "custody": "/c/m9.queued", "delivers_on": "next-prompt"}
+    assert pr._native_receipt("agy", {"queued": True, "msg_id": "m1", "custody": 5}) == {"ok": True, "queued": True, "msg_id": "m1"}
+    assert pr._native_receipt("grok", {"written": True, "msg_id": "w", "custody": "/x"}) == {"ok": True, "written": True, "msg_id": "w"}
 
 
 def test_list_offers_no_dead_agy_or_codex_peer_from_the_routers_own_roster(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
@@ -414,6 +565,64 @@ def test_list_prints_pending_for_an_agy_row_whose_leg_is_not_live_and_ready_for_
     assert rc == 0 and rows == {"agy-live": "ready", "agy-pend": "pending", "cx": "ready"}
 
 
+def _agy_leg(legs: Path, conv: str, name: str, agy_pid: int) -> None:
+    import json
+    import os
+
+    proc = us._core_module("proc")
+    legs.mkdir(parents=True, exist_ok=True)
+    (legs / f"{conv}.json").write_text(json.dumps({
+        "mode": "pending", "spooled": True, "agy_pid": agy_pid, "agy_proc_start": proc.proc_start(agy_pid) if agy_pid == os.getpid() else "x",
+        "conversation": conv, "name": name}))
+
+
+def test_list_shows_a_live_agy_process_alive_beside_its_pending_state_and_a_dead_one_not(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    import os
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("AGY_BRAIN_DIR", str(tmp_path / "agy" / "brain"))
+    legs = tmp_path / "settings" / "unimatrix" / "agy-legs"
+    _agy_leg(legs, "conv-live", "agy-repo-aaaaaaaaaa-on-box", os.getpid())
+    _agy_leg(legs, "conv-dead", "agy-repo-bbbbbbbbbb-on-box", 2 ** 22 + 12345)
+    row = {"box": "box", "vendor": "agy", "this_box": True, "leg_mode": "pending"}
+    resp = {"ok": True, "peers": [], "reachable": ["agy-repo-aaaaaaaaaa-on-box", "agy-repo-bbbbbbbbbb-on-box", "agy-nolog", "cx"],
+            "agents": [{"name": "agy-repo-aaaaaaaaaa-on-box", **row}, {"name": "agy-repo-bbbbbbbbbb-on-box", **row},
+                       {"name": "agy-nolog", **row}, {"name": "cx", "box": "box", "vendor": "codex", "this_box": True}]}
+    rc, _ = _run(monkeypatch, resp, ["--list"])
+    rows = {r[0]: (r[4], r[5]) for r in _rows(capsys.readouterr().out)}
+    assert rc == 0 and rows == {"agy-repo-aaaaaaaaaa-on-box": ("pending", "yes"), "agy-repo-bbbbbbbbbb-on-box": ("pending", "no"),
+                                "agy-nolog": ("pending", "-"), "cx": ("session", "-")}
+
+
+def test_list_shows_a_presence_locked_agy_row_without_a_leg_record_alive(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    import hashlib
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("AGY_BRAIN_DIR", str(tmp_path / "agy" / "brain"))
+    presence = tmp_path / "agy" / "presence"
+    presence.mkdir(parents=True)
+    (presence / "conv-lock.lock").write_bytes(b"")
+    (presence / "conv-gone.lock").write_bytes(b"")
+    name = f"agy-repo-{hashlib.sha256(b'conv-lock').hexdigest()[:10]}-on-box"
+    gone = f"agy-repo-{hashlib.sha256(b'conv-gone').hexdigest()[:10]}-on-box"
+    proc = us._core_module("proc")
+    monkeypatch.setattr(proc, "agy_presence_held", lambda conv, presence_dir=None: conv == "conv-lock")
+    row = {"box": "box", "vendor": "agy", "this_box": True}
+    resp = {"ok": True, "peers": [name], "reachable": [name, gone], "agents": [{"name": name, **row}, {"name": gone, **row}]}
+    rc, _ = _run(monkeypatch, resp, ["--list"])
+    rows = {r[0]: (r[4], r[5]) for r in _rows(capsys.readouterr().out)}
+    assert rc == 0 and rows == {name: ("ready", "yes"), gone: ("session", "no")}
+
+
+def test_list_marks_a_stale_row_not_alive_and_a_far_agy_row_unprobed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    resp = {"ok": True, "peers": [], "reachable": ["gone", "far"],
+            "agents": [{"name": "gone", "box": "b", "vendor": "claude", "this_box": False, "stale": True},
+                       {"name": "far", "box": "b", "vendor": "agy", "this_box": False}]}
+    rc, _ = _run(monkeypatch, resp, ["--list"])
+    rows = {r[0]: (r[4], r[5]) for r in _rows(capsys.readouterr().out)}
+    assert rc == 0 and rows == {"gone": ("stale", "no"), "far": ("session", "-")}
+
+
 def test_list_prints_pending_for_a_far_mirrored_pending_agy_row_projected_by_agent_row(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     bin_dir = Path(__file__).resolve().parents[1]
     for mod in [m for m in sys.modules if m == "_unimatrix" or m.startswith("_unimatrix.")]:
@@ -450,19 +659,19 @@ def test_send_over_a_mirror_only_forward_says_mirrored_not_delivered_and_no_reac
 
 def test_send_to_a_mirror_a_bridge_delivered_keeps_its_reached_note(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
-    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "box": "machine-a", "transport": "ssh"})
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "box": "machine-a", "transport": "ssh", "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True, "reached": "fe", "reached_box": "machine-a"},
                  ["--to", "fe", "hi"])
     out = capsys.readouterr().out
-    assert rc == 0 and "sent to fe (reached fe on machine-a)" in out and "mirrored" not in out
+    assert rc == 0 and "delivered to fe (reached fe on machine-a)" in out and "mirrored" not in out
 
 
 def test_send_whose_reader_had_not_drained_carries_the_relay_advisory(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
     adv = "delivered-unconfirmed: write completed, reader had not drained within the flush deadline"
-    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "advisory": adv})
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "advisory": adv, "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
-    assert rc == 0 and f"sent to fe{us._route_note({})} [{adv}]" in capsys.readouterr().out
+    assert rc == 0 and f"delivered to fe{us._route_note({})} [{adv}]" in capsys.readouterr().out
 
 
 def test_send_to_a_mirror_with_no_recorded_outcome_is_undelivered_and_exits_one(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -483,6 +692,31 @@ def test_a_refused_row_says_not_enqueued_and_an_unconfirmed_row_says_unknown(mon
         rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
         assert rc == 1 and f"receiver enqueue: {state}" in capsys.readouterr().err
     assert us.enqueue_state({"ok": True}) == "enqueued" and us.enqueue_state(None) == "unknown"
+
+
+def test_a_far_codex_steer_loss_does_not_signal_retry(monkeypatch, capsys):
+    monkeypatch.setattr(us, "_mirror_name", lambda n: n)
+    row = {"ok": False, "unconfirmed": True,
+           "error": "relay: delivery failed: Codex steering acknowledgement unavailable; delivery is uncertain"}
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: row)
+    rc, router = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
+    cap = capsys.readouterr()
+    assert len(router.reqs) == 1
+    assert rc == 0 and "receiver enqueue: unknown" in cap.err
+    assert "a retry may duplicate" in cap.err and not cap.out
+
+
+def test_a_far_row_with_no_native_receipt_is_unknown_never_not_enqueued(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(us, "_mirror_name", lambda n: n)
+    row = {"ok": False, "error": "delivery to gipsy-2 returned no native receipt"}
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: row)
+    rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
+    cap = capsys.readouterr()
+    assert rc == 1 and "receiver enqueue: unknown" in cap.err and "not enqueued" not in cap.err
+    assert cap.err.startswith("delivery unconfirmed:") and "undelivered" not in cap.err
+    assert "a retry may duplicate" in cap.err
+    refusal = {"ok": False, "error": "delivery failed: not-receiving: Muse leg not live"}
+    assert us.enqueue_state(refusal) == "not enqueued"
 
 
 def test_hostless_mirror_rows_still_count_as_mirrors(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -587,16 +821,16 @@ def test_a_mirror_unmirrored_during_the_send_still_reports_the_bridges_failed_ro
 
 
 def test_a_mirror_unmirrored_during_the_send_still_confirms_the_bridges_ok_row(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _mirror_unmirrored_by_the_send(monkeypatch, tmp_path, {"ok": True})
+    _mirror_unmirrored_by_the_send(monkeypatch, tmp_path, {"ok": True, "injected": True, "reached_session": "s1"})
     assert us.main(["--to", "grp", "hi"]) == 0
-    assert "sent to grp" in capsys.readouterr().out
+    assert "delivered to grp" in capsys.readouterr().out
 
 
 def test_sent_and_undelivered_lines_name_the_recorded_box_and_transport(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
-    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "box": "macmini", "transport": "tunnel"})
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "box": "macmini", "transport": "tunnel", "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
-    assert rc == 0 and "sent to fe [box macmini, transport tunnel]" in capsys.readouterr().out
+    assert rc == 0 and "delivered to fe [box macmini, transport tunnel]" in capsys.readouterr().out
     monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": False, "error": "boom", "box": "macmini", "transport": "ssh"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
     assert rc == 1 and "undelivered: fe: boom [box macmini, transport ssh]" in capsys.readouterr().err
@@ -604,9 +838,9 @@ def test_sent_and_undelivered_lines_name_the_recorded_box_and_transport(monkeypa
 
 def test_a_row_from_an_older_bridge_prints_box_unknown(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: n)
-    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True})
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: {"ok": True, "injected": True, "reached_session": "s1"})
     rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "fe", "hi"])
-    assert rc == 0 and "sent to fe [box unknown]" in capsys.readouterr().out
+    assert rc == 0 and "delivered to fe [box unknown]" in capsys.readouterr().out
 
 
 def test_settle_wait_outlasts_the_bridges_far_leg() -> None:
@@ -636,3 +870,351 @@ def test_mirror_label_is_stable_across_ssh_alias_generations_and_old_name_stays_
     bridge = us._sibling("unimatrix-bridge.py", "unimatrix_bridge_label_t")
     assert bridge._roster_wrote_name("coordinator-content-repo-3b.Mac-mini", "coordinator-content-repo-3b", "Mac-mini.local")
     assert bridge._roster_wrote_name("coordinator-content-repo-3b.Mac-mini.local", "coordinator-content-repo-3b", "Mac-mini.local")
+
+
+def _gem(monkeypatch, holder, entries):
+    monkeypatch.setattr(us, "_session_entries", lambda: entries)
+    monkeypatch.setattr(us, "_router", lambda: (_ for _ in ()).throw(AssertionError("router contacted")))
+    monkeypatch.setattr(us._core_module("gem_holder"), "_read_holder", lambda: (holder, holder is None))
+
+
+def test_gem_prints_holder_box_evidence_and_the_exact_send_command_without_a_router(monkeypatch, capsys) -> None:
+    holder = {"live": True, "session_id": "s9", "peer_name": "group-em-9d", "box_id": "macmini"}
+    _gem(monkeypatch, holder, [{"name": "group-em-9d", "pid": 5, "sessionId": "s9"}])
+    assert us.main(["--gem"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out == ["G-EM: group-em-9d (box macmini, record)",
+                   "reach: unimatrix-send.py --to group-em-9d '<message>'"]
+
+
+def test_gem_reach_names_a_far_holder_by_its_full_address(monkeypatch, capsys) -> None:
+    holder = {"live": True, "session_id": "s9", "peer_name": "group-em-9d", "box_id": "machine-a", "remote": True}
+    _gem(monkeypatch, holder, [{"name": "group-em-9d.machine-a", "unimatrixFarName": "group-em-9d", "unimatrixRemote": "machine-a",
+                                "pid": 5, "sessionId": "s9"}])
+    assert us.main(["--gem"]) == 0
+    assert "reach: unimatrix-send.py --to group-em-9d.machine-a '<message>'" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("holder,entries,word", [
+    (False, [], "vacant"),
+    (None, [], "unknown"),
+    (False, [{"name": "group-em-1a", "pid": 1, "sessionId": "a"}, {"name": "group-em-2b", "pid": 2, "sessionId": "b"}], "ambiguous"),
+])
+def test_gem_exits_one_with_distinct_text_when_not_exactly_one_live_holder(monkeypatch, capsys, holder, entries, word) -> None:
+    _gem(monkeypatch, holder, entries)
+    assert us.main(["--gem"]) == 1
+    cap = capsys.readouterr()
+    assert cap.out == "" and f"G-EM {word}" in cap.err
+
+
+@pytest.mark.parametrize("extra", [["hi"], ["--to", "x"], ["--list"]])
+def test_gem_refuses_text_to_and_list(monkeypatch, capsys, extra) -> None:
+    _gem(monkeypatch, False, [])
+    with pytest.raises(SystemExit) as exc:
+        us.main(["--gem", *extra])
+    assert exc.value.code == 2 and "--gem takes no text, --to or --list" in capsys.readouterr().err
+
+
+def test_a_miss_prints_stem_sharing_live_sessions_and_drops_the_agents_line(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(us, "_mirror_name", lambda n: "")
+    rc, _ = _run(monkeypatch, {"ok": False, "error": "no session is registered under the name foo-em",
+                               "same_stem": ["foo-e7", "foo-15"], "peers": ["a", "b"]}, ["--to", "foo-em", "hi"])
+    err = capsys.readouterr().err
+    assert rc == 1 and "no session is registered under the name foo-em" in err and "no unique" not in err
+    assert "foo-e7, foo-15" in err and "agents:" not in err and "nearest" not in err
+
+
+def test_a_miss_with_no_stem_sharing_session_prints_no_hint_and_no_agents_line(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(us, "_mirror_name", lambda n: "")
+    rc, _ = _run(monkeypatch, {"ok": False, "error": "no session is registered under the name zz-1",
+                               "same_stem": [], "peers": ["mistral", "codex"]}, ["--to", "zz-1", "hi"])
+    err = capsys.readouterr().err
+    assert rc == 1 and "sharing its stem" not in err and "agents:" not in err and "mistral" not in err
+
+
+def test_a_refusal_without_same_stem_keeps_the_agents_line(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(us, "_mirror_name", lambda n: "")
+    rc, _ = _run(monkeypatch, {"ok": False, "error": "no peer", "peers": ["a", "b"]}, ["--to", "fo", "hi"])
+    err = capsys.readouterr().err
+    assert rc == 1 and "agents: a, b" in err and "sharing its stem" not in err
+
+
+def _far_entries(monkeypatch):
+    far = {"name": "grp.farbox", "unimatrixFarName": "grp", "unimatrixRemote": "farbox", "pid": 7}
+    local = {"name": "Grp", "pid": 8}
+    monkeypatch.setattr(us, "_session_entries", lambda: [far, local])
+
+
+def test_a_cased_far_name_the_router_folded_waits_on_the_relay_row_and_a_failed_row_is_not_sent(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(us, "_session_entries", lambda: [{"name": "grp.farbox", "unimatrixFarName": "grp", "unimatrixRemote": "farbox", "pid": 7}])
+    seen = []
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: seen.append(n) or {"ok": False, "error": "refused"})
+    rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True, "resolved_to": "grp"}, ["--to", "GRP", "hi"])
+    cap = capsys.readouterr()
+    assert rc == 1 and seen == ["grp.farbox"] and "sent to" not in cap.out and "undelivered: grp: refused" in cap.err
+
+
+def test_an_exact_local_name_beside_a_differently_cased_far_mirror_never_waits(monkeypatch, capsys) -> None:
+    _far_entries(monkeypatch)
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: (_ for _ in ()).throw(AssertionError("waited")))
+    rc, _ = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "Grp", "hi"])
+    assert rc == 0 and "sent to Grp" in capsys.readouterr().out
+
+
+_SID = "01a22e27-44e5-7b00-9bd0-0595fbe6e972"
+
+
+def _dead_pid() -> int:
+    import subprocess
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
+
+
+def _alive_for(monkeypatch, capsys, vendor, name, this_box=True) -> str:
+    resp = {"ok": True, "peers": [name], "reachable": [name],
+            "agents": [{"name": name, "box": "mac", "vendor": vendor, "this_box": this_box}]}
+    rc, _ = _run(monkeypatch, resp, ["--list"])
+    assert rc == 0
+    return _rows(capsys.readouterr().out)[0][5]
+
+
+def _claude_entry(tmp_path: Path, name: str, pid: int, **extra) -> None:
+    import json
+    sess = tmp_path / "host" / "claude" / "sessions"
+    sess.mkdir(parents=True, exist_ok=True)
+    (sess / f"{pid}.json").write_text(json.dumps({"name": name, "pid": pid, "sessionId": f"s{pid}", **extra}))
+
+
+def test_list_alive_for_claude_is_yes_when_live_no_when_dead_unknown_without_evidence(monkeypatch, capsys, tmp_path) -> None:
+    import os
+    _claude_entry(tmp_path, "live-claude", os.getpid())
+    _claude_entry(tmp_path, "dead-claude", _dead_pid())
+    assert _alive_for(monkeypatch, capsys, "claude", "live-claude") == "yes"
+    assert _alive_for(monkeypatch, capsys, "claude", "dead-claude") == "no"
+    assert _alive_for(monkeypatch, capsys, "claude", "nobody") == "unknown"
+
+
+def test_list_alive_for_a_far_row_is_unknown_without_a_fresh_relay_stamp(monkeypatch, capsys, tmp_path) -> None:
+    import os
+    import time
+    _claude_entry(tmp_path, "far-claude", os.getpid())
+    _claude_entry(tmp_path, "far-fresh", os.getpid(), unimatrixFarLiveAt=time.time())
+    for vendor in ("claude", "muse"):
+        assert _alive_for(monkeypatch, capsys, vendor, "far-claude", this_box=False) == "unknown"
+    for vendor in ("vibe", "mistral"):
+        assert _alive_for(monkeypatch, capsys, vendor, "far-claude", this_box=False) == "unverified"
+    assert _alive_for(monkeypatch, capsys, "claude", "far-fresh", this_box=False) == "yes"
+
+
+def _vibe_lock(tmp_path: Path, pid: int, held: bool, monkeypatch) -> None:
+    import json
+    active = tmp_path / "host" / "vibe" / "logs" / "session" / "active"
+    active.mkdir(parents=True)
+    (active / f"{_SID}.lock.json").write_text(json.dumps({"session_id": _SID, "process_id": pid}))
+    monkeypatch.setattr(us._core_module("proc"), "agy_presence_held", lambda sid, presence_dir=None: held)
+
+
+def test_list_alive_for_vibe_follows_the_active_lock(monkeypatch, capsys, tmp_path) -> None:
+    import os
+    assert _alive_for(monkeypatch, capsys, "vibe", f"vibe-{_SID}") == "unknown"
+    _vibe_lock(tmp_path, os.getpid(), True, monkeypatch)
+    assert _alive_for(monkeypatch, capsys, "vibe", f"vibe-{_SID}") == "yes"
+    assert _alive_for(monkeypatch, capsys, "vibe", "vibe-" + _SID.replace("0", "1")) == "unknown"
+
+
+def test_list_alive_for_vibe_is_no_when_the_lock_outlived_its_process(monkeypatch, capsys, tmp_path) -> None:
+    _vibe_lock(tmp_path, _dead_pid(), False, monkeypatch)
+    assert _alive_for(monkeypatch, capsys, "vibe", f"vibe-{_SID}") == "no"
+
+
+def test_list_alive_for_vibe_resolves_a_host_sessions_alias(monkeypatch, capsys, tmp_path) -> None:
+    import json
+    import os
+    _vibe_lock(tmp_path, os.getpid(), True, monkeypatch)
+    folder = tmp_path / "host" / "settings" / "host-sessions" / "mistral"
+    folder.mkdir(parents=True)
+    (folder / f"{_SID}.json").write_text(json.dumps({"provider": "mistral", "session_id": _SID, "name": "vibe-ada"}))
+    assert _alive_for(monkeypatch, capsys, "vibe", "vibe-ada") == "yes"
+
+
+def _mistral_list(monkeypatch, capsys, name, target=None, peers=True) -> list:
+    row = {"name": name, "box": "mac", "vendor": "mistral", "this_box": True, **({"target": target} if target else {})}
+    rc, _ = _run(monkeypatch, {"ok": True, "peers": [name] if peers else [], "reachable": [name], "agents": [row]},
+                 ["--list"])
+    assert rc == 0
+    return _rows(capsys.readouterr().out)[0]
+
+
+def test_list_shows_a_mistral_row_as_session_with_alive_by_its_target_sid(monkeypatch, capsys, tmp_path) -> None:
+    import os
+    _vibe_lock(tmp_path, os.getpid(), True, monkeypatch)
+    row = _mistral_list(monkeypatch, capsys, "agent-klabauter-mistral-mac-mini-loc-1", target=_SID)
+    assert row[4] == "session" and row[5] == "yes"
+
+
+def test_list_reads_a_dead_loc_named_mistral_row_alive_no_and_never_ready(monkeypatch, capsys, tmp_path) -> None:
+    _vibe_lock(tmp_path, _dead_pid(), False, monkeypatch)
+    row = _mistral_list(monkeypatch, capsys, "agent-klabauter-mistral-mac-mini-loc-2", target=_SID)
+    assert row[4] == "session" and row[5] == "no"
+    assert _mistral_list(monkeypatch, capsys, "agent-klabauter-mistral-mac-mini-loc-2")[5] == "unknown"
+
+
+def _muse_leg(tmp_path: Path, pid: int, hint_pid: int) -> None:
+    import json
+    proc = us._core_module("proc")
+    native = tmp_path / "host" / "xdg" / "muse" / "runtime" / "muse" / "sessions" / f"{_SID}.json"
+    native.parent.mkdir(parents=True)
+    native.write_text(json.dumps({"schema_version": 1, "session_id": _SID, "target_eligibility": "message_capable",
+                                  "process_generation_hint": f"pid={hint_pid}"}))
+    legs = tmp_path / "host" / "settings" / "unimatrix" / "muse-legs"
+    legs.mkdir(parents=True)
+    try:
+        start = proc.proc_start(pid)
+    except OSError:
+        start = "gone"
+    (legs / f"{_SID}.json").write_text(json.dumps({"session_id": _SID, "pid": pid, "proc_start": start,
+                                                   "native_record": str(native)}))
+
+
+def test_list_alive_for_muse_follows_the_owner_row(monkeypatch, capsys, tmp_path) -> None:
+    import os
+    assert _alive_for(monkeypatch, capsys, "muse", f"muse-{_SID}") == "unknown"
+    _muse_leg(tmp_path, os.getpid(), os.getpid())
+    assert _alive_for(monkeypatch, capsys, "muse", f"muse-{_SID}") == "yes"
+
+
+def _muse_index(tmp_path: Path, name: str) -> None:
+    import sqlite3
+    db = tmp_path / "host" / "xdg" / "muse" / "session-index.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE sessions (session_id, session_name, logged_session_name)")
+    conn.execute("INSERT INTO sessions VALUES (?, NULL, ?)", (_SID, name))
+    conn.commit()
+    conn.close()
+
+
+def test_list_alive_for_muse_resolves_the_name_muse_gives_the_session(monkeypatch, capsys, tmp_path) -> None:
+    import os
+    _muse_leg(tmp_path, os.getpid(), os.getpid())
+    assert _alive_for(monkeypatch, capsys, "muse", "swift-auriga") == "unknown"
+    _muse_index(tmp_path, "swift-auriga")
+    assert _alive_for(monkeypatch, capsys, "muse", "swift-auriga") == "yes"
+    assert _alive_for(monkeypatch, capsys, "muse", "other-name") == "unknown"
+
+
+def test_list_alive_for_muse_is_no_when_its_holder_is_proven_gone(monkeypatch, capsys, tmp_path) -> None:
+    dead = _dead_pid()
+    _muse_leg(tmp_path, dead, dead)
+    assert _alive_for(monkeypatch, capsys, "muse", f"muse-{_SID}") == "no"
+
+
+def test_list_prints_one_legend_line_for_session_and_ready(monkeypatch, capsys) -> None:
+    rc, _ = _run(monkeypatch, {"ok": True, "peers": ["p"], "reachable": ["p"],
+                               "agents": [{"name": "p", "box": "mac", "vendor": "codex"}]}, ["--list"])
+    out = capsys.readouterr().out.split("\n")
+    lines = [ln for ln in out if ln.startswith("STATE ready:")]
+    assert rc == 0 and len(lines) == 1 and "session:" in lines[0] and "next turn" in lines[0]
+    assert out.index(lines[0]) < out.index("Send with unimatrix-send.py --to <listed-name> <message>.")
+
+
+def test_send_with_a_native_target_and_a_session_name_carries_both(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(us, "own_target", lambda *a, **k: "origin")
+    monkeypatch.setattr(us, "own_session_name", lambda *a, **k: "mac-claude")
+    rc, fake = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "x", "hi"])
+    assert rc == 0
+    assert fake.reqs[0]["as_target"] == "origin" and fake.reqs[0]["as_session"] == "mac-claude"
+
+
+def test_send_with_neither_target_nor_session_name_carries_no_as_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(us, "own_target", lambda *a, **k: "")
+    monkeypatch.setattr(us, "own_session_name", lambda *a, **k: "")
+    monkeypatch.setattr(us, "_vibe_route", lambda target: "")
+    rc, fake = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "x", "hi"])
+    assert rc == 0 and "as_session" not in fake.reqs[0]
+
+
+def _native_muse(tmp_path: Path, pid: int) -> None:
+    """Writes a message-capable native Muse record for `_SID` naming `pid`."""
+    import json
+    native = tmp_path / "host" / "xdg" / "muse" / "runtime" / "muse" / "sessions" / f"{_SID}.json"
+    native.parent.mkdir(parents=True)
+    native.write_text(json.dumps({"schema_version": 1, "session_id": _SID, "target_eligibility": "message_capable",
+                                  "process_generation_hint": f"pid={pid}"}))
+
+
+def test_own_target_returns_the_muse_root_over_an_inherited_claude_id(tmp_path) -> None:
+    import os
+    _native_muse(tmp_path, os.getpid())
+    assert us.own_target({"CLAUDE_SESSION_ID": "claude-inherited"}, parent_of=lambda p: None) == _SID
+
+
+def test_own_target_keeps_claude_id_when_the_sessions_directory_is_missing(tmp_path) -> None:
+    assert us.own_target({"CLAUDE_SESSION_ID": "claude-inherited"}) == "claude-inherited"
+
+
+def test_own_target_keeps_claude_id_with_no_muse_ancestor(tmp_path) -> None:
+    import os
+    _native_muse(tmp_path, os.getppid())
+    assert us.own_target({"CLAUDE_SESSION_ID": "claude-inherited"}, parent_of=lambda p: None) == "claude-inherited"
+
+
+def test_own_target_keeps_claude_id_when_psutil_is_absent(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    _native_muse(tmp_path, os.getpid())
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    assert us.own_target({"CLAUDE_SESSION_ID": "claude-inherited"}, parent_of=lambda p: None) == "claude-inherited"
+
+
+def test_own_target_ignores_a_record_older_than_its_process(tmp_path) -> None:
+    import os
+    _native_muse(tmp_path, os.getpid())
+    rec = next((tmp_path / "host" / "xdg").rglob(f"{_SID}.json"))
+    os.utime(rec, (1, 1))
+    assert us.own_target({"CLAUDE_SESSION_ID": "claude-inherited"}, parent_of=lambda p: None) == "claude-inherited"
+
+
+def test_own_target_with_muse_session_id_set_still_needs_a_verified_root(tmp_path) -> None:
+    with pytest.raises(ValueError):
+        us.own_target({"MUSE_SESSION_ID": _SID, "CLAUDE_SESSION_ID": "claude-inherited"})
+
+
+def test_muse_route_is_the_roster_name_of_the_ancestor_root(monkeypatch, tmp_path) -> None:
+    import os
+    _native_muse(tmp_path, os.getpid())
+    _muse_index(tmp_path, "swift-auriga")
+    step = lambda p: None
+    assert us._muse_route(_SID, step) == us._core_module("adapters.muse").roster_row(_SID, {_SID: "swift-auriga"})["name"]
+    assert us._muse_route("other-sid", step) == ""
+
+
+def test_enqueue_state_no_native_receipt_is_unknown_and_a_plain_refusal_is_not_enqueued() -> None:
+    unconfirmed = {"ok": False, "error": f"relay: delivery to p {us.NO_NATIVE_RECEIPT}"}
+    assert us.enqueue_state(unconfirmed) == "unknown"
+    assert us.enqueue_state({"ok": False, "error": "relay: refused by far router"}) == "not enqueued"
+    assert us.enqueue_state({"ok": False, "unconfirmed": True, "error": "ssh broke"}) == "unknown"
+    assert us.enqueue_state({"ok": True}) == "enqueued"
+    assert us.enqueue_state(None) == "unknown"
+
+
+def test_no_native_receipt_literal_matches_the_router_refusal_text() -> None:
+    router = (Path(__file__).resolve().parents[1] / "unimatrix-peer-router.py").read_text(encoding="utf-8")
+    assert us.NO_NATIVE_RECEIPT in router
+
+
+@pytest.mark.parametrize("reply", [
+    {"ok": False, "error": "delivery failed: Codex steering acknowledgement unavailable; delivery is uncertain"},
+    {"ok": False, "unconfirmed": True, "error": "receipt unavailable"},
+])
+def test_send_steer_receipt_loss_is_unconfirmed_and_does_not_signal_retry(monkeypatch, capsys, reply):
+    monkeypatch.setattr(us, "_session_entries", lambda: [])
+    monkeypatch.setattr(us, "own_target", lambda: "caller")
+    monkeypatch.setattr(us, "own_session_name", lambda: "")
+    monkeypatch.delenv("COORDINATOR_PARENT_SESSION_ID", raising=False)
+    result, router = _run(monkeypatch, reply, ["--to", "codex-fixture", "offline probe"])
+    captured = capsys.readouterr()
+    assert len(router.reqs) == 1
+    assert result == 0, captured.err
+    assert "delivery unconfirmed" in captured.err and "check before resending" in captured.err
+    assert "undelivered" not in captured.err
+    assert not captured.out

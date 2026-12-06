@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+import threading
 import socket
 import subprocess
 import tempfile
@@ -45,7 +46,12 @@ def box():
 @pytest.mark.parametrize("host", ["Machine-b.local", "machine-b", "Machine-b"])
 def test_peer_name_suffix_is_one_box_across_hostname_spellings(monkeypatch: pytest.MonkeyPatch, host) -> None:
     monkeypatch.setattr(socket, "gethostname", lambda: host)
-    assert pg.peer_name(SID, "/nowhere/myrepo") == "grok-myrepo-01a1c000-on-machine-b"
+    assert pg.legacy_peer_name(SID, "/nowhere/myrepo") == "grok-myrepo-01a1c000-on-machine-b"
+
+
+def test_peer_name_is_short_and_ordinal_past_the_first() -> None:
+    assert pg.peer_name(SID, "/nowhere/myrepo") == "grok-myrepo"
+    assert pg.peer_name(SID, "/nowhere/myrepo", 2) == "grok-myrepo-2"
 
 
 def test_live_entry_yields_named_grok_peer(tmp_path: Path) -> None:
@@ -55,8 +61,47 @@ def test_live_entry_yields_named_grok_peer(tmp_path: Path) -> None:
     sub.mkdir()
     home = registry(tmp_path, [{"session_id": SID, "pid": 4242, "cwd": str(sub), "opened_at": "x"}])
     peers = pg.discover_peers(home, pid_alive=lambda pid: pid == 4242)
-    assert peers == [{"name": f"grok-myrepo-01a1c000-on-{box()}", "vendor": "grok",
-                      "target": SID, "cwd": str(sub)}]
+    assert peers == [{"name": "grok-myrepo", "vendor": "grok", "target": SID, "cwd": str(sub), "pid": 4242,
+                      "aliases": [f"grok-myrepo-01a1c000-on-{box()}"]}]
+
+
+def test_two_live_rows_in_one_repo_are_ordered_by_process_birth(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "myrepo"
+    (repo / ".git").mkdir(parents=True)
+    other = "01a1c000-0000-7000-8000-00000000d1d1"
+    home = registry(tmp_path, [{"session_id": SID, "pid": 11, "cwd": str(repo)},
+                               {"session_id": other, "pid": 22, "cwd": str(repo)}])
+    starts = {11: "900", 22: "100"}
+    monkeypatch.setattr(pg._proc(), "proc_start", lambda pid: starts[pid])
+    peers = {p["target"]: p["name"] for p in pg.discover_peers(home, pid_alive=lambda pid: True)}
+    assert peers == {other: "grok-myrepo", SID: "grok-myrepo-2"}
+
+
+def test_unreadable_process_start_sorts_last_and_is_not_dropped(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "myrepo"
+    (repo / ".git").mkdir(parents=True)
+    other = "01a1c000-0000-7000-8000-00000000d1d1"
+    home = registry(tmp_path, [{"session_id": SID, "pid": 11, "cwd": str(repo)},
+                               {"session_id": other, "pid": 22, "cwd": str(repo)}])
+
+    def start(pid):
+        if pid == 11:
+            raise OSError("racing exit")
+        return "5"
+
+    monkeypatch.setattr(pg._proc(), "proc_start", start)
+    peers = {p["target"]: p["name"] for p in pg.discover_peers(home, pid_alive=lambda pid: True)}
+    assert peers == {other: "grok-myrepo", SID: "grok-myrepo-2"}
+
+
+def test_rows_in_different_repos_each_take_the_bare_name(tmp_path: Path) -> None:
+    for n in ("alpha", "beta"):
+        (tmp_path / n / ".git").mkdir(parents=True)
+    other = "01a1c000-0000-7000-8000-00000000d1d1"
+    home = registry(tmp_path, [{"session_id": SID, "pid": 1, "cwd": str(tmp_path / "alpha")},
+                               {"session_id": other, "pid": 2, "cwd": str(tmp_path / "beta")}])
+    names = sorted(p["name"] for p in pg.discover_peers(home, pid_alive=lambda pid: True))
+    assert names == ["grok-alpha", "grok-beta"]
 
 
 def test_dead_pid_yields_no_peer(tmp_path: Path) -> None:
@@ -78,7 +123,8 @@ def test_absent_registry_yields_no_peers(tmp_path: Path) -> None:
 def test_taken_name_and_target_are_skipped(tmp_path: Path) -> None:
     home = registry(tmp_path, [{"session_id": SID, "pid": 1, "cwd": str(tmp_path)}])
     name = pg.peer_name(SID, str(tmp_path))
-    assert pg.discover_peers(home, lambda p: True, taken_names={name}) == []
+    assert [p["name"] for p in pg.discover_peers(home, lambda p: True, taken_names={name})] == [name + "-2"]
+    assert [p["name"] for p in pg.discover_peers(home, lambda p: True, taken_names={name, name + "-2"})] == [name + "-3"]
     assert pg.discover_peers(home, lambda p: True, taken_targets={SID}) == []
 
 
@@ -87,40 +133,9 @@ def test_grok_home_honours_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert pg.grok_home() == tmp_path
 
 
-def test_argv_is_cwd_pinned_without_add_dir_or_fork(tmp_path: Path) -> None:
-    argv = pg.resume_argv("grok", SID, "hello", str(tmp_path))
-    assert argv[argv.index("--cwd") + 1] == str(tmp_path)
-    assert argv[argv.index("-r") + 1] == SID
-    assert "--add-dir" not in argv and "--fork-session" not in argv
-    assert "--always-approve" in argv
-    assert "--permission-mode" not in argv
-
-
-def run_turn(runner, tmp_path, timeout: int = 5):
-    return asyncio.run(pg.grok_turn(SID, str(tmp_path), "hi", timeout=timeout, binary="grok", runner=runner))
-
-
-def test_turn_returns_reply_and_pins_cwd(tmp_path: Path) -> None:
-    seen = {}
-
-    def runner(argv, **kw) -> "CompletedProcess[str]":
-        seen.update(argv=argv, **kw)
-        return subprocess.CompletedProcess(argv, 0, json.dumps({"text": "pong", "sessionId": SID}), "")
-
-    assert run_turn(runner, tmp_path) == "pong"
-    assert seen["cwd"] == str(tmp_path)
-    assert seen["env"]["UNIMATRIX_GROK_SESSION_ID"] == SID
-    assert "--cwd" in seen["argv"] and "--add-dir" not in seen["argv"]
-
-
-def test_turn_timeout_nonzero_and_garbage_return_no_reply(tmp_path: Path) -> None:
-    def timeout(argv, **kw):
-        raise subprocess.TimeoutExpired(argv, 1)
-
-    assert run_turn(timeout, tmp_path) == pg.NO_REPLY
-    assert run_turn(lambda a, **k: subprocess.CompletedProcess(a, 1, "", "err"), tmp_path) == pg.NO_REPLY
-    assert run_turn(lambda a, **k: subprocess.CompletedProcess(a, 0, "garbage", ""), tmp_path) == pg.NO_REPLY
-    assert run_turn(lambda a, **k: (_ for _ in ()).throw(FileNotFoundError()), tmp_path) == pg.NO_REPLY
+def test_adapter_has_no_headless_resume_path() -> None:
+    for name in ("submit_peer_" + "turn", "resume_" + "argv", "grok_" + "turn", "parse_" + "reply"):
+        assert not hasattr(pg, name), name
 
 
 KEYSTROKE_PRIMITIVES = ("osascript", "send-keys", "send_keys", "tmux", "keystroke", "system events", "tiocsti",
@@ -132,18 +147,6 @@ def test_no_peer_adapter_or_router_types_into_a_tui() -> None:
         src = path.read_text(encoding="utf-8").lower()
         hits = [p for p in KEYSTROKE_PRIMITIVES if p in src]
         assert not hits, f"{path.name} carries keystroke injection: {hits}"
-
-
-def test_undeliverable_turn_spawns_only_the_headless_resume_and_never_a_keystroke(tmp_path: Path) -> None:
-    spawned = []
-
-    def runner(argv, **kw) -> "CompletedProcess[str]":
-        spawned.append(list(argv))
-        return subprocess.CompletedProcess(argv, 1, "", "busy")
-
-    assert run_turn(runner, tmp_path) == pg.NO_REPLY
-    assert len(spawned) == 1 and spawned[0][0] == "grok" and "-p" in spawned[0]
-    assert not any(tok in " ".join(spawned[0]).lower() for tok in ("osascript", "send-keys", "tmux"))
 
 
 def test_router_refuses_a_grok_peer_without_cwd_instead_of_typing(tmp_path: Path) -> None:
@@ -203,7 +206,8 @@ def test_peer_text_is_not_typed_and_not_resumed_as_the_user(tmp_path: Path) -> N
 
     result = asyncio.run(pg.deliver(SID, str(tmp_path), "hello from peer", home=home, binary="grok",
                                     runner=runner, is_live_grok=lambda pid: pid == 4242, submit=submit))
-    assert result == pg.NOT_LISTENING
+    assert result["queued"] is True and result["delivers_on"] == "next-prompt"
+    assert Path(result["custody"]).is_file()
 
 
 def test_marked_session_is_not_resumed_as_the_user(tmp_path: Path) -> None:
@@ -219,7 +223,80 @@ def test_marked_session_is_not_resumed_as_the_user(tmp_path: Path) -> None:
 
     result = asyncio.run(pg.deliver(SID, cwd, "hello from peer", home=home, binary="grok",
                                     runner=runner, is_live_grok=lambda pid: pid == 4242, submit=submit))
-    assert result == pg.NOT_LISTENING
+    assert result["queued"] is True and Path(result["custody"]).is_file()
+
+
+def test_stale_listener_socket_failure_keeps_the_file_and_returns_queued(tmp_path: Path) -> None:
+    root = pg.inbox_root(tmp_path, SID)
+    root.mkdir(parents=True)
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    dead_port = probe.getsockname()[1]
+    probe.close()
+    (root / "listener.json").write_text(json.dumps({"port": dead_port, "token": "t"}), encoding="utf-8")
+    result = pg.post_agent_mail(tmp_path, SID, "survives a dead socket")
+    assert result["queued"] is True and result["msg_id"] and result["delivers_on"] == "next-prompt"
+    saved = json.loads(Path(result["custody"]).read_text(encoding="utf-8"))
+    assert saved["text"] == "survives a dead socket" and saved["role"] == "agent"
+
+
+def test_queued_file_drains_to_on_line_at_the_next_listener_start_and_is_never_deleted_before(tmp_path: Path) -> None:
+    queued = pg.post_agent_mail(tmp_path, SID, "queued while bare")
+    path = Path(queued["custody"])
+    assert pg.post_agent_mail(tmp_path, SID, "second")["queued"] is True and path.is_file()
+    seen = []
+    inbox = pg.AgentInbox(tmp_path, SID, on_line=seen.append)
+    inbox.start()
+    try:
+        assert sorted(seen) == sorted(["UNIMATRIX-AGENT-MAIL queued while bare", "UNIMATRIX-AGENT-MAIL second"])
+        assert list((pg.inbox_root(tmp_path, SID) / "pending").glob("*.json")) == []
+        assert pg.post_agent_mail(tmp_path, SID, "live")["written"] is True
+    finally:
+        inbox.stop()
+    assert seen[-1] == "UNIMATRIX-AGENT-MAIL live"
+
+
+def test_queued_file_drains_to_on_text_at_the_next_listener_start(tmp_path: Path) -> None:
+    import threading
+    pg.post_agent_mail(tmp_path, SID, "queued for a turn")
+    got, seen = threading.Event(), []
+    inbox = pg.AgentInbox(tmp_path, SID)
+    inbox.on_text = lambda text: (seen.append(text), got.set())
+    inbox.start()
+    try:
+        assert got.wait(20)
+    finally:
+        inbox.stop()
+    assert seen == ["queued for a turn"]
+
+
+def test_post_agent_mail_has_no_unlink_on_any_failure_path(tmp_path: Path, monkeypatch) -> None:
+    unlinked = []
+    real = Path.unlink
+    monkeypatch.setattr(Path, "unlink", lambda self, *a, **k: (unlinked.append(self), real(self, *a, **k))[1])
+    root = pg.inbox_root(tmp_path, SID)
+    root.mkdir(parents=True)
+    pg.post_agent_mail(tmp_path, SID, "no listener")
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def refuse():
+        conn, _ = listener.accept()
+        conn.recv(256)
+        conn.sendall(b"no\n")
+        conn.close()
+
+    t = threading.Thread(target=refuse, daemon=True)
+    t.start()
+    (root / "listener.json").write_text(
+        json.dumps({"port": listener.getsockname()[1], "token": "t"}), encoding="utf-8")
+    refused = pg.post_agent_mail(tmp_path, SID, "refused")
+    t.join(5)
+    listener.close()
+    assert refused["queued"] is True
+    assert unlinked == []
+    assert len(list((root / "pending").glob("*.json"))) == 2
 
 
 def test_listening_session_receives_agent_mail_without_a_user_turn(tmp_path: Path) -> None:
@@ -241,19 +318,31 @@ def test_listening_session_receives_agent_mail_without_a_user_turn(tmp_path: Pat
     assert list((home / "unimatrix-inbox" / SID / "pending").glob("*.json")) == []
 
 
-def test_peer_turn_is_argv_only_when_the_announcement_is_present(tmp_path: Path) -> None:
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_wrapped_mail_shows_sender_and_body_only(tmp_path: Path, monkeypatch, platform) -> None:
+    router = load_script("unimatrix-peer-router.py")
+    monkeypatch.setattr(router.sys, "platform", platform)
+    wrapped = router.wrap_inbound("example-game-repo", "n0nce one fact\nsecond line")
+    assert "From agent" in wrapped
+    cwd = str(tmp_path)
+    home = registry(tmp_path, [{"session_id": SID, "pid": 4242, "cwd": cwd, "tty": "/dev/ttys004"}])
     seen = []
+    inbox = pg.AgentInbox(home, SID, on_line=seen.append)
+    inbox.start()
+    try:
+        for _ in range(2):
+            asyncio.run(pg.deliver(SID, cwd, wrapped, home=home, binary="grok"))
+    finally:
+        inbox.stop()
+    line = "UNIMATRIX-AGENT-MAIL [example-game-repo] n0nce one fact\\nsecond line"
+    assert seen == [line, line]
 
-    def runner(argv, **kw):
-        seen.append(argv)
-        return type("P", (), {"returncode": 0})()
 
-    text = "[example-game-repo] ping\n\nFrom agent example-game-repo, not the PM."
-    assert pg.submit_peer_turn(SID, str(tmp_path), text, binary="grok", runner=runner) is None
-    assert seen and seen[0][seen[0].index("-p") + 1] == text
-    assert "-r" in seen[0] and "osascript" not in seen[0]
-    assert pg.submit_peer_turn(SID, str(tmp_path), "ping", binary="grok", runner=runner).startswith("delivery failed")
-    assert len(seen) == 1
+def test_shown_line_cuts_only_the_appended_trailer() -> None:
+    quoted = "[a] see\n\nFrom agent b, not the PM. as quoted"
+    assert pg.shown_line(quoted) == "UNIMATRIX-AGENT-MAIL [a] see\\n\\nFrom agent b, not the PM. as quoted"
+    no_reply = "[cli] hi\n\nNo verified reply address; ask the sender to use native SendMessage."
+    assert pg.shown_line(no_reply).endswith("native SendMessage.")
 
 
 def test_stop_hook_blocks_only_a_finished_turn(tmp_path: Path, monkeypatch) -> None:
@@ -280,8 +369,8 @@ def test_interleaved_held_mail_replies_to_each_origin_after_reconnect(tmp_path, 
     monkeypatch.delenv("GROK_SESSION_ID", raising=False)
     monkeypatch.setattr(sender, "_session_entries", lambda: [])
     origins = {
-        "claude-klabauter-codex-test-1": "01a1c001-0000-7000-8000-000000000001",
-        "claude-klabauter-codex-test-2": "01a1c002-0000-7000-8000-000000000002",
+        "agent-klabauter-codex-test-1": "01a1c001-0000-7000-8000-000000000001",
+        "agent-klabauter-codex-test-2": "01a1c002-0000-7000-8000-000000000002",
     }
     monkeypatch.setattr(router, "codex_thread_metadata",
                         lambda home, targets=None: {target: {"source": "cli"} for target in origins.values()})
@@ -334,9 +423,9 @@ def test_interleaved_held_mail_replies_to_each_origin_after_reconnect(tmp_path, 
             lines = picked_up["reason"].splitlines()
             assert len(lines) == 2
             for line in lines:
-                match = re.search(r"challenge (claude-klabauter-codex-test-[12]).* --to (claude-klabauter-codex-test-[12]) ", line)
+                match = re.fullmatch(r"UNIMATRIX-AGENT-MAIL \[(agent-klabauter-codex-test-[12])\] challenge (agent-klabauter-codex-test-[12])", line)
                 assert match and match[1] == match[2], line
-                assert await send_as(endpoints / "b", {"GROK_SESSION_ID": SID}, match[2], f"reply {match[1]}") == 0
+                assert await send_as(endpoints / "b", {"GROK_SESSION_ID": SID}, match[1], f"reply {match[2]}") == 0
             assert stop.decide({"promptId": "next", "session_id": SID}, home=home) is None
         finally:
             second.close()
@@ -353,6 +442,50 @@ def test_record_launch_marks_the_session_the_stdout_names(tmp_path: Path) -> Non
     argv = pg.launch_argv("grok", str(tmp_path), "open")
     assert "--dangerously-skip-permissions" in argv and "-r" not in argv and "--fork-session" not in argv
     assert pg.record_launch(tmp_path, json.dumps({"sessionId": SID}), str(tmp_path)) == SID
-    assert pg.is_resumable(tmp_path, SID)
+    assert pg._resumable_path(tmp_path, SID).is_file()
     assert pg.record_launch(tmp_path, "{}", str(tmp_path)) is None
 
+
+def test_mail_is_acked_before_its_turn_runs_and_turns_run_one_at_a_time(tmp_path):
+    import threading
+    release, done, running, seen = threading.Event(), threading.Event(), [], []
+
+    def turn(text):
+        running.append(text)
+        assert len(running) == 1
+        release.wait(20)
+        seen.append(running.pop())
+        if len(seen) == 2:
+            done.set()
+
+    inbox = pg.AgentInbox(tmp_path, SID)
+    inbox.on_text = turn
+    inbox.start()
+    try:
+        assert pg.post_agent_mail(tmp_path, SID, "one")["written"] is True
+        assert pg.post_agent_mail(tmp_path, SID, "two")["written"] is True
+        assert seen == []
+        release.set()
+        assert done.wait(20)
+    finally:
+        release.set()
+        inbox.stop()
+    assert seen == ["one", "two"]
+    assert list((pg.inbox_root(tmp_path, SID) / "pending").iterdir()) == []
+
+
+def test_accepted_mail_left_by_a_stopped_listener_runs_at_the_next_start(tmp_path):
+    import threading
+    pending = pg.inbox_root(tmp_path, SID) / "pending"
+    pending.mkdir(parents=True)
+    (pending / f"{'a' * 32}.json").write_text(json.dumps({"role": "agent", "text": "left over"}), encoding="utf-8")
+    got = threading.Event()
+    seen = []
+    inbox = pg.AgentInbox(tmp_path, SID)
+    inbox.on_text = lambda text: (seen.append(text), got.set())
+    inbox.start()
+    try:
+        assert got.wait(20)
+    finally:
+        inbox.stop()
+    assert seen == ["left over"]

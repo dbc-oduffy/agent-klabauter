@@ -28,7 +28,7 @@ def _engine_steer(host: Any, args: Any) -> list[str]:
     has_model = isinstance(args, dict) and bool(args.get("model"))
     if not has_model:
         try:
-            text += f" This spawn sets no model; pass model `{model_tiers.model_for_role(host, 'executor')}` (worker tier) so the child does not inherit the EM's."
+            text += f" This spawn sets no model; pass model `{model_tiers.model_for_agent(host, 'coordinator:executor')}` (worker tier) so the child does not inherit the EM's."
         except model_tiers.ModelSlotBlocked:
             pass
     return [text]
@@ -72,13 +72,13 @@ def evaluate(payload: dict[str, Any], *, policy_file: str | None = None,
         from coordinator_core.write_guards.engine import evaluate as write_evaluate
         return _merge([write_evaluate(payload, cwd=payload.get("cwd"), aggregate=True)], [])
     if tool in _NATIVE_SPAWN_TOOLS:
-        from coordinator_core.hooks.guard_brief_prescribed_method import evaluate as brief_evaluate
+        from coordinator_core.hooks.guard_brief_prescribed_method import evaluate_method_lint
         args = payload.get("tool_input") or {}
         # Native message is a brief; native agent_type is a Codex profile, not
         # a Claude roster/model/mode. Only the portable brief rule is reused.
         message = args.get("message") if isinstance(args, dict) else None
         event = dict(payload, tool_name="Agent", tool_input={"prompt": message or ""})
-        return _merge([brief_evaluate(event, env=payload.get("env"))],
+        return _merge([evaluate_method_lint(event)],
                       _engine_steer(payload.get("host"), args))
     if isinstance(tool, str) and tool.startswith("mcp__"):
         from coordinator_core.bash_guards import block_perforce_submit

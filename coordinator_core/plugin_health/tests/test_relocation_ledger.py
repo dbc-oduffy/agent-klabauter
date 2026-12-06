@@ -8,7 +8,7 @@ exists to prevent recurring).
 Every scenario uses an explicit `ledger_path=` tmp_path fixture and the
 `MACHINE_LOCAL_REPOS_<ID>` env-var test hook `sibling_fact`/`registry_get`
 honor natively (see `sibling_fact.py`'s own docstring, "REPO ROOT
-RESOLUTION") -- never the operator's actual claude-klabauter checkout or registry.
+RESOLUTION") -- never the operator's actual agent-klabauter checkout or registry.
 
 Spec backlink: cross-repo/archive/2026-07-26-example-cockpit-repo-em-guard-title-
 false-positive-and-validator-rehoming.md Finding 2
@@ -25,7 +25,7 @@ from coordinator_core.plugin_health import relocation_ledger as rl
 
 
 def _write_ledger(path: Path, entries: list) -> None:
-    path.write_text(json.dumps({"schema": "claude-klabauter-relocation-ledger/v1", "entries": entries}), encoding="utf-8")
+    path.write_text(json.dumps({"schema": "agent-klabauter-relocation-ledger/v1", "entries": entries}), encoding="utf-8")
 
 
 def _entry(**overrides) -> dict:
@@ -47,7 +47,7 @@ def _entry(**overrides) -> dict:
 def _retired_entry(**overrides) -> dict:
     base = {
         "disposition": "retired",
-        "old_repo": "claude_klabauter",
+        "old_repo": "agent_klabauter",
         "old_path": "coordinator/bin/retired-tool.sh",
         "reason": "test fixture retirement",
         "retired_at": "2026-07-27",
@@ -113,19 +113,19 @@ def test_describe_moved_entry() -> None:
         disposition="moved",
         old_repo="coordinator-claude (coordinator-content-repo)",
         old_path="bin/validate-install-contract.sh",
-        new_repo="claude_klabauter",
+        new_repo="agent_klabauter",
         new_path="coordinator/bin/validate-install-contract.py",
         reason="test fixture",
     )
     assert entry.describe() == (
-        "moved to claude_klabauter:coordinator/bin/validate-install-contract.py (test fixture)"
+        "moved to agent_klabauter:coordinator/bin/validate-install-contract.py (test fixture)"
     )
 
 
 def test_describe_retired_entry_without_successor() -> None:
     entry = rl.RelocationEntry(
         disposition="retired",
-        old_repo="claude_klabauter",
+        old_repo="agent_klabauter",
         old_path="coordinator/bin/retired-tool.sh",
         reason="test fixture retirement",
         retired_at="2026-07-27",
@@ -139,7 +139,7 @@ def test_describe_retired_entry_without_successor() -> None:
 def test_describe_retired_entry_with_successor() -> None:
     entry = rl.RelocationEntry(
         disposition="retired",
-        old_repo="claude_klabauter",
+        old_repo="agent_klabauter",
         old_path="coordinator/bin/retired-tool.sh",
         reason="test fixture retirement",
         retired_at="2026-07-27",
@@ -252,12 +252,12 @@ def test_integrity_ok_on_empty_ledger(tmp_path: Path) -> None:
     assert result.ok is True
 
 
-@pytest.mark.real_home  # live-tree oracle: resolves the real CLAUDE_KLABAUTER_ROOT via the machine-local
+@pytest.mark.real_home  # live-tree oracle: resolves the real AGENT_KLABAUTER_ROOT via the machine-local
 def test_real_tracked_ledger_passes_integrity() -> None:
     try:
         ledger_path = rl.default_ledger_path()
     except RuntimeError as exc:
-        pytest.skip(f"claude-klabauter root unresolvable on this machine: {exc}")
+        pytest.skip(f"agent-klabauter root unresolvable on this machine: {exc}")
     if not ledger_path.is_file():
         pytest.skip(f"tracked ledger absent at {ledger_path}")
     result = rl.check_relocation_ledger_integrity(ledger_path)

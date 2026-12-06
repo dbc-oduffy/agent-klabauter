@@ -15,8 +15,9 @@ Spec backlink: docs/plans/2026-09-21-bug-blitz-emitter-engine-leg.md § Design
 - `check --manifest <script> --batch <batch-id> --repo-root D`: reads the
   emitted script's `const QUEUE_GRIND_MANIFEST = {...};` and one-line
   `const BATCHES = [...];`, takes that batch's row ids, recomputes each row's
-  digest under D, and prints `{"stale": [...], "vanished": [...]}`. This
-  module owns the manifest const's name.
+  digest under D, and prints `{"stale": [...], "vanished": [...]}`. Missing
+  or unreadable images also appear under `unavailable` by manifest row ID.
+  This module owns the manifest const's name.
 - `append --profile P --row-id R --digest D --stage S --verdict V --outcome O
   --evidence-file F --run-stamp T`: appends one `json.dumps(sort_keys=True)`
   line (LEDGER_LINE_FIELDS order, per `grind_vocab.LEDGER_LINE_FIELDS`) to
@@ -318,20 +319,27 @@ def cmd_check(rest: list[str]) -> int:
         return _usage(f"grind-row check: batch {flags['batch']!r} is not in the manifest script")
 
     stale: list[str] = []
-    vanished: list[str] = []
+    unavailable: list[str] = []
     wanted = set(batch_rows)
     for entry in manifest:
         if entry.get("row_id") not in wanted:
             continue
         row_id = entry.get("row_id")
         entry_path = repo_root / entry.get("path", "")
-        current_digest = _sha256_file(entry_path)
+        try:
+            current_digest = _sha256_file(entry_path)
+        except OSError:
+            current_digest = None
         if current_digest is None:
-            vanished.append(row_id)
+            unavailable.append(row_id)
         elif current_digest != entry.get("digest"):
             stale.append(row_id)
 
-    print(json.dumps({"stale": stale, "vanished": vanished}, sort_keys=True))
+    # invariant: `vanished` keeps carrying every unavailable id; the emitted triage caller reads only it.
+    result = {"stale": stale, "vanished": unavailable}
+    if unavailable:
+        result["unavailable"] = unavailable
+    print(json.dumps(result, sort_keys=True))
     return EXIT_OK
 
 
@@ -1305,6 +1313,21 @@ def _record_token_from_transcript(open_marker: str) -> tuple[Optional[str], str]
     )
 
 
+def _spool_continuation(repo_root: Path, run_id: str) -> None:
+    """Queue the bug-blitz continuation the closing run owes. Best-effort: an error never changes the verb's exit,
+    the drain's sweep recovers the record."""
+    try:
+        from coordinator_core.bug_blitz.contract import SCRATCH_ROOT
+
+        if not (repo_root / SCRATCH_ROOT / run_id / "continuation.json").is_file():
+            return
+        from coordinator_core.bug_blitz import continuation_fire
+
+        continuation_fire.spool(repo_root, run_id)
+    except Exception:  # noqa: BLE001 - the sweep recovers it
+        return
+
+
 def cmd_run_record(rest: list[str]) -> int:
     """`run-record --profile P --run-id T [--record-file F|- | --record-urlenc E] --repo-root D`:
     atomically writes `<repo_root>/state/queue-grind/<P>/runs/<T>.json` from
@@ -1553,6 +1576,7 @@ def cmd_run_record(rest: list[str]) -> int:
         if sha is None:
             print(f"grind-row run-record: commit refused: {refusal}", file=sys.stderr)
             return EXIT_REFUSAL
+    _spool_continuation(repo_root, run_id)
     print(
         json.dumps(
             {
@@ -1682,6 +1706,23 @@ def _cmd_prewrite_commit_params(rest: list[str]) -> int:
     return EXIT_OK
 
 
+def _peer_held_paths(repo_root: Path, paths: list[str]) -> dict[str, list[str]]:
+    """Paths a live peer session holds, mapped to its sids; empty when no sid or claims are unreadable."""
+    if not paths:
+        return {}
+    from coordinator_core.bug_blitz import foreign_edits
+    from coordinator_core.session import core
+
+    try:
+        sid = core.resolve_session_id(str(repo_root))
+        if not sid:
+            return {}
+        holders = foreign_edits.holders_of(repo_root, paths, sid)
+    except Exception:
+        return {}
+    return {p: h for p, h in holders.items() if h != [foreign_edits.UNATTRIBUTED]}
+
+
 def cmd_image(rest: list[str]) -> int:
     """`image --run-id R --row-id I --phase pre|post --repo-root D (--paths-urlenc E | --path P ...)`.
 
@@ -1737,6 +1778,12 @@ def cmd_image(rest: list[str]) -> int:
             return EXIT_REFUSAL
     # A re-run of `pre` after the row began editing must keep the first image, not the edited bytes.
     kept = record.get(phase, {}) if phase == "pre" else {}
+    if phase == "pre":
+        fresh = sorted({p for p in paths if p not in kept})
+        peer_held = _peer_held_paths(repo_root, fresh)
+        if peer_held:
+            print(json.dumps({"peer_held": peer_held}, sort_keys=True))
+            return EXIT_REFUSAL
     shas: dict[str, str | None] = {}
     for p in sorted(set(paths)):
         if p in kept:

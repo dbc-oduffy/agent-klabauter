@@ -21,6 +21,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     (repo / "CLAUDE.md").write_text("# doctrine\n", encoding="utf-8")
+    (repo / "AGENTS.md").write_text("# doctrine\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setattr(guard, "_git_root", lambda: str(repo))
@@ -55,10 +56,14 @@ def _touch_sentinel(repo, age: int = 0) -> None:
 
 
 def _targets(repo, home):
-    return {"claude_md": repo / "CLAUDE.md", "rules": home / ".claude" / "rules" / "x.md"}
+    return {
+        "claude_md": repo / "CLAUDE.md",
+        "agents_md": repo / "AGENTS.md",
+        "rules": home / ".claude" / "rules" / "x.md",
+    }
 
 
-@pytest.mark.parametrize("kind", ["claude_md", "rules"])
+@pytest.mark.parametrize("kind", ["claude_md", "agents_md", "rules"])
 def test_em_edit_without_sentinel_is_denied_naming_the_route(box, kind) -> None:
     repo, home = box
     target = _targets(repo, home)[kind]
@@ -69,7 +74,7 @@ def test_em_edit_without_sentinel_is_denied_naming_the_route(box, kind) -> None:
     assert ".coordinator-doctrine-edit-approved" in out["permissionDecisionReason"]
 
 
-@pytest.mark.parametrize("kind", ["claude_md", "rules"])
+@pytest.mark.parametrize("kind", ["claude_md", "agents_md", "rules"])
 def test_em_edit_with_fresh_sentinel_is_admitted(box, kind) -> None:
     repo, home = box
     target = _targets(repo, home)[kind]
@@ -79,7 +84,7 @@ def test_em_edit_with_fresh_sentinel_is_admitted(box, kind) -> None:
     assert "permissionDecision" not in out
 
 
-@pytest.mark.parametrize("kind", ["claude_md", "rules"])
+@pytest.mark.parametrize("kind", ["claude_md", "agents_md", "rules"])
 def test_stale_sentinel_does_not_admit(box, kind) -> None:
     repo, home = box
     target = _targets(repo, home)[kind]
@@ -89,7 +94,7 @@ def test_stale_sentinel_does_not_admit(box, kind) -> None:
     assert out["permissionDecision"] == "deny"
 
 
-@pytest.mark.parametrize("kind", ["claude_md", "rules"])
+@pytest.mark.parametrize("kind", ["claude_md", "agents_md", "rules"])
 def test_stale_sentinel_is_deleted_by_the_guard(box, kind) -> None:
     repo, home = box
     target = _targets(repo, home)[kind]
@@ -144,24 +149,79 @@ def test_write_creating_a_new_rules_file_is_denied(box) -> None:
     assert guard.check(payload)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
-def test_first_time_create_of_missing_claude_md_stays_admitted(box) -> None:
+NAMES = ["CLAUDE.md", "AGENTS.md"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_first_time_create_of_missing_doctrine_file_stays_admitted(box, name) -> None:
     repo, _home = box
     payload = {
         "tool_name": "Write",
         "session_id": "sess-1",
         "cwd": str(repo),
-        "tool_input": {"file_path": str(repo / "CLAUDE.md"), "content": "x"},
+        "tool_input": {"file_path": str(repo / name), "content": "x"},
     }
-    (repo / "CLAUDE.md").unlink()
+    (repo / name).unlink()
     assert guard.check(payload) is None
 
 
-def test_subagent_claude_md_edit_is_denied_even_with_the_sentinel(box) -> None:
+@pytest.mark.parametrize("name", NAMES)
+def test_subagent_doctrine_edit_is_denied_even_with_the_sentinel(box, name) -> None:
     repo, _home = box
     _touch_sentinel(repo)
-    out = guard.check(_edit(repo / "CLAUDE.md", repo, **_SUBAGENT))["hookSpecificOutput"]
+    out = guard.check(_edit(repo / name, repo, **_SUBAGENT))["hookSpecificOutput"]
     assert out["permissionDecision"] == "deny"
-    assert "dispatched agent may not edit CLAUDE.md" in out["permissionDecisionReason"]
+    assert "dispatched agent may not edit CLAUDE.md or AGENTS.md" in out["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_home_copy_is_denied_and_sentinel_admits(box, name) -> None:
+    repo, home = box
+    target = home / ".claude" / name
+    target.write_text("# doctrine\n", encoding="utf-8")
+    assert guard.check(_edit(target, repo))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    _touch_sentinel(repo)
+    assert "permissionDecision" not in guard.check(_edit(target, repo))["hookSpecificOutput"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_global_doctrine_copy_is_denied(box, monkeypatch, tmp_path, name) -> None:
+    repo, _home = box
+    doe = tmp_path / "doe"
+    (doe / "global-doctrine").mkdir(parents=True)
+    target = doe / "global-doctrine" / name
+    target.write_text("# doctrine\n", encoding="utf-8")
+    monkeypatch.setattr(guard, "read_content_root", lambda: str(doe))
+    guard._content_root_memo.clear()
+    out = guard.check(_edit(target, repo))["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_foreign_repo_root_copy_is_denied(box, tmp_path, name) -> None:
+    repo, _home = box
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    target = other / name
+    target.write_text("# doctrine\n", encoding="utf-8")
+    out = guard.check(_edit(target, repo))["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_nested_doctrine_copy_is_not_protected(box, name) -> None:
+    repo, _home = box
+    nested = repo / "sub" / name
+    nested.parent.mkdir()
+    nested.write_text("# doctrine\n", encoding="utf-8")
+    assert guard.check(_edit(nested, repo)) is None
+
+
+def test_a_name_merely_ending_in_agents_md_is_not_governed(box) -> None:
+    repo, _home = box
+    other = repo / "MY-AGENTS.md"
+    other.write_text("# doctrine\n", encoding="utf-8")
+    assert guard.check(_edit(other, repo)) is None
 
 
 def test_a_file_outside_every_protected_surface_is_untouched(box) -> None:

@@ -89,7 +89,7 @@ def main(argv: "list[str] | None" = None) -> int:
         print("  list-for <consumer-path>")
         return 0
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     try:
         from coordinator_core.snippet_sync import registry as reg
     except ImportError as exc:

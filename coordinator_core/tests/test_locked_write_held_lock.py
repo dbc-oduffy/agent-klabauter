@@ -96,7 +96,7 @@ def _make_git_repo(root: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "held-lock-test@claude-klabauter.test")
+    _git("config", "user.email", "held-lock-test@agent-klabauter.test")
     _git("config", "user.name", "Held Lock Test")
     _git("config", "commit.gpgsign", "false")
     keeper = root / ".gitkeep"
@@ -158,7 +158,7 @@ class TestConcurrentAcquire:
         proc = subprocess.Popen(
             [
                 sys.executable, str(holder_script),
-                str(target), str(repo), _PROJECT_ROOT, "5", "claude-klabauter",
+                str(target), str(repo), _PROJECT_ROOT, "5", "agent-klabauter",
             ],
             stdout=subprocess.PIPE,
             creationflags=_NO_WINDOW,  # popup-safe-env-suppressed
@@ -173,7 +173,7 @@ class TestConcurrentAcquire:
 
             message = str(exc_info.value)
             assert f"pid={proc.pid}" in message
-            assert "claude-klabauter" in message
+            assert "agent-klabauter" in message
         finally:
             proc.kill()
             proc.wait()

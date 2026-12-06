@@ -44,7 +44,7 @@ Usage:
     python coordinator/bin/generate-doctrine-surface-split.py <source.md> --check    # verify, exit 1 on drift
 
 DOE-INTERNAL. `<source.md>` and the split directory it produces live and are
-committed inside the coordinator-content-repo checkout, never in this repo — claude-klabauter owns
+committed inside the coordinator-content-repo checkout, never in this repo — agent-klabauter owns
 and runs this CLI, coordinator-content-repo is where its input and output live.
 
 Path resolution: "doctrine asset" class (§ Path resolution,

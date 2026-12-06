@@ -136,7 +136,7 @@ def test_resolve_plugin_root_returns_none_on_full_miss(
 
 @pytest.mark.parametrize(
     "session_cwd_name",
-    ["coordinator-content-repo", "some-unrelated-session-repo"],
+    ["DoE-claude", "some-unrelated-session-repo"],
 )
 def test_assemble_contract_blocks_composes_regardless_of_session_cwd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_cwd_name: str

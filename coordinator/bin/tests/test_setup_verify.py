@@ -854,7 +854,7 @@ def _ptype(root: Path, capsys) -> tuple[int, str]:
 
 
 def test_project_type_conflict_is_reported_and_fails(tmp_path: Path, capsys) -> None:
-    root = _ptype_root(tmp_path, "---\nproject_type: web-dev\n---\n", uproject=True)
+    root = _ptype_root(tmp_path, "---\nproject_type: meta\n---\n", uproject=True)
     rc, out = _ptype(root, capsys)
     assert rc == 1
     assert "project_type: conflict" in out

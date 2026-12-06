@@ -8,6 +8,8 @@ prints those writes and `checkpoint_own_blobs` withheld every one.
 from __future__ import annotations
 
 import json
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -44,18 +46,97 @@ def _write(root: Path, rel: str, text: str) -> None:
     (root / rel).write_text(text, encoding="utf-8")
 
 
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
 def _invoke(root: Path, paths: list[str], text: str, *, exit_code: int = 0, stage: str = "write",
-            ended: str = "2026-11-18T10:00:00Z", write: bool = True) -> None:
-    """Run a fake vendor CLI: fingerprint, write ``text`` into each path, fingerprint, store the record."""
+            ended: str | None = "2026-11-18T10:00:00Z", write: bool = True, states: bool = True) -> None:
+    """Run a fake vendor CLI: fingerprint, write ``text`` into each path, fingerprint, store the
+    record. ``ended=None`` stamps a real in-window attempt (the clock brackets the fake write); an
+    explicit ``ended`` orders records across stages. ``states=False`` stores a pre-change record
+    without the pre_state/post_state observations."""
     pre = {p: fingerprint(root, p) for p in paths}
+    pre_state = invocation_record.observe(root, paths) if states else None
     if write:
         for p in paths:
             _write(root, p, text)
     post = {p: fingerprint(root, p) for p in paths}
+    post_state = invocation_record.observe(root, paths) if states else None
+    if ended is None:
+        end_epoch = time.time()
+        ended_at = _iso(end_epoch)
+    else:
+        end_epoch = datetime.strptime(ended, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+        ended_at = ended
+    record = {"family": "agy", "stage": stage, "exit_code": exit_code, "started_at": _iso(end_epoch - 60),
+              "ended_at": ended_at, "pre": pre, "post": post, "error": None}
+    if states:
+        record[invocation_record.PRE_STATE_KEY] = pre_state
+        record[invocation_record.POST_STATE_KEY] = post_state
     rp = invocation_record.record_path(root, RUN, "LR1", stage)
     rp.parent.mkdir(parents=True, exist_ok=True)
-    rp.write_text(json.dumps({"family": "agy", "stage": stage, "exit_code": exit_code, "ended_at": ended,
-                              "pre": pre, "post": post, "error": None}), encoding="utf-8")
+    rp.write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_an_identical_byte_rewrite_inside_the_cli_window_is_credited(tmp_path: Path) -> None:
+    """R1: a worker that rewrites a declared path with exactly its baseline bytes still delivered,
+    when the row's active invocation record shows the rewrite inside the CLI's own window."""
+    rec = _run(tmp_path, [EVIDENCE])
+    _write(tmp_path, EVIDENCE, "ok\n")
+    family_credit.capture(tmp_path, RUN, "LR1")
+    _invoke(tmp_path, [EVIDENCE], "ok\n", ended=None)
+    row_returns.write(rec, {"LR1": _ok_return("LR1")})
+    credited, why = family_credit.credit(tmp_path, RUN, [EVIDENCE], "")
+    assert credited == {EVIDENCE} and EVIDENCE not in why
+
+
+def test_an_identical_byte_record_without_state_observations_stays_withheld(tmp_path: Path) -> None:
+    rec = _run(tmp_path, [EVIDENCE])
+    _write(tmp_path, EVIDENCE, "ok\n")
+    family_credit.capture(tmp_path, RUN, "LR1")
+    _invoke(tmp_path, [EVIDENCE], "ok\n", ended=None, states=False)
+    row_returns.write(rec, {"LR1": _ok_return("LR1")})
+    credited, why = family_credit.credit(tmp_path, RUN, [EVIDENCE], "")
+    assert credited == frozenset()
+    assert "unchanged since the row started" in why[EVIDENCE]
+
+
+def test_an_untouched_declared_path_with_an_ok_cli_record_stays_withheld(tmp_path: Path) -> None:
+    """An unchanged file with NO in-window rewrite evidence still reads as not delivered."""
+    rec = _run(tmp_path, [EVIDENCE])
+    _write(tmp_path, EVIDENCE, "ok\n")
+    family_credit.capture(tmp_path, RUN, "LR1")
+    _invoke(tmp_path, [EVIDENCE], "", write=False, ended=None)
+    row_returns.write(rec, {"LR1": _ok_return("LR1")})
+    credited, why = family_credit.credit(tmp_path, RUN, [EVIDENCE], "")
+    assert credited == frozenset()
+    assert "unchanged since the row started" in why[EVIDENCE]
+
+
+def test_a_newer_attempt_supersedes_an_earlier_identical_rewrite(tmp_path: Path) -> None:
+    """A newer attempt cannot borrow a superseded attempt's evidence."""
+    rec = _run(tmp_path, [EVIDENCE])
+    _write(tmp_path, EVIDENCE, "ok\n")
+    family_credit.capture(tmp_path, RUN, "LR1")
+    _invoke(tmp_path, [EVIDENCE], "ok\n", stage="a", ended="2026-11-18T10:00:00Z")
+    _invoke(tmp_path, [EVIDENCE], "", stage="b", write=False, ended=None)
+    row_returns.write(rec, {"LR1": _ok_return("LR1")})
+    credited, why = family_credit.credit(tmp_path, RUN, [EVIDENCE], "")
+    assert credited == frozenset()
+    assert "unchanged since the row started" in why[EVIDENCE]
+
+
+def test_a_later_identical_rewrite_after_the_cli_exit_is_withheld(tmp_path: Path) -> None:
+    rec = _run(tmp_path, [EVIDENCE])
+    _write(tmp_path, EVIDENCE, "ok\n")
+    family_credit.capture(tmp_path, RUN, "LR1")
+    _invoke(tmp_path, [EVIDENCE], "ok\n", ended=None)
+    _write(tmp_path, EVIDENCE, "ok\n")  # a peer rewrites the same bytes after the CLI exited
+    row_returns.write(rec, {"LR1": _ok_return("LR1")})
+    credited, why = family_credit.credit(tmp_path, RUN, [EVIDENCE], "")
+    assert credited == frozenset()
+    assert "unchanged since the row started" in why[EVIDENCE]
 
 
 def test_a_path_the_stage_wrote_is_credited(tmp_path: Path) -> None:

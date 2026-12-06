@@ -8,10 +8,10 @@ See the canonical criterion, the dual-write ban, and the MUTATING-default discip
 DR-208: docs/decisions/DR-208-invoke-op-authz-model.md
 
 Dual-write ban (content-invariant on MUTATING ops): a MUTATING op MUST write coordinator
-substrate (claude-klabauter's disk-truth custody) ONLY. It MUST NOT write into rag's workstate_store —
-a derived, rebuildable projection over claude-klabauter's disk-truth, not a system-of-record claude-klabauter may
+substrate (agent-klabauter's disk-truth custody) ONLY. It MUST NOT write into rag's workstate_store —
+a derived, rebuildable projection over agent-klabauter's disk-truth, not a system-of-record agent-klabauter may
 also write. This is the per-op corollary of the dual-write ban drawn under DR-047, the
-governing DoE/claude-klabauter boundary authority
+governing DoE/agent-klabauter boundary authority
 Coordinator-content-repo docs/decisions/DR-047-content-engine-boundary-redraw-contract-vs-e.md, reconciled at
 the custody-vs-projection level by
 docs/decisions/DR-236-state-is-disk-truth-workstate-store-is-pro.md — successor to the
@@ -199,6 +199,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.nudge_unauthorized_handoff": OpClass.COMPUTE_ONLY,
     # hooks.idle_compact_advisory — COMPUTE_ONLY: reads the prompt and one injection record, returns an advisory envelope; writes nothing.
     "hooks.idle_compact_advisory": OpClass.COMPUTE_ONLY,
+    # hooks.holodeck_research_first_nag — COMPUTE_ONLY: reads settings.json, installed_plugins.json and the plugin lib, returns an advisory envelope; writes nothing.
+    "hooks.holodeck_research_first_nag": OpClass.COMPUTE_ONLY,
     # hooks.nudge_named_agent_report_delivery — COMPUTE_ONLY on the same five-question
     # checklist, and the strictest case of it in this group: the op performs NO file I/O
     # whatsoever (not even the read-only existence checks the three above do). It reads
@@ -235,9 +237,14 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # hooks.submit_engine_ask — MUTATING: emits a warp run through dispatch.emit (script,
     # receipt, run token, ask.md) and writes the run's submission record beside its briefs.
     "hooks.submit_engine_ask": OpClass.MUTATING,
+    # hooks.submit_engine_ask_reconcile — COMPUTE_ONLY: the handler's contract is
+    # "reads the run-token records and each candidate run's own stage file only: no
+    # state/warp listing, no spawn, never writes" (submit_engine_ask._reconcile_handler).
+    "hooks.submit_engine_ask_reconcile": OpClass.COMPUTE_ONLY,
     # engine_ask.submit — MUTATING: the envelope-free submit for non-Claude callers; runs the
     # same gates as hooks.submit_engine_ask and emits the run through dispatch.emit.
     "engine_ask.submit": OpClass.MUTATING,
+    "apm.consult": OpClass.MUTATING,
     # hooks.submit_bug_blitz — MUTATING: mints TF backlog rows, emits the bug grind through
     # dispatch.emit (script, receipt, run token) and writes the run's decisions.json.
     "hooks.submit_bug_blitz": OpClass.MUTATING,
@@ -415,7 +422,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   5. Does it produce side effects observable across process boundaries?        YES.
     #
     # Spec backlink: coordinator_core/hooks/context_pressure_precompact.py module docstring
-    # (W4b, recipe § 2.6; landing convention per 08-claude-klabauter-landing-contract.md § 1).
+    # (W4b, recipe § 2.6; landing convention per 08-agent-klabauter-landing-contract.md § 1).
     "hooks.context_pressure_precompact": OpClass.MUTATING,
     # hooks.postusefailure_cross_repo_memo_remediate, hooks.nudge_cross_repo_cwd_boundary,
     # hooks.guard_config_change_hookstack_selfdefence — COMPUTE_ONLY: each reads stdin
@@ -874,7 +881,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # Authority: docs/decisions/DR-212-handoff-lifecycle-inplace-frontmatter-mutation-carveout.md § D1/D2
     #            docs/decisions/DR-208-invoke-op-authz-model.md § 5
     #
-    # C1 addendum — gate-recheck / repark verb paths (2026-07-13, claude-klabauter auto-reconcile
+    # C1 addendum — gate-recheck / repark verb paths (2026-07-13, agent-klabauter auto-reconcile
     # plan § C1; DR-208 §5 / DR-212 §Impl-slice obligations). Same op key
     # ("handoff.transition"), same OpClass.MUTATING entry above — classification is
     # keyed per-op-name, not per-verb, so no new dict key is added here; this addendum
@@ -912,9 +919,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #         dispatch surface as the other verbs; no HTTP route.
     # Authority: docs/decisions/DR-212-handoff-lifecycle-inplace-frontmatter-mutation-carveout.md § D1/D2
     #            docs/decisions/DR-208-invoke-op-authz-model.md § 5
-    #            docs/plans/2026-07-13-claude-klabauter-auto-reconcile-open-handoffs.md § C1
+    #            docs/plans/2026-07-13-agent-klabauter-auto-reconcile-open-handoffs.md § C1
     #
-    # C8 addendum — gate-cascade-clear verb path (2026-07-13, claude-klabauter auto-reconcile
+    # C8 addendum — gate-cascade-clear verb path (2026-07-13, agent-klabauter auto-reconcile
     # plan § C8; DR-208 §5 / DR-212 §Impl-slice obligations). Same op key
     # ("handoff.transition"), same OpClass.MUTATING entry above — classification is
     # keyed per-op-name, not per-verb, so no new dict key is added here; this addendum
@@ -959,7 +966,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #         verbs; no HTTP route.
     # Authority: docs/decisions/DR-212-handoff-lifecycle-inplace-frontmatter-mutation-carveout.md § D1/D2
     #            docs/decisions/DR-208-invoke-op-authz-model.md § 5
-    #            docs/plans/2026-07-13-claude-klabauter-auto-reconcile-open-handoffs.md § C8
+    #            docs/plans/2026-07-13-agent-klabauter-auto-reconcile-open-handoffs.md § C8
     "handoff.transition": OpClass.MUTATING,
     # handoff.stamp — MUTATING: in-place frontmatter mutation of a single
     # state/handoffs/*.md file (inserts shipped_in: <SHA> field).
@@ -1031,7 +1038,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #         (_OP_KEY_SCOPE["handoff.stamp_phase"] = "common_dir", ipc.py).
     # Authority: docs/decisions/DR-212-handoff-lifecycle-inplace-frontmatter-mutation-carveout.md § D1/D2
     #            docs/decisions/DR-208-invoke-op-authz-model.md § 5
-    #            docs/plans/2026-07-17-claude-klabauter-handoff-phase-execution-emit-leg.md § C4
+    #            docs/plans/2026-07-17-agent-klabauter-handoff-phase-execution-emit-leg.md § C4
     "handoff.stamp_phase": OpClass.MUTATING,
     # handoff.normalize — MUTATING: in-place frontmatter normalization of all
     # state/handoffs/*.md files (six canonical fields; dry-run capable).
@@ -1153,7 +1160,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   3. Opens any file for write (including sentinel creation)?             No.
     #   4. Mutates shared mutable state outside its own module?                No.
     #   5. Persistent state changes observable across process boundaries?     No.
-    # Spec backlink: pln-claude-klabauter-served-initiative-roadm-8e0492 § C2
+    # Spec backlink: pln-agent-klabauter-served-initiative-roadm-8e0492 § C2
     "initiative.serve_set": OpClass.COMPUTE_ONLY,
     # goal.match_candidates — COMPUTE_ONLY: reads state/goals/*.yaml under the main worktree,
     # ranks active goals by difflib.SequenceMatcher similarity, and returns a computed ranked
@@ -1204,7 +1211,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   3. Opens any file for write (including sentinel creation)?             No.
     #   4. Mutates shared mutable state outside its own module?                No.
     #   5. Persistent state changes observable across process boundaries?     No.
-    # Spec backlink: pln-claude-klabauter-fork-provenance-creatio-01c09f § C2
+    # Spec backlink: pln-agent-klabauter-fork-provenance-creatio-01c09f § C2
     "plan.match_candidates": OpClass.COMPUTE_ONLY,
     # handoff.match_candidates — COMPUTE_ONLY: reads state/handoffs/*.md frontmatter under the
     # main worktree, ranks handoffs by difflib.SequenceMatcher similarity, and returns a computed
@@ -1216,7 +1223,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   3. Opens any file for write (including sentinel creation)?             No.
     #   4. Mutates shared mutable state outside its own module?                No.
     #   5. Persistent state changes observable across process boundaries?     No.
-    # Spec backlink: pln-claude-klabauter-fork-provenance-creatio-01c09f § C2
+    # Spec backlink: pln-agent-klabauter-fork-provenance-creatio-01c09f § C2
     "handoff.match_candidates": OpClass.COMPUTE_ONLY,
     # handoff.author_fork — MUTATING: creates a new ``state/handoffs/*.md`` fork artifact with
     # provenance fields (origin_session, origin_handoff, origin_plan_id, origin_goal_id) populated
@@ -1233,7 +1240,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      state/handoffs/*.md is coordinator substrate shared across EM sessions.
     #   5. Persistent state changes observable across process boundaries?     YES.
     #      The new handoff file is read by git, the shell layer, and rag ingestion.
-    # Spec backlink: pln-claude-klabauter-fork-provenance-creatio-01c09f § C3
+    # Spec backlink: pln-agent-klabauter-fork-provenance-creatio-01c09f § C3
     "handoff.author_fork": OpClass.MUTATING,
     # plan.persist_capture — MUTATING: scaffolds a new docs/plans/*.md plan artifact
     # (via a coordinator-doc-new subprocess) from a captured harness plan-mode body,
@@ -1264,7 +1271,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   3. Opens any file for write (including sentinel creation)?             No.
     #   4. Mutates shared mutable state outside its own module?                No.
     #   5. Persistent state changes observable across process boundaries?     No.
-    # Spec backlink: pln-claude-klabauter-fork-provenance-creatio-01c09f § C4
+    # Spec backlink: pln-agent-klabauter-fork-provenance-creatio-01c09f § C4
     "handoff.lineage_ancestry": OpClass.COMPUTE_ONLY,
     # plan.tasks.mutate — MUTATING: in-place mutation of a docs/plans/*.md file's
     # '## Tasks' fenced body block (add-task / stamp verbs). Same scope class and
@@ -1579,7 +1586,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   4. Mutates shared mutable state outside its own module?                No.
     #   5. Persistent state changes observable across process boundaries?     No.
     # Read-only git subprocess (git diff --cached) is permitted per the ipc.py:44 carve-out.
-    # Spec: docs/plans/2026-07-04-claude-klabauter-commit-anchor-stamper.md § D2/AC2.
+    # Spec: docs/plans/2026-07-04-agent-klabauter-commit-anchor-stamper.md § D2/AC2.
     "commit.anchors": OpClass.COMPUTE_ONLY,
     # ---------------------------------------------------------------------------
     # queue.* DR-213 additive-create sub-category — both ops classified MUTATING
@@ -1594,7 +1601,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # DR-208 five-question affirmation (citing ops/queue_append.py):
     #   1. Writes, deletes, or reorders any state file, queue, or git object?  YES.
     #      queue_append.py:append_queue_entry — atomic mkstemp+os.replace writes
-    #      <state>/<schema>/<date>-<slug>.yaml in the caller's repo or claude-klabauter state/.
+    #      <state>/<schema>/<date>-<slug>.yaml in the caller's repo or agent-klabauter state/.
     #   2. Writes into rag's relational store?                                 No.
     #      Writes only coordinator state/ YAML; no rag store write.
     #      Dual-write ban (DR-208 / tri-plane DD#1) satisfied.
@@ -1620,7 +1627,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # peer_notice.check — read-only listing of unread notices addressed to a session.
     "peer_notice.check": OpClass.COMPUTE_ONLY,
     # queue.promote — MUTATING: writes a per-entry YAML file to state/lessons-outbox/
-    # (central claude-klabauter state; outbox for /learn-lessons --central drain). Distinct from
+    # (central agent-klabauter state; outbox for /learn-lessons --central drain). Distinct from
     # queue.append: lessons-outbox schema (not lesson-entry alias), uuid id field, ISO-ts
     # filename, no system block, argparse-choices validation.
     # Writes coordinator substrate ONLY, never rag's relational store (dual-write ban, DR-208 /
@@ -1628,7 +1635,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # DR-208 five-question affirmation (citing ops/queue_promote.py):
     #   1. Writes, deletes, or reorders any state file, queue, or git object?  YES.
     #      queue_promote.py:promote_lesson — atomic mkstemp+os.replace writes
-    #      <claude-klabauter>/state/lessons-outbox/<ISO-ts-safe>-<slug>.yaml.
+    #      <agent-klabauter>/state/lessons-outbox/<ISO-ts-safe>-<slug>.yaml.
     #   2. Writes into rag's relational store?                                 No.
     #      Writes only coordinator state/lessons-outbox/ YAML; no rag store write.
     #      Dual-write ban (DR-208 / tri-plane DD#1) satisfied.
@@ -1936,7 +1943,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   5. Persistent state changes observable across process boundaries?     No.
     # Zero git subprocess — stricter than commit.anchors (no staged-index reads to perform;
     # the commit.anchors read-only git carve-out does NOT apply here and does NOT transfer).
-    # Spec: docs/plans/2026-07-06-claude-klabauter-deliverable-spine-factsupply-op.md § C2/C3
+    # Spec: docs/plans/2026-07-06-agent-klabauter-deliverable-spine-factsupply-op.md § C2/C3
     "deliverable.rollup": OpClass.COMPUTE_ONLY,
     # research.targets — COMPUTE_ONLY: reads external_workspaces.* from the machine-local registry
     # files in-process; zero spawns, no repo read, no write of any kind (ops/research_targets.py).
@@ -2084,7 +2091,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # Spec: docs/plans/2026-07-21-memo-tool-rebuild-full-ownership.md
     "memo.list_outbox": OpClass.COMPUTE_ONLY,
     # memo.check_addressee (check-addressee-verb spinoff, ratifying
-    # state/handoffs/2026-07-21_184526_claude_klabauter-check-addressee-verb.md) —
+    # state/handoffs/2026-07-21_184526_agent_klabauter-check-addressee-verb.md) —
     # COMPUTE_ONLY: pure read that resolves a path-based MATCH/MISMATCH/UNRESOLVED
     # addressee verdict via the shared _memo_resolver; never writes, commits, or
     # reaches the network (repo_root is read-only used to derive self_root via
@@ -2465,6 +2472,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   3. Persistent state across processes? YES: the commit sha, the archived rows and the swept ledgers persist.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.grind_bookkeep": OpClass.MUTATING,
+    # dispatch.live_measure — MUTATING: slot-post appends a G-EM request line and the run leg restarts the serve (ops/dispatch_emit/live_measure_stage.py).
+    "dispatch.live_measure": OpClass.MUTATING,
     # dispatch.land_credited — MUTATING: commits a run's credited paths via a CAS ref move and writes a receipt.
     "dispatch.land_credited": OpClass.MUTATING,
     # close.background — MUTATING: pays a run's queued close legs off the critical path
@@ -2525,6 +2534,10 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # returns statuses plus released fire calls; writes no file and spawns no process
     # (ops/dispatch_emit/sibling_status.py).
     "dispatch.sibling_status": OpClass.COMPUTE_ONLY,
+    # dispatch.fire_next_sibling — MUTATING: the split continuation; submits one released slice
+    # sizing through the engine_ask.submit legs and fires the minted run (spawns the run's
+    # processes); writes only through those doors (ops/dispatch_emit/fire_next_sibling.py).
+    "dispatch.fire_next_sibling": OpClass.MUTATING,
     "dispatch.stage_wait_status": OpClass.COMPUTE_ONLY,
     # dispatch.reap_abandoned_runs — MUTATING: commits the state/warp/<run_id>/ record files of runs with no
     # live token and their orphaned sizings in one ceremony.commit_v2 call (ops/dispatch_emit/abandoned_runs.py).
@@ -2612,6 +2625,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.commit_halted_rows": OpClass.MUTATING,
     "dispatch.restore_evicted": OpClass.MUTATING,
+    "dispatch.review_conformance": OpClass.COMPUTE_ONLY,
+    "sizing.assemble_scouted": OpClass.MUTATING,
     # dispatch.commit_merge — MUTATING: commits an already-resolved two-parent merge through a private index,
     # syncs the shared index/worktree, then moves the ref by compare-and-swap (ops/dispatch_emit/merge_commit.py).
     # DR-208 five-question affirmation (citing dispatch.commit_merge handler):
@@ -2657,6 +2672,22 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      The status, marker and job record persist on disk; the job runs detached.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.record_halted_run_landed": OpClass.MUTATING,
+    # dispatch.paused_runs — COMPUTE_ONLY: lists the repo's halted run markers with their resume commands
+    # (ops/dispatch_emit/halt_pauses.py); reads halted.json files and the halt snapshot index, writes nothing.
+    "dispatch.paused_runs": OpClass.COMPUTE_ONLY,
+    # dispatch.resume_paused — MUTATING: composes a halted run's resume-script.workflow.mjs into its record dir
+    # (ops/dispatch_emit/halt_pauses.py via halt_resume_build.recompose_script); never launches it.
+    # DR-208 five-question affirmation (citing dispatch.resume_paused handler):
+    #   1. Writes, deletes, or reorders any state file, queue, or git object?  YES.
+    #      One composed script file in the run's record dir; no git object.
+    #   2. Writes into rag's relational store?                                 No.
+    #   3. Opens any file for write (including sentinel creation)?             YES.
+    #      The composed script, and halted_run_named may rebind a moved sizing's marker.
+    #   4. Mutates shared mutable state outside its own module?                No.
+    #   5. Persistent state changes observable across process boundaries?     YES.
+    #      The script persists on disk for the EM to launch.
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.resume_paused": OpClass.MUTATING,
     # dispatch.close_halted_run_superseded — MUTATING: rewrites one halted.json marker to
     # `superseded` and drops the run from the halt-withheld index (ops/dispatch_emit/halted_run_superseded.py).
     # DR-208 five-question affirmation: 1 YES (marker rewrite, index entry removal); 2 No;
@@ -2737,6 +2768,12 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # readers); 5 YES (persisted).
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.write_receipt": OpClass.MUTATING,
+    # dispatch.research_belt_gate — MUTATING: on a pre-planning ok, atomically writes
+    # <run_dir>/corpus-basis.md and <run_dir>/research-found-material.json (ops/dispatch_emit/research_belt_gate_op.py).
+    # DR-208 five-question affirmation: 1 YES (two run-dir files); 2 No; 3 YES; 4 YES (plan-author and
+    # later briefs read them); 5 YES (persisted).
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.research_belt_gate": OpClass.MUTATING,
     # dispatch.release_run_token — MUTATING: deletes one warp run's unclaimed token record
     # (ops/dispatch_emit/release_run_token.py).
     # DR-208 five-question affirmation (citing dispatch.release_run_token handler):
@@ -2750,6 +2787,20 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      The record's absence.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.release_run_token": OpClass.MUTATING,
+    # dispatch.restore_retired_mint — MUTATING: writes one warp run's live token record back from its
+    # retired receipt (ops/dispatch_emit/restore_retired_mint.py).
+    # DR-208 five-question affirmation (citing dispatch.restore_retired_mint handler):
+    #   1. Writes, deletes, or reorders any state file, queue, or git object?  YES.
+    #      Creates one token record under the settings-home token dir.
+    #   2. Writes into rag's relational store?                                 No.
+    #   3. Opens any file for write (including sentinel creation)?             YES.
+    #      The live record, opened O_CREAT | O_EXCL.
+    #   4. Mutates shared mutable state outside its own module?                YES.
+    #      The shared token dir and live-run index every liveness reader consults.
+    #   5. Persistent state changes observable across process boundaries?     YES.
+    #      The record's presence.
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.restore_retired_mint": OpClass.MUTATING,
     # dispatch.release_halted_path — MUTATING: moves one path of a halted run's marker from
     # run_artifacts.withheld into released_paths (ops/dispatch_emit/release_halted_path.py).
     # DR-208 five-question affirmation (citing dispatch.release_halted_path handler):
@@ -3227,6 +3278,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "groupem.roll_call": OpClass.MUTATING,
     "groupem.roll_call_reply": OpClass.MUTATING,
     "groupem.roll_call_status": OpClass.COMPUTE_ONLY,
+    "groupem.roll_call_document": OpClass.MUTATING,
+    "groupem.roll_call_start": OpClass.MUTATING,
     # groupem.standing -- COMPUTE_ONLY: reads the nomination record and the
     # session registry; claims and writes nothing.
     "groupem.standing": OpClass.COMPUTE_ONLY,
@@ -3459,7 +3512,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   5. Is the handler's I/O behavior conditional (reads under some paths,
     #      writes under others)?                                                No.
     #      Every code path is a read; no branch opens a file for write.
-    # Spec: docs/plans/2026-07-12-claude-klabauter-cartography-substrate-strand-a.md § C2
+    # Spec: docs/plans/2026-07-12-agent-klabauter-cartography-substrate-strand-a.md § C2
     "cartography.tree": OpClass.COMPUTE_ONLY,
     # cartography.file_index — COMPUTE_ONLY: thin RPC wrapper over
     # coordinator_core.cartography.file_index.build_file_index (ops/cartography_file_index.py).
@@ -3478,7 +3531,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      writes under others)?                                                No.
     #      build_file_index/system_for_path are pure string/dict ops over the
     #      list_tracked_files result; no branch opens a file for write.
-    # Spec: docs/plans/2026-07-12-claude-klabauter-cartography-substrate-strand-a.md § C2
+    # Spec: docs/plans/2026-07-12-agent-klabauter-cartography-substrate-strand-a.md § C2
     "cartography.file_index": OpClass.COMPUTE_ONLY,
     # ---------------------------------------------------------------------------
     # cartography.symbols — MUTATING (2026-08-20: DR-228 § D6 scratch-tier
@@ -3539,7 +3592,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # (DR-208's own table: "all subprocess calls are read-only git queries").
     # Authority: docs/decisions/DR-228-distill-disposal-substrate-writer-category.md § D6 (amended)
     #            docs/decisions/DR-208-invoke-op-authz-model.md § 5
-    # Spec: docs/plans/2026-07-12-claude-klabauter-cartography-substrate-strand-a.md § C4
+    # Spec: docs/plans/2026-07-12-agent-klabauter-cartography-substrate-strand-a.md § C4
     #       docs/plans/2026-08-20-symbols-emits-its-own-artifact.md § C1
     "cartography.symbols": OpClass.MUTATING,
     # cartography.edges — COMPUTE_ONLY: thin RPC wrapper over
@@ -3566,7 +3619,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   profile than coverage.gate's affirmed-COMPUTE_ONLY git subprocess reads (DR-208's
     #   own table: "all subprocess calls are read-only git queries"). No subprocess call
     #   is made here at all.
-    # Spec: docs/plans/2026-07-12-claude-klabauter-cartography-substrate-strand-a.md § C4, AC7
+    # Spec: docs/plans/2026-07-12-agent-klabauter-cartography-substrate-strand-a.md § C4, AC7
     "cartography.edges": OpClass.COMPUTE_ONLY,
     # cartography.op_edges — COMPUTE_ONLY: thin RPC wrapper over
     # coordinator_core.cartography.op_edges.build_op_edges (ops/cartography_op_edges.py)
@@ -3615,7 +3668,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   profile than coverage.gate's affirmed-COMPUTE_ONLY git subprocess reads (DR-208's
     #   own table: "all subprocess calls are read-only git queries"). No subprocess call
     #   is made here at all.
-    # Spec: docs/plans/2026-07-12-workflow-skeleton-stamper-claude-klabauter-engine.md § C2
+    # Spec: docs/plans/2026-07-12-workflow-skeleton-stamper-agent-klabauter-engine.md § C2
     "workflow.validate": OpClass.COMPUTE_ONLY,
     # workflow.scaffold — COMPUTE_ONLY: pure-generation RPC that composes a
     # green-by-construction fleet Workflow .mjs skeleton from caller-supplied
@@ -3642,7 +3695,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   profile than coverage.gate's affirmed-COMPUTE_ONLY git subprocess reads
     #   (DR-208's own table: "all subprocess calls are read-only git queries").
     #   No subprocess call, and no file read, is made here at all.
-    # Spec: docs/plans/2026-07-12-workflow-skeleton-stamper-claude-klabauter-engine.md § C3
+    # Spec: docs/plans/2026-07-12-workflow-skeleton-stamper-agent-klabauter-engine.md § C3
     "workflow.scaffold": OpClass.COMPUTE_ONLY,
     # compute_layer.scaffold — COMPUTE_ONLY for BOTH its wire modes. mode=emit
     # composes a Sub-shape B producer-skeleton TEXT from caller-supplied
@@ -3751,7 +3804,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #          later action, per DR-228 § D6(iv).
     #   D6-v   (schema_version-pinned): the emitted manifest carries schema_version
     #          as its first key via manifest_schema.make_scope_manifest() (C9).
-    # Spec: docs/plans/2026-07-23-claude-klabauter-driven-ceremony-redesign.md § C10
+    # Spec: docs/plans/2026-07-23-agent-klabauter-driven-ceremony-redesign.md § C10
     # Governing DR: docs/decisions/DR-228-distill-disposal-substrate-writer-category.md § D6
     # ---------------------------------------------------------------------------
     "distill.scope": OpClass.MUTATING,
@@ -3767,7 +3820,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # unconditional yaml.safe_dump to the draft path). Mirrors percolate.run
     # (MUTATING + scope "none") — this op plainly mutates, ambiguous-defaults-MUTATING
     # is moot. classify() fails closed on a missing entry; this entry is required.
-    # Spec: docs/plans/2026-07-11-claude-klabauter-strategic-self-description-generation-leg.md § C1
+    # Spec: docs/plans/2026-07-11-agent-klabauter-strategic-self-description-generation-leg.md § C1
     "strategic.generate": OpClass.MUTATING,
     # strategic.emit — MUTATING: writes state/strategic-emission.json under the
     # caller-supplied target_root's central_state_root when the curated canonical is present
@@ -3780,7 +3833,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # Spec: tasks/strategic-feed-emission/stub.md
     "strategic.emit": OpClass.MUTATING,
     # session_hierarchy.derive — MUTATING: writes state/session-hierarchy.<slug>.json
-    # (full-rebuild atomic temp+rename). Read side only queries claude-klabauter's own
+    # (full-rebuild atomic temp+rename). Read side only queries agent-klabauter's own
     # state/handoffs + archive/handoffs via coordinator_core.ops.ceremony.records_query
     # (no git subprocess, no rag relational-store access).
     # Spec: docs/plans/2026-07-15-bash-to-naked-python-engine-migration.md § T3a-g3c
@@ -4024,7 +4077,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   - schema_version-pinned: the emitted manifest carries schema_version as
     #     its first key via manifest_schema.make_disposal_manifest() (C9); the
     #     additive deletion_groups key (when present) does not disturb this.
-    # Spec: docs/plans/2026-07-23-claude-klabauter-driven-ceremony-redesign.md § C12
+    # Spec: docs/plans/2026-07-23-agent-klabauter-driven-ceremony-redesign.md § C12
     # Governing DR: docs/decisions/DR-228-distill-disposal-substrate-writer-category.md § D1, D3
     # ---------------------------------------------------------------------------
     "distill.assemble_disposal_manifest": OpClass.MUTATING,
@@ -4079,7 +4132,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #     CURRENT on-disk manifest body; a caller-supplied sha/stamp-field
     #     param is a fail-loud ValueError (refuse-injection), never accepted
     #     or silently ignored.
-    # Spec: docs/plans/2026-07-23-claude-klabauter-driven-ceremony-redesign.md § C13
+    # Spec: docs/plans/2026-07-23-agent-klabauter-driven-ceremony-redesign.md § C13
     # Governing DR: docs/decisions/DR-228-distill-disposal-substrate-writer-category.md § D2b(vi), D3
     # ---------------------------------------------------------------------------
     "distill.stamp_disposal": OpClass.MUTATING,
@@ -4149,10 +4202,12 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   - D4 (awaited async subprocess): every git call in this module is
     #     `asyncio.create_subprocess_exec` via the shared `_run_git` helper,
     #     never blocking `subprocess.run`.
-    # Spec: docs/plans/2026-07-23-claude-klabauter-driven-ceremony-redesign.md § C14
+    # Spec: docs/plans/2026-07-23-agent-klabauter-driven-ceremony-redesign.md § C14
     # Governing DR: docs/decisions/DR-228-distill-disposal-substrate-writer-category.md § D2a, D2b, D3, D4
     # ---------------------------------------------------------------------------
     "distill.apply_disposal": OpClass.MUTATING,
+    # warp.consumed_cleanup — MUTATING: git-rm commits and rm -rf over state/warp run records (ops/warp_consumed_cleanup.py).
+    "warp.consumed_cleanup": OpClass.MUTATING,
     # distill.bookkeeping — MUTATING: composes distill.apply_disposal, fleet.archive_completed_plans and
     # fleet.scratch_hygiene in process (ops/distill_bookkeeping.py); each composed op keeps its own bounds,
     # and the disposal step still requires the PM stamp on the run's manifest.
@@ -4172,7 +4227,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   5. Persistent state changes observable across process boundaries?    No.
     #      Returns a computed JSON payload only; emits no artifact to disk.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
-    # Spec: docs/plans/2026-07-23-claude-klabauter-driven-ceremony-redesign.md § C15
+    # Spec: docs/plans/2026-07-23-agent-klabauter-driven-ceremony-redesign.md § C15
     "crossrepo.closure_status": OpClass.COMPUTE_ONLY,
     # ---------------------------------------------------------------------------
     # ceremony.update_docs_worklist — COMPUTE_ONLY.
@@ -4445,7 +4500,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      coordinator_core/ops/tracker/mint_person.py's own module docstring
     #      compliance table).
     # Write confinement: per-repo only (DEC-11, PM ruling 2026-08-12) — no
-    # write_root_for call, no cross-tree write, no claude-klabauter-tree default;
+    # write_root_for call, no cross-tree write, no agent-klabauter-tree default;
     # lock-free compare-and-retry idempotence, no second lock acquisition; no
     # anonymous person minted on an empty resolved alias bundle (DEC-41).
     # Authority: docs/decisions/DR-241-sovereign-tracker-substrate-write-carveout.md
@@ -4479,7 +4534,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      by construction.
     # Write confinement: per-repo only (DEC-11, PM ruling 2026-08-12), same
     # bound tracker.mint_person carries — no write_root_for call, no
-    # cross-tree write, no claude-klabauter-tree default. All role validation
+    # cross-tree write, no agent-klabauter-tree default. All role validation
     # (ITEM_PERSON_ROLES), the duplicate-triple refusal (AC9), applied_at
     # stamping (DEC-19), and event-id minting (DEC-20) stay in
     # tracker_entities.py — this op is a caller, not a reimplementation.
@@ -4503,7 +4558,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   Despite a clean YES to question 5, this op is classified MUTATING —
     #   DR-241's Amendment (2026-08-20) rules the `tracker.` prefix's
     #   COMPUTE_ONLY carve-out conservative-by-construction rather than
-    #   descriptive: no live claude-klabauter-internal consumer of `render_status`
+    #   descriptive: no live agent-klabauter-internal consumer of `render_status`
     #   exists at HEAD (only a benchmark harness, test_tracker_projection, and
     #   assertions inside test_tracker_completion_policy reference it, and
     #   tracker_completion_policy itself does not call render_status), so no
@@ -4572,7 +4627,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   DR-241's Amendment (2026-08-20) rules the `tracker.` prefix's
     #   COMPUTE_ONLY carve-out conservative-by-construction rather than
     #   descriptive: this is a brand-new external-consumer-facing surface
-    #   with no live claude-klabauter-internal consumer at registration time, so no
+    #   with no live agent-klabauter-internal consumer at registration time, so no
     #   COMPUTE_ONLY exception is granted (same bar tracker.render_status was
     #   held to). See the sovereign-tracker substrate test module's
     #   `TestAffirmationEraBoundedRegistrationGuard::
@@ -4736,7 +4791,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      any other session.
     # Classified MUTATING per DR-208 § "Default: MUTATING until affirmed otherwise";
     # no COMPUTE_ONLY affirmation is possible for a handler that spawns and writes.
-    # Spec: docs/plans/2026-08-18-claude-klabauter-fires-the-workflows-it-emits.md § C4
+    # Spec: docs/plans/2026-08-18-agent-klabauter-fires-the-workflows-it-emits.md § C4
     "ceremony.pickup": OpClass.MUTATING,
     "ceremony.handoff": OpClass.MUTATING,
     "ceremony.workday_start": OpClass.MUTATING,
@@ -4760,13 +4815,14 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   5. Persistent state changes observable across process boundaries?     YES.
     #      The refreshed state is what every later reader sees.
     # A read-shaped NAME is not a read-only handler — the refresh is the point.
-    # Spec: docs/plans/2026-08-18-claude-klabauter-fires-the-workflows-it-emits.md § C4
+    # Spec: docs/plans/2026-08-18-agent-klabauter-fires-the-workflows-it-emits.md § C4
     "workflow.fire_status": OpClass.MUTATING,
     # workflow.fire_wait — MUTATING: one fire_status refresh (the same _write_record /
     # notify_terminal side effects as workflow.fire_status above) plus a read-only git log.
     # DR-208: writes the registry record YES; no rag store; no sentinel of its own; shared
     # common-dir record YES; refreshed state observable across processes YES.
     "workflow.fire_wait": OpClass.MUTATING,
+    "headless.execute": OpClass.MUTATING,  # Refresh can persist the terminal fire record and notify listeners.
     # gate.validate_invocable — MUTATING: merge-gate DoD checker
     # (ops/gate_validate_invocable.py). DR-208 five-question affirmation:
     #   1. Does the handler open any file for write (including append)?          YES.
@@ -5181,6 +5237,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "release.cut_tag": OpClass.MUTATING,
     "release.cut_tag_and_publish": OpClass.MUTATING,
     "repo.clone_and_register": OpClass.MUTATING,
+    "repo.induct": OpClass.MUTATING,
     # repo.provision_local — ops/sibling_repo_provision.py: writes the sibling
     # repo tree (git init, files, commit) AND the machine-local registry key.
     "repo.provision_local": OpClass.MUTATING,
@@ -5331,7 +5388,7 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # (_spill_blocks_to_companion) opens a companion blocks file for write under
     # state/subagent-share/<session_id>/ when the composed payload exceeds the
     # additionalContext cap. Both writes land under state/subagent-share/, which
-    # is coordinator substrate (claude-klabauter disk-truth), never rag's workstate_store —
+    # is coordinator substrate (agent-klabauter disk-truth), never rag's workstate_store —
     # no dual-write-ban obligation is violated by this classification.
     # DR-208 five-question affirmation:
     #   1. Writes, deletes, or reorders any state file, queue, or git object?   YES.

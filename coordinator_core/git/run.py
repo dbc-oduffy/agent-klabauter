@@ -98,7 +98,7 @@ Negative-spec:
 
 Spec backlink: docs/problems/2026-08-21-the-over-budget-timeout-hitlist.md § G7
 Decision backlink: docs/decisions/DR-349-one-budget-governs-every-constructed-op.md
-Decision backlink: docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md
+Decision backlink: docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md
 """
 
 from __future__ import annotations
@@ -115,6 +115,16 @@ from coordinator_core.win_portability import leaf_spawn_creationflags, no_consol
 LOCAL_PLUMBING_BUDGET_SECS: float = 2.0
 
 REMOTE_BUDGET_SECS: float = 30.0
+
+#: Bulk-transfer lane. A local clone that copies or alternates an object store is
+#: bulk transfer, not a remote round trip and not local plumbing: DR-344 exempts
+#: bulk transfer from the engine-op bar ("publish and any remote round trip run in
+#: the background; their duration is never a breach"), and a cold clone under box
+#: load burns the 30s remote ceiling that fire 96d3daeae's test leg measured
+#: ("overlay clone failed: timed out (cold_cause=no-state)") after the 2s plumbing
+#: class was retired. Selected per call site with `bulk=True`; never combined with
+#: `remote=True`.
+BULK_TRANSFER_BUDGET_SECS: float = 300.0
 
 #: THE TERM THAT MAKES THE TWO ABOVE ENFORCEABLE, and the one number here
 #: that is not a budget.
@@ -153,6 +163,11 @@ REMOTE_BUDGET_SECS: float = 30.0
 #: This is the load norm made visible, and it is the one constant here whose
 #: growth means the BOX changed rather than our code. Ratchets DOWN only.
 _SPAWN_SCHEDULING_HEADROOM_SECS: float = 10.0
+
+# external-constraint: a `wall_cap` caller is a warm pool worker held by
+# `warm.server.STALL_DUMP_SECS`; its kill-reap must fit inside that hold, so
+# the reap is bounded here instead of by the 10s headroom.
+_CAPPED_REAP_SECS: float = 0.5
 
 _CREATE_SUSPENDED = 0x00000004
 
@@ -400,7 +415,7 @@ def _as_bytes(raw) -> bytes:
     return raw if isinstance(raw, bytes) else b""
 
 
-def _resolve_budget(timeout: Optional[float], remote: bool) -> float:
+def _resolve_budget(timeout: Optional[float], remote: bool, bulk: bool = False) -> float:
     """The PROCESS-time budget for one call: the lane's ceiling, narrowed by
     an explicit `timeout` and never widened by one.
 
@@ -412,16 +427,23 @@ def _resolve_budget(timeout: Optional[float], remote: bool) -> float:
     ceiling -- that is the whole reason this function exists rather than
     `timeout or DEFAULT`.
 
+    `bulk=True` selects the bulk-transfer lane, the one ceiling whose size is
+    not an engine-op claim: bulk transfer is brightline-exempt, so its budget
+    bounds only how long a background leg may run, not box-occupancy. It wins
+    over `remote`; a call site passing both is a defect.
+
     What this value is NOT is the number handed to `subprocess.run` -- see
     `_wall_bound`.
     """
-    ceiling = REMOTE_BUDGET_SECS if remote else LOCAL_PLUMBING_BUDGET_SECS
+    ceiling = (BULK_TRANSFER_BUDGET_SECS if bulk
+               else REMOTE_BUDGET_SECS if remote
+               else LOCAL_PLUMBING_BUDGET_SECS)
     if timeout is None:
         return ceiling
     return min(float(timeout), ceiling)
 
 
-def _wall_bound(timeout: Optional[float], remote: bool) -> float:
+def _wall_bound(timeout: Optional[float], remote: bool, bulk: bool = False) -> float:
     """The WALL-CLOCK argument for `subprocess.run(timeout=)`: this call's
     process-time budget plus the shared box's scheduling cost.
 
@@ -441,14 +463,17 @@ def _wall_bound(timeout: Optional[float], remote: bool) -> float:
     is no way to fail faster on the wall axis without failing on peer load,
     which is the measurement CLAUDE.md forbids acting on. A caller that
     genuinely must bound wall clock is asking a scheduling question, not a
-    git question, and does not belong on this seam.
+    git question, and does not belong on this seam -- with one sanctioned
+    exception: `run_git(wall_cap=)`, for a pool worker whose hold is itself
+    a wall bound (`governed_by.governing_commits`). It only shortens the
+    wall argument, never a budget.
 
     Negative-spec: do NOT "simplify" this by folding the headroom into the
     budget constants. The budgets are cited by DR-344's brightline and
     ratcheted against it; a single fat number would let a leg get five times
     slower inside room that was allocated for the scheduler.
     """
-    return _resolve_budget(timeout, remote) + _SPAWN_SCHEDULING_HEADROOM_SECS
+    return _resolve_budget(timeout, remote, bulk) + _SPAWN_SCHEDULING_HEADROOM_SECS
 
 
 def _as_text(raw) -> str:
@@ -465,9 +490,21 @@ def _as_text(raw) -> str:
 _NON_INTERACTIVE_CREDENTIALS = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
 
 
+_POSIX_PACKAGE_BIN_DIRS = ("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin")
+
+
+def _with_package_bin_dirs(path_value: str) -> str:
+    """Append each existing package-manager bin dir that PATH lacks, so a bare `gh` helper resolves."""
+    present = path_value.split(os.pathsep) if path_value else []
+    missing = [d for d in _POSIX_PACKAGE_BIN_DIRS if d not in present and os.path.isdir(d)]
+    return os.pathsep.join(present + missing) if missing else path_value
+
+
 def _remote_env(env: Optional[Mapping[str, str]]) -> "dict[str, str]":
     merged = dict(os.environ if env is None else env)
     merged.update(_NON_INTERACTIVE_CREDENTIALS)
+    if sys.platform != "win32":
+        merged["PATH"] = _with_package_bin_dirs(merged.get("PATH", ""))
     return merged
 
 
@@ -477,9 +514,11 @@ def run_git(
     cwd: Optional[str] = None,
     timeout: Optional[float] = None,
     remote: bool = False,
+    bulk: bool = False,
     env: Optional[Mapping[str, str]] = None,
     input: Optional[bytes] = None,
     binary: bool = False,
+    wall_cap: Optional[float] = None,
 ) -> GitResult:
     """Run `git <args>` under this seam's bound and return a `GitResult`.
 
@@ -553,6 +592,11 @@ def run_git(
     which is precisely the difference `ops/eol/repair.py` reads `cat-file
     --batch` to measure. `stdout` stays populated (decoded, `replace`) in
     binary mode too, so an error path can still print something readable.
+
+    An absent wall_cap is `warm.pool_hold.ceiling()` (None off a pool worker); an explicit
+    one is min'd with it. A wall_cap shortens the wall-clock timeout to the caller's remaining budget,
+    and bounds the post-kill reap to `_CAPPED_REAP_SECS` without waiting on the child at
+    pipe close (a git stuck in an uninterruptible read survives SIGKILL).
 
     Never raises for a git-side failure -- see the module's negative spec.
     Raises `TypeError` immediately if `input` is passed as `str`: that is a
@@ -628,7 +672,16 @@ def run_git(
     fed_input = mode_kwargs.pop("input", None)
     if fed_input is not None:
         mode_kwargs["stdin"] = subprocess.PIPE
-    wall = _wall_bound(timeout, remote)
+    wall = _wall_bound(timeout, remote, bulk)
+    reap_wait = _SPAWN_SCHEDULING_HEADROOM_SECS
+    from coordinator_core.warm import pool_hold
+
+    hold = pool_hold.ceiling()
+    if hold is not None:
+        wall_cap = hold if wall_cap is None else min(float(wall_cap), hold)
+    if wall_cap is not None:
+        wall = min(wall, float(wall_cap))
+        reap_wait = _CAPPED_REAP_SECS
     job = _open_charging_job()
     spawn_flags = _console_flags(args)
     if job is not None:
@@ -663,11 +716,17 @@ def run_git(
                     **spawn_flags,
                 )
                 if not on_windows:
-                    owned.enter_context(proc)
+                    if wall_cap is None:
+                        owned.enter_context(proc)
+                    else:
+                        # trap: Popen.__exit__ ends in an untimed wait(); a capped caller closes pipes only.
+                        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                            if pipe is not None:
+                                owned.callback(pipe.close)
                 if job is not None and not _assign_and_resume(job, proc):
                     proc.kill()
                     try:
-                        proc.wait(timeout=_SPAWN_SCHEDULING_HEADROOM_SECS)
+                        proc.wait(timeout=reap_wait)
                     except subprocess.TimeoutExpired:
                         pass
                     return GitResult(returncode=127, stdout="", stderr="", timed_out=False)
@@ -682,7 +741,7 @@ def run_git(
                     except OSError:
                         pass
                     try:
-                        proc.wait(timeout=_SPAWN_SCHEDULING_HEADROOM_SECS)
+                        proc.wait(timeout=reap_wait)
                     except subprocess.TimeoutExpired:
                         pass
                     return GitResult(returncode=-1, stdout="", stderr="", timed_out=True)
@@ -720,6 +779,7 @@ def run_git_stream(
     cwd: Optional[str] = None,
     timeout: Optional[float] = None,
     remote: bool = False,
+    bulk: bool = False,
     env: Optional[Mapping[str, str]] = None,
     stderr=None,
     text: bool = False,
@@ -763,7 +823,7 @@ def run_git_stream(
                     proc.kill()
                     raise OSError("git could not be resumed inside its charging job")
                 if timeout is not None:
-                    timer = threading.Timer(_wall_bound(timeout, remote), proc.kill)
+                    timer = threading.Timer(_wall_bound(timeout, remote, bulk), proc.kill)
                     timer.daemon = True
                     timer.start()
                 yield proc

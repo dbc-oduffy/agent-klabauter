@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-aggregate-chain-loe.py — CLI trampoline over claude-klabauter
+aggregate-chain-loe.py — CLI trampoline over agent-klabauter
 coordinator_core.session_ledger.aggregate_chain_loe.
 
 Finish-strangler port (DR-047/DR-059): the bash implementation (chain-walk
@@ -9,7 +9,7 @@ blocks, emit summed LoE metrics) has been fully ported to
 coordinator_core/session_ledger/aggregate_chain_loe.py (already registered as
 the "session_ledger.aggregate_chain_loe" JSON-RPC op — see central-reg commit
 7b30a94a). This file is now a thin DoE-side (contract) trampoline over that
-Claude-klabauter (engine) module, per DR-047 (DoE owns contract/generator, claude-klabauter owns
+Agent-klabauter (engine) module, per DR-047 (DoE owns contract/generator, agent-klabauter owns
 engine).
 
 Shebang note: the SHEBANG line above is `#!/usr/bin/env python3`, generator-
@@ -61,7 +61,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.session_ledger.aggregate_chain_loe import main as _op_main
     return _op_main
 
@@ -70,7 +70,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"aggregate-chain-loe.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"aggregate-chain-loe.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(f"aggregate-chain-loe.py: coordinator_core.session_ledger.aggregate_chain_loe not importable: {exc}", file=sys.stderr)

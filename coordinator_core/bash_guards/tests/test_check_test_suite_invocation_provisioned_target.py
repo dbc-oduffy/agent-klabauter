@@ -21,7 +21,7 @@ def _repo(path, marked: bool):
 
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    this = _repo(tmp_path / "claude-klabauter", marked=False)
+    this = _repo(tmp_path / "agent-klabauter", marked=False)
     marked = _repo(tmp_path / "vault", marked=True)
     unmarked = _repo(tmp_path / "other", marked=False)
     monkeypatch.setattr(guard, "resolve_git_root", lambda cwd: str(this))

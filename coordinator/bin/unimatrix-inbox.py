@@ -57,8 +57,12 @@ log = None
 
 
 def settings_home():
-    env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return Path(env) if env else Path.home() / ".coordinator-claude-settings"
+    env, base = os.environ.get("COORDINATOR_SETTINGS_HOME"), Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    if env:
+        stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return new if stale else Path(env)
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def default_key():
@@ -295,16 +299,107 @@ def _relay() -> object:
     return mod
 
 
-def record_receipt(pid, line, box) -> None:
+def record_receipt(pid, line, box, endpoint=None) -> None:
     """Receipt a frame just delivered into local session `pid` (sender `box`), so the receipts oracle sees
-    every transport. Never raises: a missing receipt must not undo a delivery."""
+    every transport. With `endpoint`, the row is the one carrying that endpoint (a shared-pid session's
+    `<pid>.<tag>.json`), else `<pid>.json`. Never raises: a missing receipt must not undo a delivery."""
     try:
-        with open(os.path.join(os.path.expanduser(SESSIONS), f"{pid}.json"), encoding="utf-8") as fh:
-            entry = json.load(fh)
+        base = os.path.expanduser(SESSIONS)
+        try:
+            entry = json.loads(_mux_entry_text(base, pid, endpoint)) if endpoint else None
+        except FileNotFoundError:
+            entry = None
+        if entry is None:
+            with open(os.path.join(base, f"{pid}.json"), encoding="utf-8") as fh:
+                entry = json.load(fh)
         _relay().record_inbound_receipt(entry, line, box)
     except Exception as e:
         if log:
             log.write(f"receipt not recorded: {type(e).__name__}: {e}\n")
+
+
+def absorbs_probe(line) -> bool:
+    """True when `line` is an inbound-gate probe: receipted by the caller, never written to the session. Never raises."""
+    try:
+        return bool(_relay().is_gate_probe(line))
+    except Exception:
+        return False
+
+
+_STRIP = object()
+
+
+def _sender_role() -> object:
+    directory = str(Path(__file__).resolve().parent)
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    return importlib.import_module("_unimatrix.sender_role")
+
+
+def role_verdict(frame, box) -> object:
+    """The role verdict for `frame` from far box `box` (None: no role in play); `_STRIP` when it could not be computed."""
+    try:
+        return _sender_role().sender_role(frame, list(_mirrors()), box)
+    except Exception as e:  # noqa: BLE001 - a role fault never blocks delivery; the sender's claim is stripped instead
+        if log:
+            log.write(f"sender role: {type(e).__name__}: {e}\n")
+        return _STRIP
+
+
+_ROLE_CLAIM_RE = re.compile(r"(?<!unverified-)(from-role|role-box|role-status|role-reason)", re.I)
+
+
+_LOOKALIKE_TAG_RE = re.compile(r"<(?=/?cross-session-message(?![\w-])[^>]*>)", re.I)
+_LOOKALIKE_VERDICT_RE = re.compile(r"\[(?=[ \t]*Unimatrix[ \t]+sender[ \t]+role[ \t]*:[^\]\r\n]*\])", re.I)
+_WRAPPER_HEAD_RE = re.compile(r"""^\s*<cross-session-message(?:"[^"]*"|'[^']*'|[^>"'])*>""", re.I)
+_WRAPPER_TAIL_RE = re.compile(r"</cross-session-message[ \t]*>\s*\Z", re.I)
+
+
+def _escape_lookalikes(value, wrapped=True) -> object:
+    """`value` with every string in it escaped as `sender_role.escape_body` does, keeping a string's leading
+    wrapper header and its one closing tag. Standalone: it must run where the role code cannot."""
+    if isinstance(value, list):
+        return [_escape_lookalikes(v, False) for v in value]
+    if isinstance(value, dict):
+        return {k: _escape_lookalikes(v, False) for k, v in value.items()}
+    if not isinstance(value, str):
+        return value
+    head = _WRAPPER_HEAD_RE.match(value) if wrapped else None
+    head = head.group(0) if head else ""
+    rest = value[len(head):]
+    tail = _WRAPPER_TAIL_RE.search(rest) if head else None
+    cut = tail.start() if tail else len(rest)
+    body = _LOOKALIKE_VERDICT_RE.sub("&#91;", _LOOKALIKE_TAG_RE.sub("&lt;", rest[:cut]))
+    return head + body + rest[cut:]
+
+
+def drop_role_claim(frame) -> bytes:
+    """`frame` as a line with no usable role claim, for when the role code cannot run: the `senderRole`
+    field is dropped, every role attribute name in the frame is prefixed `unverified-` and look-alike
+    wrapper tags and verdict lines in the message content are escaped."""
+    out = {k: v for k, v in frame.items() if k.lower() != "senderrole"}
+    message = out.get("message")
+    if isinstance(message, dict) and "content" in message:
+        out["message"] = {**message, "content": _escape_lookalikes(message["content"])}
+    return _ROLE_CLAIM_RE.sub(r"unverified-\1", json.dumps(out)).encode() + b"\n"
+
+
+def annotate_line(line, verdict) -> bytes:
+    """`line` with any sender-supplied role replaced by the receiver's `verdict`; unchanged when nothing differs.
+    A fault delivers the frame with the claim dropped."""
+    try:
+        frame = json.loads(line)
+    except ValueError:
+        return line
+    if not isinstance(frame, dict):
+        return line
+    try:
+        out = _sender_role().annotate(frame, None if verdict is _STRIP else verdict)
+        return line if out is frame else json.dumps(out).encode() + b"\n"
+    except Exception as e:  # noqa: BLE001 - a role fault never blocks delivery; the claim is dropped instead
+        if log:
+            log.write(f"sender role annotate: {type(e).__name__}: {e}\n")
+        return drop_role_claim(frame)
 
 
 def deliver_frame(frame, line, auth, deliver_endpoint, box, on_fail=None, pid=None) -> bytes:
@@ -312,8 +407,13 @@ def deliver_frame(frame, line, auth, deliver_endpoint, box, on_fail=None, pid=No
 
     `on_fail` is called with the exception when the session cannot be reached, so the caller can stop
     advertising a mirror nobody reads. With `pid` (the local session) a delivered frame is receipted."""
+    verdict = role_verdict(frame, box)
+    if pid is not None and absorbs_probe(line):
+        record_receipt(pid, line, box, deliver_endpoint)
+        return b""
     if deliver_endpoint:
         line = localize(frame, line, box)
+        receipted, line = line, annotate_line(line, verdict)
         log.write(f"<< {deliver_endpoint} {line!r}\n")
         try:
             write_local(deliver_endpoint, auth + line)
@@ -323,9 +423,10 @@ def deliver_frame(frame, line, auth, deliver_endpoint, box, on_fail=None, pid=No
                 on_fail(e)
         else:
             if pid is not None:
-                record_receipt(pid, line, box)
+                record_receipt(pid, receipted, box, deliver_endpoint)
         return b""
     port = inject_port(frame, box)
+    receipted, line = line, annotate_line(line, verdict)
     log.write(f"<< :{port} {line!r}\n")
     try:
         with socket.create_connection((LOOPBACK, port)) as s:
@@ -336,7 +437,7 @@ def deliver_frame(frame, line, auth, deliver_endpoint, box, on_fail=None, pid=No
             on_fail(e)
     else:
         if pid is not None:
-            record_receipt(pid, line, box)
+            record_receipt(pid, receipted, box, deliver_endpoint)
     return b""
 
 
@@ -344,6 +445,38 @@ MUX_UNSUPPORTED_RC = 4  # unimatrix-mirror-all.py matches this exit code: the fa
 MUX_POLL_SECONDS = 2
 HEARTBEAT_SECONDS = 20  # the far relay leases a mirror out after 90s without stdin traffic
 PING_LINE = b'{"op":"ping"}\n'
+MUX_SCRIPT = os.path.abspath(__file__)
+
+
+def _script_stamp(path) -> "int | None":
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+
+
+MUX_SCRIPT_STAMP = _script_stamp(MUX_SCRIPT)
+
+
+def reexec_on_script_change(script=None, baseline=None, argv=None) -> None:
+    """Replace this process with the same command line when `script` was rewritten since `baseline`.
+    POSIX execs in place (same pid); Windows relaunches, waits, and exits with the child's code."""
+    global MUX_SCRIPT_STAMP
+    script = script or MUX_SCRIPT
+    stamp = _script_stamp(script)
+    if stamp is None or stamp == (MUX_SCRIPT_STAMP if baseline is None else baseline):
+        return
+    cmd = [sys.executable, script, *(sys.argv[1:] if argv is None else argv)]
+    log.write(f"inbox mux re-exec: {script} changed on disk\n")
+    try:
+        if IS_WIN:
+            os._exit(subprocess.call(cmd, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
+        os.execv(sys.executable, cmd)
+    except OSError as e:
+        MUX_SCRIPT_STAMP = stamp
+        log.write(f"inbox mux re-exec failed: {type(e).__name__}: {e}\n")
+
+
 MUX_PARK_SECONDS = 600  # a name the far box refused is retried this much later
 MUX_UNREADABLE_RETRY_SECONDS = 30  # a name whose entry or key cannot be read or carried is retried this much later
 
@@ -362,18 +495,43 @@ def parse_mux_args(argv):
     return a
 
 
-def mux_add_frame(name, pid, endpoint):
+def _mux_entry_text(base, pid, endpoint) -> str:
+    """invariant: a shared-pid session (Muse) registers `<pid>.<tag>.json`; match by endpoint, else FileNotFoundError."""
+    paths = [os.path.join(base, f"{pid}.json"), *sorted(glob.glob(os.path.join(glob.escape(base), f"{pid}.*.json")))]
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read().strip()
+            row = json.loads(text)
+        except (OSError, ValueError):
+            continue
+        if isinstance(row, dict) and row.get("messagingSocketPath") == endpoint:
+            return text
+    raise FileNotFoundError(f"no registry entry for pid {pid} carries endpoint {endpoint!r}")
+
+
+def _mux_key_path(base, pid, endpoint) -> str:
+    """invariant: only the endpoint-named key is the session's key; a sibling's key is never substituted."""
+    exact = os.path.join(base, _roster().key_name(pid, endpoint))
+    if not os.path.isfile(exact):
+        raise FileNotFoundError(f"no key named for endpoint {endpoint!r} under pid {pid}")
+    return exact
+
+
+def mux_add_frame(name, pid, endpoint) -> "dict | None":
     """The `add` frame for one session, or None (logged) when its entry cannot be carried under `name`."""
     base = os.path.expanduser(SESSIONS)
+    step = "entry"
     try:
-        with open(os.path.join(base, f"{pid}.json"), encoding="utf-8") as fh:
-            entry = fh.read().strip()
-        (key_path,) = glob.glob(os.path.join(base, f"{pid}.*.key"))
+        entry = _mux_entry_text(base, pid, endpoint)
+        step = "key"
+        key_path = _mux_key_path(base, pid, endpoint)
         with open(key_path, encoding="utf-8") as fh:
             key = fh.read().strip()
+        step = "entry check"
         refusal = entry_refusal(json.loads(entry), argparse.Namespace(name=name, deliver_endpoint=endpoint))
-    except (OSError, ValueError, TypeError):
-        log.write(f"mux: {name} pid {pid} unreadable; skipped\n")
+    except (OSError, ValueError, TypeError) as e:
+        log.write(f"mux: {name} pid {pid} unreadable at {step} ({type(e).__name__}: {e}); skipped\n")
         return None
     if refusal:
         log.write(f"mux: {name} refused: {refusal}\n")
@@ -508,6 +666,7 @@ def _mux_run(a):
     def pump():
         beat = 0.0
         while not stop.is_set() and feed.reconcile():
+            reexec_on_script_change()
             beat += MUX_POLL_SECONDS
             if beat >= HEARTBEAT_SECONDS:
                 beat = 0.0

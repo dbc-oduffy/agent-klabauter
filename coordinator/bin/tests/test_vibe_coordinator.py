@@ -1,6 +1,8 @@
 """vibe-coordinator launches vibe with EM defaults and does not shadow a bare vibe."""
 
 import importlib.util
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -13,28 +15,126 @@ vc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vc)
 
 
-def test_interactive_argv_sets_em_defaults_and_no_bypass():
-    from coordinator_core.agent_pipe.model_tiers import MISTRAL_EM_EFFORT, model_for_role
+@pytest.fixture(autouse=True)
+def vibe_home(tmp_path, monkeypatch):
+    home = tmp_path / "vibe-home"
+    home.mkdir()
+    monkeypatch.setenv("VIBE_HOME", str(home))
+    monkeypatch.delenv("VIBE_COORDINATOR_MODEL", raising=False)
+    return home
 
+
+def _write_catalog(home, models, stamp=1):
+    (home / "model_catalog_cache.json").write_text(
+        json.dumps({"k": {"stored_at_timestamp": stamp, "payload": {"models": models}}}),
+        encoding="utf-8",
+    )
+
+
+def _em_alias():
+    from coordinator_core.agent_pipe.model_tiers import resolve
+
+    engine_id = resolve("mistral", 3)[1]
+    return vc.ENGINE_ID_TO_VIBE_ALIAS.get(engine_id, engine_id)
+
+
+def test_engine_tier_models_map_to_the_host_map_vibe_tiers():
+    from coordinator_core.agent_pipe.model_tiers import resolve
+
+    host_map = json.loads((BIN.parent / "unimatrix-host-map.json").read_text(encoding="utf-8"))
+    tiers = next(v for k, v in _walk(host_map) if k == "vibe" and "tiers" in v)["tiers"]
+    for number, tier in ((1, "haiku"), (2, "sonnet"), (3, "opus")):
+        engine_id = resolve("mistral", number)[1]
+        assert vc.ENGINE_ID_TO_VIBE_ALIAS.get(engine_id, engine_id) == tiers[tier]
+    assert resolve("mistral", 4) == resolve("mistral", 5) == (3, resolve("mistral", 3)[1])
+
+
+def _walk(obj):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield k, v
+            yield from _walk(v)
+
+
+def test_unlisted_engine_id_passes_through():
+    assert vc.ENGINE_ID_TO_VIBE_ALIAS.get("deepseek-v4-1-flash-1017", "deepseek-v4-1-flash-1017") == "deepseek-v4-1-flash-1017"
+
+
+def test_catalog_serves_listed_alias_and_id(vibe_home):
+    _write_catalog(vibe_home, [{"id": "zai-glm-5-3", "aliases": ["zai-glm-5"], "requires": None}])
+    assert vc._catalog_serves("zai-glm-5-3") is True
+    assert vc._catalog_serves("zai-glm-5") is True
+    assert vc.interactive_argv("vibe", [])[1:].count("--model") == 1
+
+
+def test_catalog_absent_alias_uses_env_override_else_no_model(vibe_home, monkeypatch, capsys):
+    _write_catalog(vibe_home, [{"id": "other", "aliases": [], "requires": {}}])
+    assert vc._catalog_serves("mistral-large-4-0") is False
+    assert "--model" not in vc.interactive_argv("vibe", [])
+    assert "not served" in capsys.readouterr().err
+    monkeypatch.setenv("VIBE_COORDINATOR_MODEL", "other")
+    argv = vc.interactive_argv("vibe", [])
+    assert argv[argv.index("--model") + 1] == "other"
+
+
+@pytest.mark.parametrize("requires", [{"kind": "plan"}, {"kind": "subscription", "plan": "pro"}])
+def test_catalog_restricted_alias_is_not_served(vibe_home, requires):
+    _write_catalog(vibe_home, [{"id": "mistral-large-4-0", "aliases": [], "requires": requires}])
+    assert vc._catalog_serves("mistral-large-4-0") is False
+
+
+@pytest.mark.parametrize("requires", [None, {}, {"kind": None}])
+def test_catalog_unrestricted_requires_is_served(vibe_home, requires):
+    _write_catalog(vibe_home, [{"id": "mistral-large-4-0", "aliases": [], "requires": requires}])
+    assert vc._catalog_serves("mistral-large-4-0") is True
+
+
+def test_catalog_reads_only_the_newest_entry(vibe_home):
+    (vibe_home / "model_catalog_cache.json").write_text(json.dumps({
+        "old": {"stored_at_timestamp": 1, "payload": {"models": [{"id": "x", "aliases": []}]}},
+        "new": {"stored_at_timestamp": 2, "payload": {"models": [{"id": "mistral-large-4-0", "aliases": []}]}},
+    }), encoding="utf-8")
+    assert vc._catalog_serves("mistral-large-4-0") is True
+
+
+@pytest.mark.parametrize("content", ["{not json", "[]", "{}", '{"k": {"stored_at_timestamp": 1}}',
+                                     '{"k": {"stored_at_timestamp": 1, "payload": {"models": []}}}'])
+def test_catalog_unreadable_or_modelless_counts_as_served(vibe_home, content):
+    (vibe_home / "model_catalog_cache.json").write_text(content, encoding="utf-8")
+    assert vc._catalog_serves("mistral-large-4-0") is True
+
+
+def test_catalog_missing_file_counts_as_served(vibe_home):
+    assert vc._catalog_serves("mistral-large-4-0") is True
+
+
+def test_interactive_argv_sets_coordinator_defaults():
     argv = vc.interactive_argv("vibe", ["--trust"])
     assert argv[0] == "vibe"
-    assert "--auto-approve" not in argv and "--yolo" not in argv
+    assert argv.count("--auto-approve") == 1
     assert argv[-1] == "--trust"
-    assert argv[argv.index("--model") + 1] == model_for_role("mistral", "em")
-    assert argv[argv.index("--thinking") + 1] == MISTRAL_EM_EFFORT
+    assert argv[argv.index("--model") + 1] == _em_alias() == "zai-glm-5-3"
+    assert argv[argv.index("--thinking") + 1] == "high"  # mistral em effort (PM ruling 2026-12-02)
 
 
 def test_interactive_argv_respects_caller_overrides():
-    argv = vc.interactive_argv("vibe", ["--model", "mistral-small-2603", "--thinking=medium", "--trust"])
+    argv = vc.interactive_argv("vibe", ["--model", "mistral-small-2603", "--thinking=high", "--smart-approve"])
     assert argv.count("--model") == 1
     assert argv[argv.index("--model") + 1] == "mistral-small-2603"
     assert "--thinking" not in argv
-    assert "--thinking=medium" in argv
+    assert "--thinking=high" in argv
+    assert "--smart-approve" in argv and "--auto-approve" not in argv
 
     short_model = vc.interactive_argv("vibe", ["-m", "mistral-large-4"])
     assert short_model.count("-m") == 1
     assert short_model[short_model.index("-m") + 1] == "mistral-large-4"
     assert "--model" not in short_model
+
+
+@pytest.mark.parametrize("extra", [["--continue"], ["-c"], ["--resume"], ["--resume", "x"], ["--resume=x"]])
+def test_a_resumed_session_gets_no_new_session_flags(extra):
+    argv = vc.interactive_argv("vibe", extra)
+    assert "--model" not in argv and "--thinking" not in argv
 
 
 @pytest.mark.parametrize("extra", [[], ["--trust"], ["--auto-approve"]])
@@ -56,13 +156,11 @@ def test_headless_explicit_policy_replaces_the_bypass_flag():
 
 
 def test_headless_argv_is_one_turn_with_json_output():
-    from coordinator_core.agent_pipe.model_tiers import MISTRAL_EM_EFFORT, model_for_role
-
     argv = vc.headless_argv("vibe", "hello", ["--max-turns", "3"])
     assert argv[argv.index("-p") + 1] == "hello"
     assert argv[argv.index("--output") + 1] == "json"
-    assert argv[argv.index("--model") + 1] == model_for_role("mistral", "em")
-    assert argv[argv.index("--thinking") + 1] == MISTRAL_EM_EFFORT
+    assert argv[argv.index("--model") + 1] == _em_alias()
+    assert argv[argv.index("--thinking") + 1] == "high"
     assert argv[-2:] == ["--max-turns", "3"]
     assert "-r" not in argv and "--resume" not in argv
 
@@ -76,10 +174,44 @@ def test_strip_coordinator_is_not_forwarded():
     assert "--coordinator" not in vc.interactive_argv("vibe", vc.strip_coordinator(["--coordinator"]))
 
 
+class _Stream:
+    def __init__(self, tty=False, fileno=3):
+        self._tty, self._fileno = tty, fileno
+
+    def isatty(self):
+        return self._tty
+
+    def fileno(self):
+        if self._fileno is None:
+            raise OSError("no handle")
+        return self._fileno
+
+
+def test_windows_vibe_hands_only_redirected_streams_to_the_child(monkeypatch):
+    calls = []
+    out = _Stream()
+    monkeypatch.setattr(sys, "stdin", _Stream(tty=True))
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", _Stream(fileno=None))
+    monkeypatch.setattr(vc.os, "name", "nt")
+    monkeypatch.setattr(vc.subprocess, "run",
+                        lambda argv, **kw: calls.append(kw) or type("R", (), {"returncode": 5})())
+    assert vc.exec_vibe(["vibe"]) == 5
+    assert calls == [{"stdout": out}]
+
+
+def test_posix_vibe_execs_without_streams(monkeypatch):
+    execed = []
+    monkeypatch.setattr(vc.os, "name", "posix")
+    monkeypatch.setattr(vc.os, "execvp", lambda f, argv: execed.append(argv))
+    vc.exec_vibe(["vibe", "x"])
+    assert execed == [["vibe", "x"]]
+
+
 def test_main_dispatches_interactive_and_headless(monkeypatch):
     seen = []
     monkeypatch.setattr(vc, "vibe_binary", lambda: "/usr/local/bin/vibe")
-    monkeypatch.setattr(vc, "exec_vibe", lambda argv: seen.append(argv) or 0)
+    monkeypatch.setattr(vc, "exec_vibe", lambda argv, **kw: seen.append(argv) or 0)
 
     assert vc.main(["--coordinator", "--trust"]) == 0
     assert seen[-1][0] == "/usr/local/bin/vibe"
@@ -109,8 +241,194 @@ def test_plan_flags_fall_back_to_empty_when_the_catalogue_is_absent(tmp_path, mo
     monkeypatch.setattr(sys, "path", [p for p in sys.path if Path(p).resolve() != Path(repo_root).resolve()])
     for name in [m for m in sys.modules if m.startswith("coordinator_core")]:
         monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "cc_invoke", None)
     spec2.loader.exec_module(relocated)
     assert relocated._plan_flags([]) == []
+
+
+class _Exec(Exception):
+    pass
+
+
+def _main(argv):
+    try:
+        vc.main(argv)
+    except _Exec:
+        pass
+
+
+def _follower_spy(monkeypatch, *, tty=True):
+    events = []
+    monkeypatch.setattr(vc, "_on_terminal", lambda: tty)
+    monkeypatch.setattr(vc, "run_under_bar", lambda argv: None)
+    monkeypatch.setattr(vc.subprocess, "Popen", lambda argv, **kw: events.append(("popen", argv, kw)))
+
+    def execvp(f, argv):
+        events.append(("exec", argv))
+        raise _Exec
+
+    monkeypatch.setattr(vc.os, "execvp", execvp)
+    monkeypatch.setattr(vc.os, "name", "posix")
+    monkeypatch.setattr(vc, "vibe_binary", lambda: "/usr/local/bin/vibe")
+    return events
+
+
+def test_interactive_launch_starts_exactly_one_follower_before_the_exec(monkeypatch):
+    events = _follower_spy(monkeypatch)
+    _main(["--trust"])
+    kinds = [e[0] for e in events]
+    assert kinds == ["popen", "exec"]
+    argv = events[0][1]
+    assert Path(argv[1]).name == "vibe-status-companion.py"
+    assert argv[2:] == ["--owner-pid", str(vc.os.getpid()), "--follow-tty"]
+    assert events[0][2]["process_group"] == 0 and events[0][2]["stdin"] is vc.subprocess.DEVNULL
+
+
+def test_follower_command_carries_no_engine_path(monkeypatch):
+    events = _follower_spy(monkeypatch)
+    _main([])
+    argv = events[0][1]
+    assert not any("claude-klabauter" in a or "agent-klabauter" in a or "--engine-root" in a for a in argv)
+    assert events[1][1][0] == "/usr/local/bin/vibe"
+
+
+def _proxy_spy(monkeypatch, result):
+    """Interactive POSIX launch with the shared helper's run_with_bar replaced; returns the events list."""
+    monkeypatch.syspath_prepend(str(BIN.parent))
+    from _unimatrix import pty_bar
+
+    events = _follower_spy(monkeypatch)
+    monkeypatch.setattr(vc, "run_under_bar", _REAL_RUN_UNDER_BAR)
+    monkeypatch.setattr(pty_bar, "run_with_bar",
+                        lambda command, line_for, **kw: events.append(("bar", command, line_for)) or result)
+    return events
+
+
+_REAL_RUN_UNDER_BAR = vc.run_under_bar
+
+
+def test_interactive_posix_launch_runs_vibe_under_the_bar_with_no_follower_and_no_exec(monkeypatch):
+    events = _proxy_spy(monkeypatch, 7)
+    assert vc.main(["--trust"]) == 7
+    assert [e[0] for e in events] == ["bar"]
+    assert events[0][1][0] == "/usr/local/bin/vibe" and "--trust" in events[0][1]
+
+
+def test_a_none_bar_result_keeps_the_follower_and_exec_path(monkeypatch):
+    events = _proxy_spy(monkeypatch, None)
+    _main([])
+    assert [e[0] for e in events] == ["bar", "popen", "exec"]
+
+
+def test_the_bar_line_is_the_companion_status_line_for_the_mistral_session_under_the_shim(monkeypatch):
+    from _unimatrix import status_bar_line
+
+    events = _proxy_spy(monkeypatch, 0)
+    seen = []
+    monkeypatch.setattr(status_bar_line, "line_for_pid",
+                        lambda vendor, pid, render=None: seen.append((vendor, pid, render)) or "L")
+    vc.main([])
+    line_for = events[-1][2]
+    assert line_for(4242) == "L"
+    vendor, pid, render = seen[0]
+    assert (vendor, pid) == ("mistral", 4242)
+    assert render.__name__ == "status_line" and render.__module__ == "vibe_status_companion"
+
+
+@pytest.mark.parametrize("argv", [["-p", "hi"], ["--prompt=hi"]])
+def test_headless_never_runs_under_the_bar(monkeypatch, argv):
+    events = _proxy_spy(monkeypatch, 0)
+    _main(argv)
+    assert [e[0] for e in events] == ["exec"]
+
+
+def test_windows_never_runs_under_the_bar(monkeypatch):
+    events = _proxy_spy(monkeypatch, 0)
+    monkeypatch.setattr(vc.os, "name", "nt")
+    monkeypatch.setattr(vc.subprocess, "run", lambda argv, **kw: events.append(("run", argv)) or type("R", (), {"returncode": 0})())
+    _main([])
+    assert [e[0] for e in events] == ["popen", "run"]
+
+
+def test_registration_and_active_lock_resolve_when_vibe_is_a_grandchild_of_the_shim(tmp_path, monkeypatch):
+    import subprocess as sp
+    import time
+
+    pytest.importorskip("psutil")
+    monkeypatch.syspath_prepend(str(BIN.parent))
+    from _unimatrix import status_bar_line as sbl
+
+    spec2 = importlib.util.spec_from_file_location("vibe_status_companion_gc", BIN.parent / "vibe-status-companion.py")
+    vsc = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(vsc)
+
+    child = sp.Popen([sys.executable, "-c",
+                      "import subprocess,sys,time;g=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)']);"
+                      "print(g.pid,flush=True);time.sleep(30)"], stdout=sp.PIPE, text=True)
+    try:
+        grandchild = int(child.stdout.readline())
+        home = tmp_path / "vibe-home"
+        active = home / "logs" / "session" / "active"
+        active.mkdir(parents=True)
+        (active / "sid-1.lock.json").write_text(json.dumps({"session_id": "sid-1", "process_id": grandchild}))
+        shim_pid = os.getpid()
+        assert vsc.owned_session(home, shim_pid, {shim_pid, child.pid, grandchild}) == "sid-1"
+        assert vsc.owned_session(home, shim_pid) == "sid-1"
+
+        class Registry:
+            rows = {"sid-1": {"session_id": "sid-1", "provider": "mistral", "pid": grandchild, "name": "addr", "observed_at": 1.0}}
+            snapshot = classmethod(lambda cls: dict(cls.rows))
+            lookup = classmethod(lambda cls, sid: cls.rows.get(sid))
+
+        monkeypatch.setattr(sbl, "_registry", lambda: Registry)
+        sbl._lines.clear()
+        sbl._matched.clear()
+        assert sbl.line_for_pid("mistral", shim_pid, render=lambda sid: f"shown-{sid}") == "shown-sid-1"
+        sbl._lines.clear()
+        sbl._matched.clear()
+        assert sbl.line_for_pid("mistral", 2**30, render=lambda sid: "x") == "vibe · starting"
+    finally:
+        for pid in (grandchild, child.pid):
+            try:
+                os.kill(pid, 9)
+            except OSError:
+                pass
+        child.wait()
+
+
+@pytest.mark.parametrize("argv", [["-p", "hi"], ["--prompt=hi"]])
+def test_headless_starts_no_follower(monkeypatch, argv):
+    events = _follower_spy(monkeypatch)
+    _main(argv)
+    assert [e[0] for e in events] == ["exec"]
+
+
+def test_no_terminal_starts_no_follower(monkeypatch):
+    events = _follower_spy(monkeypatch, tty=False)
+    _main([])
+    assert [e[0] for e in events] == ["exec"]
+
+
+def test_a_failing_follower_never_blocks_the_launch(monkeypatch):
+    events = _follower_spy(monkeypatch)
+
+    def boom(argv, **kw):
+        raise OSError("no spawn")
+
+    monkeypatch.setattr(vc.subprocess, "Popen", boom)
+    _main([])
+    assert [e[0] for e in events] == ["exec"]
+
+
+def test_windows_follower_shares_the_console_and_vibe_is_still_a_child(monkeypatch):
+    events = _follower_spy(monkeypatch)
+    monkeypatch.setattr(vc.os, "name", "nt")
+    monkeypatch.setattr(vc.subprocess, "run", lambda argv, **kw: events.append(("run", argv)) or type("R", (), {"returncode": 0})())
+    _main([])
+    assert [e[0] for e in events] == ["popen", "run"]
+    kw = events[0][2]
+    assert "process_group" not in kw and kw["creationflags"] == getattr(vc.subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    assert not kw["creationflags"] & 0x08000000
 
 
 def test_coordinator_vibe_alias_delegates():

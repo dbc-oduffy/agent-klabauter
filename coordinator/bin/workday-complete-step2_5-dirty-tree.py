@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-workday-complete-step2_5-dirty-tree.py — CLI trampoline over claude-klabauter
+workday-complete-step2_5-dirty-tree.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.workday_complete_step2_5_dirty_tree.
 
 Finish-strangler port: the bash implementation (Step 2.5 dirty-tree
@@ -10,8 +10,8 @@ needs-PM classification, rename-source F8 fold) has been fully ported to
 coordinator_core/ops/workday_complete_step2_5_dirty_tree.py (co-located
 tests: test_workday_complete_step2_5_dirty_tree.py, including cross-repo
 parity tests against this trampoline's own prior bash body). This file is
-now a thin DoE-side (contract) trampoline over that claude-klabauter (engine) module,
-per DR-047 (DoE owns contract/generator, claude-klabauter owns engine).
+now a thin DoE-side (contract) trampoline over that agent-klabauter (engine) module,
+per DR-047 (DoE owns contract/generator, agent-klabauter owns engine).
 
 Shebang note: the SHEBANG line above is `#!/usr/bin/env python3`, generator-
 owned by `gen-launcher-shim.py --ensure-unix`, and correct for this shape. On
@@ -25,9 +25,9 @@ Carve-out (cross-repo — this wiki lives in the coordinator-content-repo repo, 
 here).
 
 Exit codes (business codes 0/1/2 identical to the retired bash oracle — see
-the claude-klabauter module's own docstring for the full classification-rule table;
+the agent-klabauter module's own docstring for the full classification-rule table;
 rc=3 is this trampoline's own dedicated transport-failure code, per A3b,
-and is never emitted by the claude-klabauter module itself):
+and is never emitted by the agent-klabauter module itself):
     0 — all clear-wins handled (or nothing dirty); no source-tree/ambiguous
         paths remain.
     1 — hard error (not a git repo, `git status` failed, `.gitignore`
@@ -55,7 +55,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

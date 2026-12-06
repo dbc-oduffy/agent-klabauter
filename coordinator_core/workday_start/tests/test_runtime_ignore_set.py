@@ -54,7 +54,7 @@ def test_load_template_rules_skips_blank_and_comments(tmp_path):
     assert load_template_rules(t) == RULES
 
 
-def test_engine_runtime_rules_missing_then_tracked_receipts_found(tmp_path):
+def test_engine_runtime_rules_missing_then_tracked_test_run_receipts_found(tmp_path):
     receipts = (
         "state/test-runs/r1/receipt.json",
         "state/warp/clean-clone-proofs/p1.json",
@@ -63,7 +63,7 @@ def test_engine_runtime_rules_missing_then_tracked_receipts_found(tmp_path):
     repo = _repo(tmp_path, "", (*receipts, "state/queue-grind/q1/summary.md"))
     got = runtime_ignore_findings(repo, mod.ENGINE_RUNTIME_IGNORE_RULES)
     assert got.missing == mod.ENGINE_RUNTIME_IGNORE_RULES
-    assert set(got.tracked) == set(receipts)
+    assert set(got.tracked) == {"state/test-runs/r1/receipt.json"}
     (repo / ".gitignore").write_text("\n".join(mod.ENGINE_RUNTIME_IGNORE_RULES) + "\n", encoding="utf-8")
     assert runtime_ignore_findings(repo, mod.ENGINE_RUNTIME_IGNORE_RULES).missing == ()
 
@@ -133,7 +133,26 @@ def test_memo_outbox_is_exempt_and_other_paths_are_not(tmp_path):
     got = runtime_ignore_findings(repo, (".coordinator-local/",))
     assert got.missing == ()
     assert got.tracked == (".coordinator-local/plan-sidecars/p.md",)
-    assert UNTRACK_EXEMPT_PREFIXES == (".coordinator-local/memo-outbox/",)
+    assert UNTRACK_EXEMPT_PREFIXES == (
+        ".coordinator-local/memo-outbox/",
+        "state/warp/",
+        "state/queue-grind/",
+    )
+
+
+def test_committed_run_records_are_exempt_but_warp_prompts_and_test_runs_are_not(tmp_path, monkeypatch):
+    records = ("state/warp/r1/run.json", "state/queue-grind/q1/evidence/e.md")
+    others = ("state/warp/r1/prompts/p.md", "state/warp/r1/prompts/sub/q.md", "state/test-runs/t1/r.json")
+    repo = _repo(tmp_path, "", (*records, *others))
+    spawns = []
+    real = mod.run_git
+    monkeypatch.setattr(mod, "run_git", lambda *a, **k: (spawns.append(a), real(*a, **k))[1])
+    rules = (*mod.ENGINE_RUNTIME_IGNORE_RULES, mod.WARP_PROMPTS_RULE)
+    (repo / ".gitignore").write_text("\n".join(rules) + "\n", encoding="utf-8")
+    got = runtime_ignore_findings(repo, rules)
+    assert got.missing == ()
+    assert set(got.tracked) == set(others)
+    assert spawns == []
 
 
 def test_exempt_prefix_dropped_even_when_rule_is_missing(tmp_path):

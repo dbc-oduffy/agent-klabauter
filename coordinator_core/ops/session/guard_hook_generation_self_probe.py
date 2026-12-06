@@ -6,7 +6,7 @@ Purpose: every OTHER guard in the 2026-07-28 incident cluster is reactive —
 `gen_settings_hooks.py` checks its own markers only when it happens to run
 (installer re-run, `/coordinator:setup`), and the post-merge/post-checkout
 gates (see `coordinator/bin/coordinator-postsync-marker-resync-check`,
-Claude-klabauter) only fire on a git sync event. Nothing previously ran on
+Agent-klabauter) only fire on a git sync event. Nothing previously ran on
 EVERY session boot to ask "does this machine's own hook-delivery config
 still resolve?" — a machine could sit for days with a broken/foreign
 `COORDINATOR_CONTENT_ROOT` before some other trigger noticed. This probe
@@ -129,7 +129,7 @@ Spec backlink: DR-117 (coordinator-content-repo, maintainer signals may classify
     see the paragraph above `_is_marketplace_install_live`'s discussion for
     how this module is DR-117's worked example.
 Sibling: coordinator/bin/coordinator-postsync-marker-resync-check
-    (claude-klabauter) — the git-sync-triggered leg of the same defense; this
+    (agent-klabauter) — the git-sync-triggered leg of the same defense; this
     module is the boot-triggered leg. Both re-arm the SAME negative marker
     via the SAME `gen_settings_hooks.kill_switch_marker_path` helper, so
     "kill switch armed" always means the same file regardless of which

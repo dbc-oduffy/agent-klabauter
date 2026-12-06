@@ -6,13 +6,13 @@ defect fix in `coordinator_core.pickup_assemble`).
 Regression backstop for the defect documented at that module's "Reply-closure
 check (2026-07-25 defect)" section: `cross-repo/archive/2026-07-25-coordinator-content-repo-
 em-test-red-record-contract-consult.md` was `status: actioned` with the reply
-written into claude-klabauter's own archived copy — invisible to the sender — and
+written into agent-klabauter's own archived copy — invisible to the sender — and
 `brief()` reported `coast=clear`/"Nothing further to do" on both terminal-memo
 emit paths. Every test class here targets ONE of those two emit paths (or the
 shared predicate/renderer directly) so a future one-site-only fix trips this
 suite (§ "Both emit paths" below).
 
-Run: cd /Users/example-operator/X/claude-klabauter && python3 -m pytest coordinator_core/test_pickup_assemble_reply_closure.py -q
+Run: cd /Users/example-operator/X/agent-klabauter && python3 -m pytest coordinator_core/test_pickup_assemble_reply_closure.py -q
 """
 from __future__ import annotations
 

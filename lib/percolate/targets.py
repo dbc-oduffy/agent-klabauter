@@ -12,8 +12,7 @@ driver iterates, in strict precedence order:
      tiers 1+2 together resolved nothing, gated by an owner+mode security
      check (it is executed as shell code by the bash original; this port
      never executes it — it is parsed as a `TARGETS=( … )` string-literal
-     array, matching the divergence already documented in
-     `ensure_required_targets.py`).
+     array).
   4. NONE resolved anywhere — loud `TargetsError` with remediation text.
 
 Every row (`repo:`, `publish-mirror:`, or legacy pass-through) is normalized
@@ -206,10 +205,9 @@ def _extract_quoted(line: str) -> List[str]:
 
 def _parse_legacy_targets_array(text: str) -> List[str]:
     """Extract the literal string elements of a bash `TARGETS=( ... )` array
-    without sourcing the file as shell code — same technique (and the same
-    documented scope limit: plain pipe-delimited string literals only, no
-    shell interpolation inside an entry) as
-    `ensure_required_targets._parse_targets_array`.
+    without sourcing the file as shell code. Scope limit: plain
+    pipe-delimited string literals only, no shell interpolation inside an
+    entry.
 
     Expected file shape (what a user's own `setup/publish-targets.sh` looks
     like — `coordinator/templates/setup/publish-targets.example.sh`, the
@@ -289,7 +287,7 @@ def raw_dest_sigil_by_name(
     """Resolution-free scan of the tracked PRIMARY portable topology
     (`setup/publish-targets.portable`) mapping each row's `name` (field 0)
     to its literal, UNRESOLVED dest field (field 2) — e.g.
-    `publish-mirror:claude_klabauter` or `repo:some-key`.
+    `publish-mirror:agent_klabauter` or `repo:some-key`.
 
     Deliberately does not execute `resolve_publish_row`/machine-local: this
     exists ONLY to answer "which other rows share this row's destination",
@@ -301,7 +299,7 @@ def raw_dest_sigil_by_name(
     machine-local-registry-supplement or legacy-`publish-targets.sh` rows
     (tiers 2/3) is not covered — the portable topology is the tracked,
     committed source of truth every row in the observed defect (the
-    `claude-klabauter` mirror) lives in; ANC per `docs/plans/
+    `agent-klabauter` mirror) lives in; ANC per `docs/plans/
     2026-06-22-portable-registry-resolved-publish-targets.md`, tiers 2/3
     are per-machine/deprecated overrides layered on top of it, not where a
     mirror's row set is expected to live. Returns `{}` if the portable file
@@ -424,7 +422,7 @@ def load_targets(
     `target_filter` accepts either a single target name (unchanged, prior
     behavior) or a COMMA-SEPARATED list of names (task brief "Deliverable
     1 — one invocation, all rows": lets a caller name every row of a
-    logical target — e.g. `claude-klabauter,claude-klabauter-bin,...` — in
+    logical target — e.g. `agent-klabauter,agent-klabauter-bin,...` — in
     one `load_targets` call instead of one process invocation per row).
     Whitespace around each name is stripped; an empty filter (`""`, the
     default) means unfiltered, exactly as before.
@@ -511,7 +509,7 @@ def load_targets(
     # --- Step 1: tracked portable topology (PRIMARY) ---
     # meta_root=root threaded into every resolve_publish_row call: the resolver's
     # own _default_meta_root() walks up from resolve_target.py's file location,
-    # which post-split lands on claude-klabauter's root — KNOWN-WRONG for the
+    # which post-split lands on agent-klabauter's root — KNOWN-WRONG for the
     # percolation source tree (its plugins/ fallback and machine-local rungs
     # live under setup_dir.parent, the same root machine_local_bin above uses).
     if portable_file.is_file():

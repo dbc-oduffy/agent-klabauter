@@ -9,9 +9,9 @@ class-1 site named in this package's own `__init__.py` docstring): DoE's
 under the doctrine root inside the doctrine-plane `coordinator/hooks/scripts/`
 tree, and `templates/bin` is doctrine-plane content this engine does not own
 (`docs/reference/boundary-and-data-planes.md`). This module now lives INSIDE
-the engine, whose own `__file__`-relative ancestor is this claude-klabauter checkout's
+the engine, whose own `__file__`-relative ancestor is this agent-klabauter checkout's
 root, not the doctrine-plane root -- porting the old computation verbatim
-would silently point the "source" side of this diff at claude-klabauter's own tree
+would silently point the "source" side of this diff at agent-klabauter's own tree
 (which has no `templates/bin`) instead of the doctrine plane's. Replaced with
 `CLAUDE_PLUGIN_ROOT`-anchored resolution (the harness-supplied doctrine-plane
 root at runtime), returning no source directory when that env var is absent

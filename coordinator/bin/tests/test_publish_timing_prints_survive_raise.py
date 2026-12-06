@@ -39,7 +39,7 @@ def _raise(*_args, **_kwargs):
     raise _Boom("injected")
 
 
-class _ClaudeKlabauter:
+class _AgentKlabauter:
     """Engine stub; `raise_in` names the one call that raises."""
 
     def __init__(self, raise_in: str):
@@ -68,7 +68,7 @@ def _pre_ci(tmp_path: Path, raise_in: str) -> None:
     staging = tmp_path / "repo.publish-staging"
     staging.mkdir()
     target = publish.ResolvedTarget(name="t", mode="flat-mirror", source_dir=src, dest_dir=staging)
-    ctx = publish.PercolateEngineContext(engine_claude_klabauter=_ClaudeKlabauter(raise_in), store={"targets": {}})
+    ctx = publish.PercolateEngineContext(engine_agent_klabauter=_AgentKlabauter(raise_in), store={"targets": {}})
     publish.dispatch_percolate_pre_ci(ctx, tmp_path / "store.yaml", target, src, None, identity_dest_dir=real_dest)
 
 

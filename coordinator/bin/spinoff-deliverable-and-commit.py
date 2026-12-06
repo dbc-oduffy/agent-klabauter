@@ -14,7 +14,7 @@ def _import_ops():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.read_frontmatter_field import read_frontmatter_field
 
     return read_frontmatter_field
@@ -81,12 +81,12 @@ def _cmd_commit_scope(args: argparse.Namespace, _read_frontmatter_field) -> int:
         print(f"git commit -m {message!r} -- " + " ".join(paths))
         return 0
 
-    from cc_invoke import _no_console_passthrough_kw, _resolve_claude_klabauter_root
+    from cc_invoke import _no_console_passthrough_kw, _resolve_agent_klabauter_root
 
     add_proc = subprocess.run(
         ["git", "add", "--"] + paths,
         cwd=args.cwd,
-        **_no_console_passthrough_kw(_resolve_claude_klabauter_root()),
+        **_no_console_passthrough_kw(_resolve_agent_klabauter_root()),
     )
     if add_proc.returncode != 0:
         return add_proc.returncode
@@ -94,7 +94,7 @@ def _cmd_commit_scope(args: argparse.Namespace, _read_frontmatter_field) -> int:
     commit_proc = subprocess.run(
         ["git", "commit", "-m", message, "--"] + paths,
         cwd=args.cwd,
-        **_no_console_passthrough_kw(_resolve_claude_klabauter_root()),
+        **_no_console_passthrough_kw(_resolve_agent_klabauter_root()),
     )
     return commit_proc.returncode
 
@@ -134,7 +134,7 @@ def main(argv: list[str]) -> int:
     try:
         read_frontmatter_field = _import_ops()
     except RuntimeError as exc:
-        print(f"spinoff-deliverable-and-commit.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"spinoff-deliverable-and-commit.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
         print(f"spinoff-deliverable-and-commit.py: coordinator_core ops not importable: {exc}", file=sys.stderr)

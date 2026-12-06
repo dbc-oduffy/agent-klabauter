@@ -127,6 +127,7 @@ import yaml
 
 from coordinator_core.ipc import register_op
 from coordinator_core.memo_corpus import memo_corpus_root
+from coordinator_core.project_doctrine import read_path
 
 _LOG = logging.getLogger(__name__)
 
@@ -161,7 +162,7 @@ _GENERIC_BOUNDARY_VOCAB = {
     "contract",
     "contracts",
     "scope",
-    "claude-klabauter",
+    "agent-klabauter",
     "doe",
     "coordinator",
     "central",
@@ -341,9 +342,9 @@ def _corpus_tokens_docs_decisions(worktree_root: Path) -> Tuple[Set[str], bool]:
 
 
 def _corpus_tokens_claude_md(worktree_root: Path) -> Set[str]:
-    """Whole-token corpus from the repo's CLAUDE.md content."""
-    fpath = worktree_root / "CLAUDE.md"
-    if not fpath.is_file():
+    """Whole-token corpus from the repo's project doctrine file (AGENTS.md, else CLAUDE.md)."""
+    fpath = read_path(worktree_root)
+    if fpath is None:
         return set()
     try:
         return _tokenize(fpath.read_text(encoding="utf-8"))
@@ -637,7 +638,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             ``memo_corpus_root(<worktree_root>)/archive``.
         project_slug (str, optional): the auto-memory project-slug directory
             name under ``~/.claude/projects/`` — e.g.
-            ``-Users-example-operator-X-claude-klabauter``. Absent → auto-memory corpus is
+            ``-Users-example-operator-X-agent-klabauter``. Absent → auto-memory corpus is
             empty (graceful-absent; cross-check still runs against
             docs/decisions + CLAUDE.md).
 

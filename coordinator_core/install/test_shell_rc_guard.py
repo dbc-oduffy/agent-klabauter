@@ -77,7 +77,7 @@ def _fake_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # zsh/default expectations below become host-dependent.
     monkeypatch.delenv("MSYSTEM", raising=False)
     monkeypatch.setattr(
-        mod, "coordinator_engine_root_with_class", lambda: ("/resolved/claude-klabauter/clone", "live-working-tree")
+        mod, "coordinator_engine_root_with_class", lambda: ("/resolved/agent-klabauter/clone", "live-working-tree")
     )
     # This module's mutation-path tests exercise the cross-platform rc-file
     # write/append/idempotency/escaping logic itself, not the native-Windows
@@ -159,7 +159,7 @@ def test_first_invocation_appends_block(tmp_path: Path) -> None:
     text = rc_path.read_text(encoding="utf-8")
     assert SENTINEL_BEGIN in text
     assert SENTINEL_END in text
-    assert 'export CLAUDE_KLABAUTER_CLONE="/resolved/claude-klabauter/clone"' in text
+    assert 'export AGENT_KLABAUTER_CLONE="/resolved/agent-klabauter/clone"' in text
 
 
 def test_double_invocation_is_safe_noop(tmp_path: Path) -> None:
@@ -202,9 +202,9 @@ def test_append_preserves_existing_content_and_adds_newline(tmp_path: Path) -> N
     assert SENTINEL_BEGIN in text
 
 
-def test_claude_klabauter_root_resolution_failure_skips_write_without_raising(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_agent_klabauter_root_resolution_failure_skips_write_without_raising(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def _raise():
-        raise RuntimeError("CLAUDE_KLABAUTER_ROOT unresolvable")
+        raise RuntimeError("AGENT_KLABAUTER_ROOT unresolvable")
 
     monkeypatch.setattr(mod, "coordinator_engine_root_with_class", _raise)
     result = write_shell_rc_guard_block(check_only=False)
@@ -330,13 +330,13 @@ def test_relocation_self_heal_with_unterminated_stale_block_does_not_eat_rc_file
     block is left in place and a fresh, correct block is appended after
     it — a working install, not data loss."""
     rc_path = tmp_path / ".zshrc"
-    begin, end = mod._sentinel_markers("CLAUDE_KLABAUTER_CLONE")
+    begin, end = mod._sentinel_markers("AGENT_KLABAUTER_CLONE")
     operator_line = "export SOME_OPERATOR_VAR=1"
     # Orphaned BEGIN with no END, followed by operator content.
     rc_path.write_text(f"{begin}\nstale body, never terminated\n{operator_line}\n", encoding="utf-8")
 
     result = mod._write_block_to_file(
-        rc_path, begin, end, 'export CLAUDE_KLABAUTER_CLONE="/resolved/claude-klabauter/clone"', check_only=False, label="CLAUDE_KLABAUTER_CLONE",
+        rc_path, begin, end, 'export AGENT_KLABAUTER_CLONE="/resolved/agent-klabauter/clone"', check_only=False, label="AGENT_KLABAUTER_CLONE",
     )
 
     assert result["modified"] is True
@@ -346,11 +346,11 @@ def test_relocation_self_heal_with_unterminated_stale_block_does_not_eat_rc_file
     # The orphaned/malformed block is left in place rather than eaten.
     assert "stale body, never terminated" in text
     # A fresh, correct block is present so the install still works.
-    assert 'export CLAUDE_KLABAUTER_CLONE="/resolved/claude-klabauter/clone"' in text
+    assert 'export AGENT_KLABAUTER_CLONE="/resolved/agent-klabauter/clone"' in text
     assert text.count(begin) == 2  # orphaned + fresh
 
 
-# --- Finding 2 (P1, shell injection): path_entry / claude_klabauter_clone must be
+# --- Finding 2 (P1, shell injection): path_entry / agent_klabauter_clone must be
 # escaped before interpolation into a double-quoted shell string. ---
 
 
@@ -421,7 +421,7 @@ def test_write_path_entry_guard_blocks_with_spaces_path_roundtrips(tmp_path: Pat
     assert spacey in written
 
 
-def test_claude_klabauter_clone_body_escapes_metacharacters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_agent_klabauter_clone_body_escapes_metacharacters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         mod, "coordinator_engine_root_with_class", lambda: ('/tmp/$(touch /tmp/PWNED)', "live-working-tree")
     )
@@ -536,9 +536,9 @@ def test_journal_unreported_on_windows_noop(monkeypatch: pytest.MonkeyPatch, _jo
     assert _resolved(_journal_env) is None
 
 
-def test_journal_records_empty_tuple_on_claude_klabauter_root_resolution_failure(monkeypatch: pytest.MonkeyPatch, _journal_env) -> None:
+def test_journal_records_empty_tuple_on_agent_klabauter_root_resolution_failure(monkeypatch: pytest.MonkeyPatch, _journal_env) -> None:
     def _raise():
-        raise RuntimeError("CLAUDE_KLABAUTER_ROOT unresolvable")
+        raise RuntimeError("AGENT_KLABAUTER_ROOT unresolvable")
 
     monkeypatch.setattr(mod, "coordinator_engine_root_with_class", _raise)
     write_shell_rc_guard_block(check_only=False)

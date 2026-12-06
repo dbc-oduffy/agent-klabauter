@@ -113,7 +113,7 @@ def default_record(session_id: str) -> Dict[str, Any]:
         # `runtime-tripwire-em-check.py` announces a baton off this record at
         # the next `UserPromptSubmit`, and could not announce a minted handoff
         # because nothing wrote its path anywhere (their reply to
-        # `2026-08-20-claude-klabauter-em-handoff-mint-has-no-announce`; the
+        # `2026-08-20-agent-klabauter-em-handoff-mint-has-no-announce`; the
         # advisory leg is theirs, this signal is ours).
         #
         # A list field rather than a sibling marker file deliberately: their

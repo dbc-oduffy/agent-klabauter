@@ -68,6 +68,12 @@ def test_ancestor_readme_at_base_makes_it_reachable(tmp_path):
     assert _run(root, base, [_X]) == {_X: "reachable"}
 
 
+def test_ancestor_agents_md_at_base_makes_it_reachable(tmp_path):
+    root, base = _repo(tmp_path, {_WIKI + "AGENTS.md": f"see {_X}\n"})
+    _put(root, _X, "# x\n")
+    assert _run(root, base, [_X]) == {_X: "reachable"}
+
+
 def test_generic_index_name_mention_does_not_wire_another_index(tmp_path):
     root, base = _repo(tmp_path, {_OTHER: "other\n"})
     _put(root, "docs/reference/index.md", "# ref\n")

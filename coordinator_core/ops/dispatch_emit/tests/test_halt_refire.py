@@ -70,7 +70,7 @@ def test_stage_js_lands_verbatim() -> None:
 
 
 _ASK_CALL = 'Workflow({name: "coordinator:engine-ask", args: {"sizing": "state/sizings/s.yaml", "resume_run_id": "r1"}})'
-_NATIVE = 'coordinator-invoke engine_ask.submit \'{"sizing":"state/sizings/s.yaml"}\''
+_NATIVE = 'coordinator-invoke engine_ask.submit \'{"sizing":"state/sizings/s.yaml","resume_run_id":"r1"}\''
 
 
 def test_codex_host_refire_is_the_cli_submit_with_no_workflow_call() -> None:
@@ -176,3 +176,293 @@ def test_js_runs_under_node(tmp_path: Path) -> None:
     env, idem = json.loads(out[0])
     assert idem and env["op"] == "workflow-resume" and env["input"]["kind"] == "em-discharge"
     assert env["detail"].startswith(hr.ALL_OWED_PREFIX) and out[1] == "x"
+
+
+_CHAIN_RUN = "ask-20261128T000000-aaaaaa"
+
+
+def _chain_repo(tmp_path: Path) -> Path:
+    from coordinator_core.ops.dispatch_emit.tests._git_fixture import _git, seed_repo
+
+    root = seed_repo(tmp_path / "repo")
+    (root / ".gitignore").write_text("state/\nscratch/\n", encoding="utf-8")
+    (root / "mod.py").write_text("HEAD = 1\n", encoding="utf-8", newline="\n")
+    _git(["add", "."], root)
+    _git(["commit", "-q", "-m", "mod"], root)
+    return root
+
+
+def _evict(root: Path, run_id: str, text: str) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    (root / "mod.py").write_text(text, encoding="utf-8", newline="\n")
+    halt_tree_evict.evict(root, record_dir(root, run_id), ["mod.py"])
+
+
+def _reset_tree(root: Path) -> None:
+    (root / "mod.py").write_text("HEAD = 1\n", encoding="utf-8", newline="\n")
+
+
+def _rec(root: Path, run_id: str) -> Path:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    rdir = record_dir(root, run_id)
+    rdir.mkdir(parents=True, exist_ok=True)
+    return rdir
+
+
+def test_a_predecessor_evicted_blob_differing_from_head_is_listed(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 2  # own delta\n")
+    _reset_tree(root)
+
+    assert land_run.chain_blobs_off_head(root, _CHAIN_RUN) == ["mod.py"]
+
+
+def test_a_predecessor_evicted_blob_equal_to_head_is_not_listed(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 1\n")
+
+    assert land_run.chain_blobs_off_head(root, _CHAIN_RUN) == []
+    assert land_run.chain_blobs_off_head(root, "no-such-run") == []
+    assert land_run.chain_blobs_off_head(root, "../escape") == []
+
+
+def test_a_kept_json_chunk_path_differing_from_head_is_listed(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import kept_work, land_run
+
+    root = _chain_repo(tmp_path)
+    (root / "mod.py").write_text("HEAD = 3  # kept\n", encoding="utf-8", newline="\n")
+    kept = {"chunks": {"C1": {"paths": {"mod.py": kept_work.fingerprint(root, "mod.py")}}}}
+    (_rec(root, _CHAIN_RUN) / "kept.json").write_text(json.dumps(kept), encoding="utf-8")
+    _reset_tree(root)
+
+    assert land_run.chain_blobs_off_head(root, _CHAIN_RUN) == ["mod.py"]
+
+
+@pytest.mark.parametrize("name", ["evicted.json", "kept.json", "run.json"])
+def test_a_present_chain_record_that_does_not_parse_is_off_head_never_empty(tmp_path: Path, name: str) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    root = _chain_repo(tmp_path)
+    (_rec(root, _CHAIN_RUN) / name).write_text("{not json", encoding="utf-8")
+
+    assert land_run.chain_blobs_off_head(root, _CHAIN_RUN) == [f"<unreadable chain record of {_CHAIN_RUN}>"]
+
+
+def test_an_unreadable_predecessor_record_is_named_by_its_run(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run, requirements_ledger as rl
+
+    root = _chain_repo(tmp_path)
+    prev = "ask-20261127T000000-bbbbbb"
+    (_rec(root, _CHAIN_RUN) / rl.RUN_FILE).write_text(json.dumps({rl.RESUMED_FROM_FIELD: prev}), encoding="utf-8")
+    (_rec(root, prev) / "evicted.json").write_text("[]", encoding="utf-8")
+
+    assert land_run.chain_blobs_off_head(root, _CHAIN_RUN) == [f"<unreadable chain record of {prev}>"]
+
+
+def test_a_failed_head_lookup_is_off_head_never_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.git import git_state
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 1\n")
+
+    def _boom(*_a, **_k):
+        raise OSError("object store unreadable")
+
+    monkeypatch.setattr(git_state, "head_blobs", _boom)
+
+    assert land_run.chain_blobs_off_head(root, _CHAIN_RUN) == [f"<unreadable chain record of {_CHAIN_RUN}>"]
+
+
+def _base_and_peer_head(root: Path, peer_text: str) -> str:
+    from coordinator_core.ops.dispatch_emit.tests._git_fixture import _git
+
+    base = _git(["rev-parse", "HEAD"], root).strip()
+    (root / "mod.py").write_text(peer_text, encoding="utf-8", newline="\n")
+    _git(["commit", "-qam", "peer"], root)
+    return base
+
+
+def test_kept_hunks_already_in_head_beside_peer_content_are_at_head(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 2\n")
+    base = _base_and_peer_head(root, "HEAD = 2\nPEER = 9\n")
+    (_rec(root, _CHAIN_RUN) / "halted.json").write_text(json.dumps({"run_base_sha": base}), encoding="utf-8")
+
+    assert land_run.chain_blobs_off_head(root, _CHAIN_RUN) == []
+
+
+def test_kept_hunks_absent_from_head_beside_peer_content_stay_off_head(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 2\n")
+    base = _base_and_peer_head(root, "HEAD = 1\nPEER = 9\n")
+    (_rec(root, _CHAIN_RUN) / "halted.json").write_text(json.dumps({"run_base_sha": base}), encoding="utf-8")
+
+    assert land_run.chain_blobs_off_head(root, _CHAIN_RUN) == ["mod.py"]
+
+
+def test_an_unreadable_base_counts_as_off_head(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 2\n")
+    _base_and_peer_head(root, "HEAD = 2\nPEER = 9\n")
+
+    assert land_run.chain_blobs_off_head(root, _CHAIN_RUN) == ["mod.py"]
+
+
+def _in_run_close(root: Path, run_id: str, **extra) -> dict:
+    from coordinator_core.ops.dispatch_emit import halted_run_landed as op
+
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
+    ).stdout.strip()
+    rdir = _rec(root, run_id)
+    (rdir / "manifest.json").write_text(
+        json.dumps({"head_sha": head, "review_declared_paths": ["mod.py"]}), encoding="utf-8"
+    )
+    return op._handler({"run_id": run_id, "sha": head, "in_run": True, **extra}, root)
+
+
+def test_in_run_close_refuses_already_at_head_while_a_kept_blob_differs(tmp_path: Path) -> None:
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 2  # own delta\n")
+    _reset_tree(root)
+
+    out = _in_run_close(root, _CHAIN_RUN)
+
+    assert out["ok"] is False and "not at HEAD" in out["error"] and "mod.py" in out["error"], out
+
+
+def test_in_run_close_admits_when_the_evicted_blob_equals_head(tmp_path: Path) -> None:
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 1\n")
+
+    out = _in_run_close(root, _CHAIN_RUN)
+
+    assert out["ok"] is True, out
+
+
+@pytest.mark.parametrize("route", ["foreign", "dropped"])
+def test_in_run_close_admits_a_path_the_caller_names_foreign_or_dropped(tmp_path: Path, route: str) -> None:
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 2  # own delta\n")
+    _reset_tree(root)
+
+    out = _in_run_close(root, _CHAIN_RUN, **{route: ["MOD.py"]})
+
+    assert out["ok"] is True, out
+
+
+def test_an_unreadable_chain_record_refuses_the_in_run_close(tmp_path: Path) -> None:
+    root = _chain_repo(tmp_path)
+    (_rec(root, _CHAIN_RUN) / "evicted.json").write_text("{not json", encoding="utf-8")
+
+    out = _in_run_close(root, _CHAIN_RUN)
+
+    assert out["ok"] is False and "unreadable chain record" in out["error"], out
+
+
+def test_a_halted_marker_close_refuses_while_a_kept_blob_differs(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_run, halted_run_landed as op
+
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 2  # own delta\n")
+    _reset_tree(root)
+    halted_run._write(_rec(root, _CHAIN_RUN), {"run_id": _CHAIN_RUN, "status": halted_run.STATUS_HALTED, "halted": "x"})
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(root), capture_output=True, text=True, check=True, **no_console_creationflags()
+    ).stdout.strip()
+
+    out = op._handler({"run_id": _CHAIN_RUN, "sha": head}, root)
+
+    assert out["ok"] is False and "not at HEAD" in out["error"] and "mod.py" in out["error"], out
+
+
+def _already_landed(monkeypatch: pytest.MonkeyPatch, paths: list) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run, run_token
+
+    monkeypatch.setattr(run_token, "redeem_claim", lambda *_a, **_k: None)
+    monkeypatch.setattr(land_run, "_readmitted_reviewed", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        land_run, "already_landed_reply",
+        lambda *_a, **_k: {"committed": True, "sha": "a" * 40, "paths": paths, "error": None, "refused": None},
+    )
+
+
+def test_land_run_already_landed_claim_refuses_a_kept_blob_off_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 2  # own delta\n")
+    _reset_tree(root)
+    _already_landed(monkeypatch, ["other.py"])
+
+    out = land_run._redeem_or_answer(root, _CHAIN_RUN, "tok", "script.py")
+
+    assert out["refused"] == "chain-kept-off-head" and "mod.py" in out["error"], out
+
+
+def test_land_run_already_landed_claim_exempts_the_paths_the_receipt_commit_carries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 2  # own delta\n")
+    _reset_tree(root)
+    _already_landed(monkeypatch, ["mod.py"])
+
+    out = land_run._redeem_or_answer(root, _CHAIN_RUN, "tok", "script.py")
+
+    assert out["committed"] is True and out["refused"] is None, out
+
+
+def _gate_reply(root: Path, run_id: str) -> dict:
+    from coordinator_core.ops.dispatch_emit import ask_gate
+    from coordinator_core.ops.dispatch_emit.ask_contract import LedgerHalt
+
+    halt = LedgerHalt(
+        run_id=run_id, plan_rel="docs/plans/p.md", sizing_rel="state/sizings/s.yaml", blocking=(),
+        halt_sha="a" * 40, remaining={}, unlanded=(),
+    )
+    return ask_gate._resume_ledger({"requirement_register": {"rows": []}}, halt, root)
+
+
+def test_the_gate_reply_reports_a_chain_kept_blob_off_head(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 2  # own delta\n")
+    _reset_tree(root)
+
+    assert _gate_reply(root, _CHAIN_RUN)[ask_gate.CHAIN_KEPT_DIFFERS_KEY] is True
+
+
+def test_the_gate_reply_reports_no_chain_kept_blob_off_head_when_the_record_equals_head(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    root = _chain_repo(tmp_path)
+    _evict(root, _CHAIN_RUN, "HEAD = 1\n")
+
+    assert _gate_reply(root, _CHAIN_RUN)[ask_gate.CHAIN_KEPT_DIFFERS_KEY] is False
+
+
+def test_the_gate_reply_reports_an_unreadable_chain_record_as_off_head(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    root = _chain_repo(tmp_path)
+    (_rec(root, _CHAIN_RUN) / "kept.json").write_text("{not json", encoding="utf-8")
+
+    assert _gate_reply(root, _CHAIN_RUN)[ask_gate.CHAIN_KEPT_DIFFERS_KEY] is True

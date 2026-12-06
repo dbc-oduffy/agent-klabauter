@@ -20,6 +20,8 @@ from typing import Any, Callable
 import jsonschema
 
 from coordinator_core import tenant_priority
+from coordinator_core._settings_home import settings_home_basename
+from coordinator_core.agent_pipe.start_context import reduction
 from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child, writeback_codex_auth
 from coordinator_core.codex_runner.resolve import codex_family_stage_argv, preflight_auth, resolve_codex
 from coordinator_core.codex_runner.sandbox_preflight import SandboxSetupRefused
@@ -29,6 +31,40 @@ from coordinator_core.group_em import admission_post, slot_grant, slot_wait
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
 
 DEFAULT_AGENT_PEAK_GIB = 1.0
+
+# external-constraint: `claude -p` refuses an MCP tool absent from --allowedTools; codex takes no such grant.
+CLAUDE_WORKER_RAG_TOOLS: tuple[str, ...] = tuple(
+    f"mcp__project-rag__{name}" for name in (
+        "project_symbol", "project_semantic_search", "project_file", "project_code_outline",
+        "project_referencers", "project_trace", "project_symbol_callers", "project_symbol_references",
+        "project_symbol_source", "project_symbol_brief", "project_dependencies",
+        "project_subsystem_profile", "project_staleness_check",
+        "project_engine_document_symbols", "project_engine_examples", "project_engine_list_modules",
+        "project_engine_symbol_graph", "project_engine_type_hierarchy", "project_cpp_symbol",
+        "example_retrieval_repo_blended_query", "example_retrieval_repo_instructions", "project_lsp_definition", "project_lsp_hover",
+    )
+)
+
+# external-constraint: a headless `claude -p` worker cannot answer an approval prompt, so every
+# `coordinator-invoke` op the engine chains from it (dispatch.land_run, dispatch.emit, ...) needs this one grant.
+CLAUDE_WORKER_INVOKE_TOOLS_POSIX: tuple[str, ...] = ("Bash(coordinator-invoke:*)",)
+CLAUDE_WORKER_INVOKE_TOOLS_NT: tuple[str, ...] = ("PowerShell(coordinator-invoke:*)",)
+
+
+def _host_os_name() -> str:
+    return os.name
+
+
+def claude_worker_invoke_tools(os_name: str) -> tuple[str, ...]:
+    """The `--allowedTools` entries admitting `coordinator-invoke` and nothing wider, in the host shell's form.
+
+    POSIX admits the bare command word and the quoted settings-home launcher path; Windows admits the
+    bare word under the PowerShell tool (the form the Windows prompt renders).
+    """
+    if os_name == "nt":
+        return CLAUDE_WORKER_INVOKE_TOOLS_NT
+    launcher = f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/coordinator-invoke"'
+    return (*CLAUDE_WORKER_INVOKE_TOOLS_POSIX, f"Bash({launcher}:*)")
 
 
 class AgentFailed(RuntimeError):
@@ -47,6 +83,20 @@ class AgentPolicyDenied(AgentFailed):
 _DENIAL = re.compile(r"permission required: (?P<tool>\w+) `(?P<command>.*?)`? (?P<decision>was not run, as a headless "
                      r"run cannot ask for approval)", re.DOTALL)
 
+#: Provider-stream interruption (vibe CLI stderr: "Mistral stream error (1110): The model
+#: stream was interrupted before it completed") is transient: the stage's work is recoverable
+#: by respawning the same worker. Two provider blips in one night killed the split-lifecycle
+#: ask twice before any code ran (fires 5b7a42c3, 02230946), so the respawn is bounded and
+#: the prior attempt's evidence is kept beside the current one.
+_PROVIDER_STREAM_RETRIES = 2
+_PROVIDER_STREAM_ERR = re.compile(
+    r"stream error \(\d+\): The model stream was interrupted before it completed")
+
+#: The vibe harness denial, printed to the child's stderr per refused tool call
+#: (probe 021b24c8, agent 18: the commit leg's reads were refused and the reply
+#: prose quoted them, misread as a schema failure without this pattern).
+_VIBE_DENIAL = re.compile(r"Tool call denied: (?P<tool>[\w.]+) \((?P<decision>[^)]*)\)")
+
 
 def policy_denial(artifact_dir: Path) -> dict[str, str] | None:
     """The last native permission denial in the agent's stderr.txt or stdout.jsonl, else None."""
@@ -56,8 +106,11 @@ def policy_denial(artifact_dir: Path) -> dict[str, str] | None:
             text = (artifact_dir / name).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        for m in _DENIAL.finditer(text):
-            found = {"tool": m["tool"], "command": m["command"], "decision": m["decision"]}
+        for pattern, command in ((_DENIAL, None), (_VIBE_DENIAL, "")):
+            for m in pattern.finditer(text):
+                found = {"tool": m["tool"],
+                         "command": m["command"] if command is None else command,
+                         "decision": m["decision"]}
         if found:
             return found
     return None
@@ -127,10 +180,14 @@ def unwrap_rpc_envelope(value: Any, schema: Any) -> Any:
 
 
 def fill_omitted_nullable(value: Any, schema: Any) -> Any:
-    """Return value with omitted required null-admitting properties set to null.
+    """Return value with omitted required null-admitting properties set to null, and an
+    explicit null on an OPTIONAL property that admits no null treated as omitted.
 
-    Codex may omit a nullable member that strict mode forced into ``required``.
-    Only that case is normalised; every other violation still fails validation.
+    Codex may omit a nullable member that strict mode forced into ``required``; a
+    mistral scout may emit ``"probe_signal": null`` on an optional enum member (fire
+    7cf95fe8) -- both are the model leaving the field out, never a validation failure.
+    Only those cases are normalised; every other violation (a wrong-typed non-null
+    value, a null on a required non-null-admitting member) still fails validation.
     An object carrying none of the schema's members is the wrong shape, not a
     reply with every member omitted, so it is left to fail.
     """
@@ -140,11 +197,44 @@ def fill_omitted_nullable(value: Any, schema: Any) -> Any:
             value = dict(value)
             for name, sub in properties.items():
                 if name in value:
-                    value[name] = fill_omitted_nullable(value[name], sub)
+                    if (value[name] is None and name not in schema.get("required", ())
+                            and not _admits_null(sub)):
+                        del value[name]
+                    else:
+                        value[name] = fill_omitted_nullable(value[name], sub)
                 elif name in schema.get("required", ()) and _admits_null(sub):
                     value[name] = None
     elif isinstance(value, list) and isinstance(schema, dict) and isinstance(schema.get("items"), dict):
         value = [fill_omitted_nullable(item, schema["items"]) for item in value]
+    return value
+
+
+def clamp_max_length(value: Any, schema: Any) -> Any:
+    """Return value with over-long strings truncated to their schema maxLength.
+
+    The pinned return-tldr interface caps decisions[].item at 200 and anchor at
+    240; zai-glm writes 300+ character decision prose, and a headless mistral
+    EM start burned on "field tldr.decisions[1].item violates maxLength 200"
+    (fires 554b79/fe2a19a5, 302 chars; ca61ef, 304 chars) with no reask path in
+    the non-structured branch. Like fill_omitted_nullable this normalizes the
+    model leaving the shape wrong rather than failing loud; the cap keeps the
+    pinned schema intact. Only plain strings over a maxLength are touched.
+    """
+    if isinstance(value, dict) and isinstance(schema, dict):
+        properties = schema.get("properties")
+        if isinstance(properties, dict):
+            value = dict(value)
+            for name, sub in properties.items():
+                if name in value:
+                    value[name] = clamp_max_length(value[name], sub)
+        elif isinstance(value, dict) and isinstance(schema.get("additionalProperties"), dict):
+            value = {k: clamp_max_length(v, schema["additionalProperties"]) for k, v in value.items()}
+    elif isinstance(value, list) and isinstance(schema, dict) and isinstance(schema.get("items"), dict):
+        value = [clamp_max_length(item, schema["items"]) for item in value]
+    elif isinstance(value, str) and isinstance(schema, dict):
+        cap = schema.get("maxLength")
+        if isinstance(cap, int) and 0 < cap < len(value):
+            value = value[:cap - 3].rstrip() + "..." if cap >= 3 else value[:cap]
     return value
 
 
@@ -370,6 +460,31 @@ def _reask_unparsable(exc, last, prompt, options, schema, repo_root, artifact_di
         raise AgentFailed(f"{failure} (one repair re-ask also failed: {second})") from exc
 
 
+def _first_json_value(text: str, *, strict: bool = True, trailing_prose_only: bool = False) -> Any:
+    """Decode the leading JSON value, optionally requiring a letter to start any suffix."""
+    try:
+        return json.loads(text, strict=strict)
+    except json.JSONDecodeError as exc:
+        if trailing_prose_only and exc.msg == "Extra data" and not text[exc.pos].isalpha():
+            raise
+        # First-candidate decode from the first "{": zai-glm workers open the
+        # reply with narration and end with the JSON verdict ("Sidecar written...
+        # Final result:\n\n{...}" burned fire 7045dfa0, plan-prep-gate agent 4);
+        # the JSON-leading and trailing-prose shapes still parse. Only the FIRST
+        # candidate is tried -- walking further would rescue a schema-passing
+        # inner object out of a genuinely malformed reply (the shape live fire
+        # 53662a32 reasks on), so a candidate that fails to decode raises the
+        # original error and the repair re-ask keeps its shape.
+        stripped = text.lstrip()
+        start = stripped.find("{")
+        if start != -1:
+            try:
+                return json.JSONDecoder(strict=strict).raw_decode(stripped, start)[0]
+            except ValueError:
+                pass
+        raise
+
+
 def run_agent(
     prompt: str,
     options: dict[str, Any] | None,
@@ -436,7 +551,8 @@ def run_agent(
     last.unlink(missing_ok=True)
     if backend == "codex":
         preflight_auth(env=env, requested=False)
-        argv = codex_family_stage_argv(resolve_codex(env=env), "--ephemeral", "-o", str(last))
+        argv = codex_family_stage_argv(
+            resolve_codex(env=env), "--ephemeral", "-o", str(last), *reduction("codex", "code"))
         if schema is not None:
             schema_path = artifact_dir / "schema.json"
             schema_path.write_text(json.dumps(schema), encoding="utf-8")
@@ -456,7 +572,8 @@ def run_agent(
         executable = shutil.which("claude", path=env.get("PATH"))
         if not executable:
             raise AgentFailed("claude executable unavailable")
-        argv = [executable, "-p", "--output-format", "json"]
+        argv = [executable, "-p", "--output-format", "json", "--allowedTools",
+                *CLAUDE_WORKER_RAG_TOOLS, *claude_worker_invoke_tools(_host_os_name())]
         if schema is not None:
             argv += ["--json-schema", json.dumps(schema)]
         if options.get("model"):
@@ -464,12 +581,30 @@ def run_agent(
     else:
         raise AgentFailed(f"unknown agent backend: {backend}")
     try:
-        with (artifact_dir / "stdout.jsonl").open("wb") as out, (artifact_dir / "stderr.txt").open("wb") as err:
-            proc = _run_admitted(
-                argv, full_prompt, env=env, repo_root=repo_root, artifact_dir=artifact_dir,
-                backend=backend, options=options, parent_session_id=parent_session_id,
-                timeout_s=timeout_s, on_spawn=on_spawn, stdout=out, stderr=err,
-            )
+        attempt = 0
+        while True:
+            with (artifact_dir / "stdout.jsonl").open("wb") as out, (artifact_dir / "stderr.txt").open("wb") as err:
+                proc = _run_admitted(
+                    argv, full_prompt, env=env, repo_root=repo_root, artifact_dir=artifact_dir,
+                    backend=backend, options=options, parent_session_id=parent_session_id,
+                    timeout_s=timeout_s, on_spawn=on_spawn, stdout=out, stderr=err,
+                )
+            if proc.returncode == 0 or attempt >= _PROVIDER_STREAM_RETRIES:
+                break
+            keep = f".attempt{attempt + 1}"
+            try:
+                prior = (artifact_dir / "stderr.txt").read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                prior = ""
+            if not _PROVIDER_STREAM_ERR.search(prior):
+                break
+            for name in ("stdout.jsonl", "stderr.txt"):
+                src, dst = artifact_dir / name, artifact_dir / (name + keep)
+                try:
+                    dst.write_bytes(src.read_bytes())
+                except OSError:
+                    pass
+            attempt += 1
     except subprocess.TimeoutExpired as exc:
         raise AgentFailed(f"{backend} agent timed out after {timeout_s}s") from exc
     except OSError as exc:
@@ -497,7 +632,7 @@ def run_agent(
                 value = json.loads(envelope["result"])
         else:
             text = last.read_text(encoding="utf-8")
-            value = json.loads(text) if schema is not None else text
+            value = _first_json_value(text) if schema is not None else text
         if schema is not None:
             value = fill_omitted_nullable(unwrap_rpc_envelope(value, schema), schema)
             jsonschema.validate(value, schema)

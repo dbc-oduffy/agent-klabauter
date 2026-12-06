@@ -91,7 +91,7 @@ def assert_no_phantom_resolves_ids(
 # coordinator-content-repo's `test_assembler_wiring_parity.py` uses against a resolved
 # sibling checkout, run here directly against THIS repo's own
 # `coordinator_core/` tree (no cross-repo resolution needed -- we ARE the
-# claude-klabauter side).
+# agent-klabauter side).
 # ---------------------------------------------------------------------------
 
 _COORDINATOR_CORE_ROOT = Path(__file__).resolve().parents[1]

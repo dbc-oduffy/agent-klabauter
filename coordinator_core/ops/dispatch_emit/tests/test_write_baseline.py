@@ -117,3 +117,22 @@ def test_foreign_at_baseline_marks_only_paths_dirty_against_head(tmp_path: Path,
     )
     base = wb.capture(tmp_path, ["clean.py", "dirty.py", "gone.py"])
     assert wb.foreign_at_baseline(tmp_path, base) == {"dirty.py": base["dirty.py"]}
+
+
+def test_stage_preimages_freezes_the_view_before_the_stage_can_collide(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("pre-mutation\n")
+    frozen = wb.stage_preimages(tmp_path, ["a.py", "new.py"], "state/sizings/x.yaml", "r1")
+    assert frozen == {"a.py": wb.blob_sha(b"pre-mutation\n"), "new.py": None}
+    # later stage-owned mutations of the tree never move the frozen view
+    (tmp_path / "a.py").write_text("stage rewrote it\n")
+    (tmp_path / "new.py").write_text("stage created it\n")
+    assert frozen == {"a.py": wb.blob_sha(b"pre-mutation\n"), "new.py": None}
+
+
+def test_stage_preimages_spawns_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*a, **k):
+        raise AssertionError("spawn")
+
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    (tmp_path / "a").write_text("1")
+    assert wb.stage_preimages(tmp_path, ["a", "b"], None, "r1") == {"a": wb.blob_sha(b"1"), "b": None}

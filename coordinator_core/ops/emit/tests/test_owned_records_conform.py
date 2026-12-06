@@ -18,7 +18,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[4]
 
 if not (_REPO_ROOT / "state" / "handoffs").is_dir():
     pytest.skip(
-        "no state/handoffs/ under the resolved repo root: not the claude-klabauter record corpus",
+        "no state/handoffs/ under the resolved repo root: not the agent-klabauter record corpus",
         allow_module_level=True,
     )
 
@@ -42,7 +42,7 @@ def _live_ctx() -> EmitContext:
         git_sha_short="00000000",
         observed_at="2026-01-01T00:00:00Z",
         hostname="oracle-host",
-        repo_name="dbc-oduffy/claude-klabauter",
+        repo_name="dbc-oduffy/agent-klabauter",
     )
 
 

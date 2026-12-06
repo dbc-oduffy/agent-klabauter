@@ -48,6 +48,7 @@ def graph(tmp_path):
     root = tmp_path
     rec = f"state/warp/{RUN}"
     _w(root, f"{rec}/ask.md")
+    _w(root, f"{rec}/halted.json", "{}")
     _w(root, f"{rec}/run.json", json.dumps({"sizing_rel": SIZING.replace("/", "\\")}))
     _w(root, f"{rec}/parent.json", json.dumps({"runs": [{"run_id": "s2", "slice_sizing": SLICE}]}))
     _w(root, SIZING, f"baton: state/handoffs/h.md  # c\nplan: '{PLAN}'\n")
@@ -64,7 +65,7 @@ def graph(tmp_path):
 def test_every_class_found(graph):
     a = ra.candidate_paths(graph, RUN, doc_paths=["docs/reference/r.md"])
     expect = {
-        "record-dir": f"state/warp/{RUN}/ask.md",
+        "record-dir": f"state/warp/{RUN}/halted.json",
         "sizing": SIZING,
         "baton": "state/handoffs/h.md",
         "plan": PLAN,
@@ -81,13 +82,16 @@ def test_every_class_found(graph):
     assert a.record_dirs == (f"state/warp/{RUN}",)
 
 
-def test_record_dir_walk_is_recursive(graph):
+def test_only_the_cross_box_record_files_are_record_dir_candidates(graph):
     rec = f"state/warp/{RUN}"
+    _w(graph, f"{rec}/kept.json")
     _w(graph, f"{rec}/briefs/a.md")
-    _w(graph, f"{rec}/briefs/deep/b.md")
+    _w(graph, f"{rec}/briefs/halted.json")
+    _w(graph, f"{rec}/withheld-blobs/abc")
     a = ra.candidate_paths(graph, RUN)
-    assert f"{rec}/briefs/a.md" in a.by_class["record-dir"]
-    assert f"{rec}/briefs/deep/b.md" in a.by_class["record-dir"]
+    assert a.by_class["record-dir"] == (f"{rec}/halted.json", f"{rec}/kept.json")
+    for local in ("ask.md", "run.json", "parent.json", "briefs/a.md", "briefs/halted.json", "withheld-blobs/abc"):
+        assert a.class_of(f"{rec}/{local}") is None
 
 
 ASK = "ask-20261016T110000-dddddd"
@@ -97,6 +101,7 @@ def _halted_ask(root: Path) -> None:
     from coordinator_core.ops.dispatch_emit import halted_run
 
     _w(root, f"state/warp/{ASK}/briefs/x.md")
+    _w(root, f"state/warp/{ASK}/kept.json", "{}")
     _w(root, f"state/warp/{ASK}/withheld-prints.json", "{}")
     # halted_ask_run_for reads the lookup index only; the marker writer is what populates it.
     halted_run._write(root / f"state/warp/{ASK}", {"status": "halted", "sizing_rel": SIZING})
@@ -106,18 +111,20 @@ def test_ask_dir_resolved_from_halted_ask_run(graph):
     _halted_ask(graph)
     a = ra.candidate_paths(graph, RUN)
     got = a.by_class["ask-dir"]
-    assert f"state/warp/{ASK}/briefs/x.md" in got
-    assert f"state/warp/{ASK}/withheld-prints.json" in got
-    assert a.class_of(f"state/warp/{ASK}/briefs/x.md") == "ask-dir"
+    assert got == (f"state/warp/{ASK}/halted.json", f"state/warp/{ASK}/kept.json")
+    assert a.class_of(f"state/warp/{ASK}/kept.json") == "ask-dir"
+    assert a.class_of(f"state/warp/{ASK}/briefs/x.md") is None
+    assert a.class_of(f"state/warp/{ASK}/withheld-prints.json") is None
     assert a.notes == ()
 
 
 def test_ask_dir_from_run_json_ask_field(graph):
     other = "ask-20261016T115900-abcdef"
     _w(graph, f"state/warp/{other}/briefs/y.md")
+    _w(graph, f"state/warp/{other}/kept.json")
     _w(graph, f"state/warp/{RUN}/run.json", json.dumps({"sizing_rel": SIZING, "ask": other}))
     a = ra.candidate_paths(graph, RUN)
-    assert a.by_class["ask-dir"] == (f"state/warp/{other}/briefs/y.md",)
+    assert a.by_class["ask-dir"] == (f"state/warp/{other}/kept.json",)
 
 
 def test_no_ask_dir_resolved_is_reported_not_guessed(graph):
@@ -126,11 +133,12 @@ def test_no_ask_dir_resolved_is_reported_not_guessed(graph):
     assert a.notes and a.notes[0].startswith("ask-dir:")
 
 
-def test_superseded_record_lands_whole(graph):
+def test_superseded_record_carries_only_the_cross_box_files(graph):
     _w(graph, f"state/warp/{OLD}/run.json", json.dumps({"sizing_rel": SIZING}))
     _w(graph, f"state/warp/{OLD}/briefs/p.md")
+    _w(graph, f"state/warp/{OLD}/halted.json")
     a = ra.candidate_paths(graph, RUN).with_superseded([OLD], "state/warp")
-    assert f"state/warp/{OLD}/briefs/p.md" in a.by_class["superseded-record"]
+    assert a.by_class["superseded-record"] == (f"state/warp/{OLD}/halted.json",)
     got = ra.superseded_runs(graph, RUN, SIZING, [f"state/warp/{OLD}/briefs/p.md"])
     assert got == (OLD,)
 
@@ -180,6 +188,7 @@ def test_doc_paths_filtering(graph):
 
 
 def test_superseded_detection(graph):
+    _w(graph, f"state/warp/{OLD}/halted.json")
     for name, sizing in ((OLD, SIZING), ("ask-20261016T110000-dddddd", "state/sizings/else.yaml"),
                          ("ask-20261016T130000-eeeeee", SIZING), ("ask-20261016T090000-ffffff", SIZING)):
         _w(graph, f"state/warp/{name}/run.json", json.dumps({"sizing_rel": sizing}))
@@ -189,7 +198,7 @@ def test_superseded_detection(graph):
     assert got == (OLD,)
     assert ra.superseded_runs(graph, RUN, None, changed) == ()
     a = ra.candidate_paths(graph, RUN).with_superseded(got, "state/warp")
-    assert f"state/warp/{OLD}/run.json" in a.by_class["superseded-record"]
+    assert f"state/warp/{OLD}/halted.json" in a.by_class["superseded-record"]
     assert f"state/warp/{OLD}" in a.record_dirs
 
 
@@ -352,10 +361,11 @@ def test_record_dir_walk_includes_prompts_dir_and_siblings(tmp_path):
     ]
 
 
-def test_candidate_paths_classes_prompts_as_record_dir(graph):
+def test_candidate_paths_leaves_prompts_in_the_local_store(graph):
     prompt = f"state/warp/{RUN}/prompts/review-1.md"
     _w(graph, prompt)
-    assert ra.candidate_paths(graph, RUN).class_of(prompt) == "record-dir"
+    assert ra.candidate_paths(graph, RUN).class_of(prompt) is None
+    assert ra.candidate_paths(graph, RUN).class_of(f"state/warp/{RUN}/halted.json") == "record-dir"
 
 
 def test_write_tracked_outcome_round_trips_outside_run_state(tmp_path):

@@ -702,6 +702,7 @@ class TestOrchestrateUninstallCmdAutorunComposition:
     def _stub_other_legs_ok(self, monkeypatch) -> None:
         monkeypatch.setattr(uninstall_legs, "uninstall_strip_settings_hooks", lambda *a, **kw: True)
         monkeypatch.setattr(uninstall_legs, "uninstall_remove_shim", lambda *a, **kw: True)
+        monkeypatch.setattr(uninstall_legs, "uninstall_strip_host_sampler_task", lambda *a, **kw: True)
         monkeypatch.setattr(uninstall_legs, "uninstall_remove_substrate", lambda *a, **kw: True)
         monkeypatch.setattr(uninstall_legs, "uninstall_set_plugin_endstate", lambda *a, **kw: True)
 
@@ -725,6 +726,11 @@ class TestOrchestrateUninstallCmdAutorunComposition:
         )
         monkeypatch.setattr(
             uninstall_legs,
+            "uninstall_strip_host_sampler_task",
+            lambda *a, **kw: (order.append("strip-host-sampler-task"), True)[1],
+        )
+        monkeypatch.setattr(
+            uninstall_legs,
             "uninstall_remove_substrate",
             lambda *a, **kw: (order.append("remove-substrate"), True)[1],
         )
@@ -740,6 +746,7 @@ class TestOrchestrateUninstallCmdAutorunComposition:
             "strip-settings-hooks",
             "remove-shim",
             "strip-cmd-autorun",
+            "strip-host-sampler-task",
             "remove-substrate",
             "set-plugin-endstate",
         ]

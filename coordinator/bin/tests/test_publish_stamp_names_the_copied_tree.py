@@ -56,7 +56,7 @@ def _stub_commit_surface(monkeypatch) -> dict:
 
 
 def _dest(tmp_path: Path) -> tuple[Path, Path]:
-    repo_root = tmp_path / "claude-klabauter"
+    repo_root = tmp_path / "agent-klabauter"
     dest_dir = repo_root / "coordinator_core"
     dest_dir.mkdir(parents=True)
     return repo_root, dest_dir

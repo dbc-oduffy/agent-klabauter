@@ -476,6 +476,7 @@ def test_cli_targets_add_accepts_multiple_paths_in_one_flag(tmp_path: Path) -> N
 def test_cli_targets_add_defaults_session_id_from_hook_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / ".git").mkdir()
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "env-session-9")
 
@@ -488,6 +489,7 @@ def test_cli_targets_add_defaults_session_id_from_hook_env(tmp_path: Path, monke
 def test_cli_targets_add_without_session_id_or_env_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
     assert m.main(["--root", str(tmp_path), "targets", "--add", "x.py"]) == 2
@@ -724,3 +726,65 @@ def test_diff_evidenced_rows_is_the_complement_over_applied_in_ask_rows() -> Non
     diff = m.normalize_run_diff({"here.py": [(1, 10)]})
     assert [r["id"] for r in m.diff_evidenced_rows(rows, diff)] == ["d"]
     assert [r["id"] for r in m.rows_not_in_run_diff(rows, diff)] == ["a", "e", "f"]
+
+
+def _verify_one(tmp_path: Path, baseline: str, current: str, before: str, after: str):
+    (tmp_path / "doc.md").write_text(current, encoding="utf-8")
+    sidecar = _write_sidecar(
+        tmp_path,
+        baseline={"doc.md": _sha256(baseline)},
+        findings_count=1,
+        rows=[{"id": "finding-1", "file": "doc.md", "before": before, "after": after}],
+    )
+    return sidecar, m.verify(sidecar, repo_root=tmp_path)
+
+
+def test_verify_passes_an_append_row(tmp_path: Path) -> None:
+    _, outcome = _verify_one(tmp_path, "head\nline\n", "head\nline\nadded\n", "line", "line\nadded")
+    assert outcome.ok, outcome.failures
+
+
+def test_verify_passes_a_prepend_row(tmp_path: Path) -> None:
+    _, outcome = _verify_one(tmp_path, "head\nline\n", "head\nadded\nline\n", "line", "added\nline")
+    assert outcome.ok, outcome.failures
+
+
+def test_verify_passes_a_wrap_row(tmp_path: Path) -> None:
+    _, outcome = _verify_one(tmp_path, "x = a + b\n", "x = (a + b)\n", "a + b", "(a + b)")
+    assert outcome.ok, outcome.failures
+
+
+def test_verify_append_row_fails_when_after_absent(tmp_path: Path) -> None:
+    _, outcome = _verify_one(tmp_path, "head\nline\n", "head\nline\n", "line", "line\nadded")
+    assert not outcome.ok
+    assert "not found" in outcome.failures[0]
+
+
+def test_verify_append_row_fails_on_a_second_unedited_occurrence(tmp_path: Path) -> None:
+    baseline = "line\nmid\nline\n"
+    _, outcome = _verify_one(tmp_path, baseline, "line\nadded\nmid\nline\n", "line", "line\nadded")
+    assert not outcome.ok
+    assert "still present" in outcome.failures[0]
+
+
+def test_reject_restores_an_append_row(tmp_path: Path) -> None:
+    target = tmp_path / "doc.md"
+    sidecar, _ = _verify_one(tmp_path, "head\nline\n", "head\nline\nadded\n", "line", "line\nadded")
+    m.reject(sidecar, "finding-1", "no", repo_root=tmp_path)
+    assert target.read_text(encoding="utf-8") == "head\nline\n"
+
+
+def test_real_cli_entry_verifies_an_append_row(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    sidecar, _ = _verify_one(tmp_path, "head\nline\n", "head\nline\nadded\n", "line", "line\nadded")
+    script = Path(m.__file__).resolve().parents[2] / "coordinator" / "bin" / "review-findings-ledger.py"
+    proc = subprocess.run(
+        [sys.executable, str(script), "--root", str(tmp_path), "verify", "--sidecar", str(sidecar)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr

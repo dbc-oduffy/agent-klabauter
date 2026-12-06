@@ -245,6 +245,47 @@ def test_d0_resolves_the_runner_under_the_plugin_root_not_the_merging_repo(
     assert "skipped" not in detail
 
 
+def _run_d0_capturing_env(tmp_path: Path, monkeypatch) -> dict:
+    from types import SimpleNamespace
+
+    from coordinator_core.merge_assemble import apply as apply_mod
+    from coordinator_core.subagent_sandbox import provision_report
+
+    plugin = tmp_path / "plugin"
+    runner = plugin / "tests" / "plugin-ecosystem" / "run.js"
+    runner.parent.mkdir(parents=True)
+    runner.write_text("// stub", encoding="utf-8")
+    monkeypatch.setattr(provision_report, "resolve_plugin_root", lambda: str(plugin))
+    seen: dict = {}
+
+    def _fake_run(cmd, **kw):
+        seen.update(kw)
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(apply_mod.subprocess, "run", _fake_run)
+    apply_mod._dispatch_node_ceremony_gate([], tmp_path)
+    return seen["env"]
+
+
+def test_d0_child_env_keeps_an_already_set_engine_root(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", "/exported/engine")
+    monkeypatch.setenv("SOME_INHERITED_VAR", "kept")
+    env = _run_d0_capturing_env(tmp_path, monkeypatch)
+    assert env["COORDINATOR_ENGINE_ROOT"] == "/exported/engine"
+    assert env["SOME_INHERITED_VAR"] == "kept"
+
+
+def test_d0_child_env_defaults_to_the_running_engine_root(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.merge_assemble import apply as apply_mod
+
+    monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
+    env = _run_d0_capturing_env(tmp_path, monkeypatch)
+    engine_root = Path(apply_mod.__file__).resolve().parents[2]
+    assert Path(env["COORDINATOR_ENGINE_ROOT"]) == engine_root
+    assert (engine_root / "coordinator" / "bin").is_dir()
+
+
 def test_unresolvable_plugin_root_is_reported_loudly(tmp_path: Path, monkeypatch, capsys) -> None:
     from coordinator_core.merge_assemble.apply import _dispatch_node_ceremony_gate
     from coordinator_core.subagent_sandbox import provision_report

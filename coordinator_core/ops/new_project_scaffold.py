@@ -29,10 +29,10 @@ lookup.
 Exit-code contract (matches the bash oracle's own documented table):
     0  Scaffold created successfully.
     1  Pre-flight failure (occupied dir, bad args, missing DoE-side siblings), a
-       pnpm smoke-step failure, or a claude-klabauter-link resolution failure (machine-local
+       pnpm smoke-step failure, or a agent-klabauter-link resolution failure (machine-local
        registry lookup). A dedicated transport-failure code is NOT used here — this
        module has no registered op / engine-root-import seam of its own (it does not
-       shell back into claude-klabauter), and the ONE claude-klabauter-adjacent lookup it performs
+       shell back into agent-klabauter), and the ONE agent-klabauter-adjacent lookup it performs
        (machine-local, to locate the DoE clone) shares exit 1 with pre-flight failure,
        consistent with the established precedent in
        coordinator_core.ops.render_template_tree (same collision, same rationale:
@@ -89,6 +89,7 @@ from coordinator_core.content_root import read_content_root
 from coordinator_core.launchable import resolve_launchable
 from coordinator_core.machine_resolver import registry_get as _registry_get
 from coordinator_core.ops.repo_setup_contract import PROJECT_TYPES
+from coordinator_core.project_doctrine import AGENTS_MD, read_path
 from coordinator_core.session.declared_writes import declare_write
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -96,7 +97,7 @@ from coordinator_core.win_portability import no_console_creationflags
 _CREATIONFLAGS = no_console_creationflags()
 
 # writes only into a brand-new project dir under COORDINATOR_PROJECTS_ROOT or
-# $HOME/Code_Projects, always a fresh separate repo outside claude-klabauter's own tree
+# $HOME/Code_Projects, always a fresh separate repo outside agent-klabauter's own tree
 GENERATES = []
 
 _PROG = "new-project-scaffold.sh"
@@ -110,9 +111,9 @@ _USAGE = (
 _SUBTYPE_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 
 # --like carries only what the sibling DECLARES: project_type/project_subtypes from its
-# coordinator.local.md frontmatter, plus the `## ` sections of its CLAUDE.md whose heading
-# contains "convention". Invariant: reads at most those two files; never the rest of the
-# CLAUDE.md (project-specific prose) and never pyproject.toml.
+# coordinator.local.md frontmatter, plus the `## ` sections of its AGENTS.md (else CLAUDE.md)
+# whose heading contains "convention". Invariant: reads at most those two files; never the
+# rest of the doctrine file (project-specific prose) and never pyproject.toml.
 _CONVENTION_HEADING_RE = re.compile(r"^##\s+.*convention", re.IGNORECASE)
 
 _GIT_TIMEOUT = 30
@@ -265,7 +266,8 @@ def _read_sibling(like: str) -> Tuple[Optional[dict], int]:
 
     conventions: List[str] = []
     try:
-        claude_lines = (sibling / "CLAUDE.md").read_text(encoding="utf-8").splitlines()
+        doctrine = read_path(sibling)
+        claude_lines = doctrine.read_text(encoding="utf-8").splitlines() if doctrine else []
     except OSError:
         claude_lines = []
     capturing = False
@@ -671,15 +673,15 @@ def main(argv: List[str]) -> int:
             written.add(rel)
 
     if sibling_info and sibling_info["conventions"]:
-        claude_md_path = os.path.join(target, "CLAUDE.md")
+        agents_md_path = os.path.join(target, AGENTS_MD)
         try:
-            with open(claude_md_path, "w", encoding="utf-8", newline="\n") as fh:
+            with open(agents_md_path, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(f"# {project_name}\n\n{sibling_info['conventions']}\n")
         except OSError as exc:
-            print(f"{_PROG}: writing CLAUDE.md failed: {exc}", file=sys.stderr)
+            print(f"{_PROG}: writing {AGENTS_MD} failed: {exc}", file=sys.stderr)
             return 1
-        declare_write(claude_md_path)
-        written.add("CLAUDE.md")
+        declare_write(agents_md_path)
+        written.add(AGENTS_MD)
 
     print(f"new_project.scaffold.file_manifest: {json.dumps(sorted(written))}")
 

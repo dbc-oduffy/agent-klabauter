@@ -25,15 +25,15 @@ def cc() -> ModuleType:
 
 
 def _inline_preamble(resolve) -> str:
-    claude_klabauter_root = resolve()
-    if claude_klabauter_root not in sys.path:
-        sys.path.insert(0, claude_klabauter_root)
-    return claude_klabauter_root
+    agent_klabauter_root = resolve()
+    if agent_klabauter_root not in sys.path:
+        sys.path.insert(0, agent_klabauter_root)
+    return agent_klabauter_root
 
 
 def test_returns_the_dispatch_ladders_answer(cc, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sentinel = str(tmp_path / "published-engine")
-    monkeypatch.setattr(cc, "_resolve_claude_klabauter_root", lambda: sentinel)
+    monkeypatch.setattr(cc, "_resolve_agent_klabauter_root", lambda: sentinel)
     monkeypatch.setattr(sys, "path", list(sys.path))
 
     assert cc.require_dispatch_engine_on_path() == sentinel
@@ -41,7 +41,7 @@ def test_returns_the_dispatch_ladders_answer(cc, monkeypatch: pytest.MonkeyPatch
 
 def test_matches_the_inline_body_it_replaces(cc, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sentinel = str(tmp_path / "published-engine")
-    monkeypatch.setattr(cc, "_resolve_claude_klabauter_root", lambda: sentinel)
+    monkeypatch.setattr(cc, "_resolve_agent_klabauter_root", lambda: sentinel)
 
     monkeypatch.setattr(sys, "path", list(sys.path))
     inline_return = _inline_preamble(lambda: sentinel)
@@ -57,7 +57,7 @@ def test_matches_the_inline_body_it_replaces(cc, monkeypatch: pytest.MonkeyPatch
 
 def test_inserts_at_the_front(cc, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sentinel = str(tmp_path / "published-engine")
-    monkeypatch.setattr(cc, "_resolve_claude_klabauter_root", lambda: sentinel)
+    monkeypatch.setattr(cc, "_resolve_agent_klabauter_root", lambda: sentinel)
     monkeypatch.setattr(sys, "path", ["/some/ambient/site-packages"])
 
     cc.require_dispatch_engine_on_path()
@@ -66,7 +66,7 @@ def test_inserts_at_the_front(cc, monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
 
 def test_is_idempotent(cc, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sentinel = str(tmp_path / "published-engine")
-    monkeypatch.setattr(cc, "_resolve_claude_klabauter_root", lambda: sentinel)
+    monkeypatch.setattr(cc, "_resolve_agent_klabauter_root", lambda: sentinel)
     monkeypatch.setattr(sys, "path", list(sys.path))
 
     cc.require_dispatch_engine_on_path()
@@ -78,7 +78,7 @@ def test_propagates_runtime_error_like_the_inline_body(cc, monkeypatch: pytest.M
     def _boom():
         raise RuntimeError("every rung missed")
 
-    monkeypatch.setattr(cc, "_resolve_claude_klabauter_root", _boom)
+    monkeypatch.setattr(cc, "_resolve_agent_klabauter_root", _boom)
     with pytest.raises(RuntimeError, match="every rung missed"):
         cc.require_dispatch_engine_on_path()
 
@@ -104,7 +104,7 @@ def test_require_dispatch_module_hot_path_never_touches_the_diff(cc, monkeypatch
     path invocation of it fails the test regardless of timing.
     """
     sentinel = str(tmp_path / "published-engine")
-    monkeypatch.setattr(cc, "_resolve_claude_klabauter_root", lambda: sentinel)
+    monkeypatch.setattr(cc, "_resolve_agent_klabauter_root", lambda: sentinel)
     monkeypatch.setattr(sys, "path", list(sys.path))
 
     def _must_not_be_called(root):
@@ -121,7 +121,7 @@ def test_require_dispatch_module_hot_path_never_touches_the_diff(cc, monkeypatch
 
 def test_require_dispatch_module_success_returns_the_imported_module(cc, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     sentinel = str(tmp_path / "published-engine")
-    monkeypatch.setattr(cc, "_resolve_claude_klabauter_root", lambda: sentinel)
+    monkeypatch.setattr(cc, "_resolve_agent_klabauter_root", lambda: sentinel)
     monkeypatch.setattr(sys, "path", list(sys.path))
 
     assert cc.require_dispatch_module("os") is __import__("os")
@@ -190,7 +190,7 @@ def test_require_dispatch_module_reuses_the_dispatch_seam_unchanged(cc, monkeypa
         calls.append(1)
         return real()
 
-    monkeypatch.setattr(cc, "_resolve_claude_klabauter_root", lambda: sentinel)
+    monkeypatch.setattr(cc, "_resolve_agent_klabauter_root", lambda: sentinel)
     monkeypatch.setattr(sys, "path", list(sys.path))
     monkeypatch.setattr(cc, "require_dispatch_engine_on_path", _spy)
     monkeypatch.setattr(cc.importlib, "import_module", lambda name: __import__(name))
@@ -202,7 +202,7 @@ def test_require_dispatch_module_reuses_the_dispatch_seam_unchanged(cc, monkeypa
 def test_the_two_axes_are_not_the_same_function(cc) -> None:
     assert cc.require_dispatch_engine_on_path is not cc.require_engine_on_path
     dispatch_src = cc.require_dispatch_engine_on_path.__code__.co_names
-    assert "_resolve_claude_klabauter_root" in dispatch_src, (
+    assert "_resolve_agent_klabauter_root" in dispatch_src, (
         "the dispatch seam no longer calls the dispatch ladder"
     )
     assert "resolve_engine_root" not in dispatch_src, (

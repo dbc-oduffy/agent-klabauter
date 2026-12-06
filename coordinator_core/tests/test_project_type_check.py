@@ -19,7 +19,7 @@ def _local_md(root: Path, body: str, *, claude_dir: bool = False, eol: str = "\n
     return path
 
 
-def _uproject(root: Path, rel: str = "Game/Game.uproject") -> None:
+def _uproject(root: Path, rel: str = "Game.uproject") -> None:
     target = root / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("{}", encoding="utf-8")
@@ -30,7 +30,7 @@ def test_markers_with_no_declaration_is_seedable(tmp_path: Path) -> None:
     res = ptc.check_root(tmp_path)
     assert res["verdict"] == "seedable"
     assert res["reason"] == "markers-undeclared"
-    assert res["markers"] == ["Game/Game.uproject"]
+    assert res["markers"] == ["Game.uproject"]
     assert res["repair"]["writes"] == {"project_type": "game-dev", "project_subtypes": ["unreal"]}
 
 
@@ -40,13 +40,11 @@ def test_no_markers_no_declaration_is_missing(tmp_path: Path) -> None:
     assert res["repair"]["writes"] == {"project_type": "general"}
 
 
-def test_markers_with_non_ue_declaration_is_conflict_without_repair(tmp_path: Path) -> None:
+def test_a_non_ue_declaration_is_ok_whatever_the_markers(tmp_path: Path) -> None:
     _uproject(tmp_path)
     _local_md(tmp_path, "---\nproject_type: web-dev\n---\n")
     res = ptc.check_root(tmp_path)
-    assert (res["verdict"], res["reason"]) == ("conflict", "markers-declared-non-ue")
-    assert res["repair"] is None
-    assert "project_subtypes" in res["hint"]
+    assert (res["verdict"], res["reason"], res["repair"]) == ("ok", "consistent", None)
 
 
 @pytest.mark.parametrize("legacy", ["meta", "web"])
@@ -74,13 +72,10 @@ def test_canonical_non_ue_declaration_without_markers_is_ok(tmp_path: Path) -> N
     assert (res["verdict"], res["reason"], res["declared_ue"]) == ("ok", "consistent", False)
 
 
-def test_markers_scan_is_root_plus_one_level_and_skips_tests_and_fixtures(tmp_path: Path) -> None:
-    _uproject(tmp_path, "Root.uproject")
-    _uproject(tmp_path, "Game/Game.uproject")
-    _uproject(tmp_path, "a/b/Deep.uproject")
-    _uproject(tmp_path, "tests/T.uproject")
-    _uproject(tmp_path, "fixtures/F.uproject")
-    assert ptc.ue_markers(tmp_path) == ["Root.uproject", "Game/Game.uproject"]
+def test_markers_are_the_root_uprojects_only(tmp_path: Path) -> None:
+    for rel in ("Root.uproject", "Game/Game.uproject", "tests/T.uproject", "P.uplugin"):
+        _uproject(tmp_path, rel)
+    assert ptc.ue_markers(tmp_path) == ["Root.uproject"]
 
 
 def test_only_skipped_or_deep_markers_leave_the_repo_missing(tmp_path: Path) -> None:
@@ -135,18 +130,32 @@ def test_seed_prepends_frontmatter_when_the_file_has_none(tmp_path: Path) -> Non
     assert ptc.check_root(tmp_path)["verdict"] == "ok"
 
 
-def test_seed_targets_the_claude_dir_file_when_it_exists(tmp_path: Path) -> None:
+def test_seed_targets_the_root_file_and_leaves_the_claude_dir_file_alone(tmp_path: Path) -> None:
     _uproject(tmp_path)
     claude = _local_md(tmp_path, "---\nowner: me\n---\n", claude_dir=True)
-    ptc.check_and_apply(tmp_path, apply=True)
-    assert "project_type: game-dev" in claude.read_text(encoding="utf-8")
-    assert not (tmp_path / "coordinator.local.md").exists()
+    before = claude.read_bytes()
+    res = ptc.check_and_apply(tmp_path, apply=True)
+    root_file = tmp_path / "coordinator.local.md"
+    assert "project_type: game-dev" in root_file.read_text(encoding="utf-8")
+    assert claude.read_bytes() == before
+    assert res["wrote"] == str(root_file)
 
 
-@pytest.mark.parametrize("body", ["---\nproject_type: web-dev\n---\n", "---\nproject_type: meta\n---\n"])
-def test_apply_never_rewrites_a_conflict(tmp_path: Path, body: str) -> None:
+def test_a_claude_dir_only_declaration_is_undeclared(tmp_path: Path) -> None:
+    _local_md(tmp_path, "---\nproject_type: general\n---\n", claude_dir=True)
+    res = ptc.check_root(tmp_path)
+    assert (res["verdict"], res["declared_type"], res["declared_ue"], res["wrote"]) == ("missing", None, None, None)
+
+
+def test_wrote_is_none_without_apply_and_for_an_ok_repo(tmp_path: Path) -> None:
+    assert ptc.check_and_apply(tmp_path)["wrote"] is None
+    _local_md(tmp_path, "---\nproject_type: unreal\n---\n")
+    assert ptc.check_and_apply(tmp_path, apply=True)["wrote"] is None
+
+
+def test_apply_never_rewrites_a_conflict(tmp_path: Path) -> None:
     _uproject(tmp_path)
-    path = _local_md(tmp_path, body)
+    path = _local_md(tmp_path, "---\nproject_type: meta\n---\n")
     before = path.read_bytes()
     res = ptc.check_and_apply(tmp_path, apply=True)
     assert (res["verdict"], res["applied"], res["after"]) == ("conflict", False, None)
@@ -158,3 +167,17 @@ def test_apply_leaves_an_ok_repo_untouched(tmp_path: Path) -> None:
     before = path.read_bytes()
     assert ptc.check_and_apply(tmp_path, apply=True)["applied"] is False
     assert path.read_bytes() == before
+
+
+def test_seed_lands_through_the_atomic_writer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[Path] = []
+    real = ptc.atomic_write_bytes
+
+    def spy(target, data, **kw):
+        calls.append(Path(target))
+        return real(target, data, **kw)
+
+    monkeypatch.setattr(ptc, "atomic_write_bytes", spy)
+    target = ptc.seed(tmp_path, {"project_type": "general"})
+    assert calls == [target], "seed bypassed atomic_write_bytes"
+    assert target.read_bytes() == b"---\nproject_type: general\n---\n"

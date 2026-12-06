@@ -46,7 +46,7 @@ Scope: ``_OP_KEY_SCOPE`` will key this op ``"common_dir"`` (settlement A5
 ratifies the manifest's scope verdict) — ``docs/research/`` is a top-level doc
 dir shared across linked worktrees; ``repo_root`` arrives as the git common dir
 and every path derives from ``main_worktree_root(repo_root)``, so a cross-repo
-invocation restructures the CALLER's docs/research/, never claude-klabauter's own.
+invocation restructures the CALLER's docs/research/, never agent-klabauter's own.
 Registration on the other three surfaces (``__init__``/``op_scopes``/
 ``_registry_map``) lands in the separate CC-3 serial pass, not in this module.
 

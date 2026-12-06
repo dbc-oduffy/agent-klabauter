@@ -104,7 +104,7 @@ def test_unset_configured_root_still_reaches_the_server(
 def _write_settings_root(base: Path, value: str) -> None:
     d = base / "machine-local"
     d.mkdir(parents=True)
-    (d / ".claude-klabauter-root").write_text(value + "\n")
+    (d / ".agent-klabauter-root").write_text(value + "\n")
 
 
 def test_foreign_settings_root_goes_cold_without_sending(

@@ -164,7 +164,7 @@ def test_dry_run_builds_staging_with_post_transform_bytes_and_leaves_dest_byte_i
 
     totals = publish.RunTotals()
     out = io.StringIO()
-    engine_ctx = publish.PercolateEngineContext(engine_claude_klabauter=object(), store={})
+    engine_ctx = publish.PercolateEngineContext(engine_agent_klabauter=object(), store={})
 
     publish.process_target(
         target,
@@ -230,7 +230,7 @@ def test_dry_run_staging_tree_reclaimed_on_exception_path(tmp_path, monkeypatch)
 
     totals = publish.RunTotals()
     out = io.StringIO()
-    engine_ctx = publish.PercolateEngineContext(engine_claude_klabauter=object(), store={})
+    engine_ctx = publish.PercolateEngineContext(engine_agent_klabauter=object(), store={})
 
     publish.process_target(
         target,
@@ -283,7 +283,7 @@ def test_dry_run_engine_unavailable_still_refuses_row(tmp_path, monkeypatch):
     out = io.StringIO()
     err = io.StringIO()
     monkeypatch.setattr(sys, "stderr", err)
-    engine_ctx = publish.PercolateEngineContext(engine_claude_klabauter=None, store=None)
+    engine_ctx = publish.PercolateEngineContext(engine_agent_klabauter=None, store=None)
 
     publish.process_target(
         target,

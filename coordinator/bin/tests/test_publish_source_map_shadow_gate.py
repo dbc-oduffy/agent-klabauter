@@ -47,7 +47,7 @@ def _trees(tmp_path: Path) -> tuple[Path, Path]:
     return doe, engine
 
 
-def _target(doe: Path, source_map: str, name: str = "coordinator-claude"):
+def _target(doe: Path, source_map: str, name: str = publish._PLUGIN_PAYLOAD_ROW):
     return publish.ResolvedTarget(name=name, mode="mirror", source_dir=doe,
                                   dest_dir=doe.parent / "dest", source_map=source_map)
 
@@ -83,7 +83,7 @@ def _run_gate(tmp_path: Path, monkeypatch, docs, imports):
     payload = tmp_path / "mirror"
     payload.mkdir()
     monkeypatch.setattr(publish, "check_plugin_payload", lambda *a, **k: (docs, imports, None))
-    row = publish.ResolvedTarget(name="coordinator-claude", mode="mirror", source_dir=tmp_path / "doe",
+    row = publish.ResolvedTarget(name=publish._PLUGIN_PAYLOAD_ROW, mode="mirror", source_dir=tmp_path / "doe",
                                  dest_dir=payload)
     out, err = io.StringIO(), io.StringIO()
     ok = publish.dispatch_end_of_run_plugin_payload_gate(

@@ -103,3 +103,51 @@ def test_refire_never_duplicates_a_live_fire(target) -> None:
     assert again["fire_id"] == previous["fire_id"] and again["already_fired"]
     assert "refire_hint" not in again
     assert len(started) == 1
+
+
+def _ask_script(tmp_path: Path) -> tuple[Path, str]:
+    script = tmp_path / "scratch" / "warp" / "ask-20261203T203209-e2633e.workflow.mjs"
+    script.parent.mkdir(parents=True)
+    script.write_text("// resume script\n", encoding="utf-8")
+    return script, hashlib.sha256(script.read_bytes()).hexdigest()
+
+
+def _op_fire(script: Path, digest: str, tmp_path: Path, **extra) -> dict:
+    from types import SimpleNamespace
+
+    from coordinator_core.ops.workflow_fire.op import _fire_authorized
+
+    params = {"script_path": str(script), "expected": digest, "executor": "claude", "backend": "claude", **extra}
+    return _fire_authorized(params, tmp_path, SimpleNamespace(role="em"))
+
+
+def test_op_fire_of_a_failed_resume_script_starts_a_new_claude_fire(target, tmp_path: Path) -> None:
+    _, _, started = target
+    script, digest = _ask_script(tmp_path)
+    previous = _op_fire(script, digest, tmp_path)
+    _end(previous)
+    again = _op_fire(script, digest, tmp_path)
+    assert again["fire_id"] != previous["fire_id"]
+    assert not again.get("already_fired") and again.get("started") is not False
+    assert len(started) == 2
+
+
+def test_op_fire_of_a_live_resume_script_says_it_started_nothing(target, tmp_path: Path) -> None:
+    _, _, started = target
+    script, digest = _ask_script(tmp_path)
+    previous = _op_fire(script, digest, tmp_path)
+    again = _op_fire(script, digest, tmp_path)
+    assert again["fire_id"] == previous["fire_id"] and again["already_fired"] is True
+    assert again["started"] is False and "no new fire started" in again["not_started"]
+    assert len(started) == 1
+
+
+def test_op_fire_of_a_succeeded_resume_script_says_it_started_nothing(target, tmp_path: Path) -> None:
+    _, _, started = target
+    script, digest = _ask_script(tmp_path)
+    previous = _op_fire(script, digest, tmp_path)
+    path = fire._record_path(fire._registry_dir(), previous["fire_id"])
+    fire._write_record(path, {**previous, "state": "exited", "execution_started": True, "exit_code": 0})
+    again = _op_fire(script, digest, tmp_path)
+    assert again["fire_id"] == previous["fire_id"] and again["started"] is False
+    assert len(started) == 1

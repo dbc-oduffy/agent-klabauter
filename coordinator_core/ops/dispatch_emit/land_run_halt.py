@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 from functools import partial
 from pathlib import Path
-from typing import Callable, Optional, Sequence, TypeVar
+from typing import Callable, Mapping, Optional, Sequence, TypeVar
 
 T = TypeVar("T")
 
@@ -24,7 +24,6 @@ from coordinator_core import dispatch_abandon
 from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.ops.dispatch_emit import land_deadline, process_artifact_policy, run_artifacts
 from coordinator_core.ops.dispatch_emit.ask_contract import (
-    HALT_DEPENDENTS_UNSTARTED,
     HALT_PLAN_FIELD,
     HALT_REASON_FIELDS,
     HALTED_RECORD_PARAM,
@@ -39,6 +38,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 )
 from coordinator_core.ops.dispatch_emit.commit_request import parse_prefix_claims
 from coordinator_core.ops.dispatch_emit.grind_commit_contract import ALREADY_LANDED_KEY
+from coordinator_core.ops.dispatch_emit import row_returns
 from coordinator_core.ops.dispatch_emit.row_returns import CONSUMED_RETURNS_PARAM
 from coordinator_core.ops.review_test_blocker import TEST_BLOCKER
 
@@ -166,6 +166,52 @@ def _entries_at(root: Path, tree_sha: Optional[str], rels: Sequence[str]) -> Opt
     return out
 
 
+#: Private reply key a halt ``_land`` sets to the run's declared code writes; the entry point pops it
+#: (``not_landed_reply``) before the reply leaves, so it never reaches a caller.
+CODE_WRITES_KEY = "_declared_code_writes"
+
+
+def missing_code_writes(root: Path, sha: str, writes: Sequence[str]) -> list:
+    """The declared code ``writes`` present in the worktree but absent from commit ``sha``'s tree and
+    from HEAD's: one batched tree-spine read per tree, no per-path spawn. A write with no file on disk
+    (a finished deletion) is never missing. Empty when a tree is unreadable (nothing is proven)."""
+    from coordinator_core.git import commit_walk
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+
+    present = sorted({p for p in writes if (root / p).is_file()})
+    if not present:
+        return []
+    meta = commit_walk.commit_meta(resolve_git_common_dir(root), sha)
+    tree = (meta or {}).get("tree")
+    in_commit = _entries_at(root, tree, present) if tree else None
+    if in_commit is None:
+        return []
+    absent = [p for p in present if p not in in_commit]
+    if not absent:
+        return []
+    in_head = _entries_at(root, None, absent)
+    return [p for p in absent if p not in (in_head or {})] if in_head is not None else []
+
+
+def not_landed_reply(root: Path, reply: dict, writes: Optional[Sequence[str]]) -> dict:
+    """``reply`` unchanged unless it reports a commit while a declared code write of the run is absent
+    from the landed tree; then ``ok``/``landed`` false with ``missing_code_writes`` and an ``error``
+    naming them, ``already_landed`` dropped. The commit itself stands: the records are in."""
+    sha = reply.get("sha")
+    if not writes or not reply.get("committed") or not isinstance(sha, str):
+        return reply
+    missing = missing_code_writes(root, sha, writes)
+    if not missing:
+        return reply
+    out = {k: v for k, v in reply.items() if k != ALREADY_LANDED_KEY}
+    names = ", ".join(missing)
+    return {
+        **out, "ok": False, "landed": False, "missing_code_writes": missing,
+        "error": f"not landed: the halt commit {sha[:10]} holds the run's records only; declared code write(s) "
+                 f"absent from its tree: {names}",
+    }
+
+
 def _tracked_names_in(root: Path, dir_rel: str) -> list:
     """Top-level file paths the HEAD tree holds under ``dir_rel``; empty when unreadable."""
     from coordinator_core.git.git_state import read_tree_spine
@@ -231,10 +277,14 @@ def _run_request(worktree_root: Path, script_path: object):
         return None, set(), ()
 
 
-def unexecuted_withholds(worktree_root: Path, script_path: object, halted: dict, record_dir_rel: str) -> dict:
+def unexecuted_withholds(
+    worktree_root: Path, script_path: object, halted: dict, record_dir_rel: str,
+    inband: Optional[Mapping[str, str]] = None,
+) -> dict:
     """``{path: message}`` for every request chunk's product path while a staged row never ran.
 
-    A row ran when its report file exists (any status) or the halt lists it in ``stopped_rows``.
+    A row ran when its report file exists (any status), ``inband`` (``row_returns.inband_reports``) holds
+    its reply or the halt lists it in ``stopped_rows``.
     Staged rows come from the script's manifest, else the record dir's ``manifest.json``.
     Empty when no staged row is unexecuted.
     """
@@ -250,9 +300,11 @@ def unexecuted_withholds(worktree_root: Path, script_path: object, halted: dict,
             rows = tuple(StageManifest.from_json(doc).rows)
         except (OSError, ValueError, KeyError, TypeError):
             return {}
-    ran = {c.id for c in request.chunks if c.report and (worktree_root / c.report).is_file()}
+    inband = inband or {}
+    ran = {c.id for c in request.chunks if c.id in inband or (c.report and (worktree_root / c.report).is_file())}
     ran.update(i for i in (halted.get("stopped_rows") or ()) if isinstance(i, str))
-    freed = upr.satisfied_blocks(request.chunks, lambda rel: _report_text(worktree_root, rel, {}))
+    read = row_returns.report_reader(lambda rel: _report_text(worktree_root, rel, {}), request.chunks, inband)
+    freed = upr.satisfied_blocks(request.chunks, read)
     ids = upr.unexecuted_plan_rows(rows, ran, freed)
     if not ids:
         return {}
@@ -286,7 +338,8 @@ def _own_prefix_files(worktree_root: Path, chunk, cache: dict) -> list:
 def done_chunks(worktree_root: Path, params: dict) -> list:
     """The chunks a halted run finished. With ``params.incomplete_chunks`` the rest are done; without
     it a chunk is done only when its own report reads DONE and not PARTIAL/BLOCKED. A
-    manifest-withheld chunk and an unreadable request are never done."""
+    manifest-withheld chunk and an unreadable request are never done. A chunk with no report file whose
+    in-band reply (``params[CONSUMED_RETURNS_PARAM]``) status head reads DONE is done."""
     request, withheld, _rows = _run_request(worktree_root, params.get("script_path"))
     if request is None:
         return []
@@ -302,7 +355,8 @@ def done_chunks(worktree_root: Path, params: dict) -> list:
             if text is None or not _DELIVERED_REPORT_RE.search(text) or _UNDELIVERED_REPORT_RE.search(text):
                 continue
         out.append(chunk)
-    return out
+    skip = withheld | (incomplete or set()) | {c.id for c in out}
+    return out + row_returns.inband_done_chunks(worktree_root, request.chunks, params, skip)
 
 
 def _held_reason(halted: dict) -> Optional[str]:
@@ -568,8 +622,10 @@ def land(worktree_root: Path, repo_root: Path, params: dict) -> dict:
     if token is not None:
         run_token.release_own_ended_claim(worktree_root, run_id, token, script_path)
     reply = _land(worktree_root, repo_root, params, run_id, record_dir_rel, halted)
+    writes = reply.pop(CODE_WRITES_KEY, None)
     if token is not None:
         reply = _reconcile_landing(worktree_root, run_id, token, script_path, halted, reply)
+    reply = not_landed_reply(worktree_root, reply, writes)
     if siblings is not None:
         reply["siblings"] = siblings
     return reply
@@ -622,6 +678,25 @@ def _run_owned_merge_reply(root: Path, run_id: str, halted: dict, base: dict) ->
             f"{finish_hint}Abort: branch.merge_into_workstream {{abort: true}}, then re-run this halt landing."
         ),
         "merge_route": {"finish": finish, "abort": "branch.merge_into_workstream {abort: true}"},
+        **base,
+    }
+
+
+def _defer_on_peer_merge(
+    root: Path, repo_root: Path, run_id: str, params: dict, base: dict, owner: str
+) -> dict:
+    """Record the halt-commit params for the ask_gate drain and return the deferred, sha-less reply."""
+    from coordinator_core.ops.dispatch_emit import peer_merge_hold
+
+    peer_merge_hold.write_deferral(
+        root, run_id, {**params, "worktree_root": str(root), "repo_root": str(repo_root)}
+    )
+    return {
+        "committed": False, "sha": None, "deferred": True, "refused": None, "held_by_merge": owner,
+        "next_action": (
+            f"a peer's merge ({owner}) is open; the halt record is on disk and its commit is deferred. "
+            f"dispatch.ask_gate drains it once the merge clears: {peer_merge_hold.HALT_DEFERRED_ON_PEER_MERGE}"
+        ),
         **base,
     }
 
@@ -741,7 +816,7 @@ def _land(
     root = worktree_root
     base = {"record_dir": record_dir_rel, "halted": halted["halted"]}
     kind = halted["halted"]
-    halt_reason = _held_reason(halted) if kind in (HALT_DEPENDENTS_UNSTARTED, "commit") else None
+    halt_reason = _held_reason(halted)
     run_base = landing_integrity.run_base_for(root, run_id, params)
     session_id = params.get("session_id")
     if not (isinstance(session_id, str) and _UUID_RE.fullmatch(session_id)):
@@ -768,11 +843,14 @@ def _land(
 
     owner: dict = {}  # declared path -> owning chunk id, first declarer wins
     cache: dict = {}
+    inband = row_returns.inband_reports(params)
     for chunk in done_chunks(root, params):
+        row_returns.seed_report_cache(root, [chunk], inband, cache)
         for path in [*chunk.paths, *_own_prefix_files(root, chunk, cache)]:
             owner.setdefault(path, chunk.id)
     home, _siblings = split_sibling_paths(list(owner), root)
     declared = [p for p in home if not p.startswith(record_dir_rel + "/")]
+    code_writes = {CODE_WRITES_KEY: sorted(declared)}
     if (
         sizing_rel and not Path(sizing_rel).is_absolute()
         and contained_path(root / sizing_rel, [root]) is not None
@@ -889,7 +967,7 @@ def _land(
 
     land_deadline.check("land_run_halt._land.integrity")
     # A halt commit carries no product: a resumed run lands it, and its bytes may be a peer's.
-    unexecuted = unexecuted_withholds(root, params.get("script_path"), halted, record_dir_rel)
+    unexecuted = unexecuted_withholds(root, params.get("script_path"), halted, record_dir_rel, inband)
     withheld.update({p: unexecuted.get(p, HALT_RECORD_ONLY) for p in product + removed if p not in withheld})
     paths = paths + art_paths
     deleted = deleted + art_deleted
@@ -936,7 +1014,7 @@ def _land(
         return {
             "committed": False, "sha": None, "nothing_to_commit": True,
             **({"withheld": withheld} if withheld else {}), **peer_held_by,
-            **baton_reply, **base,
+            **baton_reply, **code_writes, **base,
         }
 
     land_deadline.check("land_run_halt._land.commit")
@@ -983,6 +1061,14 @@ def _land(
     owned_merge = _run_owned_merge_reply(root, run_id, halted, base)
     if owned_merge is not None:
         return owned_merge
+    from coordinator_core.ops.dispatch_emit import peer_merge_hold
+
+    peer_owner = peer_merge_hold.peer_merge_open(root, run_id)
+    if peer_owner is not None:
+        return _defer_on_peer_merge(root, repo_root, run_id, params, base, peer_owner)
+    deferral_rel = f"{RECORD_DIR_ROOT}/{run_id}/{peer_merge_hold.DEFERRAL_NAME}"
+    paths = [p for p in paths if p != deferral_rel]
+    deleted = [p for p in deleted if p != deferral_rel]
     try:
         outcome = commit_paths(
             root, paths, message, deleted_paths=deleted, declared_reverts=deleted,
@@ -991,6 +1077,9 @@ def _land(
     except NothingToCommit:
         return {"committed": False, "sha": None, "nothing_to_commit": True, **peer_held_by, **baton_reply, **base}
     except CommitRefused as exc:
+        raced_owner = peer_merge_hold.peer_merge_open(root, run_id)
+        if raced_owner is not None:
+            return _defer_on_peer_merge(root, repo_root, run_id, params, base, raced_owner)
         return _error(str(exc), refused="commit-refused", **base)
     _settle_ledger_pointer(repo_root, run_id, halted, sizing_rel, outcome_rel)
     out: dict = {"committed": True, "sha": outcome.sha, "error": None, "refused": None, **peer_held_by, **baton_reply, **kept_reply, **sync_report(outcome)}
@@ -1000,4 +1089,4 @@ def _land(
     out["run_artifacts"] = {"landed": sorted(paths + deleted), "withheld": withheld}
     if withheld:
         out["withheld"] = withheld
-    return {**out, "paths": paths + deleted, **base}
+    return {**out, "paths": paths + deleted, **code_writes, **base}

@@ -26,7 +26,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_land_run_landing_remedies imp
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
-INV = "coordinator_core/session/tests/test_machinery_paths.py::test_every_tracked_state_first_segment_is_on_the_allowlist"
+INV = "coordinator_core/session/tests/test_machinery_paths_spawns.py::test_every_tracked_state_first_segment_is_on_the_allowlist"
 
 
 @pytest.fixture

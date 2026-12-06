@@ -124,3 +124,30 @@ def test_human_approved_with_supersedes_parses() -> None:
     CompletionReceipt.model_validate(
         {**VALID, "verdict": "human-approved", "supersedes": "rcp-fixture-ffffff", "approved_by": "pm"}
     )
+
+
+def test_usage_absent_validates_and_present_parses() -> None:
+    assert CompletionReceipt.model_validate(VALID).usage is None
+    parsed = CompletionReceipt.model_validate(
+        {**VALID, "usage": {"tokens": 10, "agents": 2, "usd": 0.5}}
+    )
+    assert parsed.usage is not None and parsed.usage.tokens == 10
+
+
+def test_usage_extra_key_and_wrong_type_refused() -> None:
+    with pytest.raises(ValidationError):
+        CompletionReceipt.model_validate({**VALID, "usage": {"tokens": 1, "cost_usd": 1}})
+    with pytest.raises(ValidationError):
+        CompletionReceipt.model_validate({**VALID, "usage": {"tokens": "many"}})
+
+
+def test_usage_emitted_non_required(tmp_path: Path) -> None:
+    emit_schemas({"completion-receipt": CompletionReceipt}, out_dir=tmp_path)
+    doc = json.loads((tmp_path / "completion-receipt.schema.json").read_text(encoding="utf-8"))
+    usage = doc["properties"]["usage"]
+    assert "usage" not in doc["required"]
+    assert usage["additionalProperties"] is False
+    assert usage["properties"]["tokens"]["type"] == "integer"
+    assert usage["properties"]["agents"]["type"] == "integer"
+    assert usage["properties"]["usd"]["type"] == "number"
+    assert doc["version"] == CONTRACT_VERSION

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://claude-klabauter/coordinator_core/contract/evidence-record.schema.json",
+  "$id": "https://agent-klabauter/coordinator_core/contract/evidence-record.schema.json",
   "title": "rea evidence record",
-  "description": "One reverse-engineer-anything evidence record written by the rea_ledger.write op: a located observation supporting or contesting one claim. Claude-Klabauter-owned (example-retrieval-repo conforms to it). Every field is required and nulls are explicit so canonical re-serialisation is total. id is the ledger filename stem.",
+  "description": "One reverse-engineer-anything evidence record written by the rea_ledger.write op: a located observation supporting or contesting one claim. Agent-Klabauter-owned (example-retrieval-repo conforms to it). Every field is required and nulls are explicit so canonical re-serialisation is total. id is the ledger filename stem.",
   "type": "object",
   "additionalProperties": false,
   "required": [

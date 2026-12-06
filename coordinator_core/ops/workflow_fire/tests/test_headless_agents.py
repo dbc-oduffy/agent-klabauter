@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.agent_pipe import model_tiers
 from coordinator_core.codex_runner import review
 from coordinator_core.codex_runner import workflow as agents
 from coordinator_core.ops.workflow_fire import headless_agents
@@ -80,8 +81,11 @@ def test_codex_schema_prompt_label_and_environment(tmp_path: Path, monkeypatch: 
     assert "--dangerously-bypass-approvals-and-sandbox" in wire["argv"] and "--sandbox" not in wire["argv"]
     assert not any("default_permissions" in arg or "permissions.coordinator_workflow" in arg for arg in wire["argv"])
     assert "--output-schema" in wire["argv"]
-    assert wire["argv"][wire["argv"].index("--model") + 1] == agents.model_for_tier("codex", "sonnet")
+    assert wire["argv"][wire["argv"].index("--model") + 1] == model_tiers.resolve("codex", 2)[1]
     assert wire["argv"][-1] == "-"
+    from coordinator_core.agent_pipe.start_context import reduction
+    keep = list(reduction("codex", "code"))
+    assert keep and all(tok in wire["argv"] for tok in keep) and wire["argv"].index("--disable") < wire["argv"].index("--model")
     assert all(key not in wire["env"] for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_RUNNER_ALLOW_API_KEY", "CODEX_THREAD_ID"))
     assert wire["env"]["COORDINATOR_PARENT_SESSION_ID"] == "01a1b63b-acfb-78d1-86f2-a74ad6ca4572"
     assert "COORDINATOR_WARM" not in wire["env"]
@@ -109,6 +113,20 @@ def test_invalid_worker_schema_fails(tmp_path: Path, monkeypatch: pytest.MonkeyP
     fake_cli(tmp_path, monkeypatch, result='{"ok":"false"}')
     with pytest.raises(agents.AgentFailed, match="schema-valid"):
         agents.run_agent("x", {"schema": SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
+
+
+def test_first_json_value_tolerates_trailing_prose(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reply that appends prose after the complete JSON blob parses to the blob
+    (first-JSON-value), never a fatal "Extra data" -- burned live mistral fire 9d454f0f
+    (lo-10 re-probe run ask-20261202T191428-0a7d3e); narration opening a reply that
+    ends with the JSON verdict parses too (first-candidate decode, fire 7045dfa0).
+    A truncated blob or a reply with no complete value still raises, so the codex
+    repair re-ask and the loud AgentFailed keep their shape."""
+    assert headless_agents._first_json_value('{"arm": "a"}') == {"arm": "a"}
+    assert headless_agents._first_json_value('{"arm": "a"}\nDone as asked.') == {"arm": "a"}
+    assert headless_agents._first_json_value('prose before {"arm": "a"}') == {"arm": "a"}
+    with pytest.raises(ValueError):
+        headless_agents._first_json_value('{"arm": "a"')
 
 
 def test_open_fire_args_preserves_dynamic_map_without_native_schema(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -207,6 +225,114 @@ def test_claude_alternate_structured_output(tmp_path: Path, monkeypatch: pytest.
         return original([sys.executable, str(script)], **kwargs)
     monkeypatch.setattr(agents.subprocess, "Popen", launch)
     assert agents.run_agent("x", {"schema": SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="claude") == {"ok": True}
+
+
+def _claude_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str) -> list[str]:
+    script = tmp_path / "fake-agent.py"
+    script.write_text("import json,sys\nsys.stdin.read()\nprint(json.dumps({'is_error':False,'result':'ok'}))\n")
+    seen: list[list[str]] = []
+    original = headless_agents.subprocess.Popen
+    monkeypatch.setattr(headless_agents.shutil, "which", lambda *_a, **_k: "claude")
+
+    def launch(argv, **kwargs):
+        seen.append(list(argv))
+        return original([sys.executable, str(script)], **kwargs)
+
+    monkeypatch.setattr(headless_agents.subprocess, "Popen", launch)
+    headless_agents.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend=backend)
+    return seen[0]
+
+
+def test_claude_worker_argv_grants_example_retrieval_repo_read_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    argv = _claude_argv(tmp_path, monkeypatch, "claude")
+    granted = argv[argv.index("--allowedTools") + 1:]
+    assert argv[:4] == ["claude", "-p", "--output-format", "json"]
+    assert "mcp__project-rag__project_symbol" in granted
+    assert "mcp__project-rag__project_semantic_search" in granted
+    assert tuple(t for t in granted if t.startswith("mcp__")) == headless_agents.CLAUDE_WORKER_RAG_TOOLS
+
+
+def test_claude_worker_grant_is_read_only_rag_tools_and_nothing_wider() -> None:
+    assert all(t.startswith("mcp__project-rag__project_") for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS)
+    assert not any(w in t for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS for w in ("write", "edit", "reindex", "Bash"))
+
+
+def _grant_admits(rule: str, command: str) -> bool:
+    """A Claude `Tool(prefix:*)` allow rule matches a command that is the prefix, or the prefix and a space onward."""
+    tool, _, rest = rule.partition("(")
+    prefix = rest[:-len(":*)")]
+    return rule.endswith(":*)") and (command == prefix or command.startswith(prefix + " "))
+
+
+def _invoke_grants(argv: list[str]) -> list[str]:
+    return [t for t in argv[argv.index("--allowedTools") + 1:] if not t.startswith("mcp__") and "(" in t]
+
+
+_CHAINED_OPS = (
+    "coordinator-invoke dispatch.land_run '{\"run_id\":\"r\"}'",
+    "coordinator-invoke dispatch.emit '{\"plan\":\"p\"}'",
+)
+
+
+def test_claude_worker_rag_grant_covers_every_tool_the_prefetch_prompt_names() -> None:
+    from coordinator_core.ops.dispatch_emit import pipeline_compose
+
+    named = set(headless_agents.re.findall(r"project_[a-z_]+", pipeline_compose._RAG_PREFETCH_TASK))
+    granted = {t.removeprefix("mcp__project-rag__") for t in headless_agents.CLAUDE_WORKER_RAG_TOOLS}
+    assert named and named <= granted
+    assert {"project_engine_document_symbols", "project_engine_examples", "project_engine_list_modules",
+            "project_engine_symbol_graph", "project_engine_type_hierarchy", "project_cpp_symbol"} <= granted
+
+
+def test_claude_worker_argv_grants_coordinator_invoke_in_posix_bash_form(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(headless_agents, "_host_os_name", lambda: "posix")
+    grants = _invoke_grants(_claude_argv(tmp_path, monkeypatch, "claude"))
+    assert grants and all(g.startswith("Bash(") for g in grants)
+    assert tuple(grants) == headless_agents.claude_worker_invoke_tools("posix")
+    for command in _CHAINED_OPS:
+        assert any(_grant_admits(g, command) for g in grants)
+    quoted = [g for g in grants if "/bin/coordinator-invoke" in g]
+    assert quoted
+    for command in _CHAINED_OPS:
+        spelled = command.replace("coordinator-invoke", quoted[0][len("Bash("):-len(":*)")], 1)
+        assert _grant_admits(quoted[0], spelled)
+
+
+def test_claude_worker_argv_grants_coordinator_invoke_in_windows_powershell_form(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(headless_agents, "_host_os_name", lambda: "nt")
+    grants = _invoke_grants(_claude_argv(tmp_path, monkeypatch, "claude"))
+    assert grants == ["PowerShell(coordinator-invoke:*)"]
+    for command in _CHAINED_OPS:
+        assert _grant_admits(grants[0], command)
+
+
+def test_claude_worker_invoke_grant_is_scoped_to_coordinator_invoke_and_nothing_wider() -> None:
+    for os_name in ("posix", "nt"):
+        for rule in headless_agents.claude_worker_invoke_tools(os_name):
+            assert rule.endswith(":*)")
+            assert not _grant_admits(rule, "rm -rf /")
+            assert not _grant_admits(rule, "coordinator-invoker dispatch.emit '{}'")
+            assert not _grant_admits(rule, "python -c 'print(1)'")
+    assert all(r.startswith(("Bash(", "PowerShell(")) and "coordinator-invoke" in r
+               for os_name in ("posix", "nt") for r in headless_agents.claude_worker_invoke_tools(os_name))
+
+
+def test_codex_worker_argv_carries_no_allowed_tools_grant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[list[str]] = []
+    monkeypatch.setattr(headless_agents, "preflight_auth", lambda **_k: None)
+    monkeypatch.setattr(headless_agents, "resolve_codex", lambda **_k: "codex")
+    monkeypatch.setattr(headless_agents, "shape_codex_child", lambda *_a, **_k: None)
+
+    def fake_run(argv, *_a, **_k):
+        seen.append(list(argv))
+        raise headless_agents.AgentFailed("stop after argv")
+
+    monkeypatch.setattr(headless_agents, "_run_admitted", fake_run)
+    with pytest.raises(headless_agents.AgentFailed):
+        headless_agents.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="codex")
+    assert "--allowedTools" not in seen[0]
 
 
 def test_admission_reservation_spans_native_child_and_accounts_actual_pid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, admission) -> None:
@@ -388,16 +514,25 @@ def test_fire_token_is_never_minted_when_absent(tmp_path: Path, monkeypatch: pyt
     assert agents.FIRE_TOKEN_ENV not in json.loads(capture.read_text())["env"]
 
 
-@pytest.mark.parametrize("tier", ["haiku", "sonnet", "opus"])
-def test_tier_model_reuses_shared_catalogue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier) -> None:
+@pytest.mark.parametrize("tier,number", [("haiku", 1), ("sonnet", 2), ("opus", 3)])
+def test_tier_model_reuses_shared_catalogue(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier, number) -> None:
     capture = fake_cli(tmp_path, monkeypatch)
-    monkeypatch.setattr(agents, "model_for_tier", lambda provider, requested: f"catalogue-{provider}-{requested}")
     agents.run_agent("x", {"model": tier}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
     argv = json.loads(capture.read_text())["argv"]
-    assert argv[argv.index("--model") + 1] == f"catalogue-codex-{tier}"
+    assert argv[argv.index("--model") + 1] == model_tiers.resolve("codex", number)[1]
 
 
-@pytest.mark.parametrize("tier", ["fable", "mythos", "unknown", "", 8])
+@pytest.mark.parametrize("tier,number", [("fable", 3), ("mythos", 3)])
+def test_tier_with_a_null_codex_cell_resolves_down_within_the_family(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier, number
+) -> None:
+    capture = fake_cli(tmp_path, monkeypatch)
+    agents.run_agent("x", {"model": tier}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
+    argv = json.loads(capture.read_text())["argv"]
+    assert argv[argv.index("--model") + 1] == model_tiers.resolve("codex", number)[1]
+
+
+@pytest.mark.parametrize("tier", ["unknown", "", 8])
 def test_explicit_unmapped_tier_fails_before_spawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tier) -> None:
     capture = fake_cli(tmp_path, monkeypatch)
     with pytest.raises(agents.AgentFailed, match="mapping|tier"):
@@ -405,13 +540,14 @@ def test_explicit_unmapped_tier_fails_before_spawn(tmp_path: Path, monkeypatch: 
     assert not capture.exists()
 
 
-def test_explicit_native_model_wins_and_absent_model_keeps_cli_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_explicit_native_model_wins_and_absent_model_takes_the_fallback_tier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     capture = fake_cli(tmp_path, monkeypatch)
     agents.run_agent("x", {"model": "unknown", "codexModel": "native-explicit"}, repo_root=tmp_path, artifact_dir=tmp_path / "explicit")
     argv = json.loads(capture.read_text())["argv"]
     assert argv[argv.index("--model") + 1] == "native-explicit"
     agents.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "default")
-    assert "--model" not in json.loads(capture.read_text())["argv"]
+    argv = json.loads(capture.read_text())["argv"]
+    assert argv[argv.index("--model") + 1] == model_tiers.resolve("codex", None)[1]
 
 
 def test_explicit_effort_catalogue_validation_and_native_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -436,11 +572,11 @@ def test_process_provenance_uses_native_thread_and_observed_usage(tmp_path: Path
         {"type": "turn.completed", "usage": {"input_tokens": 7, "cached_input_tokens": 1, "cache_write_input_tokens": 0, "output_tokens": 2}},
     ]
     fake_cli(tmp_path, monkeypatch, events=events)
-    agents.run_agent("x", {"codexModel": "requested-model", "effort": "low"}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
+    agents.run_agent("x", {"codexModel": "observed-model", "effort": "low"}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
     process = json.loads((tmp_path / "agent/process.json").read_text())
     assert process["native_thread_id"] == native
     assert process["model"] == "observed-model" and process["effort"] == "high"
-    assert process["requested_model"] == "requested-model" and process["requested_effort"] == "low"
+    assert process["requested_model"] == "observed-model" and process["requested_effort"] == "low"
     assert process["usage"] == {"input_tokens": 17, "cached_input_tokens": 5, "cache_write_input_tokens": 2, "output_tokens": 5}
     assert len(process["usage_events"]) == 2
     assert "parent_thread_id" not in process
@@ -742,6 +878,25 @@ def test_wrong_shape_object_is_not_padded_with_null_members() -> None:
     assert headless_agents.fill_omitted_nullable({"unrelated": 1}, _ARM_SCHEMA) == {"unrelated": 1}
 
 
+def test_explicit_null_on_optional_non_nullable_member_is_omitted() -> None:
+    """A model emitting ``"optional_enum": null`` on an optional enum member (mistral
+    scout "probe_signal": null, fire 7cf95fe8) is leaving the field out -- the null is
+    treated as omitted, never an enum validation failure. A null on a REQUIRED
+    non-null-admitting member still fails loud, and non-null wrong values are untouched."""
+    schema = {"type": "object",
+              "properties": {"arm": {"type": ["string", "null"]}, "n": {"type": "integer"},
+                             "probe_signal": {"enum": ["collapse", "raise"]}},
+              "required": ["arm", "n"], "additionalProperties": False}
+    filled = headless_agents.fill_omitted_nullable({"arm": "a", "n": 1, "probe_signal": None}, schema)
+    assert filled == {"arm": "a", "n": 1}
+    assert "probe_signal" not in filled
+    kept = headless_agents.fill_omitted_nullable({"arm": "a", "n": 1, "probe_signal": "raise"}, schema)
+    assert kept == {"arm": "a", "n": 1, "probe_signal": "raise"}
+    strict = {"type": "object", "properties": {"n": {"type": "integer"}},
+              "required": ["n"], "additionalProperties": False}
+    assert headless_agents.fill_omitted_nullable({"n": None}, strict) == {"n": None}
+
+
 def _counting_cli(tmp_path, monkeypatch, replies):
     """A CLI that answers each spawn with the next reply and counts spawns."""
     script = tmp_path / "seq.py"
@@ -762,13 +917,13 @@ def _counting_cli(tmp_path, monkeypatch, replies):
 
 
 def test_headless_parse_failure_gets_exactly_one_reask(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    count = _counting_cli(tmp_path, monkeypatch, ['{"arm": "a", "n": 1}"}', '{"arm": "a", "n": 1}'])
+    count = _counting_cli(tmp_path, monkeypatch, ['{"arm": "a", "n": ', '{"arm": "a", "n": 1}'])
     got = headless_agents.run_agent("x", {"schema": _ARM_SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "a")
     assert got == {"arm": "a", "n": 1} and count.read_text() == "2"
 
 
 def test_headless_parse_failure_twice_raises_after_one_reask(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    count = _counting_cli(tmp_path, monkeypatch, ['{"arm": "a", "n": 1}"}'])
+    count = _counting_cli(tmp_path, monkeypatch, ['{"arm": "a", "n": '])
     with pytest.raises(headless_agents.AgentFailed, match="schema-valid"):
         headless_agents.run_agent("x", {"schema": _ARM_SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "a")
     assert count.read_text() == "2"
@@ -816,6 +971,76 @@ def test_codex_runner_route_names_the_parse_failure_after_one_reask(tmp_path: Pa
     assert count.read_text() == "2"
 
 
+def test_codex_runner_route_tolerates_trailing_prose_after_the_json_blob(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The non-structured-reply parse site (workflow.py, strict=False branch) extracts
+    the first JSON value: trailing prose after the blob burned mistral fire 88564ff9."""
+    count = _counting_cli(tmp_path, monkeypatch, ['{"arm": "a", "n": 1} Done as asked.'])
+    got = agents.run_agent("commit", {"schema": _ARM_SCHEMA, "label": "halt-commit"}, repo_root=tmp_path,
+                           artifact_dir=tmp_path / "a")
+    assert got == {"arm": "a", "n": 1} and count.read_text() == "1"
+
+
+def test_first_json_value_walks_candidates_past_leading_narration() -> None:
+    """A zai-glm worker reply that OPENS with narration and ENDS with the JSON verdict
+    parses to the verdict (fire 7045dfa0, plan-prep-gate agent 4, burned "Expecting
+    value: line 1 column 1 (char 0)"); a reply with no complete value still raises."""
+    burned = 'Sidecar written. A guard WARN fired. Final result:\n\n{"verdict": "PREPPED"}'
+    assert headless_agents._first_json_value(burned, strict=False, trailing_prose_only=True) == {"verdict": "PREPPED"}
+    with pytest.raises(ValueError):
+        headless_agents._first_json_value('a { stray brace and no verdict at all')
+
+
+def test_clamp_max_length_truncates_over_long_capped_strings() -> None:
+    """The pinned return-tldr caps (decisions[].item 200, anchor 240) burned headless
+    mistral EM starts when zai-glm wrote 300+ char decision prose; the clamp normalizes
+    the shape instead of failing loud (fill_omitted_nullable philosophy)."""
+    schema = {"type": "object", "properties": {"tldr": {"type": "object", "properties": {"decisions": {
+        "type": "array", "maxItems": 5, "items": {"type": "object", "properties": {
+            "item": {"type": "string", "maxLength": 200}, "anchor": {"type": "string", "maxLength": 240}}}}}}}}
+    payload = {"tldr": {"decisions": [{"item": "d" * 302, "anchor": "a" * 250},
+                                       {"item": "short", "anchor": "kept"}]}}
+    clamped = headless_agents.clamp_max_length(payload, schema)
+    assert len(clamped["tldr"]["decisions"][0]["item"]) == 200 and clamped["tldr"]["decisions"][0]["item"].endswith("...")
+    assert len(clamped["tldr"]["decisions"][0]["anchor"]) == 240 and clamped["tldr"]["decisions"][0]["anchor"].endswith("...")
+    assert clamped["tldr"]["decisions"][1] == {"item": "short", "anchor": "kept"}
+    assert headless_agents.clamp_max_length({"n": 5}, {"type": "object", "properties": {"n": {"type": "integer"}}}) == {"n": 5}
+
+
+def test_mistral_schema_reply_clamps_an_over_long_capped_field(tmp_path, monkeypatch) -> None:
+    """An over-long capped string in a mistral reply passes validation clamped, never an AgentFailed."""
+    schema = {"type": "object", "properties": {"summary": {"type": "string", "maxLength": 20}}, "required": ["summary"]}
+    event = {"type": "message", "role": "assistant", "sessionId": "vibe-session",
+             "content": [{"type": "text", "text": json.dumps({"summary": "s" * 32})}]}
+    script = tmp_path / "vibe.py"
+    script.write_text(f"print({json.dumps(event)!r})\n", encoding="utf-8")
+    monkeypatch.setattr(agents, "_resolve_family_cli", lambda _family: [sys.executable, str(script)])
+    got = agents.run_agent("Review prep", {"schema": schema}, repo_root=tmp_path,
+                           artifact_dir=tmp_path / "agent", backend="mistral")
+    assert len(got["summary"]) == 20 and got["summary"].endswith("...")
+
+
+@pytest.mark.parametrize(("reply", "error"), [
+    ('  {"ok": true}\nReview prep completed.', None),
+    ('Review prep completed.\n{"ok": true}', None),
+    ('Sidecar written. A guard WARN fired. Final result:\n\n{"ok": true}', None),
+    ('{"ok": "yes"}\n{"ok": true}', "is not of type 'boolean'"),
+], ids=["trailing-narration", "leading-prose", "narration-wrapped-verdict", "invalid-first-object"])
+def test_mistral_schema_reply_uses_the_leading_value(tmp_path, monkeypatch, reply, error):
+    event = {"type": "message", "role": "assistant", "sessionId": "vibe-session",
+             "content": [{"type": "text", "text": reply}]}
+    script = tmp_path / "vibe.py"
+    script.write_text(f"print({json.dumps(event)!r})\n", encoding="utf-8")
+    monkeypatch.setattr(agents, "_resolve_family_cli", lambda _family: [sys.executable, str(script)])
+
+    options = {"schema": SCHEMA}
+    kwargs = {"repo_root": tmp_path, "artifact_dir": tmp_path / "agent", "backend": "mistral"}
+    if error:
+        with pytest.raises(agents.AgentFailed, match=f"mistral returned no schema-valid result: .*{error}"):
+            agents.run_agent("Review prep", options, **kwargs)
+    else:
+        assert agents.run_agent("Review prep", options, **kwargs) == {"ok": True}
+
+
 def test_native_policy_denial_is_typed_with_tool_command_decision(tmp_path):
     (tmp_path / "stderr.txt").write_text(
         "permission required: Execute `Get-Item r.md | Select-Object Length, Full… was not run, "
@@ -830,3 +1055,30 @@ def test_native_policy_denial_is_typed_with_tool_command_decision(tmp_path):
 def test_ordinary_stderr_is_no_policy_denial(tmp_path):
     (tmp_path / "stderr.txt").write_text("boom\n", encoding="utf-8")
     assert headless_agents.policy_denial(tmp_path) is None
+
+
+def test_provider_stream_interruption_is_retryable_and_other_errors_are_not() -> None:
+    """The 1110 class (fires 5b7a42c3, 02230946: two run-killing provider blips in one
+    night) names a transient interruption; any other nonzero-exit stderr does not."""
+    prod = ("Error: Mistral stream error (1110): The model stream was interrupted "
+            "before it completed.\n")
+    assert headless_agents._PROVIDER_STREAM_ERR.search(prod)
+    assert headless_agents._PROVIDER_STREAM_ERR.search(
+        "Mistral stream error (400): The model stream was interrupted before it completed")
+    assert not headless_agents._PROVIDER_STREAM_ERR.search("Error: bad request (400)\n")
+    assert not headless_agents._PROVIDER_STREAM_ERR.search("")
+    assert headless_agents._PROVIDER_STREAM_RETRIES == 2
+
+
+def test_vibe_harness_denial_is_a_policy_denial(tmp_path):
+    """The vibe harness refusal text (probe 021b24c8, agent 18) types as a policy denial,
+    not a schema-validity failure: a reask cannot fix a refused tool call."""
+    (tmp_path / "stderr.txt").write_text(
+        "Reading API keys from the macOS Keychain (set them as environment variables to skip this)\n"
+        "Tool call denied: file_system.read_file (Tool execution denied by approval policy)\n",
+        encoding="utf-8")
+    denial = headless_agents.policy_denial(tmp_path)
+    assert denial == {"tool": "file_system.read_file", "command": "",
+                      "decision": "Tool execution denied by approval policy"}
+    err = headless_agents.AgentPolicyDenied(denial)
+    assert isinstance(err, headless_agents.AgentFailed) and "file_system.read_file" in str(err)

@@ -34,7 +34,7 @@ def _load_module():
 
     NEGATIVE SPEC: the skip is not defensive padding around a file that is
     always there -- it is load-bearing in the PUBLISHED artifact. This test
-    is carried into the klabauter mirror by the `claude-klabauter-coordinator-
+    is carried into the klabauter mirror by the `agent-klabauter-coordinator-
     tests` row while `coordinator/bin/percolate-round.py` is NOT published at
     all, so an unguarded module-level `exec_module` raises at COLLECTION in
     the mirror: not one failing test but a hard collection error taking the
@@ -72,7 +72,7 @@ def test_subject_reports_pathspec_size_not_raw_change_line_count():
     ] + [("REMOVE", f"gone{i}.py") for i in range(39)]
     pathspec = ["file1.py", "file2.py", "new1.py"]
 
-    subject = _mod._build_commit_subject("claude-klabauter", real_changes, pathspec)
+    subject = _mod._build_commit_subject("agent-klabauter", real_changes, pathspec)
 
     assert "3 file(s) to commit" in subject
     assert "3 added-or-updated" in subject
@@ -97,11 +97,11 @@ def test_subject_never_claims_removals_the_commit_does_not_carry():
 
 def test_subject_leads_with_dest_repo_and_brackets_the_row():
     subject = _mod._build_commit_subject(
-        "claude-klabauter-coordinator-bin", [], [], dest_name="claude-klabauter"
+        "agent-klabauter-coordinator-bin", [], [], dest_name="agent-klabauter"
     )
 
     assert subject.startswith(
-        "percolate publish: claude-klabauter [claude-klabauter-coordinator-bin] ("
+        "percolate publish: agent-klabauter [agent-klabauter-coordinator-bin] ("
     )
 
 
@@ -138,12 +138,12 @@ def test_residual_report_names_both_numbers_when_they_diverge(capsys):
     real_changes = [("NEW", f"file{i}.py") for i in range(1875)]
     pathspec = ["file1.py", "file2.py", "file3.py"]
 
-    warning = _mod._report_commit_residual("claude-klabauter", real_changes, pathspec)
+    warning = _mod._report_commit_residual("agent-klabauter", real_changes, pathspec)
 
     captured = capsys.readouterr()
     assert "1875 change line(s)" in captured.err
     assert "3 path(s)" in captured.err
-    assert "claude-klabauter" in captured.err
+    assert "agent-klabauter" in captured.err
     assert captured.out == ""
     assert warning is not None
     assert "1872 change(s) the real run reported were NOT committed" in warning

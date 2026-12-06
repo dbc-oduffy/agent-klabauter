@@ -46,7 +46,7 @@ def harvest_in_repo_a(tmp_path, monkeypatch):
 
     harvest = plan_tasks_mutate._load_harvest_module()
     monkeypatch.setitem(harvest._repo_root_cache, harvest._UNSET, str(repo_a))
-    monkeypatch.setattr(harvest, "_resolved_claude_klabauter_root", lambda: None)
+    monkeypatch.setattr(harvest, "_resolved_agent_klabauter_root", lambda: None)
     monkeypatch.setattr(harvest, "_resolved_content_root", lambda: None)
     monkeypatch.setattr(harvest, "_resolve_cli_cmd", lambda name: [name])
     monkeypatch.setattr(harvest, "_child_identity_env", lambda: {})

@@ -53,6 +53,15 @@ def _halt_shape(root: Path) -> None:
         _write(root, p, f"{p} edited by a concurrent run\n")
 
 
+def _chain_readable(root: Path) -> None:
+    """A parseable run ledger and a recorded base, so the chain's kept blobs compare against HEAD."""
+    record_dir = root / RECORD_DIR_ROOT / RUN
+    _write(root, f"{RECORD_DIR_ROOT}/{RUN}/run.json", "{}\n")
+    manifest = json.loads((record_dir / "manifest.json").read_text(encoding="utf-8"))
+    manifest["head_sha"] = _git(root, "rev-parse", "HEAD").strip()
+    _write(root, f"{RECORD_DIR_ROOT}/{RUN}/manifest.json", json.dumps(manifest))
+
+
 def test_halt_drops_a_path_only_a_peer_edited_after_the_run_checkpoint(repo) -> None:
     _halt_shape(repo)
 
@@ -81,8 +90,11 @@ def test_halt_withholds_every_path_when_no_checkpoint_landed_it(repo) -> None:
 
 def test_default_call_records_the_halted_run_landed_with_its_own_sha(repo) -> None:
     _halt_shape(repo)
+    _chain_readable(repo)
     assert _call(repo, HALT)["committed"] is True
-    _write(repo, "own2.py", "own2 re-materialized from the record\n")
+    record_dir = repo / RECORD_DIR_ROOT / RUN
+    blob = json.loads((record_dir / "evicted.json").read_text(encoding="utf-8"))["own2.py"]["blob"]
+    _write(repo, "own2.py", (record_dir / "withheld-blobs" / blob).read_text(encoding="utf-8"))
     landed = _commit(repo, "hand-land own2", "own2.py")
 
     out = hrl._handler({"run_id": RUN, "sha": landed}, repo)

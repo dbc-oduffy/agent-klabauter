@@ -40,8 +40,8 @@ SAMPLES = 5
 BUDGET_MS = 500.0
 MAX_PROCS = 3
 
-_CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
-_BIN_DIR = _CLAUDE_KLABAUTER_ROOT / "coordinator" / "bin"
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
+_BIN_DIR = _AGENT_KLABAUTER_ROOT / "coordinator" / "bin"
 _CLOSE_CLI = _BIN_DIR / "workweek-complete-close.py"
 _WEEK_STARTING = "2026-08-03"
 _CHANGELOG_DAILY = 7
@@ -112,7 +112,7 @@ def archive_measurement(tmp_path_factory):
     env = {
         **os.environ,
         "COORDINATOR_SESSION_ID": _SESSION_ID,
-        "COORDINATOR_ENGINE_ROOT": str(_CLAUDE_KLABAUTER_ROOT),
+        "COORDINATOR_ENGINE_ROOT": str(_AGENT_KLABAUTER_ROOT),
     }
     samples = []
     try:

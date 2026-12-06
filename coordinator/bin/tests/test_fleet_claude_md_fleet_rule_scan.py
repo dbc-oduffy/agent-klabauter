@@ -196,6 +196,20 @@ def test_repo_root_scans_claude_md_pair(tmp_path, capsys):
     assert code == 1 and ".claude/CLAUDE.md:1: stale" in out.out
 
 
+def test_repo_root_scans_agents_md_when_hook_tuple_lacks_it(tmp_path, capsys):
+    (tmp_path / "AGENTS.md").write_text("a memo without PM-relay is bad\n", encoding="utf-8")
+    code, out = _run(capsys, "--repo-root", str(tmp_path))
+    assert code == 1 and f"{tmp_path.name}: AGENTS.md:1: stale" in out.out
+
+
+def test_repo_root_scans_both_files_without_duplicates(tmp_path, capsys):
+    (tmp_path / "AGENTS.md").write_text("a memo without PM-relay is bad\n", encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text("a memo without PM-relay is bad\n", encoding="utf-8")
+    code, out = _run(capsys, "--repo-root", str(tmp_path))
+    assert code == 1
+    assert out.out.count(": AGENTS.md:1: stale") == 1 and out.out.count(": CLAUDE.md:1: stale") == 1
+
+
 def test_missing_explicit_path_exits_2(tmp_path, capsys):
     code, out = _run(capsys, "--path", str(tmp_path / "nope.md"))
     assert code == 2 and "not a readable file" in out.err

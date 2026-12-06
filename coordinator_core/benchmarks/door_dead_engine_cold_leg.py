@@ -300,7 +300,7 @@ class DeadEngine:
         self.root = self._parent / "clone"
         isolated_clone.clone_engine(repo_root, self.root, entrypoint="coordinator-invoke")
         # `coordinator_core.engine_root` loads this shim by path relative to itself.
-        shim = Path("coordinator") / "lib" / "resolve-claude-klabauter"
+        shim = Path("coordinator") / "lib" / "resolve-agent-klabauter"
         isolated_clone._link_tree(repo_root / shim, self.root / shim)
         self.root = self.root.resolve()
         self.settings = self._parent / "settings"

@@ -5,19 +5,27 @@ Wire params: `ask` xor `sizing`; `ask_source` ("pm" | "relayed", required with `
 `caller` (identity string) required; absolute `cwd` defaults to the op's repo root when omitted. A
 launcher-spawned headless EM may also omit `session_id` and `caller`: with `session_id` absent,
 `COORDINATOR_SESSION_ID` from the caller env is taken only when the headless-EM grant binds it (`COORDINATOR_ALLOW_HEADLESS_EM_TOKEN`), `caller` defaults to `<family>-em`
-from that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent. Optional
+from that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent, and a verified interactive Muse, Grok or Vibe EM may omit its session and caller. An authenticated EM session whose carried vendor names a backend family (`COORDINATOR_AGENT_VENDOR`, or the registry row's provider when it carries none) may likewise omit `caller`; the backend then follows the family. A registered interactive Claude EM (role `em`, `CLAUDECODE` set) is filled in with `claude-em`. Any other session passes `caller`. An identity left unresolved is refused once, naming every missing field. Optional
 `repo`, `agent_id`, `notify_to`, the hook's optional args (`em_context`, `context`, `brief`, `brief_file`, `route_preference`,
 `em_rationale`, `em_size`, `stop_after`, `chatty`, `cross_repo_approved`, `supersedes`, `writes`), and
 `fire` (bool, default true: hand the run to `workflow.fire` with `expected=<sha256>`; false mints without starting),
-`executor` (headless by default, or claude), and `backend` (codex, claude, grok or agy; omitted means the caller's own family, `grok` or `grok-em` runs
-grok, and a caller naming no family with no backend is refused as `bad-request`; an explicit backend wins).
+`executor` (headless by default, or claude), and `backend` (codex, claude, grok, agy, mistral or muse; omitted means the invoking EM session's family, else the family `caller` names (`grok` or `grok-em` runs
+grok); a caller naming no family with no backend is refused as `bad-request`, and a backend or the claude executor
+off that family is refused as `bad-request`: the engine sets the family, never the caller).
 Completion defaults to the submitting session UUID; notify_to explicitly overrides it.
 An empty params object reads the object in `.coordinator-local/em-submit.json` under the repo; a missing file
-is created as an empty-ask scaffold and refused as `bad-request` naming that path, a non-object file likewise. Non-empty params are used as given.
+is created as an empty-ask scaffold and refused as `bad-request` naming that path, a non-object file likewise.
+The default Vibe request uses the verified EM's launch worktree for staging, mint and fire.
+Non-empty params may name an explicit destination.
 
-Reply, never empty: `{run_id, script_path, sha256}` (plus `fire_args`, `detached_steps`, and `fire` when
+`after_run` ({run_id, kind?, repo?} or a list; kinds run_end, run_landed, commit_landed with `ref`; a run id may be `spool:<id>`)
+holds a single `ask` or `sizing` until those blockers clear, as does a live run whose writes overlap the submission's. A held
+submission is stored with this call's backend, executor, notify_to, session and private engine, and the engine fires it with no caller session.
+
+Reply, never empty: `{queued: true, spool_id, blockers}` for a held submission, `{run_id, script_path, sha256}` (plus `fire_args`, `detached_steps`, and `fire` when
 `fire` is not false) or `{refused, reason}` with `refused` in `_engine_ask_gates.REFUSAL_CODES`. A fire that
 is refused or raises after a successful submit keeps the run handle and adds `fire_error` naming the cause.
+Receipts also expose `fire_id` (null if absent), `fire_state`, `next_action`, and `advice`.
 
 Spec backlink: docs/plans/2026-11/2026-11-07-7402bb-2-engine-ask-op-side-submit.md § C1
 """
@@ -29,6 +37,7 @@ from pathlib import Path
 from typing import Optional
 
 from coordinator_core.ipc import register_op
+from coordinator_core.ops.dispatch_emit.em_family import em_family as _em_family
 from coordinator_core.ops.workflow_fire.backends import BACKENDS
 
 CANONICAL_PARAMS_PATH = ".coordinator-local/em-submit.json"
@@ -36,40 +45,140 @@ _SCAFFOLD = {"ask": "", "ask_source": "pm"}
 
 _EXTRA_KEYS = (
     "em_context", "context", "brief", "brief_file", "route_preference", "em_rationale", "em_size",
-    "stop_after", "chatty", "cross_repo_approved", "supersedes", "writes", "resume_run_id", "resume_in_place", "takeover", "fresh",
+    "stop_after", "chatty", "cross_repo_approved", "supersedes", "writes", "resume_run_id", "resume_in_place", "takeover", "fresh", "after_run",
 )
 _KNOWN_KEYS = frozenset(
     ("ask", "sizing", "ask_source", "session_id", "caller", "cwd", "repo", "agent_id", "fire", "notify_to", "executor", "backend", "private_engine", *_EXTRA_KEYS)
 )
 
 
+def _present(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _interactive_vibe_binding(repo_root: Optional[Path], raw_sid: str) -> Optional[tuple[str, str]]:
+    from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.session import core, external_registry
+
+    principal = authority.caller_principal(str(repo_root) if repo_root else None)
+    if not principal.session_id or core.canonical_session_env_value("VIBE_SESSION_ID", raw_sid) != principal.session_id:
+        return None
+    if principal.role not in ("unknown", "em"):
+        return None
+    # Recheck the interactive host even if the registry already classifies this caller as EM.
+    adopted = authority._adopt_interactive_mistral(principal._replace(role="unknown"))
+    if adopted.role != "em":
+        return None
+    row = external_registry.lookup(adopted.session_id)
+    if row is None or row["provider"] != "mistral" or row.get("role") != "em":
+        return None
+    return adopted.session_id, row["cwd"]
+
+
+def _interactive_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = None) -> Optional[tuple[str, str]]:
+    """(session id, backend family) of the invoking interactive Muse, Grok, Claude or Vibe EM, else None; Vibe
+    binds through `VIBE_SESSION_ID` and the verified interactive binding and names `mistral`."""
+    from coordinator_core.ops.dispatch_emit.em_family import interactive_em_family
+    from coordinator_core.session.caller_env import effective_caller_env
+
+    found = interactive_em_family(repo_root, claimed_sid)
+    if found is not None:
+        return found
+    if raw_sid := effective_caller_env().get("VIBE_SESSION_ID"):
+        binding = _interactive_vibe_binding(repo_root, raw_sid)
+        if binding is not None and (claimed_sid is None or claimed_sid == binding[0]):
+            return binding[0], "mistral"
+    return None
+
+
+def _vendor_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = None) -> Optional[tuple[str, str]]:
+    """(session id, backend family) named by an authenticated EM session's own vendor, else None.
+
+    The parity leg for a native EM (e.g. a Mistral Vibe harness) carrying no MUSE/GROK/VIBE
+    binding: the session must resolve through `caller_principal` as an EM, a claimed session id
+    must equal it, and the family is the carried `COORDINATOR_AGENT_VENDOR` or, when the caller
+    carries none, the registry row's provider. A carried vendor that names no backend family
+    governs and leaves the identity unresolved, as does a caller that is not an EM.
+    """
+    from coordinator_core.ops.workflow_fire.authority import caller_principal
+
+    principal = caller_principal(str(repo_root) if repo_root else None)
+    if not principal.session_id or principal.role != "em":
+        return None
+    if claimed_sid is not None and claimed_sid != principal.session_id:
+        return None
+    vendor = principal.env.get("COORDINATOR_AGENT_VENDOR")
+    if not (isinstance(vendor, str) and vendor.strip()):
+        try:
+            from coordinator_core.session import external_registry
+
+            row = external_registry.lookup(principal.session_id)
+        except (ImportError, OSError, ValueError, TypeError):
+            row = None
+        vendor = row.get("provider") if isinstance(row, dict) else None
+    if isinstance(vendor, str) and vendor in BACKENDS:
+        return principal.session_id, vendor
+    return None
+
+
 def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
-    """Resolve an omitted identity from a bound launch grant or the registered native Codex EM."""
+    """Resolve an omitted identity from a bound launch grant, native Codex or an interactive EM."""
+    from coordinator_core.session.caller_env import effective_caller_env
+
     sid = params.get("session_id")
-    if isinstance(sid, str) and sid.strip():
-        if repo_root is not None and not (isinstance(params.get("cwd"), str) and params["cwd"].strip()):
+    if _present(sid):
+        if not _present(params.get("caller")):
+            if "backend" not in params:
+                interactive = _interactive_em_family(repo_root, sid.strip())
+                if interactive:
+                    params = dict(params, caller=f"{interactive[1]}-em")
+                else:
+                    vendor = _vendor_em_family(repo_root, sid.strip())
+                    if vendor:
+                        params = dict(params, caller=f"{vendor[1]}-em")
+            elif raw_sid := effective_caller_env().get("VIBE_SESSION_ID"):
+                binding = _interactive_vibe_binding(repo_root, raw_sid)
+                if binding is not None and sid.strip() == binding[0]:
+                    params = dict(params, caller="mistral-em")
+        if repo_root is not None and not _present(params.get("cwd")):
             root = Path(repo_root)
             return dict(params, cwd=str(root.parent if root.name == ".git" else root))
         return params
-    from coordinator_core.ops.workflow_fire.headless_em_grant import HEADLESS_EM_FAMILIES, headless_em_grant_matches
-    from coordinator_core.session.caller_env import effective_caller_env
+    from coordinator_core.ops.workflow_fire.headless_em_grant import (
+        HEADLESS_EM_FAMILIES, HEADLESS_EM_TOKEN_ENV, headless_em_grant_matches,
+    )
+    from coordinator_core.session.core import in_warm_served_request
 
     env = effective_caller_env()
     env_sid = env.get("COORDINATOR_SESSION_ID")
-    if isinstance(env_sid, str) and env_sid.strip():
+    native_sid = env.get("CODEX_THREAD_ID")
+    warm_agy_alias = (in_warm_served_request() and env.get("ANTIGRAVITY_CONVERSATION_ID") == env_sid
+                      and HEADLESS_EM_TOKEN_ENV not in env)
+    warm_native_alias = (in_warm_served_request() and native_sid == env_sid
+                         and HEADLESS_EM_TOKEN_ENV not in env)
+    if isinstance(env_sid, str) and env_sid.strip() and not (warm_native_alias or warm_agy_alias):
         family = next((f for f in HEADLESS_EM_FAMILIES if headless_em_grant_matches(env, env_sid, f)), None)
         if family is None:
             return params
-    else:
-        env_sid = env.get("CODEX_THREAD_ID")
-        if not env_sid:
-            return params
+    elif native_sid:
+        env_sid = native_sid
         from coordinator_core.ops.workflow_fire.authority import caller_principal
 
         principal = caller_principal(str(repo_root) if repo_root else None)
         if principal.session_id != env_sid or principal.role != "em":
             return params
+        if warm_native_alias:
+            from coordinator_core.session import external_registry
+
+            registration = external_registry.lookup(env_sid)
+            if not registration or registration.get("provider") != "codex" or registration.get("role") != "em":
+                return params
         family = "codex"
+    else:
+        interactive = _interactive_em_family(repo_root) or _vendor_em_family(repo_root)
+        if interactive is None:
+            return params
+        env_sid, family = interactive
     filled = dict(params, session_id=env_sid)
     if not (isinstance(params.get("caller"), str) and params["caller"].strip()):
         filled["caller"] = f"{family}-em"
@@ -102,7 +211,9 @@ def _prepared_scaffold(worktree: Path) -> dict:
     if not principal.session_id:
         return dict(_SCAFFOLD)
     env = principal.env
-    family = env.get("COORDINATOR_AGENT_PROVIDER") or ("codex" if env.get("CODEX_THREAD_ID") else "")
+    family = env.get("COORDINATOR_AGENT_PROVIDER") or (
+        "codex" if env.get("CODEX_THREAD_ID") else "agy" if env.get("ANTIGRAVITY_CONVERSATION_ID") else ""
+    )
     prepared = {**_SCAFFOLD, "session_id": principal.session_id}
     if family:
         prepared["caller"] = f"{family}-em"
@@ -136,13 +247,146 @@ def _canonical_params(repo_root: Path) -> dict:
     return {"params": loaded}
 
 
+def _vibe_submit_worktree(session_id: str, launch_cwd: str, repo_root: Optional[Path]) -> Optional[Path]:
+    from coordinator_core.bash_guards._write_bump_session_start import read_session_start_record
+    from coordinator_core.git.repo_root import show_toplevel
+
+    anchor = read_session_start_record(session_id, cwd=str(repo_root) if repo_root else None) or launch_cwd
+    path = Path(anchor)
+    root = show_toplevel(anchor) if path.is_absolute() and path.is_dir() else None
+    return Path(root) if root else None
+
+
+def _xs_writes_early_refusal(params: dict, repo_root: Optional[Path]) -> Optional[str]:
+    """Refuse an empty-footprint XS sizing at SUBMIT, with the fire gate's own message,
+    so the fire never burns on it (peer ruling lo-10, 2026-12-02: keep the footprint
+    contract, refuse early). Best-effort: an unreadable sizing or an unresolvable arm
+    leaves the fire's gate as the backstop."""
+    sizing_rel = params.get("sizing")
+    if not isinstance(sizing_rel, str) or not sizing_rel.strip():
+        return None
+    root = None
+    for key in ("repo", "cwd"):
+        if isinstance(params.get(key), str) and params[key].strip():
+            root = Path(params[key])
+            break
+    if root is None:
+        root = repo_root
+    if root is None:
+        return None
+    try:
+        from coordinator_core.ops.dispatch_emit.sizing_fire import load_sizing, resolve_arm, xs_writes_refusal
+        sizing = load_sizing(Path(root), sizing_rel)
+        arm = resolve_arm(sizing)
+    except Exception:  # noqa: BLE001 -- early leg only; the fire gate owns the loud verdict
+        return None
+    return xs_writes_refusal(arm, sizing, params.get("writes"))
+
+
+def _fire_state(reply: dict) -> str:
+    fired = reply.get("fire")
+    if "refused" in reply:
+        return "refused"
+    if reply.get("queued"):
+        return "blocked"
+    if isinstance(fired, dict):
+        if fired.get("refused"):
+            return "refused"
+        if fired.get("state") == "indeterminate" or reply.get("fire_error"):
+            return "indeterminate"
+        if _present(fired.get("fire_id")):
+            return "exited" if fired.get("state") == "exited" else "running"
+    if _present(reply.get("active_fire_id")):
+        return "running"
+    if "fire_error" in reply:
+        return "indeterminate"
+    if reply.get("native"):
+        return "native"
+    return "minted"
+
+
+def _guidance(reply: dict) -> None:
+    state = _fire_state(reply)
+    fired = reply.get("fire")
+    fired = fired if isinstance(fired, dict) else {}
+    run_id = reply.get("run_id")
+    fire_id = fired.get("fire_id") if _present(fired.get("fire_id")) else reply.get("active_fire_id")
+    fire_id = fire_id if _present(fire_id) else None
+    ids = f"run {run_id}, fire {fire_id}" if fire_id else f"run {run_id}"
+    if state == "running":
+        action = f"Wait for the completion wake for {ids}."
+        advice = "Execution is already in progress."
+    elif state == "exited":
+        action = f"Read the outcome of {ids} with workflow.fire_status {json.dumps({'fire_id': fire_id})}"
+        advice = "Execution has exited."
+    elif state == "indeterminate":
+        error = fired.get("error")
+        data = error.get("data") if isinstance(error, dict) else None
+        key = data.get("dispatch_key") if isinstance(data, dict) else None
+        if _present(key):
+            status = {"key": key}
+            pid, boot_ns = data.get("engine_pid"), data.get("engine_boot_ns")
+            if type(pid) is int and type(boot_ns) is int:
+                status["expect_engine"] = {"pid": pid, "boot_ns": boot_ns}
+            action = f"Reconcile {ids} before taking any execution action with warm.request_status {json.dumps(status)}"
+        elif fire_id:
+            action = f"Reconcile {ids} with workflow.fire_status {json.dumps({'fire_id': fire_id})}"
+        else:
+            reason = reply.get("fire_error") or "the launch reply does not contain a fire ID"
+            action = f"Check existing workflow fire records for {ids} before retrying ({reason})."
+        advice = "The launch outcome is unknown."
+    elif state == "native":
+        action = f"Run native_call in this session for {ids}."
+        advice = "This host starts the workflow through its native Workflow tool."
+    elif state == "refused":
+        cause = (reply.get("reason") or reply.get("fire_error") or fired.get("reason")
+                 or reply.get("refused") or fired.get("refused"))
+        action = f"Resolve the refusal: {cause}."
+        advice = "This request was refused."
+    elif state == "blocked":
+        blockers = json.dumps(reply.get("blockers") or [])
+        action = f"Wait for the engine to clear the blockers for spool {reply.get('spool_id')}: {blockers}."
+        advice = "The engine owns the queued submission."
+    else:
+        action = f"Start {ids} once with workflow.fire {json.dumps(reply['fire_params'])}"
+        advice = "The run is minted and ready to start."
+    reply.update(fire_id=fire_id, fire_state=state, next_action=action, advice=advice)
+
+
 @register_op("engine_ask.submit")
 def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
+    """Submit once through the existing gates and derive guidance from the resulting receipt."""
+    reply = _submit_reply(params, repo_root)
+    _guidance(reply)
+    return reply
+
+
+def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
     """Submit one ask or sizing through the shared gates; see the module docstring for the wire contract."""
     from coordinator_core.hooks._engine_ask_gates import submit_ask
 
     if not isinstance(params, dict):
         return {"refused": "bad-request", "reason": "engine_ask.submit takes an object of params."}
+    vibe_sid = None
+    evaluate = None
+    if not params:
+        from coordinator_core.session.caller_env import effective_caller_env
+
+        if raw_sid := effective_caller_env().get("VIBE_SESSION_ID"):
+            binding = _interactive_vibe_binding(repo_root, raw_sid)
+            if binding is None:
+                return {"refused": "gate-refused", "reason": "Default Vibe submit requires a verified interactive Vibe EM."}
+            vibe_sid, launch_cwd = binding
+            repo_root = _vibe_submit_worktree(vibe_sid, launch_cwd, repo_root)
+            if repo_root is None:
+                return {"refused": "gate-refused", "reason": "No Git worktree for this Vibe session's launch binding."}
+
+            from coordinator_core.hooks.submit_engine_ask import evaluate as evaluate_hook
+
+            def evaluate(payload):
+                # Keep the gate's own-repo check on the verified launch root for adoption-only sessions.
+                return evaluate_hook({**payload, "env": {"CLAUDE_PROJECT_DIR": str(repo_root)}})
+
     if not params and repo_root is not None:
         canonical = _canonical_params(Path(repo_root))
         if "refused" in canonical:
@@ -154,23 +398,45 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
             "refused": "bad-request",
             "reason": f"Unknown param(s): {', '.join(unknown)}. Accepted: {', '.join(sorted(_KNOWN_KEYS))}.",
         }
+    if vibe_sid is not None:
+        if _present(params.get("session_id")) and params["session_id"].strip() != vibe_sid:
+            return {"refused": "gate-refused", "reason": "The staged session must match the interactive Vibe EM."}
+        params = dict(params, session_id=vibe_sid, cwd=str(repo_root), repo=str(repo_root))
+        if not _present(params.get("caller")):
+            params["caller"] = "mistral-em"
     params = _with_bound_identity(params, repo_root)
     # Session UUIDs resolve through the owned external-host binding. Display
     # aliases may not yet be exported by the installed transport on this box.
     target = params.get("notify_to", params.get("session_id"))
     executor = params.get("executor", "headless")
-    backend = params["backend"] if "backend" in params else _caller_family(params.get("caller"))
-    identified = isinstance(params.get("session_id"), str) and bool(params["session_id"].strip())
-    backend_pending = backend is None and "backend" not in params and not identified
-    if backend is None and "backend" not in params and identified:
+    family = _em_family(repo_root) or _caller_family(params.get("caller"))
+    backend = params["backend"] if "backend" in params else family
+    missing = [name for name in ("session_id", "caller") if not _present(params.get(name))]
+    if backend is None and "backend" not in params:
+        missing.append("backend")
+    if missing:
+        hint = f"backend omitted and caller {params.get('caller')!r} names no family; pass backend ({'|'.join(BACKENDS)})."
+        if missing == ["backend"]:
+            return {"refused": "bad-request", "reason": hint}
         return {"refused": "bad-request",
-                "reason": f"backend omitted and caller {params.get('caller')!r} names no family; pass backend ({'|'.join(BACKENDS)})."}
-    if executor not in ("headless", "claude") or (backend not in BACKENDS and not backend_pending):
+                "reason": f"Identity unresolved: missing {', '.join(missing)}. Pass each, or run from an EM session the engine can authenticate. "
+                          f"caller is `<family>-em` ({', '.join(f + '-em' for f in BACKENDS)}), e.g. `grok-em` from a Grok EM; "
+                          f"backend is one of {'|'.join(BACKENDS)} and is omitted only when caller names a family."}
+    if executor not in ("headless", "claude") or backend not in BACKENDS:
         return {"refused": "bad-request", "reason": f"executor must be headless or claude; backend must be {'|'.join(BACKENDS)}."}
+    if "backend" in params and family is not None and backend != family:
+        return {"refused": "bad-request",
+                "reason": f"backend {backend!r} is not this EM's family ({family}); drop backend, the engine sets it."}
+    if executor == "claude" and family is not None and family != "claude":
+        return {"refused": "bad-request",
+                "reason": f"executor 'claude' is not this EM's family ({family}); drop executor, the engine sets it."}
     if target is not None and (not isinstance(target, str) or not target.strip()):
         return {"refused": "bad-request", "reason": "notify_to must be a non-empty peer name."}
     if not isinstance(params.get("fire", True), bool):
         return {"refused": "bad-request", "reason": "fire must be a boolean (default true; false mints without starting)."}
+    xs_refusal = _xs_writes_early_refusal(params, repo_root)
+    if xs_refusal is not None:
+        return {"refused": "gate-refused", "reason": xs_refusal}
     private_spec = None
     if params.get("private_engine") is not None and backend is not None:
         from coordinator_core.ops.workflow_fire.headless import validate_private_engine_config
@@ -181,6 +447,25 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
             private_spec = validate_private_engine_config(params["private_engine"], backend=backend)
         except ValueError as exc:
             return {"refused": "bad-request", "reason": str(exc)}
+    from dataclasses import asdict
+    from coordinator_core.ops.workflow_fire.issued_deadline import (
+        DeadlineRefused, bind_issued_run, current_issued_deadline,
+    )
+
+    bound = current_issued_deadline()
+    if bound is not None:
+        try:
+            bound.remaining_ns()
+        except DeadlineRefused as exc:
+            return {"refused": exc.code, "reason": f"Issued submit deadline refused ({exc.code})."}
+    queue_fire = {
+        "backend": backend, "executor": executor, "notify_to": target,
+        "caller_session_id": params.get("session_id"), "private_engine": private_spec,
+        "start": params.get("fire", True),
+        "headless_runner": params.get("fire", True) and executor == "headless",
+    }
+    if bound is not None:
+        queue_fire["issued_deadline"] = asdict(bound)
     reply = submit_ask(
         ask=params.get("ask"),
         sizing=params.get("sizing"),
@@ -191,8 +476,12 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
         repo=params.get("repo"),
         agent_id=params.get("agent_id"),
         require_em=True,
+        evaluate=evaluate,
         extras={k: params.get(k) for k in _EXTRA_KEYS},
+        queue_fire=queue_fire,
     )
+    if isinstance(reply, dict) and reply.get("queued"):
+        return reply
     if not isinstance(reply, dict) or (
         "refused" not in reply and not (reply.get("script_path") and reply.get("sha256"))
     ):
@@ -202,6 +491,8 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
         }
     if "refused" in reply:
         return reply
+    if bound is not None and reply.get("run_id") and reply.get("script_path"):
+        bind_issued_run(params["cwd"], reply["run_id"], reply["script_path"], bound)
     if backend == "codex":
         from coordinator_core.ops.workflow_fire.headless_em_grant import registered_launch_observation
         from coordinator_core.session.caller_env import effective_caller_env
@@ -240,9 +531,27 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
                             "Reconcile the returned fire ID before retrying."
                         )
                         break
+        except DeadlineRefused as exc:
+            reply["fire_error"] = f"{exc.code}: issued deadline refused launch"
+            reply["fire"] = {
+                "refused": exc.code,
+                "reason": f"Issued submit deadline refused launch ({exc.code}).",
+                "run_id": reply.get("run_id"),
+                "execution_started": False,
+            }
+            if reply.get("run_id"):
+                try:
+                    from coordinator_core.ask_spool.drain import _halt_minted_without_dispatch
+
+                    _halt_minted_without_dispatch(
+                        Path(params["cwd"]), reply["run_id"], params.get("session_id"), 0.0,
+                        cause=exc.code, halted=exc.code,
+                    )
+                except Exception:
+                    pass
         except SpawnIndeterminate as exc:
             reply["fire_error"] = str(exc)
             reply["fire"] = {"state": "indeterminate", "run_id": exc.run_id, "error": exc.error}
-        except Exception as exc:  # the submit stands; the caller fires by hand with the handle
+        except Exception as exc:  # the minted run survives an indeterminate launch
             reply["fire_error"] = f"{type(exc).__name__}: {exc}"
     return reply

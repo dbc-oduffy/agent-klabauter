@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# sizing-assemble — CLI trampoline over claude-klabauter
+# sizing-assemble — CLI trampoline over agent-klabauter
 # coordinator_core.sizing_assemble (the computed-skill assembler for
 # `/sizing`'s route table). Direct-import variant (template-variant #1,
 # mirrors coordinator/bin/pickup-assemble): a plain in-process function
@@ -59,11 +59,11 @@ def _floor_gate(argv: list[str]):
         return None
     import json
 
-    from entry_point_shim import _cc_invoke_resolve_claude_klabauter_root
+    from entry_point_shim import _cc_invoke_resolve_agent_klabauter_root
 
     # Engine root first: `coordinator_core.ops` caches an import failure for the life of the process.
     try:
-        root = _cc_invoke_resolve_claude_klabauter_root()()
+        root = _cc_invoke_resolve_agent_klabauter_root()()
     except RuntimeError:
         return None
     if root not in sys.path:
@@ -92,10 +92,10 @@ def _recording_writes(argv: list[str]):
     """
     if _flag(argv, "--write") is None:
         return contextlib.nullcontext()
-    from entry_point_shim import _cc_invoke_resolve_claude_klabauter_root
+    from entry_point_shim import _cc_invoke_resolve_agent_klabauter_root
 
     try:
-        root = _cc_invoke_resolve_claude_klabauter_root()()
+        root = _cc_invoke_resolve_agent_klabauter_root()()
     except RuntimeError:
         return contextlib.nullcontext()
     if root not in sys.path:
@@ -127,10 +127,10 @@ def _install_interaction_mode_resolver(argv: list[str]) -> None:
     """
     if _flag(argv, "--interaction-mode") is not None or "--help" in argv or "-h" in argv:
         return
-    from entry_point_shim import _cc_invoke_resolve_claude_klabauter_root
+    from entry_point_shim import _cc_invoke_resolve_agent_klabauter_root
 
     try:
-        root = _cc_invoke_resolve_claude_klabauter_root()()
+        root = _cc_invoke_resolve_agent_klabauter_root()()
     except RuntimeError:
         return
     if root not in sys.path:

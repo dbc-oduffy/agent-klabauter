@@ -229,8 +229,9 @@ def test_reparse_script_drift_refused_before_read(tmp_path, monkeypatch):
     script = tmp_path/'work.js'
     script.write_text(render_marker(CommitRequest(chunks=(ChunkCommit('one', 'one', paths=('a.py',)),))))
     contract = F.snapshot_contract(tmp_path, script)
-    original = Path.is_symlink
-    monkeypatch.setattr(Path, 'is_symlink', lambda path: True if path == script else original(path))
+    original = Path.lstat
+    monkeypatch.setattr(Path, 'lstat', lambda path: NS(st_mode=original(path).st_mode, st_file_attributes=0x400)
+                        if path == script else original(path))
     original_open = Path.open
     def forbidden_open(path, *args, **kwargs):
         if path == script:
@@ -474,9 +475,85 @@ def test_durable_scope_survives_twin_retirement_and_rejects_changed_root(tmp_pat
     durable = F.durable_landing_contract(tmp_path, staged, issued)
     twin.unlink()
     F.verify_contract(tmp_path, durable)
+    assert F.verify_durable_scope(tmp_path, staged, issued) == durable
+    with pytest.raises(FileNotFoundError):
+        F.durable_landing_contract(tmp_path, staged, issued)
     root.write_text('changed\n')
     with pytest.raises(F.FinalizerRefused, match='changed after fire'):
         F.verify_contract(tmp_path, durable)
+    with pytest.raises(F.RootPinRefused):
+        F.verify_durable_scope(tmp_path, staged, issued)
+
+
+@pytest.mark.parametrize('damage', ['leaf', 'parent', 'link', 'reparse', 'backing'])
+def test_only_missing_staged_leaf_is_retirement_candidate(tmp_path, monkeypatch, damage):
+    from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, StageManifest
+    from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+
+    staged_dir = tmp_path / 'scratch'
+    staged_dir.mkdir()
+    twin = staged_dir / 'staged.mjs'
+    marker = tmp_path / 'request.txt'
+    marker.write_text(render_marker(CommitRequest(chunks=(ChunkCommit('C1', 'row', paths=('a.py',)),))),
+                      encoding='utf-8')
+    manifest = StageManifest(run_dir='state/warp/one', rows=(), review_declared_paths=('a.py',),
+                             marker_path=marker.name)
+    (tmp_path / 'manifest.json').write_text(F._json(manifest.to_json()), encoding='utf-8')
+    twin.write_text(ASK_MANIFEST_MARKER + 'manifest.json\n', encoding='utf-8')
+    staged = F.snapshot_contract(tmp_path, twin)
+    F.verify_contract(tmp_path, staged, allow_retired=True)
+
+    if damage == 'backing':
+        marker.unlink()
+    elif damage == 'reparse':
+        lstat = Path.lstat
+
+        def reparse(path):
+            if path == staged_dir:
+                return NS(st_mode=lstat(path).st_mode, st_file_attributes=0x400)
+            return lstat(path)
+
+        monkeypatch.setattr(Path, 'lstat', reparse)
+    else:
+        twin.unlink()
+        if damage == 'parent':
+            staged_dir.rmdir()
+        elif damage == 'link':
+            try:
+                twin.symlink_to(tmp_path / 'does-not-exist')
+            except OSError:
+                pytest.skip('symlink creation unavailable')
+
+    if damage == 'leaf':
+        with pytest.raises(F.StagedLeafMissing):
+            F.verify_contract(tmp_path, staged, allow_retired=True)
+    else:
+        with pytest.raises((F.FinalizerRefused, FileNotFoundError)) as error:
+            F.verify_contract(tmp_path, staged, allow_retired=True)
+        assert not isinstance(error.value, F.StagedLeafMissing)
+
+
+def test_retired_twin_keeps_original_backing_digest(tmp_path):
+    from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+    from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, StageManifest
+
+    root, twin = tmp_path / 'root.mjs', tmp_path / 'twin.mjs'
+    marker = tmp_path / 'request.txt'
+    marker.write_text(render_marker(CommitRequest(chunks=(ChunkCommit('C1', 'row', paths=('a.py',)),))),
+                      encoding='utf-8')
+    manifest = StageManifest(run_dir='state/warp/one', rows=(), review_declared_paths=('a.py',),
+                             marker_path=marker.name)
+    (tmp_path / 'manifest.json').write_text(F._json(manifest.to_json()), encoding='utf-8')
+    root.write_text(ASK_MANIFEST_MARKER + 'manifest.json\n', encoding='utf-8')
+    twin.write_bytes(root.read_bytes())
+    staged = F.snapshot_contract(tmp_path, twin)
+    issued = {'script_path': str(root), 'script_sha256': hashlib.sha256(root.read_bytes()).hexdigest()}
+    twin.unlink()
+    F.verify_durable_scope(tmp_path, staged, issued)
+    with marker.open('a', encoding='utf-8') as stream:
+        stream.write('\n')
+    with pytest.raises(F.FinalizerRefused, match='landing scope'):
+        F.verify_durable_scope(tmp_path, staged, issued)
 
 
 def test_only_unchanged_issued_sizing_can_accompany_reviewed_product(host):

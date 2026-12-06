@@ -33,8 +33,15 @@ def _entry(root, rel, *, run_id, authored_by=SID) -> None:
 
 def _record(root, run_id=RUN, *, plan_rel=PLAN, memo=None, batons=("b.md",), entry: str | None = "archive/completed/202610/e.md",
             legs=("review", "plan-reconciliation", "completion-entry", "baton-ship", "baton-drain",
-                  "memo-lifecycle", "post-close"), session=SID) -> None:
+                  "memo-lifecycle", "post-close"), session=SID, own_baton: bool = True) -> None:
     settled = {leg: LegResult("ran", "") for leg in legs}
+    from coordinator_core.ops.dispatch_emit import ask_contract
+
+    for rel in batons:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("---\ntitle: b\n---\n", encoding="utf-8")
+    if batons and own_baton:
+        ask_contract.write_run_baton(root, run_id, batons[0])
     if entry:
         _entry(root, entry, run_id=run_id)
     rc.write_close_job(
@@ -168,6 +175,17 @@ def test_sweeps_are_held_back_by_an_undischarged_ship_directive(tmp_path: Path) 
     payload = _run(tmp_path, ds)
     assert {_stamps(ds)[s] for s in sweeps} == {None}
     assert set(sweeps) <= set(payload["outstanding"])
+
+
+def test_a_claimed_baton_the_run_did_not_deliver_is_not_discharged_by_the_ship_leg(tmp_path: Path) -> None:
+    _record(tmp_path, batons=("state/handoffs/own.md", "state/handoffs/foreign.md"))
+    sweeps = ("d-sweep-terminal-handoffs", "d-sweep-terminal-sizings")
+    ds = _ds("d-ship-consumed-handoff:own.md", "d-ship-consumed-handoff:foreign.md", *sweeps)
+    payload = _run(tmp_path, ds)
+    stamps = _stamps(ds)
+    assert stamps["d-ship-consumed-handoff:own.md"] == RUN
+    assert stamps["d-ship-consumed-handoff:foreign.md"] is None
+    assert {stamps[s] for s in sweeps} == {None} and set(sweeps) <= set(payload["outstanding"])
 
 
 def test_memo_directives_discharge_only_for_the_runs_source_memo(tmp_path: Path) -> None:

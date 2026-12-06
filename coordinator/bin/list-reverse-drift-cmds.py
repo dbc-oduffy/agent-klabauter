@@ -30,7 +30,7 @@
 #   1  — TRANSPORT failure (engine-root resolution or import failed) — this
 #        trampoline's OWN exit code, distinct from the ported module's 0/2/3
 #        business codes (addendum rule 3b: this is a fail-loud gate feeder —
-#        Step 4g must not misclassify a claude-klabauter-link outage as "no copy_install
+#        Step 4g must not misclassify a agent-klabauter-link outage as "no copy_install
 #        plugins registered" (0) or "misconfigured registry" (3)). Lowest
 #        unused business code.
 #
@@ -42,18 +42,18 @@ import os
 import sys
 
 
-def _prepare_claude_klabauter_root() -> None:
+def _prepare_agent_klabauter_root() -> None:
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
 
 
 def main(argv: "list[str] | None" = None) -> int:
     try:
-        _prepare_claude_klabauter_root()
+        _prepare_agent_klabauter_root()
     except RuntimeError as exc:
-        print(f"list-reverse-drift-cmds.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"list-reverse-drift-cmds.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
 
     from coordinator_core.cli_entry import run_op_main

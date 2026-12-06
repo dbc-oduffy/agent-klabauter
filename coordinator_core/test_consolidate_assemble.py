@@ -33,7 +33,7 @@ def _batched_unique(args, commits_for, input=None):
     `commits_for(ref)` -> that ref's `<sha> <subject>` lines, newest first, as a linear chain.
     """
     sep = "\x1f"
-    if args == ["log", "--no-walk=unsorted", "--stdin"]:
+    if args[:2] == ["log", "--no-walk=unsorted"] and "--stdin" in args:
         return SimpleNamespace(returncode=0, stdout=_show_stdout((input or "").split()), stderr="")
     if args[0] == "log" and len(args) > 1 and args[1].startswith("--format="):
         rows: dict[str, str] = {}
@@ -187,6 +187,22 @@ class TestBrief:
             "next_move",
         }
 
+    def test_summary_trims_gates_to_counts_and_judgment_points_to_ids(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        run_git = self._stub(
+            monkeypatch,
+            branch_lines="* current\n  main\n  stale\n",
+            worktree_stdout=f"worktree {tmp_path}\nHEAD abc\nbranch refs/heads/current\n",
+            unique_commits=["abc123 a commit"],
+        )
+        full = consolidate_assemble.brief(repo_root=tmp_path, run_git=run_git)
+        compact = consolidate_assemble.brief(repo_root=tmp_path, run_git=run_git, summary=True)
+        assert compact["gates"]["branch_count"] == len(full["gates"]["branches"])
+        assert "branches" not in compact["gates"] and "relations" not in compact["gates"]
+        assert compact["judgment_points"] == [{"id": jp["id"]} for jp in full["judgment_points"]]
+        assert all(set(d) <= {"op", "branch"} for d in compact["directives"])
+        import json as _json
+        assert len(_json.dumps(compact)) < len(_json.dumps(full))
+
     def test_zero_unique_commits_yields_delete_only_directive_no_judgment(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         run_git = self._stub(
             monkeypatch,
@@ -198,7 +214,7 @@ class TestBrief:
         assert {d["cli"] for d in do["directives"]} >= {"delete-only", "fetch-prune"}
         assert not any(jp["id"].startswith("j-absorb-") for jp in do["judgment_points"])
 
-    def test_unique_commits_yield_absorb_judgment_point_recommendation_none(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def test_unique_commits_without_file_data_yield_absorb_point_with_missing_evidence(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         run_git = self._stub(
             monkeypatch,
             branch_lines="* current\n  main\n  stale\n",
@@ -209,6 +225,8 @@ class TestBrief:
         absorb_jps = [jp for jp in do["judgment_points"] if jp["id"] == "j-absorb-stale"]
         assert len(absorb_jps) == 1
         assert absorb_jps[0]["recommendation"] is None
+        assert "touch no files" in absorb_jps[0]["evidence"]["missing_evidence"]
+        assert absorb_jps[0]["reason"] == "insufficient-evidence"
         cherry_pick_directives = [d for d in do["directives"] if d["id"] == "d-absorb-stale"]
         assert cherry_pick_directives[0]["cli"] == "merge-and-delete"
         assert cherry_pick_directives[0]["depends_on"] == "j-absorb-stale"
@@ -314,7 +332,7 @@ class TestBrief:
         stale = [b for b in do["gates"]["branches"] if b["category"] == "mine-stale"]
         assert len(stale) == 2
 
-        inspect_calls = [args for args in calls if args == ["log", "--no-walk=unsorted", "--stdin"]]
+        inspect_calls = [args for args in calls if args[:2] == ["log", "--no-walk=unsorted"] and "--stdin" in args]
         assert len(inspect_calls) == 1
         assert stdin_by_call == ["aaa111\nbbb222\nccc333\n"]
 
@@ -359,6 +377,8 @@ class TestBrief:
             if args[0] == "for-each-ref":
                 out = _refs("current", "main", "other-a", "other-b", "other-c")
                 return SimpleNamespace(returncode=0, stdout=out, stderr="")
+            if args[:2] == ["merge-base", "--is-ancestor"]:
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
             if args[0] == "branch" and args[1] == "--merged":
                 return SimpleNamespace(returncode=0, stdout="  other-a\n  other-b\n", stderr="")
             if args[0] == "worktree" and args[1] == "list":
@@ -387,7 +407,7 @@ class TestBrief:
         assert len(for_each_ref_calls) == 1
         assert len(merged_calls) == 1
         assert log_dash1_calls == []
-        assert merge_base_calls == []
+        assert merge_base_calls == [["merge-base", "--is-ancestor", "main", "current"]]
 
         wt_categories = {w["branch"]: w["category"] for w in do["gates"]["worktrees"]}
         assert wt_categories["other-a"] == "stale-absorbed"
@@ -397,7 +417,7 @@ class TestBrief:
         def run_git(args, cwd):
             raise AssertionError(f"unexpected git call: {args}")
 
-        assert consolidate_assemble.inspect_commits(run_git, tmp_path, []) == {}
+        assert consolidate_assemble.inspect_commits(run_git, tmp_path, []) == ({}, {})
 
     def test_others_branch_with_commits_is_an_absorb_directive(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         run_git = self._stub(
@@ -551,6 +571,7 @@ class TestApplyDispatchTable:
     def test_no_session_id_is_transport_fail(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
         exit_code, report = consolidate_apply.apply(repo_root=tmp_path)

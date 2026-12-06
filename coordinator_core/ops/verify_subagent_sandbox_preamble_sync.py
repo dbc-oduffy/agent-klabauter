@@ -33,7 +33,7 @@ Sentinel pair (exact strings):
     <!-- BEGIN subagent-sandbox-preamble (synced from snippets/subagent-sandbox-preamble.md) -->
     <!-- END subagent-sandbox-preamble -->
 
-Exit codes (fail-loud drift-gate script — a claude-klabauter-link/transport failure is
+Exit codes (fail-loud drift-gate script — a agent-klabauter-link/transport failure is
 handled entirely by the DoE-side trampoline BEFORE this module is reached,
 and uses a dedicated code, 3, that collides with none of the codes below —
 see the trampoline's own comment block):
@@ -99,7 +99,7 @@ Negative-spec (deliberate divergences / faithfully-reproduced oracle shape):
 
 from __future__ import annotations
 
-GENERATES = []  # writes into a fixed list of coordinator-content-repo coordinator/agents/*.md consumer files under coord_root (COORDINATOR_CONTENT_ROOT) -- a different repo, never a path inside claude-klabauter's own tree
+GENERATES = []  # writes into a fixed list of coordinator-content-repo coordinator/agents/*.md consumer files under coord_root (COORDINATOR_CONTENT_ROOT) -- a different repo, never a path inside agent-klabauter's own tree
 
 import os
 import re
@@ -160,7 +160,7 @@ _CONSUMER_ROLE_MAP: "OrderedDict[str, str]" = OrderedDict(
     ]
 )
 
-#: Variant/template types this cohort actually uses (subset of claude-klabauter's
+#: Variant/template types this cohort actually uses (subset of agent-klabauter's
 #: provision_report.TEMPLATE_TYPES — run-report/staff-eng-review consumers are
 #: excluded from this cohort entirely, see module docstring).
 VARIANT_TYPES: Tuple[str, ...] = ("review-findings", "assessment")

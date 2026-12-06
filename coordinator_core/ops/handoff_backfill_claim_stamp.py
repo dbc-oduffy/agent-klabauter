@@ -8,7 +8,7 @@ parent's own frontmatter, which still says `ready_to_fire`), and
 `handoff.reconcile_close_terminal` refuses because a live lineage edge makes
 `closed_reason: displaced` schema-forbidden (that op's own step-0 guard names
 this exact gap as a KNOWN GAP it declines to solve, on the explicit grounds
-that "DR-242's discriminator is claude-klabauter's to own"). This op is the
+that "DR-242's discriminator is agent-klabauter's to own"). This op is the
 verb that closes the gap FROM THE OTHER SIDE: instead of routing around
 DR-242, it makes the frontmatter record accurate, so the gate then passes
 honestly on its own terms — `supersede` afterwards runs completely
@@ -61,7 +61,7 @@ Negative-spec (Anti-scope, this plan):
     `archive_stamp`'s own realization-correction path already honours (a
     correction clause folded into an existing free-text field rather than a
     new key, because handoff frontmatter SHAPE is coordinator-claude's
-    contract, not claude-klabauter's).
+    contract, not agent-klabauter's).
   - Does NOT touch DR-242, `archival.claimed_or_shipped[_at_path]`, or the
     `supersede` gate in any way — those are called read-only, or not at all.
   - Does NOT write `shipped_in` (DR-096: `archive_stamp.stamp_shipped_in` is

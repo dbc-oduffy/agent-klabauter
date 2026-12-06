@@ -5,8 +5,8 @@ fail-open exposure window.
 
 Ported from the coordinator content repo's `coordinator/bin/measure-listener-availability.py` (W3-C1,
 `docs/plans/2026-09-18-doe-holds-no-scripts.md`). One path-resolution seam changed (§ Path
-resolution): DoE's copy resolved "the claude-klabauter engine clone" as a SIBLING repo, via a
-machine-local registry key (`repos.claude_klabauter`) read through a settings-home ladder --
+resolution): DoE's copy resolved "the agent-klabauter engine clone" as a SIBLING repo, via a
+machine-local registry key (`repos.agent_klabauter`) read through a settings-home ladder --
 `_settings_home`, `_read_registry_key`, `_resolve_engine_root` below, all deleted, not ported
 (§ Path resolution: "`_engine_root` imports are deleted, not ported"). That whole mechanism
 existed only because DoE and the engine were two different repos on the box; now that this
@@ -17,10 +17,10 @@ the same resolution `coordinator/bin/goal-kr-evidence.py` already uses. `--engin
 clone) but now default to this repo's own root instead of a registry lookup.
 
 Purpose: docs/plans/2026-08-25-measure-the-http-transport-fail-open-exp.md, chunk C2. project-
-Claude-klabauter's C14b wants a Bash PreToolUse guard moved onto Claude Code's `type: "http"` hook transport,
+Agent-klabauter's C14b wants a Bash PreToolUse guard moved onto Claude Code's `type: "http"` hook transport,
 which fails open (guard silently stops guarding) whenever its listener is unreachable. No listener
 exists yet -- C1 (docs/research/2026-08-25-http-listener-availability.md) established that a
-listener living inside claude-klabauter's warm engine would be up exactly when that engine process is, and
+listener living inside agent-klabauter's warm engine would be up exactly when that engine process is, and
 that the engine is NOT a long-lived daemon: it is ephemeral by design, spawned lazily and dying
 every few minutes (median generation life ~5.6-5.7min per the warm-engine door's own README and
 `coordinator_core.orientation.warm_health_signal`). This module measures that process's naturally-
@@ -82,7 +82,7 @@ writes; it does not apply here because this file never dials http.
 
 MULTI-OS COVERAGE. Windows (the box this plan runs on) is exercised end-to-end via
 `coordinator_core.warm.election.pipe_name` / `.warm.client.engine_token`, both imported read-only
-from the resolved claude-klabauter engine clone. `client.py` also carries a POSIX arm
+from the resolved agent-klabauter engine clone. `client.py` also carries a POSIX arm
 (`election.socket_path`, an `AF_UNIX` connect) that this module's `_probe_posix` mirrors for parity
 -- unexercised on this box (no POSIX host available here to run it against a live server) and
 carrying the same "not verified on other OSes" caveat the plan's own Out-of-scope section states

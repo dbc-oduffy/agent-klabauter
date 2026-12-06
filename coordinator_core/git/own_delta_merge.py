@@ -34,6 +34,12 @@ def _collide(a: _Edit, b: _Edit) -> bool:
     return a1 < b2 and b1 < a2
 
 
+def too_large(pre: bytes, post: bytes, head: bytes) -> bool:
+    """True when any of the three images exceeds MAX_MERGE_LINES, the size past which no merge is attempted
+    (`apply_own_delta` returns None and `conflict_hunks` returns [] for it)."""
+    return any(len(x.splitlines()) > MAX_MERGE_LINES for x in (pre, post, head))
+
+
 def apply_own_delta(pre: bytes, post: bytes, head: bytes) -> Optional[bytes]:
     """Apply the pre->post delta onto head; None when a hunk collides with a head change.
 
@@ -48,9 +54,9 @@ def apply_own_delta(pre: bytes, post: bytes, head: bytes) -> Optional[bytes]:
     """
     if pre == head:
         return post
-    if pre == post:
+    if pre == post or post == head:
         return head
-    if any(len(x.splitlines()) > MAX_MERGE_LINES for x in (pre, post, head)):
+    if too_large(pre, post, head):
         return None
     base = pre.splitlines(keepends=True)
     ours = _edits(base, post.splitlines(keepends=True))
@@ -77,7 +83,7 @@ def conflict_hunks(pre: bytes, post: bytes, head: bytes) -> List[dict]:
     """The hunks `apply_own_delta` refuses: each run edit that collides with a head edit, as
     `{"base_lines": "i1+1-i2", "run": [...], "head": [...]}` (1-based, base line numbers; text decoded
     with replacement, at most 5 lines each). Empty when the merge applies or a side is over the cap."""
-    if any(len(x.splitlines()) > MAX_MERGE_LINES for x in (pre, post, head)):
+    if too_large(pre, post, head):
         return []
     base = pre.splitlines(keepends=True)
     theirs = _edits(base, head.splitlines(keepends=True))

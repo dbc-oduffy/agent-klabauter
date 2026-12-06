@@ -6,18 +6,27 @@ the method ("run ue_build_job.py") takes the choice of method from the routed ag
 agent that assesses the work. The brief is `tool_input.prompt` for Agent and `tool_input.script`
 for Workflow; a `scriptPath` is the engine's emitted script and is not linted.
 
+Second leg, independent of the route table: an Agent call that resolves to `general-purpose`
+(omitted, blank or named) and a Workflow `agent()` call with no literal `agentType` (or
+`general-purpose`) start an all-tools worker. It draws a warn-only advisory naming the narrow
+types this box has (`support.narrow_agent_type`); never a deny, never a rewrite. A Workflow
+`scriptPath` is read (cwd-relative, 1 MB cap) unless an engine receipt `<script>.emitted.json`
+sits beside it.
+
 Forwarder contract. `evaluate(payload, env=None, repo_root=None) -> dict` is the one body behind the
 registered op and the seam a thin external hook script forwards to. Table level `warn` returns an
 allow + additionalContext advisory; `strict` returns a deny resolved through `apply_guard_level`
-(guard name `guard-brief-prescribed-method`). No table, no `brief_lint`, no match, or any internal
-error returns `{}`. No subprocess.
+(guard name `guard-brief-prescribed-method`). A method deny stands unchanged; a method advisory
+gains the type text; the type text alone is `context_only`. No table, no `brief_lint`, no match,
+or any internal error returns `{}` for that leg; each leg fails open on its own. No subprocess.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Mapping, Optional
 
-from coordinator_core._hook_envelope import allow_advisory, deny, no_advisory, payload_of
+from coordinator_core._hook_envelope import allow_advisory, context_only, deny, no_advisory, payload_of
 from coordinator_core.ipc import register_op
 from coordinator_core.machine_profile import apply_guard_level
 
@@ -58,10 +67,102 @@ def evaluate(
         return no_advisory()
 
 
+_SCRIPT_READ_CAP = 1_000_000
+_TYPE_ROLE = {
+    "Explore": "search",
+    "Plan": "design",
+    "coordinator:executor": "edits",
+    "coordinator:op-relay": "one op",
+}
+
+
+def _workflow_script(params: dict, tool_input: Mapping) -> str:
+    script = tool_input.get("script")
+    if isinstance(script, str) and script.strip():
+        return script
+    raw = tool_input.get("scriptPath")
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    path = Path(raw)
+    cwd = params.get("cwd")
+    if not path.is_absolute() and isinstance(cwd, str) and cwd:
+        path = Path(cwd) / path
+    if path.with_name(path.name + ".emitted.json").exists():
+        return ""
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        return fh.read(_SCRIPT_READ_CAP)
+
+
+def _all_tools_count(params: dict, tool_input: Mapping) -> int:
+    from coordinator_core.hooks.support import narrow_agent_type
+
+    tool = params.get("tool_name")
+    if tool == "Agent":
+        return 1 if narrow_agent_type.all_tools_agent_call(tool_input) else 0
+    if tool == "Workflow":
+        script = _workflow_script(params, tool_input)
+        return narrow_agent_type.untyped_agent_calls(script) if script else 0
+    return 0
+
+
+def _type_advisory(params: dict, tool_input: Mapping) -> str:
+    try:
+        count = _all_tools_count(params, tool_input)
+        if not count:
+            return ""
+        from coordinator_core.hooks.support import narrow_agent_type
+
+        types = ", ".join(
+            f"{name} ({_TYPE_ROLE[name]})" if name in _TYPE_ROLE else name
+            for name in narrow_agent_type.narrow_types()
+        )
+    except Exception:
+        return ""
+    noun = "dispatch" if count == 1 else "dispatches"
+    return f"{count} all-tools {noun} (no type or general-purpose). Name a narrow type: {types}."
+
+
+def _compose(method: dict, type_text: str) -> dict:
+    if not type_text:
+        return method
+    hso = method.get("hookSpecificOutput") if isinstance(method, dict) else None
+    if not isinstance(hso, dict):
+        return context_only("PreToolUse", type_text)
+    if hso.get("permissionDecision") == "deny":
+        return method
+    merged = dict(method)
+    merged["hookSpecificOutput"] = {
+        **hso,
+        "additionalContext": f"{hso.get('additionalContext', '')}\n\n{type_text}",
+    }
+    return merged
+
+
+def evaluate_method_lint(payload: dict, repo_root=None) -> dict:
+    """The route-table method lint alone, for a host whose spawn carries no Claude agent type."""
+    try:
+        params = dict(payload_of(payload))
+        tool_input = params.get("tool_input")
+        if not isinstance(tool_input, Mapping):
+            return no_advisory()
+        return _method_lint(params, tool_input, repo_root)
+    except Exception:
+        return no_advisory()
+
+
 def _evaluate(params: dict, repo_root) -> dict:
     tool_input = params.get("tool_input")
     if not isinstance(tool_input, Mapping):
         return no_advisory()
+    type_text = _type_advisory(params, tool_input)
+    try:
+        method = _method_lint(params, tool_input, repo_root)
+    except Exception:
+        method = no_advisory()
+    return _compose(method, type_text)
+
+
+def _method_lint(params: dict, tool_input: Mapping, repo_root) -> dict:
     brief = _brief_of(params.get("tool_name"), tool_input)
     if brief is None:
         return no_advisory()

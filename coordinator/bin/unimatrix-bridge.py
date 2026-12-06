@@ -42,7 +42,7 @@ from contextvars import ContextVar
 
 IS_WIN = sys.platform == "win32"
 LOOPBACK = "localhost"
-SESSIONS = "~/.claude/sessions"
+SESSIONS = ""  # empty: resolve as the roster does (_sessions_dir); tests pin a directory here
 # Registry field the mirror entries carry for the far session's real socket.
 FAR_SOCKET_FIELD = "macSocketPath"
 BOX_FIELD = "unimatrixBox"  # the peer contract's mirror-row box stamp
@@ -54,8 +54,12 @@ bound_ino = None  # inode of the endpoint socket this bridge bound (unix only)
 
 
 def settings_home() -> Path:
-    env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return Path(env) if env and env.strip() else Path.home() / ".coordinator-claude-settings"
+    env, base = os.environ.get("COORDINATOR_SETTINGS_HOME"), Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    if env and env.strip():
+        stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return new if stale else Path(env)
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def default_key():
@@ -63,6 +67,14 @@ def default_key():
     home = settings_home()
     cands = [home / ".secrets" / "ssh" / "unimatrix-zero", home / "group-em" / ".secrets" / "ssh" / "unimatrix-zero"]
     return str(next((c for c in cands if c.is_file()), cands[0]))
+
+
+def _sessions_dir():
+    """The session registry the roster reads (`unimatrix-roster.py` sessions_dir): `$CLAUDE_CONFIG_DIR/sessions`, else `~/.claude/sessions`."""
+    if SESSIONS:
+        return os.path.expanduser(SESSIONS)
+    config = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    return os.path.join(config, "sessions") if config else os.path.expanduser("~/.claude/sessions")
 
 
 def _roster():
@@ -246,7 +258,7 @@ def accept_loop(endpoint):
 
 def write_local(endpoint, data):
     """Deliver `data` to a local endpoint (named pipe on Windows, unix socket elsewhere)."""
-    data = _roster().authenticated_data(endpoint, data, os.path.expanduser(SESSIONS))
+    data = _roster().authenticated_data(endpoint, data, _sessions_dir())
     if IS_WIN:
         import win32file
         h = win32file.CreateFile(endpoint, win32file.GENERIC_READ | win32file.GENERIC_WRITE,
@@ -264,7 +276,7 @@ def _load(f):
     if not f.endswith(".json"):
         return None
     try:
-        with open(os.path.join(os.path.expanduser(SESSIONS), f), encoding="utf-8") as fh:
+        with open(os.path.join(_sessions_dir(), f), encoding="utf-8") as fh:
             return json.load(fh)
     except (OSError, ValueError):
         return None
@@ -294,7 +306,7 @@ def notify_sender(line, target, error) -> None:
     """
     reason = reason_of(error)
     tag = f" [reason: {reason}]" if reason else ""
-    if "unconfirmed" in error:
+    if _delivery_reason().delivery_unconfirmed(error, legacy_relay=True):
         _tell_sender(line, f"Delivery unconfirmed: your message to {target} may have reached the far box ({error}). Do not resend blindly.{tag}")
         return
     _tell_sender(line, f"Delivery failed: your message to {target} did not reach the far box ({error}). It was not delivered.{tag}")
@@ -406,7 +418,9 @@ def _target_of(mine) -> tuple:
     """(far pid, far session id, delivery-row target) for a mirror entry; the target leads with the mirror's name."""
     far_pid = str(mine.get("farPid") or os.path.basename(mine[FAR_SOCKET_FIELD]).removesuffix(".sock"))
     far_sid = mine.get("sessionId")
-    return far_pid, far_sid, f"{mine.get('name') or far_pid} (pid {far_pid}, session {far_sid})"
+    host = mine.get("hostPid")
+    shown_pid = host if type(host) is int and host > 0 else far_pid
+    return far_pid, far_sid, f"{mine.get('name') or far_pid} (pid {shown_pid}, session {far_sid})"
 
 
 _VERDICT = None
@@ -589,10 +603,12 @@ def _relay_deliver(buf, on_custody=None) -> None:
     marked = False
     for i, (line, (ok, unacked)) in enumerate(zip(lines, acks)):
         error = None
-        reached = reached_box = None
+        reached = reached_box = reached_session = None
         queued = bool(ok and i < len(replies) and replies[i].get("queued") is True)
+        injected = bool(ok and i < len(replies) and replies[i].get("injected") is True)
         if ok and i < len(replies):
             reached = replies[i].get("reached") if isinstance(replies[i].get("reached"), str) else None
+            reached_session = replies[i].get("reached_session") if isinstance(replies[i].get("reached_session"), str) else None
             reached_box = replies[i].get("reached_box") if isinstance(replies[i].get("reached_box"), str) else None
         if reached and not _roster_wrote_name(reached, far_name, cfg.remote, mine.get("box")):
             error = f"{TARGET_MISMATCH}: delivered to {reached} on {reached_box or 'the far box'}, addressed {far_name}"
@@ -610,7 +626,8 @@ def _relay_deliver(buf, on_custody=None) -> None:
             _mark_misroute()
             marked = True
         _record_outcome(line, target, ts, ms, error, box, transport, ref, reached=reached, reached_box=reached_box,
-                        acked=ok, misdelivered=bool(error and reached), queued=queued)
+                        acked=ok, misdelivered=bool(error and reached), queued=queued,
+                        injected=injected, reached_session=reached_session)
 
 
 _RESTARTED_FACE = {}
@@ -678,7 +695,7 @@ def _mark_misroute():
     if route:
         route.misrouted.set()
         return
-    path = os.path.join(os.path.expanduser(SESSIONS), f"{os.getpid()}.misroute")
+    path = os.path.join(_sessions_dir(), f"{os.getpid()}.misroute")
     try:
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     except FileExistsError:
@@ -725,7 +742,7 @@ def _ssh_relay(command, data) -> "subprocess.CompletedProcess":
         r.transport = "none"
         return r
     except Exception as e:  # any send-leg fault is a failed delivery, never a silent one
-        r = subprocess.CompletedProcess([], LOCAL_FAULT_EXIT, b"", f"{LOCAL_FAULT}: {type(e).__name__}: {e}".encode())
+        r = subprocess.CompletedProcess([], LOCAL_FAULT_EXIT, b"", f"{LOCAL_FAULT}: {type(e).__name__}: {e} [transport tried: {label}]".encode())
         r.transport = "none"  # raised in this process: nothing reached ssh
         return r
 
@@ -744,7 +761,8 @@ def _batch_replies(stdout):
 
 
 def _record_outcome(line, target, ts, ms, error, box="unknown", transport="none", ref=None,
-                    reached=None, reached_box=None, acked=False, misdelivered=False, queued=False) -> None:
+                    reached=None, reached_box=None, acked=False, misdelivered=False, queued=False,
+                    injected=False, reached_session=None) -> None:
     """Record one line's outcome; `digest` is the sha256 the far relay's receipt row carries for the same line.
 
     `box` is the mirror row's BOX_FIELD; `transport` is the leg label: `ssh`, `tunnel`, or `none` when refused before any ssh.
@@ -769,9 +787,11 @@ def _record_outcome(line, target, ts, ms, error, box="unknown", transport="none"
         row["reached"] = reached
     if queued and not error:
         row["queued"] = True
+    if injected and reached_session and not error:
+        row["injected"], row["reached_session"] = True, reached_session
     if error:
         row["error"] = error
-        if "unconfirmed" in error:
+        if _delivery_reason().delivery_unconfirmed(error, legacy_relay=True):
             row["unconfirmed"] = True
     record_delivery(row)
     shown = f"{ref} ({target})" if ref else target
@@ -846,7 +866,7 @@ def serve_one(conn) -> None:
 
 
 def _entries():
-    return [d for d in map(_load, os.listdir(os.path.expanduser(SESSIONS))) if d]
+    return [d for d in map(_load, os.listdir(_sessions_dir())) if d]
 
 
 def mirror_for(src, entries=None):
@@ -930,7 +950,76 @@ def _reply_mirror(msg, entries) -> "dict | None":
     return None
 
 
-def serve_return(c):
+_ROLE_CLAIM_RE = re.compile(r"(?<!unverified-)(from-role|role-box|role-status|role-reason)", re.I)
+
+
+_LOOKALIKE_TAG_RE = re.compile(r"<(?=/?cross-session-message(?![\w-])[^>]*>)", re.I)
+_LOOKALIKE_VERDICT_RE = re.compile(r"\[(?=[ \t]*Unimatrix[ \t]+sender[ \t]+role[ \t]*:[^\]\r\n]*\])", re.I)
+_WRAPPER_HEAD_RE = re.compile(r"""^\s*<cross-session-message(?:"[^"]*"|'[^']*'|[^>"'])*>""", re.I)
+_WRAPPER_TAIL_RE = re.compile(r"</cross-session-message[ \t]*>\s*\Z", re.I)
+
+
+def _escape_lookalikes(value, wrapped=True) -> object:
+    """`value` with every string in it escaped as `sender_role.escape_body` does, keeping a string's leading
+    wrapper header and its one closing tag. Standalone: it must run where the role code cannot."""
+    if isinstance(value, list):
+        return [_escape_lookalikes(v, False) for v in value]
+    if isinstance(value, dict):
+        return {k: _escape_lookalikes(v, False) for k, v in value.items()}
+    if not isinstance(value, str):
+        return value
+    head = _WRAPPER_HEAD_RE.match(value) if wrapped else None
+    head = head.group(0) if head else ""
+    rest = value[len(head):]
+    tail = _WRAPPER_TAIL_RE.search(rest) if head else None
+    cut = tail.start() if tail else len(rest)
+    body = _LOOKALIKE_VERDICT_RE.sub("&#91;", _LOOKALIKE_TAG_RE.sub("&lt;", rest[:cut]))
+    return head + body + rest[cut:]
+
+
+def drop_role_claim(frame) -> bytes:
+    """`frame` as a line with no usable role claim, for when the role code cannot run: the `senderRole`
+    field is dropped, every role attribute name in the frame is prefixed `unverified-` and look-alike
+    wrapper tags and verdict lines in the message content are escaped."""
+    out = {k: v for k, v in frame.items() if k.lower() != "senderrole"}
+    message = out.get("message")
+    if isinstance(message, dict) and "content" in message:
+        out["message"] = {**message, "content": _escape_lookalikes(message["content"])}
+    return _ROLE_CLAIM_RE.sub(r"unverified-\1", json.dumps(out)).encode() + b"\n"
+
+
+def annotate_return(buf) -> bytes:
+    """`buf` with the sender's role claim replaced by the verdict for far box `cfg.remote`; a leading auth line is kept.
+    A fault delivers the frame with the claim dropped."""
+    lines = buf.splitlines()
+    try:
+        msg = json.loads(lines[-1])
+    except (ValueError, IndexError):
+        return buf
+    if not isinstance(msg, dict):
+        return buf
+    head = b"".join(l + b"\n" for l in lines[:-1])
+    try:
+        role = _unimatrix_module("sender_role")
+    except Exception as e:  # noqa: BLE001
+        log.write(f"sender role load: {type(e).__name__}: {e}\n")
+        return head + drop_role_claim(msg)
+    try:
+        verdict = role.sender_role(msg, _entries(), getattr(cfg, "remote", None))
+    except Exception as e:  # noqa: BLE001 - a role fault never blocks delivery
+        log.write(f"sender role: {type(e).__name__}: {e}\n")
+        verdict = None
+    try:
+        out = role.annotate(msg, verdict)
+    except Exception as e:  # noqa: BLE001
+        log.write(f"sender role annotate: {type(e).__name__}: {e}\n")
+        return head + drop_role_claim(msg)
+    if out is msg:
+        return buf
+    return head + json.dumps(out).encode() + b"\n"
+
+
+def serve_return(c) -> None:
     # One message per connection. The local inbox only accepts a message whose
     # client is the process registered for its `from` sender, so a message
     # from another mirrored session is handed to that session's own bridge.
@@ -940,7 +1029,7 @@ def serve_return(c):
     c.close()
     if not buf.strip():
         return
-    data, port = localize_from(buf)
+    data, port = localize_from(annotate_return(buf))
     try:
         if port and port != cfg.return_port:
             log.write(f"handoff to bridge :{port}\n")
@@ -978,7 +1067,7 @@ def supervisor_gone():
 
 def drop_own_files(endpoint=True):
     """Remove this bridge's registry entry, peer key and (unix) endpoint unless `endpoint` is False."""
-    base = os.path.expanduser(SESSIONS)
+    base = _sessions_dir()
     try:
         names = [f for f in os.listdir(base) if f.startswith(f"{os.getpid()}.")]
     except OSError:

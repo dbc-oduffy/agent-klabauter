@@ -1,6 +1,6 @@
 """Unit tests for the in_fence_consumers dialect of coordinator_core.snippet_sync.verify.
 
-resolve-claude-klabauter-bin's consumer copies live INSIDE bash code fences, carrying
+resolve-agent-klabauter-bin's consumer copies live INSIDE bash code fences, carrying
 the mechanically-derived shell-comment sentinel dialect (`# BEGIN X` /
 `# END X`) rather than the registry's HTML form. These tests cover: dual-
 dialect discovery, exclusion of quoted/prose mentions and the canonical

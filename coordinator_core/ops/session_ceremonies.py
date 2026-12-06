@@ -234,7 +234,11 @@ def result(params: dict, repo_root=None) -> dict:
     run_dir = _run_dir(params.get("run_id", ""))
     path = run_dir / "result.json"
     if path.is_file():
-        return json.loads(path.read_text(encoding="utf-8"))
+        persisted = json.loads(path.read_text(encoding="utf-8"))
+        if persisted.get("run_id") != run_dir.name:
+            raise CallerFacingValidationError(
+                f"ceremony.result: {path} names run {persisted.get('run_id')!r}, not the requested {run_dir.name!r}")
+        return persisted
     if not (run_dir / "request.json").is_file():
         raise CallerFacingValidationError("ceremony.result: unknown run_id")
     child = run_dir / "child.json"

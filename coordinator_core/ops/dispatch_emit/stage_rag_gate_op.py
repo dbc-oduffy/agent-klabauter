@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Optional
 
@@ -72,8 +73,162 @@ def _worker_rows(wf: Path, labels: Optional[set]) -> list[dict]:
     return rows
 
 
+EXCUSED_HALTED_SEGMENT = "halted_segment"
+EXCUSED_RESCOUT = "rescout"
+_RESCOUT_STAGE = "rescout"
+_SCOUT_PREFIX = "scout"
+
+
+def _launch_text(head: str) -> str:
+    """The first user message of a transcript head, else the head itself, with every backslash a slash."""
+    text = head
+    for line in head.splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and rec.get("type") == "user":
+            content = (rec.get("message") or {}).get("content")
+            if isinstance(content, list):
+                content = " ".join(str(b.get("text") or "") for b in content if isinstance(b, dict))
+            if isinstance(content, str) and content:
+                text = content
+            break
+    return text.replace("\\\\", "/").replace("\\", "/")
+
+
+def _segments_named(text: str, base: str, segment_dirs: list[str]) -> Optional[tuple[str, ...]]:
+    """Segments whose `<base>/<seg>/` path the launch text names; `()` is the root segment; None when it names `<base>/` not at all."""
+    stem = re.escape(base)
+    if not re.search(rf"(?<![\w.-]){stem}/", text):
+        return None
+    return tuple(sorted(s for s in segment_dirs if re.search(rf"(?<![\w.-]){stem}/{re.escape(s)}/", text)))
+
+
+def _halted_ids(rows: list[dict], wf_dirs: list[Path], halted_segments: list[str], segment_dirs: list[str],
+                scratch_dir: str) -> tuple[set, dict]:
+    """`(halted agent ids, {agent_id: segment key})` from each agent's launch prompt; ({}, {}) when segment data is absent.
+
+    A row is halted when the segments it names are non-empty and all halted; one naming `<scratch>/`
+    and no segment is the root segment, halted when a halted name is absent from `segment_dirs`.
+    """
+    base = scratch_dir.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    if not (base and segment_dirs and scratch_dir):
+        return set(), {}
+    halted = set(halted_segments)
+    root_halted = bool(halted - set(segment_dirs))
+    ids: set = set()
+    keys: dict = {}
+    for r in rows:
+        agent_id = str(r.get("agent_id") or "")
+        if not agent_id:
+            continue
+        head = next((_head(wf / f"agent-{agent_id}.jsonl", _HEAD_BYTES) for wf in wf_dirs
+                     if (wf / f"agent-{agent_id}.jsonl").is_file()), "")
+        named = _segments_named(_launch_text(head), base, segment_dirs)
+        if named is None:
+            continue
+        keys[agent_id] = named
+        if (named and set(named) <= halted) or (not named and root_halted):
+            ids.add(agent_id)
+    return ids, keys
+
+
+def _label_parts(label: str) -> tuple[str, str]:
+    """`(subject, stage)` of a `[<subject>:]<stage>[:<n>][:fallback]` agent label."""
+    parts = label.split(":")
+    if parts and parts[-1] == "fallback":
+        parts.pop()
+    if len(parts) > 1 and parts[-1].isdigit():
+        parts.pop()
+    return ":".join(parts[:-1]), (parts[-1] if parts else "")
+
+
+def excused_rows(rows: list[dict], roles: dict, halted_ids: set, segment_of: dict) -> dict:
+    """`{agent_id: reason}` of gated rows excused from the rag gate.
+
+    A gated row in `halted_ids` is `halted_segment` (checked first). A silent gated scout stage row
+    is `rescout` when its subject and segment hold at least one `rescout` row and every such row
+    made example-retrieval-repo calls. A row with unknown calls (None) is never excused.
+    """
+    live = [r for r in rows if isinstance(r, dict) and r.get("rag_calls") is not None
+            and r.get("agent_id") and rag_use.is_gated(r.get("agent_type"), roles)]
+    groups: dict = {}
+    for r in rows:
+        subject, stage = _label_parts(str(r.get("label") or ""))
+        if stage == _RESCOUT_STAGE and r.get("rag_calls") is not None:
+            groups.setdefault((subject, segment_of.get(str(r.get("agent_id") or ""), ())), []).append(
+                int(r.get("rag_calls") or 0) > 0)
+    out: dict = {}
+    for r in live:
+        agent_id = str(r["agent_id"])
+        if agent_id in halted_ids:
+            out[agent_id] = EXCUSED_HALTED_SEGMENT
+            continue
+        subject, stage = _label_parts(str(r.get("label") or ""))
+        if stage.startswith(_SCOUT_PREFIX) and int(r.get("rag_calls") or 0) <= 0:
+            passes = groups.get((subject, segment_of.get(agent_id, ())))
+            if passes and all(passes):
+                out[agent_id] = EXCUSED_RESCOUT
+    return out
+
+
+def _str_list(value: Any) -> list[str]:
+    return [str(x) for x in value if x] if isinstance(value, list) else []
+
+
 def _unreadable(reason: str) -> dict:
     return {"verdict": rag_use.TRANSCRIPT_UNREADABLE, "rag_calls": 0, "per_worker": [], "reason": reason}
+
+
+def _headless_gate(root: str, run_id: str, labels: Optional[set], params: dict, stamp: dict,
+                   session_id: str, fallback: dict) -> dict:
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    evidence = headless_transcript.read_headless_evidence(root, run_id, expected_fire=params.get("headless_fire_id"))
+    if evidence.fire_id is None:
+        return fallback
+    stamp = {**stamp, "fire_id": evidence.fire_id, "backend": evidence.backend}
+    rows = [r for r in evidence.rows if r.get("agent_type") != _RELAY_AGENT_TYPE
+            and r.get("label") != _CLOSE_LABEL
+            and (not labels or not r.get("label") or r["label"] in labels)]
+    segment_scope = bool(params.get("segment_dirs") and params.get("scratch_dir"))
+    known, unknown = [], []
+    for row in rows:
+        if row.get("rag_calls") is None or (segment_scope and not row["rag_calls"]):
+            unknown.append({
+                "label": row.get("label"), "agent_id": row.get("agent_id"),
+                "agent_type": row.get("agent_type"), "phase": row.get("phase"),
+                "rag_calls": row.get("rag_calls"), "verdict": rag_use.TRANSCRIPT_UNREADABLE,
+                "reason": row.get("reason") or "headless launch segment evidence unavailable",
+            })
+        else:
+            known.append(row)
+    tier = stamp["tier"]
+    out = _judge(root, tier, known, params.get("plugin_root"), stamp, session_id=session_id) if known else {
+        **_unreadable(evidence.reason or "no matching headless worker evidence"), **stamp,
+    }
+    if unknown or not known:
+        out["rag_calls_partial"] = out["rag_calls"]
+        out["rag_calls"] = None
+        out["per_worker"].extend(unknown)
+        if (out.get("halted_by") or {}).get("halted") == rag_use.HALT_UE_CORPUS_GAP:
+            out.pop("halted_by")
+        if out["verdict"] != rag_use.RAG_NOT_USED:
+            out.update(verdict=rag_use.TRANSCRIPT_UNREADABLE,
+                       reason=evidence.reason or "headless worker evidence incomplete")
+            out.pop(rag_use.SEARCH_DEGRADED_KEY, None)
+    stage = stamp.get("stage")
+    phase = _STAGE_PHASE.get(stage)
+    if phase and rag_use.is_ue_repo(root):
+        if unknown or not known:
+            out["ue_phase"] = {"phase": phase, "agents": [], "error": "headless phase evidence incomplete"}
+        else:
+            try:
+                _apply_ue_phase(out, root, run_id, phase, known, [], headless=True)
+            except Exception as exc:
+                out["ue_phase"] = {"phase": phase, "agents": [], "error": f"{type(exc).__name__}: {exc}"}
+    return out
 
 
 @register_op(OP_NAME)
@@ -82,7 +237,12 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     Params: ``repo_root``, ``run_id``, optional ``session_id`` (else the caller's session),
     optional ``labels`` (only those agent labels count), ``plugin_root`` (gated-roles file home;
-    default the installed plugin roots), ``stage`` (sizing|research|plan|review|build, echoed).
+    default the installed plugin roots), ``stage`` (sizing|research|plan|review|build, echoed),
+    optional ``halted_segments`` / ``segment_dirs`` / ``scratch_dir`` (research.close's segment params;
+    a gated agent whose launch prompt names only halted segments under ``<scratch_dir>/``, and a silent
+    gated ``scout*`` agent whose subject and segment hold passing ``rescout`` rows, is ``excused`` with
+    ``excused_by`` halted_segment|rescout; empty ``segment_dirs`` excuses nothing by segment).
+    ``web_only: true`` on a ``research`` stage (the caller found the run's sources web alone) sets the tier none.
     Tier none is ``not_applicable``; tier rag or ue arms the gate even when the repo is stale or
     unserved. Returns ``{verdict: not_applicable|ok|degraded|rag_not_used|transcript_unreadable,
     tier, rag_calls, per_worker, roles_source, halted_by?, reason?}``; ``verdict`` is rag_not_used
@@ -91,8 +251,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     never zero, and never halts.
     """
     root = str(params.get("repo_root") or repo_root or Path.cwd())
-    tier = rag_use.rag_tier(root)
     stage = params.get("stage")
+    tier = rag_use.TIER_NONE if stage == "research" and params.get("web_only") is True else rag_use.rag_tier(root)
     stamp: dict[str, Any] = {"tier": tier}
     if isinstance(stage, str) and stage:
         stamp["stage"] = stage
@@ -110,7 +270,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         session_id = str(params.get("session_id") or core.resolve_session_id(root) or "")
         session_dir = run_locate.session_dir_for(session_id) if session_id else None
         if session_dir is None:
-            return {**_unreadable("session dir not located"), **stamp}
+            return _headless_gate(root, run_id, labels, params, stamp, session_id,
+                                  {**_unreadable("session dir not located"), **stamp})
         rows: list[dict[str, Any]] = []
         wf_dirs = _run_dirs(session_dir, run_id)
         for wf in wf_dirs:
@@ -118,9 +279,17 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     except Exception as exc:  # noqa: BLE001 -- unknown is never zero and never passes silently
         return {**_unreadable(f"transcript unreadable: {type(exc).__name__}: {exc}"), **stamp}
     if not rows:
-        return {**rag_use.stage_rag_verdict(served=True, rows=None), **stamp,
-                "reason": f"no worker transcript found in a run naming {run_id!r}"}
-    out = _judge(root, tier, rows, params.get("plugin_root"), stamp)
+        fallback = {**rag_use.stage_rag_verdict(served=True, rows=None), **stamp,
+                    "reason": f"no worker transcript found in a run naming {run_id!r}"}
+        return fallback if wf_dirs else _headless_gate(root, run_id, labels, params, stamp, session_id, fallback)
+    halted_ids: set = set()
+    segment_of: dict = {}
+    halted_segments = _str_list(params.get("halted_segments"))
+    segment_dirs = _str_list(params.get("segment_dirs"))
+    scratch_dir = str(params.get("scratch_dir") or "")
+    if segment_dirs and scratch_dir and (halted_segments or any(int(r.get("rag_calls") or 0) <= 0 for r in rows)):
+        halted_ids, segment_of = _halted_ids(rows, wf_dirs, halted_segments, segment_dirs, scratch_dir)
+    out = _judge(root, tier, rows, params.get("plugin_root"), stamp, halted_ids, segment_of, session_id)
     phase = _STAGE_PHASE.get(stage) if isinstance(stage, str) else None
     if phase and rag_use.is_ue_repo(root):
         try:
@@ -131,11 +300,11 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
 
 def _semantic_lane_down(root: str) -> bool:
-    """True when project_health judges the repo's semantic lane down or partial; an unjudgeable health read is not down."""
+    """True when project_health judges the repo's semantic lane down, partial or mid-recount; any other unjudgeable health read is not down."""
     from coordinator_core.ops.dispatch_emit import rag_health
 
     entry = rag_health.repo_verdict(root)
-    return bool(entry) and entry.get("verdict") not in _HEALTH_UNJUDGED
+    return bool(entry) and (entry.get("verdict") not in _HEALTH_UNJUDGED or rag_health.is_mid_recount(entry))
 
 
 def _structural_calls(wf_dirs: list[Path], agent_id: str) -> int:
@@ -162,7 +331,8 @@ def _structural_calls(wf_dirs: list[Path], agent_id: str) -> int:
     return 0
 
 
-def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[dict], wf_dirs: list[Path]) -> None:
+def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[dict], wf_dirs: list[Path],
+                    *, headless: bool = False) -> None:
     """Join the stage's agents with example-game-repo metrics rows, set `out["ue_phase"]`, and halt on a missing phase retrieval."""
     from coordinator_core.ops.dispatch_emit import run_rag_use_op, ue_phase_map
 
@@ -181,7 +351,7 @@ def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[di
         if phase not in {ue_phase_map.phase_of(t) for t in types}:
             continue
         in_phase.append(r)
-        structural = _structural_calls(wf_dirs, agent_id)
+        structural = r["structural_calls"] if headless else _structural_calls(wf_dirs, agent_id)
         retrievals = int(r.get("ue_calls") or 0) + sum(1 for m in own if m.get("decision") == "retrieval")
         if lane_down:
             retrievals += structural
@@ -191,14 +361,22 @@ def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[di
             "denies": sum(1 for f in friction if agent_id and str(f.get("agent_id") or f.get("agentId") or "") == agent_id),
             "metrics_rows": len(own),
         })
-    outage = run_rag_use_op._outage_reports(wf_dirs, in_phase)
+    if headless:
+        outage = [f"{r.get('label') or r.get('agent_id')}: {line.strip()[:240]}"
+                  for r in in_phase for line in (r.get("final_text") or "").splitlines()
+                  if run_rag_use_op._outage_asserted(line)]
+    else:
+        outage = run_rag_use_op._outage_reports(wf_dirs, in_phase)
     out["ue_phase"] = {"phase": phase, "agents": agents, "semantic_lane_down": lane_down}
     if outage:
-        cause = rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED
+        cause = rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED
         halt: dict[str, Any] = {"halted": cause, "cause": cause, "phase": phase, "agents": agents, "reports": outage}
     elif any(a["denies"] > 0 for a in agents):
         cause = rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED
         halt = {"halted": cause, "cause": cause, "phase": phase, "agents": agents}
+    elif headless and any(r.get("final_text") is None for r in in_phase):
+        out["ue_phase"]["error"] = "headless phase reports unavailable"
+        return
     elif not any(a["retrievals"] > 0 for a in agents):
         cause = HALT_UE_PHASE_RETRIEVAL_MISSING
         halt = {"halted": cause, "cause": cause, "phase": phase, "agents": agents}
@@ -209,14 +387,17 @@ def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[di
     out["halted_by"] = halt
 
 
-def _judge(root: str, tier: str, rows: list[dict], plugin_root: Any, stamp: dict) -> dict:
-    roles = rag_use.load_gated_roles(plugin_root or None)
+def _judge(root: str, tier: str, rows: list[dict], plugin_root: Any, stamp: dict,
+           halted_ids: Optional[set] = None, segment_of: Optional[dict] = None, session_id: str = "") -> dict:
+    roles = rag_use.load_gated_roles(plugin_root or None, session_id or None)
+    excused = excused_rows(rows, roles, halted_ids or set(), segment_of or {})
+    halt_rows = [{**r, "agent_type": ""} if str(r.get("agent_id") or "") in excused else r for r in rows]
     serving: Any = None
     if tier == rag_use.TIER_UE:
         from coordinator_core.bash_guards._rag_serving import serves_repo
 
         serving = bool(serves_repo(root))
-    halted_by = rag_use.agent_rag_halt(rows, tier=tier, roles=roles, serving=serving)
+    halted_by = rag_use.agent_rag_halt(halt_rows, tier=tier, roles=roles, serving=serving)
     failed_ids = {a.get("agent_id") for a in (halted_by or {}).get("agents", [])}
     per_worker: list[dict] = []
     calls = bad = 0
@@ -226,18 +407,22 @@ def _judge(root: str, tier: str, rows: list[dict], plugin_root: Any, stamp: dict
     for r in rows:
         n, errors = int(r.get("rag_calls") or 0), int(r.get("rag_errors") or 0)
         gated = rag_use.is_gated(r.get("agent_type"), roles)
-        silent_gated = silent_gated or (gated and n <= 0)
-        if gated and n > 0:
+        reason = excused.get(str(r.get("agent_id") or ""))
+        live = gated and not reason
+        silent_gated = silent_gated or (live and n <= 0)
+        if live and n > 0:
             gated_all_errored = gated_all_errored and errors >= n
             gated_timeouts += int(r.get("rag_timeouts") or 0)
         calls += n
         bad += int(r.get("rag_failed") or 0)
-        verdict = "exempt" if not gated else ("fail" if n <= 0 or r.get("agent_id") in failed_ids else "pass")
+        verdict = ("exempt" if not gated else "excused" if reason
+                   else ("fail" if n <= 0 or r.get("agent_id") in failed_ids else "pass"))
         per_worker.append({
             "label": str(r.get("label") or ""), "agent_id": str(r.get("agent_id") or ""),
             "agent_type": str(r.get("agent_type") or ""), "gated": gated, "rag_calls": n,
             "rag_failed": int(r.get("rag_failed") or 0), "rag_errors": errors,
             "grep_calls": int(r.get("grep_calls") or 0), "verdict": verdict,
+            **({"excused_by": reason} if reason else {}),
         })
     if silent_gated:
         verdict = rag_use.RAG_NOT_USED
@@ -252,5 +437,17 @@ def _judge(root: str, tier: str, rows: list[dict], plugin_root: Any, stamp: dict
     if verdict == rag_use.DEGRADED and gated_all_errored and gated_timeouts > 0:
         out[rag_use.SEARCH_DEGRADED_KEY] = True
     if halted_by:
-        out["halted_by"] = halted_by
+        out["halted_by"] = _with_segments(halted_by, segment_of or {})
     return out
+
+
+def _with_segments(halted_by: dict, segment_of: dict) -> dict:
+    """`halted_by` with each agent carrying `segment`: the one segment dir its launch prompt names, `""` for the root segment.
+
+    An agent whose prompt names no segment data or several segments carries none: its segment is not known.
+    """
+    agents = []
+    for agent in halted_by.get("agents") or ():
+        named = segment_of.get(str(agent.get("agent_id") or "")) if isinstance(agent, dict) else None
+        agents.append({**agent, "segment": named[0] if named else ""} if named is not None and len(named) <= 1 else agent)
+    return {**halted_by, "agents": agents} if "agents" in halted_by else halted_by

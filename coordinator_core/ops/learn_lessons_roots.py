@@ -23,7 +23,7 @@ previously re-derived the DoE coordinator content root and shelled out to the
 DoE-resident `coordinator-state-root --central` sourced-lib. It now calls the
 native `coordinator_core.state_root.coordinator_state_root(central=True)` peer
 in-process (Rule 4 of that module's 5-rule routing -- no subject/artifact given,
-so it resolves to `<coordinator_claude_klabauter_root()>/state`, the same default the bash
+so it resolves to `<coordinator_agent_klabauter_root()>/state`, the same default the bash
 `--central` form produced), folding `StateRootError` to `""` to preserve the
 oracle's unconditional-concat-then-skip contract (see negative-spec below).
 

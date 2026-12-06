@@ -85,11 +85,11 @@ from pathlib import Path
 
 CLONES: dict[str, dict[str, str]] = {
     "coordinator-claude": {
-        "url": "https://github.com/dbc-oduffy/coordinator-claude.git",
-        "dest": "/root/coordinator-claude",
+        "url": "https://github.com/dbc-oduffy/agent-coordinator.git",
+        "dest": "/root/agent-coordinator",
     },
     "klabauter": {
-        "url": "https://github.com/dbc-oduffy/claude-klabauter.git",
+        "url": "https://github.com/dbc-oduffy/agent-klabauter.git",
         "dest": "/root/klabauter",
     },
     # The retrieval half is NOT hardcoded here, deliberately. This file is
@@ -143,7 +143,7 @@ CONTENT_ROOT_KEY = "repos.content_root"
 
 TRUST_ANCHOR_KEYS: dict[str, str] = {
     "coordinator-claude": CONTENT_ROOT_KEY,
-    "klabauter": "repos.claude_klabauter",
+    "klabauter": "repos.agent_klabauter",
 }
 
 #: The SERVED plugin tree's own key, written for the coordinator clone in every
@@ -610,7 +610,7 @@ def _pin_origin_head(dest: str) -> None:
 
 #: The directory name the platform mounts each `CLONES` repo under when the
 #: environment selects it. Keys mirror `CLONES`; values are repo basenames.
-MOUNTED_CLONE_NAMES = {"coordinator-claude": "coordinator-claude", "klabauter": "claude-klabauter"}
+MOUNTED_CLONE_NAMES = {"coordinator-claude": "agent-coordinator", "klabauter": "agent-klabauter"}
 
 
 def _mounted_clone_source(name: str) -> Path | None:
@@ -669,7 +669,7 @@ def clone_repo(name: str) -> None:
 #: Name of the platform's own per-session fresh checkout of the engine repo
 #: under `/home/user`, distinct from `CLONES["klabauter"]` (this script's own
 #: `/root` clone).
-FRESH_ENGINE_CHECKOUT_NAME = "claude-klabauter"
+FRESH_ENGINE_CHECKOUT_NAME = "agent-klabauter"
 
 #: Directory a prior run wrote sentinel trampolines into (`sweep_engine_cli_shims`
 #: removes them). Still pinned onto the session PATH when it exists.
@@ -687,7 +687,7 @@ _SHIM_SENTINEL = "# cloud_setup.py: engine-cli-shim (auto-generated, do not hand
 #: A SessionStart hook (`coordinator_core.hooks.repin_cloud_engine_root`)
 #: re-points this same link, atomically, onto a fresher per-session checkout
 #: once one is mounted — see that module's docstring for the freshness rule.
-#: claude-klabauter#67 (comments 5785027514, 5785078234).
+#: agent-klabauter#67 (comments 5785027514, 5785078234).
 ENGINE_CURRENT_LINK = Path("/root/engine-current")  # abs-path-ok: single-host cloud VM entrypoint (module docstring)
 
 #: The settings home every resolver falls back to when `COORDINATOR_SETTINGS_HOME`
@@ -958,7 +958,7 @@ def seed_trust_anchor_keys(report: Report) -> None:
     THIS IS THE ORDERING SETUP.PY DEPENDS ON, not a convenience.
     `coordinator_core/trusted_root_guard.py` decides whether a resolved
     `CLAUDE_PLUGIN_ROOT` is trusted by comparing it against, among others, the
-    registry keys `repos.content_root` and `repos.claude_klabauter`. Nothing on a
+    registry keys `repos.content_root` and `repos.agent_klabauter`. Nothing on a
     fresh container has written either, so every anchor resolved empty,
     `scripts/setup.py`'s install-health phase fail-loud-refused the clone
     this very process had just made, and the run aborted with the hook plane
@@ -1562,7 +1562,7 @@ def drop_double_fired_settings_hooks(report: Report) -> None:
     _safe_print(f"[cloud_setup] removed {len(removed)} double-fired hook(s) from {settings_path}")
 
 
-def run_claude_klabauter_setup(report: Report) -> None:
+def run_agent_klabauter_setup(report: Report) -> None:
     """Run scripts/setup.py, passing the DR-411 container opt-in.
 
     Argv: --i-am-agent (suppress prompts), --coordinator-root <CLONES coordinator-claude
@@ -1572,8 +1572,8 @@ def run_claude_klabauter_setup(report: Report) -> None:
     and the one install command, so the first agent to run tests is told what to add.
     No PIP_BREAK_SYSTEM_PACKAGES or any pip env var is set — the flag rides in argv only.
     """
-    claude_klabauter_root = Path(CLONES["klabauter"]["dest"])
-    setup_py = claude_klabauter_root / "scripts" / "setup.py"
+    agent_klabauter_root = Path(CLONES["klabauter"]["dest"])
+    setup_py = agent_klabauter_root / "scripts" / "setup.py"
     coordinator_root = CLONES["coordinator-claude"]["dest"]
     argv = [
         "python3",
@@ -2155,7 +2155,7 @@ def _find_doctrine_source() -> tuple[Path | None, list[str]]:
     (a self-hosted runner checked out with one alongside it), any
     `/workspace/*/global-doctrine` (the claude.ai cloud-environment mount), and
     the coordinator-claude clone's `templates/global-doctrine` (published to
-    `dbc-oduffy/coordinator-claude`, verified end-to-end 2026-09-07). Re-add a
+    `dbc-oduffy/agent-coordinator`, verified end-to-end 2026-09-07). Re-add a
     candidate when a new source starts shipping there, not in anticipation.
     """
     candidates: list[Path] = [Path.cwd() / "global-doctrine"]
@@ -2554,7 +2554,7 @@ def register_mounted_sibling_keys(report: Report) -> None:
 
     for key, path in mounted_sibling_checkouts().items():
         # The served plugin mirror is a publish target, never a memo receiver.
-        if path.name == "coordinator-claude":
+        if path.name == "agent-coordinator":
             continue
         if key in report.machine_local_keys or key in MACHINE_LOCAL_REPO_KEYS.values() or str(path) in claimed:
             continue
@@ -2670,7 +2670,7 @@ def install_hooks_fleet(report: Report) -> None:
     worktree`) deliberately excludes a repo with no `CLAUDE.md`/cross-repo
     marker as a push-mirror it must not touch — correct on a workstation,
     where klabauter is purely a publish destination separate from a real
-    `claude_klabauter` checkout. In THIS container `repos.claude_klabauter` is
+    `agent_klabauter` checkout. In THIS container `repos.agent_klabauter` is
     pointed at this very klabauter clone (there is no other engine root to
     name), which carries neither marker, so the fleet silently never
     attempts a hook there — 100% of cloud boots, not a flake; the downstream
@@ -2712,10 +2712,10 @@ def install_hooks_fleet(report: Report) -> None:
     # classifier (coordinator/bin/lib/git_hook_install.py) tells a genuine
     # push-mirror (no CLAUDE.md / cross-repo marker) apart from a working
     # tree it should install into — correct on a WORKSTATION, where
-    # `repos.claude_klabauter` names an authoring checkout and the klabauter
+    # `repos.agent_klabauter` names an authoring checkout and the klabauter
     # clone is purely a publish destination. In THIS container there is no
-    # separate claude-klabauter checkout: `seed_trust_anchor_keys` points
-    # `repos.claude_klabauter` at this very klabauter clone (the only engine
+    # separate agent-klabauter checkout: `seed_trust_anchor_keys` points
+    # `repos.agent_klabauter` at this very klabauter clone (the only engine
     # root that exists here), which carries neither marker and so the fleet
     # classifies it `mirror` and silently never attempts a hook there —
     # deterministically, every cloud boot, not a flake. Downstream:
@@ -2797,13 +2797,13 @@ def install_hooks_fleet(report: Report) -> None:
 
 #: Publish mirrors this script seeds, as `{repo slug: machine-local key}`.
 #: A publish mirror is a SEPARATE clone from the engine root: `repos.
-#: claude_klabauter` names the deployed engine (`/root/klabauter`, checked out
+#: agent_klabauter` names the deployed engine (`/root/klabauter`, checked out
 #: on `main` with a live push remote), and pointing a publish target at it makes
 #: a round commit and push straight onto the published mirror's default branch.
 #: The two keys are deliberately different keys for that reason, and this step
 #: refuses to write the engine root into the publish one.
 PUBLISH_MIRROR_KEYS: dict[str, str] = {
-    "claude-klabauter": "publish.mirrors.claude_klabauter.path",
+    "agent-klabauter": "publish.mirrors.agent_klabauter.path",
 }
 
 
@@ -2813,7 +2813,7 @@ def register_publish_mirror_keys(report: Report) -> None:
 
     Cloud is the environment where the percolate/publish path breaks first,
     because nothing here seeds these keys: a container gets `repos.
-    claude_klabauter` (the engine clone this script makes) and nothing else, so
+    agent_klabauter` (the engine clone this script makes) and nothing else, so
     the first publish dies on an unset key with no checkout in sight. Where the
     environment ALSO mounted the publish repo — the ordinary shape when an
     operator selects it for the session — that checkout is the right value and
@@ -2821,7 +2821,7 @@ def register_publish_mirror_keys(report: Report) -> None:
     that hits the failure.
 
     NEVER the engine clone. `locate_existing_checkout` returns this script's own
-    `CLONES` destination first for a name it clones, which for `claude-klabauter`
+    `CLONES` destination first for a name it clones, which for `agent-klabauter`
     IS `/root/klabauter`; writing that into a publish key is the live trap this
     key split exists to prevent, so a candidate equal to the engine clone is
     rejected with a recorded reason rather than registered.
@@ -2934,8 +2934,8 @@ def _defer_rag_install(argv: list[str], report: Report) -> None:
 #: 26k-commit repo is the unbounded transfer this bound exists to refuse.
 HISTORY_DEEPEN_DAYS = 180
 #: Mounted checkouts fetched to FULL history instead: other repos' tests pin SHAs in these
-#: (claude-klabauter's schema-drift tests pin coordinator-content-repo SHAs older than any date bound would keep).
-FULL_HISTORY_CHECKOUTS = frozenset({"coordinator-content-repo"})
+#: (agent-klabauter's schema-drift tests pin coordinator-content-repo SHAs older than any date bound would keep).
+FULL_HISTORY_CHECKOUTS = frozenset({"DoE-claude"})
 HISTORY_DEEPEN_LOG = Path("/root/history-deepen.log")
 
 
@@ -3160,7 +3160,7 @@ def run_example_retrieval_repo_cloud_install(report: Report) -> None:
     # exists to avoid). Neither leg installs the `dev` extra (pytest and the
     # rest of the test-tier set), so a session that goes on to run this
     # repo's tests hits a bare ImportError with no pointer back to a fix.
-    # Doc/remediation route, not an auto-install: this claude-klabauter checkout has no
+    # Doc/remediation route, not an auto-install: this agent-klabauter checkout has no
     # standing to widen ANOTHER repo's declared install boundary, and the
     # right extra/index for a given test tier is that repo's call, not ours.
     remediation_cmd = (
@@ -4756,38 +4756,7 @@ def _write_report_best_effort(report: Report) -> None:
         print(f"[cloud_setup] could not write install report: {e}")
 
 
-def write_environment_import(root: Path, variant: str) -> None:
-    """Write `.claude/environment.md` from `docs/claude-md/environment.<variant>.md`.
-
-    The project CLAUDE.md imports this file; a missing source is reported, never fatal.
-    """
-    src = root / "docs" / "claude-md" / f"environment.{variant}.md"
-    dest = root / ".claude" / "environment.md"
-    try:
-        text = src.read_text(encoding="utf-8")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text, encoding="utf-8", newline="\n")
-    except OSError as exc:
-        print(f"[cloud_setup] WARN environment: could not write {dest} from {src}: {exc}")
-        return
-    print(f"[cloud_setup] environment: wrote {dest} ({variant} variant)")
-
-
-def write_cloud_environment_imports() -> None:
-    """Write the cloud `.claude/environment.md` into the engine clone AND every mounted
-    checkout that carries the variant source — the mounted work tree is the one whose
-    CLAUDE.md a session actually loads."""
-    roots = [Path(CLONES["klabauter"]["dest"])]
-    for root in session_source_roots():
-        try:
-            roots += sorted(c for c in root.iterdir() if (c / "docs" / "claude-md" / "environment.cloud.md").is_file())
-        except OSError:
-            continue
-    for root in roots:
-        write_environment_import(root, "cloud")
-
-
-#: Test runner deps the repos' test commands need — mirrors claude-klabauter's
+#: Test runner deps the repos' test commands need — mirrors agent-klabauter's
 #: `[project.optional-dependencies] test` (parity pinned by test_cloud_setup_test_deps.py).
 TEST_DEPS = ("pytest>=9.1", "pytest-xdist>=3.8", "pytest-timeout>=2.3")
 _TEST_DEP_MODULES = "import pytest, xdist, pytest_timeout"
@@ -4860,17 +4829,11 @@ def main(argv: "list[str] | None" = None) -> int:
     # registry keys, and refuses fail-loud when they resolve empty. See
     # seed_trust_anchor_keys' docstring for the cascade that ordering caused.
     run_step("seed trust anchor keys", lambda: seed_trust_anchor_keys(report), report)
-    run_step("run scripts/setup.py", lambda: run_claude_klabauter_setup(report), report)
+    run_step("run scripts/setup.py", lambda: run_agent_klabauter_setup(report), report)
     # AFTER setup.py: it writes the launchers this links.
     run_step(
         "link engine CLI shims onto image PATH",
         lambda: link_engine_cli_shims_onto_image_path(report),
-        report,
-    )
-    # AFTER setup.py, which writes the local variant into the same file.
-    run_step(
-        "write cloud environment import",
-        write_cloud_environment_imports,
         report,
     )
     run_step("register plugin settings", register_plugin_settings, report)

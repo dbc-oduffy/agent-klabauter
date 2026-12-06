@@ -100,7 +100,7 @@ def test_rows_backed_before_base_strips_repo_key_prefix(tmp_path):
     base = _git(tmp_path, "rev-parse", "HEAD")
     rows = (
         "- id: r-q\n  disposition: coded\n"
-        f"  disposition_ref: 'claude-klabauter:{old[:10]}'\n"
+        f"  disposition_ref: 'agent-klabauter:{old[:10]}'\n"
     )
     plan = tmp_path / "plan.md"
     plan.write_text(_plan(rows), encoding="utf-8")
@@ -123,8 +123,8 @@ def test_reverify_credit_note_names_own_commits_with_repo_key_and_one_batch(tmp_
     _git(tmp_path, "commit", "-qam", "own")
     own = _git(tmp_path, "rev-parse", "HEAD")
     rows = (
-        f"- id: r-old\n  disposition: coded\n  disposition_ref: 'claude-klabauter:{old[:10]}'\n"
-        f"- id: r-own\n  disposition: coded\n  disposition_ref: 'claude-klabauter:{own}'\n"
+        f"- id: r-old\n  disposition: coded\n  disposition_ref: 'agent-klabauter:{old[:10]}'\n"
+        f"- id: r-own\n  disposition: coded\n  disposition_ref: 'agent-klabauter:{own}'\n"
     )
     plan = tmp_path / "plan.md"
     plan.write_text(_plan(rows), encoding="utf-8")

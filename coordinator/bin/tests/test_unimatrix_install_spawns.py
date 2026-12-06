@@ -4,7 +4,6 @@ import io
 import json
 import os
 import posixpath
-import shutil
 import subprocess
 import sys
 import tomllib
@@ -69,7 +68,7 @@ def _shared_item_box(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _doctrine_beside_plugin(monkeypatch, tmp_path):
-    # claude-klabauter carries no global-doctrine/ tree: a minimal one beside a stand-in plugin root keeps installs complete.
+    # agent-klabauter carries no global-doctrine/ tree: a minimal one beside a stand-in plugin root keeps installs complete.
     doc = tmp_path / "std-doctrine" / "global-doctrine"
     (doc / "rules").mkdir(parents=True)
     (doc / "CLAUDE.md").write_text("# doctrine\n", encoding="utf-8")
@@ -182,7 +181,7 @@ def _home(monkeypatch, tmp_path):
 
 # Split so the publish rename (authoring key -> published key) cannot collapse the two
 # registry keys into one: a repeated keyword is a SyntaxError in the published mirror.
-_AUTHORING_KEY = "project_" + "claude-klabauter"
+_AUTHORING_KEY = "project_" + "agent-klabauter"
 
 
 class _FakeKey:
@@ -891,21 +890,19 @@ def _fake_engine(tmp_path):
     return tmp_path / "eng"
 
 
-@pytest.mark.skipif(os.name != "nt", reason="runs the Windows PowerShell script")
-def test_tui_status_grok_ps1_renders_from_a_foreign_cwd(monkeypatch, tmp_path):
-    monkeypatch.setattr(ui, "_console_python", lambda: sys.executable)
-    root = _fake_engine(tmp_path)
-    dest = tmp_path / "dest"
-    dest.mkdir()
-    shutil.copy(ui._BIN_DIR / ui.TUI_STATUS_LAUNCHER, dest / ui.TUI_STATUS_LAUNCHER)
+@pytest.mark.skipif(os.name != "nt", reason="spawns the Windows Grok status script")
+def test_tui_status_grok_cmd_runs_the_door_from_a_foreign_cwd(monkeypatch, tmp_path):
+    door = tmp_path / "door.cmd"
+    door.write_bytes(b"@echo off\r\necho host=%1\r\n")
+    monkeypatch.setattr(ui, "status_line_door", lambda platform=None: door.as_posix())
+    monkeypatch.setattr(ui, "_grok_cmd_form", lambda host, platform=None: host == "grok")
     cfg = tmp_path / "grokhome" / "config.toml"
-    assert ui.seed_host_status_line(cfg, "grok", engine_root=str(root), dest_dir=dest) == "created"
+    assert ui.seed_host_status_line(cfg, "grok") == "created"
     cmd = tomllib.loads(cfg.read_text())["ui"]["status_line"]["command"]
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-    proc = subprocess.run(["powershell.exe", "-NoProfile", "-File", cmd], input="{}", cwd=elsewhere, env=env,
-                          capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    proc = subprocess.run([cmd], input="{}", cwd=elsewhere, capture_output=True, text=True, timeout=60,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == "host=grok"
 

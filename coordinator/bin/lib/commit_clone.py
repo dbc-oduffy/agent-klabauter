@@ -28,7 +28,7 @@ _MARKER = "commit-clone-v2.json"
 # Bumped when the clone's contents change shape: a clone of an older format is rebuilt, not reused.
 _FORMAT = 5
 _LEGACY_MARKER = "commit-clone.json"
-_CACHE_DIRNAME = "claude-klabauter-commit-clone"
+_CACHE_DIRNAME = "agent-klabauter-commit-clone"
 _RETENTION = 3
 _IN_USE_GRACE_SECS = 3600  # only covers the gap between a materialise and its run's lease
 _LEASE_DIRNAME = "in-use"  # `<clone>/.git/in-use/<pid>`: one file per process running from the clone
@@ -102,7 +102,7 @@ def _remediation(repo_root: Path, sha: str) -> str:
 
 
 def default_cache_root() -> Path:
-    """`<managed temp>/claude-klabauter-commit-clone`; `temp_layout` is loaded by path (stdlib-only)."""
+    """`<managed temp>/agent-klabauter-commit-clone`; `temp_layout` is loaded by path (stdlib-only)."""
     path = Path(__file__).resolve().parents[3] / "coordinator_core" / "temp_layout.py"
     spec = importlib.util.spec_from_file_location("_commit_clone_temp_layout", path)
     module = importlib.util.module_from_spec(spec)

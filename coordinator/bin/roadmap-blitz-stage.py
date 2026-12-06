@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-roadmap-blitz-stage — CLI trampoline over claude-klabauter coordinator_core.roadmap.blitz_stage.
+roadmap-blitz-stage — CLI trampoline over agent-klabauter coordinator_core.roadmap.blitz_stage.
 
 Phase 2 of a roadmap blitz in one call: scaffold and number the roadmap's stubs,
 report their size against the M/L band, run audit-roadmap, and freeze the gate
@@ -32,7 +32,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"roadmap-blitz-stage: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"roadmap-blitz-stage: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 3
     except ImportError as exc:
         print(f"roadmap-blitz-stage: coordinator_core.roadmap.blitz_stage not importable: {exc}", file=sys.stderr)

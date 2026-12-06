@@ -1,7 +1,7 @@
 """
 coordinator_core.frontmatter.tests.test_parity_handoff_ops
 
-Parity harness — CLI byte-parity between claude-klabauter's native handoff op handlers and
+Parity harness — CLI byte-parity between agent-klabauter's native handoff op handlers and
 FROZEN GOLDEN snapshots of the legacy JS CLIs (coordinator-content-repo coordinator/bin/) they
 were ported from, via coordinator_core.testing.golden (de-node Gate A, C3).
 
@@ -20,7 +20,7 @@ needed at test time.
 TestHandoffPhaseCrossFieldParity is a distinct LIVE-ORACLE-turned-golden shape
 (not a mutation-parity harness like the above): its golden freezes the
 lint-frontmatter.js --file --json cross-field-rule-logic verdict (H-CROSS-EXEC-1/2
-from DoE's CROSS_FIELD_RULES['handoff']) so claude-klabauter's validate_frontmatter() can be
+from DoE's CROSS_FIELD_RULES['handoff']) so agent-klabauter's validate_frontmatter() can be
 diffed against it without a live node/coordinator-content-repo dependency at test time. This is
 a drift guard on rule LOGIC, which check_schema_drift() (byte-comparing
 schema.json shape) does not cover.
@@ -140,12 +140,12 @@ def _require_oracle() -> str:
         )
     return node
 
-# claude-klabauter's own vendored copy of handoff.schema.json — the drift-checked schema
+# agent-klabauter's own vendored copy of handoff.schema.json — the drift-checked schema
 # validate_frontmatter() actually validates against (see check_schema_drift /
 # TestSchemaFilesExist in test_schema_validate.py). Live-oracle parity means the
-# LIVE DoE JS rule engine vs claude-klabauter's Python re-implementation, both consulted
+# LIVE DoE JS rule engine vs agent-klabauter's Python re-implementation, both consulted
 # fresh per assertion — not a frozen transcription of either side's output.
-_CLAUDE_KLABAUTER_HANDOFF_SCHEMA = Path(__file__).parent.parent / "schemas" / "handoff.schema.json"
+_AGENT_KLABAUTER_HANDOFF_SCHEMA = Path(__file__).parent.parent / "schemas" / "handoff.schema.json"
 
 # ---------------------------------------------------------------------------
 # Python op imports (fires @register_op side-effects)
@@ -390,7 +390,7 @@ def _js_lint_file(repo_root: Path, file_path: Path) -> Tuple[int, str, str]:
 def _js_normalize(repo_root: Path) -> Tuple[int, str, str]:
     """Run normalize-handoff-frontmatter.js --write with legacy path forced.
 
-    CLAUDE_KLABAUTER_ROOT is set to a non-existent directory so resolveClaudeKlabauterRoot() returns
+    AGENT_KLABAUTER_ROOT is set to a non-existent directory so resolveAgentKlabauterRoot() returns
     the fake path (Rung 1 short-circuits to env var).  PYTHONSAFEPATH=1 prevents
     Python 3.11+ from adding '' (cwd) to sys.path — without it, seamPresent()'s
     `python3 -c 'import coordinator_core.client'` succeeds because cwd resolves to
@@ -409,7 +409,7 @@ def _js_normalize(repo_root: Path) -> Tuple[int, str, str]:
         )
     env = {
         **os.environ,
-        "COORDINATOR_ENGINE_ROOT": str(repo_root / "__fake_claude_klabauter_nonexistent"),
+        "COORDINATOR_ENGINE_ROOT": str(repo_root / "__fake_agent_klabauter_nonexistent"),
         # PYTHONSAFEPATH=1: prevents '' (cwd) from being prepended to sys.path so
         # `import coordinator_core.client` fails in the seamPresent() check even when
         # pytest is invoked from inside the project directory.  Requires Python ≥ 3.11.
@@ -506,7 +506,7 @@ def _cross_field_golden(case: str, capture_fn) -> dict:
     lint-frontmatter.js --file --json oracle and return its parsed JSON
     verdict alongside a bool `valid` flag) and freezes the result. Ordinarily,
     `capture_fn` is never invoked — the committed golden verdict is diffed
-    against claude-klabauter's validate_frontmatter() output instead. No tmp_path
+    against agent-klabauter's validate_frontmatter() output instead. No tmp_path
     normalization needed: lint-frontmatter.js's `file` key is `repoRel`
     (relative to repo root — see coordinator-content-repo coordinator/bin/lint-frontmatter.js:72),
     not an absolute path (see module docstring negative-spec).
@@ -1085,7 +1085,7 @@ class TestNormalizeParity:
     structural shape check only (dlv-<slug>-<6hex>).  All other fields compared
     byte-identically (deliverable_id LINE stripped before comparison).
 
-    CLAUDE_KLABAUTER_ROOT env override forces JS CLI onto the legacy_normalize() path so we
+    AGENT_KLABAUTER_ROOT env override forces JS CLI onto the legacy_normalize() path so we
     compare the JS text-transform core (not JS-routing-to-Python-routing-to-Python).
     """
 
@@ -1568,23 +1568,23 @@ class TestEmptySessionIdParity:
 #
 # LIVE ORACLE, not frozen fixtures: each case below shells to the live DoE
 # lint-frontmatter.js (which applies CROSS_FIELD_RULES['handoff'] including
-# H-CROSS-EXEC-1/2) on every test run and asserts claude-klabauter's validate_frontmatter()
+# H-CROSS-EXEC-1/2) on every test run and asserts agent-klabauter's validate_frontmatter()
 # verdict agrees. check_schema_drift() only byte-compares schema.json shape; it
 # does NOT cover the schema.js rule-logic gap this class guards. Plain
 # assert-based parity (not xfail(strict)) — DoE's H-CROSS-EXEC-1/2 rules and
-# claude-klabauter's _cf_execution_stamp_required / _cf_handoff_phase_kind_gate
+# agent-klabauter's _cf_execution_stamp_required / _cf_handoff_phase_kind_gate
 # ports are freshly landed in lockstep with no pre-existing divergence.
 # ---------------------------------------------------------------------------
 
 
 class TestHandoffPhaseCrossFieldParity:
-    """claude-klabauter validate_frontmatter() vs a frozen golden of lint-frontmatter.js's
+    """agent-klabauter validate_frontmatter() vs a frozen golden of lint-frontmatter.js's
     live H-CROSS-EXEC-1/2 verdict — handoff_phase."""
 
     def _assert_parity(
         self, tmp_path: Path, fm: dict, *, heading: str, filename: str, case: str,
     ) -> None:
-        """Write fm to a real repo, diff claude-klabauter's validator against the golden verdict
+        """Write fm to a real repo, diff agent-klabauter's validator against the golden verdict
         for `case` (only reaches the live JS oracle under CAPTURE_GOLDENS=1)."""
         repo = tmp_path / "repo"
         _init_git_repo(repo)
@@ -1603,12 +1603,12 @@ class TestHandoffPhaseCrossFieldParity:
         golden = _cross_field_golden(case, _capture)
         js_valid = golden["valid"]
 
-        py_errors = validate_frontmatter(fm, _CLAUDE_KLABAUTER_HANDOFF_SCHEMA)
+        py_errors = validate_frontmatter(fm, _AGENT_KLABAUTER_HANDOFF_SCHEMA)
         py_valid = len(py_errors) == 0
 
         assert py_valid == js_valid, (
             f"parity mismatch for {filename}: golden (DoE lint-frontmatter.js) "
-            f"valid={js_valid} vs claude-klabauter valid={py_valid} (errors={py_errors!r})"
+            f"valid={js_valid} vs agent-klabauter valid={py_valid} (errors={py_errors!r})"
         )
 
     def test_cutoff_exempt_execution_no_stamp_both_valid(self, tmp_path):

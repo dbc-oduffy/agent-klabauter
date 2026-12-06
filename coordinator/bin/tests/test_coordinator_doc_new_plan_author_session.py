@@ -3,9 +3,9 @@ session-identity stamp on plan `author:` and handoff/spinoff
 `authoring_session:` (2026-08-20).
 
 Purpose: `author:` on a scaffolded plan used to be a hardcoded, then a
-repo-level EM-role string (`claude-klabauter-em`) -- traceable to the repo, not
+repo-level EM-role string (`agent-klabauter-em`) -- traceable to the repo, not
 to WHICH session minted the plan. `_resolve_plan_author` now stamps the
-minting session's own resolvable name (e.g. `claude-klabauter-76`) off
+minting session's own resolvable name (e.g. `agent-klabauter-76`) off
 `coordinator_core.session.harness_registry.lookup(sid)`, falling back to the
 prior repo-level identity (`_resolve_from_repo()`) when the registry seam
 can't resolve one.
@@ -16,7 +16,7 @@ for the full incident (audit
 `state/audits/2026-08-30-author-stamp-resolves-machine-wide.md`). The uuid now comes
 from the canonical warm-safe `resolve_current_session_id`, and the name is looked
 up BY that uuid -- one resolution feeding both halves. The consequence this suite
-now pins: the bare-name shape (`author: claude-klabauter-d8`, name with no uuid) is
+now pins: the bare-name shape (`author: agent-klabauter-d8`, name with no uuid) is
 UNREACHABLE, where it used to be a documented fallback leg.
 
 Extension (same dispatch): `_scaffold_handoff`'s `authoring_session:` field
@@ -91,11 +91,11 @@ class ResolvePlanAuthorTest(unittest.TestCase):
     def test_uses_registry_name_for_the_resolved_sid(self):
         with mock.patch(
             "coordinator_core.session.harness_registry.lookup",
-            side_effect=_lookup_returning("sid-123", "claude-klabauter-76"),
+            side_effect=_lookup_returning("sid-123", "agent-klabauter-76"),
         ):
             with mock.patch.object(_cli, "_resolve_session_id", return_value="sid-123"):
                 self.assertEqual(
-                    _cli._resolve_plan_author(), "claude-klabauter-76 (sid-123)"
+                    _cli._resolve_plan_author(), "agent-klabauter-76 (sid-123)"
                 )
 
     def test_falls_back_to_repo_identity_when_lookup_is_none(self):
@@ -105,9 +105,9 @@ class ResolvePlanAuthorTest(unittest.TestCase):
         ), mock.patch.object(
             _cli, "_resolve_session_id", return_value="sid-123"
         ), mock.patch.object(
-            _cli, "_resolve_from_repo", return_value="claude-klabauter-em"
+            _cli, "_resolve_from_repo", return_value="agent-klabauter-em"
         ):
-            self.assertEqual(_cli._resolve_plan_author(), "claude-klabauter-em")
+            self.assertEqual(_cli._resolve_plan_author(), "agent-klabauter-em")
 
     def test_falls_back_to_repo_identity_when_record_name_is_empty(self):
         with mock.patch(
@@ -116,9 +116,9 @@ class ResolvePlanAuthorTest(unittest.TestCase):
         ), mock.patch.object(
             _cli, "_resolve_session_id", return_value="sid-123"
         ), mock.patch.object(
-            _cli, "_resolve_from_repo", return_value="claude-klabauter-em"
+            _cli, "_resolve_from_repo", return_value="agent-klabauter-em"
         ):
-            self.assertEqual(_cli._resolve_plan_author(), "claude-klabauter-em")
+            self.assertEqual(_cli._resolve_plan_author(), "agent-klabauter-em")
 
     def test_falls_back_to_repo_identity_when_registry_read_raises(self):
         with mock.patch(
@@ -127,19 +127,19 @@ class ResolvePlanAuthorTest(unittest.TestCase):
         ), mock.patch.object(
             _cli, "_resolve_session_id", return_value="sid-123"
         ), mock.patch.object(
-            _cli, "_resolve_from_repo", return_value="claude-klabauter-em"
+            _cli, "_resolve_from_repo", return_value="agent-klabauter-em"
         ):
-            self.assertEqual(_cli._resolve_plan_author(), "claude-klabauter-em")
+            self.assertEqual(_cli._resolve_plan_author(), "agent-klabauter-em")
 
     def test_scaffold_plan_threads_the_resolved_author(self):
         with mock.patch(
             "coordinator_core.session.harness_registry.lookup",
-            side_effect=_lookup_returning("sid-123", "claude-klabauter-76"),
+            side_effect=_lookup_returning("sid-123", "agent-klabauter-76"),
         ):
             with mock.patch.object(_cli, "_resolve_session_id", return_value="sid-123"):
                 author = _cli._resolve_plan_author()
         content = _cli._scaffold_plan(title="t", branch="b", author=author)
-        self.assertIn("author: claude-klabauter-76 (sid-123)", content)
+        self.assertIn("author: agent-klabauter-76 (sid-123)", content)
         self.assertNotIn("replace with actual author", content)
 
 
@@ -149,14 +149,14 @@ class ResolvePlanAuthorUuidTest(unittest.TestCase):
         sid = "aac212bc-ea6b-4172-bd9f-b885f156c033"
         with mock.patch(
             "coordinator_core.session.harness_registry.lookup",
-            side_effect=_lookup_returning(sid, "claude-klabauter-76"),
+            side_effect=_lookup_returning(sid, "agent-klabauter-76"),
         ), mock.patch.object(_cli, "_resolve_session_id", return_value=sid):
             author = _cli._resolve_plan_author()
         self.assertIn(sid, author)
 
 
 class BareNameShapeIsUnreachableTest(unittest.TestCase):
-    """`author: claude-klabauter-d8` -- a name with no uuid -- must not be emittable.
+    """`author: agent-klabauter-d8` -- a name with no uuid -- must not be emittable.
 
     That shape was the cleanest on-disk evidence of the 2026-08-30 defect: it can
     only occur when the name and the uuid resolve through SEPARATE ladders and one
@@ -170,34 +170,34 @@ class BareNameShapeIsUnreachableTest(unittest.TestCase):
     def test_unknown_sentinel_yields_the_repo_identity_not_a_bare_name(self):
         with mock.patch(
             "coordinator_core.session.harness_registry.lookup",
-            return_value=_FakeRecord("claude-klabauter-76"),
+            return_value=_FakeRecord("agent-klabauter-76"),
         ), mock.patch.object(
-            _cli, "_resolve_from_repo", return_value="claude-klabauter-em"
+            _cli, "_resolve_from_repo", return_value="agent-klabauter-em"
         ), mock.patch.object(
             _cli, "_resolve_session_id", return_value="em-unknown"
         ):
-            self.assertEqual(_cli._resolve_plan_author(), "claude-klabauter-em")
+            self.assertEqual(_cli._resolve_plan_author(), "agent-klabauter-em")
 
     def test_resolver_raising_yields_the_repo_identity_not_a_bare_name(self):
         with mock.patch(
             "coordinator_core.session.harness_registry.lookup",
-            return_value=_FakeRecord("claude-klabauter-76"),
+            return_value=_FakeRecord("agent-klabauter-76"),
         ), mock.patch.object(
-            _cli, "_resolve_from_repo", return_value="claude-klabauter-em"
+            _cli, "_resolve_from_repo", return_value="agent-klabauter-em"
         ), mock.patch.object(
             _cli, "_resolve_session_id", side_effect=RuntimeError("seam down")
         ):
-            self.assertEqual(_cli._resolve_plan_author(), "claude-klabauter-em")
+            self.assertEqual(_cli._resolve_plan_author(), "agent-klabauter-em")
 
 
 class ResolveSessionDisplayNameTest(unittest.TestCase):
     def test_returns_record_name_when_resolvable(self):
         with mock.patch(
             "coordinator_core.session.harness_registry.lookup",
-            side_effect=_lookup_returning("sid-123", "claude-klabauter-76"),
+            side_effect=_lookup_returning("sid-123", "agent-klabauter-76"),
         ):
             self.assertEqual(
-                _cli._resolve_session_display_name("sid-123"), "claude-klabauter-76"
+                _cli._resolve_session_display_name("sid-123"), "agent-klabauter-76"
             )
 
     def test_returns_none_when_lookup_is_none(self):
@@ -234,11 +234,11 @@ class ScaffoldHandoffAuthoringSessionDisplayNameTest(unittest.TestCase):
         with mock.patch.object(
             _cli, "_resolve_session_id", return_value="bc1ca482-6b06-4943-ab49-92c9b35482ad"
         ), mock.patch.object(
-            _cli, "_resolve_session_display_name", return_value="claude-klabauter-51"
+            _cli, "_resolve_session_display_name", return_value="agent-klabauter-51"
         ):
             content = _cli._scaffold_handoff(title="t", branch="b")
         self.assertIn(
-            '# minted by claude-klabauter-51\n'
+            '# minted by agent-klabauter-51\n'
             'authoring_session: "bc1ca482-6b06-4943-ab49-92c9b35482ad"',
             content,
         )
@@ -269,14 +269,14 @@ class ScaffoldSpinoffAuthoringSessionTest(unittest.TestCase):
         with mock.patch.object(
             _cli, "_resolve_session_id", return_value="bc1ca482-6b06-4943-ab49-92c9b35482ad"
         ), mock.patch.object(
-            _cli, "_resolve_session_display_name", return_value="claude-klabauter-51"
+            _cli, "_resolve_session_display_name", return_value="agent-klabauter-51"
         ), mock.patch.object(
             _cli, "_resolve_spinoff_origin",
             return_value=_cli.SpinoffOrigin(None, None, None),
         ):
             content = _cli._scaffold_spinoff(title="t", branch="b")
         self.assertIn(
-            '# minted by claude-klabauter-51\n'
+            '# minted by agent-klabauter-51\n'
             'authoring_session: "bc1ca482-6b06-4943-ab49-92c9b35482ad"',
             content,
         )
@@ -296,7 +296,7 @@ class ScaffoldSpinoffAuthoringSessionTest(unittest.TestCase):
         with mock.patch.object(
             _cli, "_resolve_session_id", return_value="bc1ca482-6b06-4943-ab49-92c9b35482ad"
         ), mock.patch.object(
-            _cli, "_resolve_session_display_name", return_value="claude-klabauter-51"
+            _cli, "_resolve_session_display_name", return_value="agent-klabauter-51"
         ), mock.patch.object(
             _cli, "_resolve_spinoff_origin",
             return_value=_cli.SpinoffOrigin(None, None, "my-workstream"),
@@ -314,7 +314,7 @@ class AuthoringSessionStaysMachineReadableTest(unittest.TestCase):
 
     def _emit(self):
         with mock.patch.object(_cli, "_resolve_session_id", return_value="bc1ca482-6b06-4943-ab49-92c9b35482ad"), \
-             mock.patch.object(_cli, "_resolve_session_display_name", return_value="claude-klabauter-51"), \
+             mock.patch.object(_cli, "_resolve_session_display_name", return_value="agent-klabauter-51"), \
              mock.patch.object(
                  _cli, "_resolve_spinoff_origin",
                  return_value=_cli.SpinoffOrigin(None, None, None)):

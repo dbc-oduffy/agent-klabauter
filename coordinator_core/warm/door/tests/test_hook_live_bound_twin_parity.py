@@ -47,6 +47,44 @@ def test_the_twin_macros_equal_the_shared_header_bounds(source):
     assert _define(text, "DOOR_HOOK_SUBMIT_READ_DEADLINE_MS") == _define(header, "DOOR_HOOK_LIVE_READ_MS")
 
 
+@_TWINS
+def test_both_submit_ops_get_the_live_bound_through_the_shared_classifier(source):
+    text = _text(source)
+    deadline = text[text.index("static int door_hook_read_deadline_ms(void) {"):]
+    deadline = deadline[: deadline.index("\n}\n")]
+    assert "door_hook_op_is_submit(g_hook_op)" in deadline
+    assert "DOOR_SUBMIT_ASK_OP" not in deadline
+    core = (DOOR_POSIX_C.parent / "door_core.c").read_text(encoding="utf-8")
+    first = core[core.index("int door_hook_first_read_ms(const char *op) {"):]
+    assert "door_hook_op_is_submit(op)" in first[: first.index("\n}\n")]
+    classifier = core[core.index("int door_hook_op_is_submit(const char *op) {"):]
+    classifier = classifier[: classifier.index("\n}\n")]
+    assert "DOOR_HOOK_OP_SUBMIT_ASK" in classifier and "DOOR_HOOK_OP_SUBMIT_BUG_BLITZ" in classifier
+
+
+@_TWINS
+def test_a_bug_blitz_submit_is_answered_by_its_advisory_before_any_spool_or_allow_envelope(source):
+    text = _text(source)
+    post = text[text.index("static int emit_hook_post_delivery(const char *full_detail) {"):]
+    post = post[: post.index("\n}\n")]
+    assert post.index("hook_op_is_submit_bug_blitz()") < post.index("spool_submit_ask(")
+    assert post.index("emit_submit_bug_blitz_advisory()") < post.index("door_engine_failure_allow_envelope(")
+    spool = text[text.index("static int spool_submit_ask("):]
+    assert "DOOR_SUBMIT_ASK_OP" in spool[: spool.index("\n}\n")]
+
+
+def test_the_twins_answer_the_identical_bug_blitz_advisory():
+    def macro(text: str, name: str) -> str:
+        block = text[text.index(f"#define {name}"):]
+        return "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', block[: block.index("\n\n")]))
+
+    win, posix = _text(DOOR_WINDOWS_C), _text(DOOR_POSIX_C)
+    advisory = macro(win, "DOOR_SUBMIT_BUG_BLITZ_ADVISORY")
+    assert advisory == macro(posix, "DOOR_SUBMIT_BUG_BLITZ_ADVISORY") != ""
+    assert "re-submit the identical call" in advisory and "state/scratch/bug-blitz" in advisory
+    assert "permissionDecision" not in advisory and "guard not evaluated" not in advisory
+
+
 def test_the_twins_answer_identical_static_submit_envelopes():
     def macro(text: str, name: str) -> str:
         block = text[text.index(f"#define {name}"):]

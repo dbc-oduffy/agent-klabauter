@@ -7,7 +7,10 @@ import json
 import pytest
 import yaml
 
-from coordinator_core.ops.dispatch_emit.ask_gate import gate
+from coordinator_core.ops.dispatch_emit.ask_gate import _handler, gate
+from coordinator_core.ops.dispatch_emit.research_emit import write_ask
+from coordinator_core.ops.requirement_register import read_register, register_pins
+from coordinator_core.roadmap.prep_gate import gate_plan
 from coordinator_core.warp_fire import fire_command
 
 REL = "state/sizings/2026-10-29-split-gate.yaml"
@@ -24,7 +27,7 @@ def repo(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _put(repo, research):
+def _put(repo, research, **fields):
     doc = {
         "schema": "sizing-object",
         "name": "split fixture",
@@ -40,8 +43,86 @@ def _put(repo, research):
         "interaction_mode": "pm",
         "exit_criterion": {"statement": "done", "accepted": None},
         "research": research,
+        **fields,
     }
     (repo / REL).write_text(yaml.safe_dump(doc), encoding="utf-8", newline="\n")
+
+
+@pytest.mark.parametrize(("writes", "value_class", "output"), [
+    ([], "scouts", "synthesis.md"),
+    (["docs/a.md"], "scouts", "synthesis.md"),
+    ([], "spike", "verdict.md"),
+])
+def test_default_split_prepares_a_research_contract_and_keeps_the_product_contract(
+    repo, writes, value_class, output,
+):
+    mixed = "Find the supported format, implement the exporter, and pass its integration test."
+    questions = ["Which export format is supported?", "Which fields are required?"]
+    _put(
+        repo, {**RESEARCH, "value_class": value_class, "questions": questions, "then_build": True},
+        pm_verbatims=[{"turn": 0, "text": mixed}],
+        exit_criterion={"statement": mixed, "accepted": None},
+        acceptance_rows=[{
+            "statement": "Implement the exporter", "writes": ["docs/a.md"],
+            "check": "python -m pytest tests/test_export.py",
+        }],
+        requirement_register={
+            "sources": [{"doc": REL, "ref": "pm_verbatims"}],
+            "rows": [{"id": "R7", "source_text": mixed, "anchor": "pm_verbatims turn 0",
+                      "surface": "cli", "status": "open", "claimed_by": []}],
+        },
+    )
+    original = (repo / REL).read_bytes()
+    parent = yaml.safe_load(original)
+
+    verdict = _handler({"sizing_path": REL, **({"writes": writes} if writes else {})}, repo)
+    assert verdict["halt"]["kind"] == "research", verdict
+    research, build = (verdict["halt"]["split"][key] for key in ("research", "build"))
+    assert build["after"] == [research["run_id"]]
+    research_text = (repo / research["sizing"]).read_text(encoding="utf-8")
+    research_doc = yaml.safe_load(research_text)
+    build_doc = yaml.safe_load((repo / build["sizing"]).read_text(encoding="utf-8"))
+    assert (repo / REL).read_bytes() == original
+    for key in ("intent", "pm_verbatims", "requirement_register", "exit_criterion", "acceptance_rows"):
+        assert build_doc[key] == parent[key]
+    assert build_doc["route"] == "spec-dispatch" and build_doc.get("writes", []) == writes
+    assert research_doc["pm_verbatims"] == parent["pm_verbatims"]
+    assert "acceptance_rows" not in research_doc
+    register = read_register(research_text)
+    row, = register.rows
+    criterion = research_doc["exit_criterion"]["statement"]
+    assert row["id"] != "R7" and row["status"] == "open"
+    assert row["source_text"] == criterion
+    assert all(q in criterion for q in questions)
+    assert output in criterion and "trail.yaml" in criterion
+    assert mixed not in criterion
+    ask = write_ask(repo, "scratch/evidence-brief", "unused", questions, intent=research_doc["intent"])
+    producer_brief = (repo / ask).read_text(encoding="utf-8")
+    assert all(f"`## {question}`" in producer_brief for question in questions)
+    assert "`Evidence: outputs/<file>`" in producer_brief
+
+    rel = research["sizing"]
+    row_id = row["id"]
+    plan_header = {
+        "title": "Research evidence", "status": "draft", "created": "2026-10-29",
+        "author": "fixture-session", "census": [], "capabilities": [],
+        "sizing_object": rel,
+        "prime_exit_criterion": {"statement": criterion, "derived_from": rel},
+        "register_claims": {"sizing": rel, "rows": [row_id], "pins": register_pins(register, [row_id])},
+    }
+    plan_rows = [{
+        "id": "C1", "title": "Archive research evidence", "body": criterion,
+        "change_kind": "script-edit", "writes": ["docs/research/synthesis.md"],
+        "disposition": "open", "register_rows": [row_id], "queue_scope": "project",
+    }]
+    path = repo / research_doc["plan"]
+    path.parent.mkdir(parents=True)
+    (repo / "docs" / "research").mkdir()
+    plan = f"---\n{yaml.safe_dump(plan_header)}---\n\n## Tasks\n\n```yaml plan-tasks\n{yaml.safe_dump(plan_rows)}```\n"
+    path.write_text(plan, encoding="utf-8")
+    classes = gate_plan(repo, path)["classes"]
+    for key in ("PRIME_EXIT", "REGISTER", "SPINE", "SCHEMA"):
+        assert classes[key]["status"] == "PASS", classes[key]
 
 
 def test_gate_default_entry_yields_ready_research_and_held_build(repo):
@@ -157,8 +238,6 @@ def _refire(repo, split, status):
 
 
 def test_gating_the_build_slice_credits_the_research_slice_a_landed_refire_ran(repo):
-    from coordinator_core.ops.dispatch_emit.ask_gate import _handler
-
     _put(repo, RESEARCH)
     split = gate(repo, REL, writes=["docs/a.md"]).halt["split"]
     _refire(repo, split, "landed")
@@ -169,8 +248,6 @@ def test_gating_the_build_slice_credits_the_research_slice_a_landed_refire_ran(r
 
 
 def test_a_refire_that_did_not_land_credits_nothing(repo):
-    from coordinator_core.ops.dispatch_emit.ask_gate import _handler
-
     _put(repo, RESEARCH)
     split = gate(repo, REL, writes=["docs/a.md"]).halt["split"]
     before = _status(repo, split["research"]["run_id"])

@@ -60,9 +60,9 @@ def _env(tmp: Path, engine: Path | None) -> dict:
     pointer_dir = home / ".coordinator-claude-settings" / "machine-local"
     pointer_dir.mkdir(parents=True, exist_ok=True)
     if engine is not None:
-        (pointer_dir / ".claude-klabauter-root").write_text(str(engine), encoding="utf-8")
+        (pointer_dir / ".agent-klabauter-root").write_text(str(engine), encoding="utf-8")
     env = {k: v for k, v in os.environ.items()
-           if k not in ("COORDINATOR_ENGINE_ROOT", "CLAUDE_KLABAUTER_ROOT", "PYTHONPATH",
+           if k not in ("COORDINATOR_ENGINE_ROOT", "AGENT_KLABAUTER_ROOT", "PYTHONPATH",
                         "COORDINATOR_SETTINGS_HOME", "CLAUDE_HOME")}
     env.update(HOME=str(home), CLAUDE_HOME=str(home),
                COORDINATOR_SETTINGS_HOME=str(home / ".coordinator-claude-settings"))

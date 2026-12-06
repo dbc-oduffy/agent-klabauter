@@ -8,6 +8,14 @@ SURFACES = ["CLAUDE.md", "coordinator.local.md"]
 QA = "coordinator-queue-append --schema bug-backlog --title t"
 
 
+@pytest.fixture(autouse=True)
+def _existing_surfaces(tmp_path, monkeypatch):
+    """A write to a missing CLAUDE.md is an onboarding creation, so the surfaces must exist."""
+    for name in SURFACES:
+        (tmp_path / name).write_text("x\n")
+    monkeypatch.chdir(tmp_path)
+
+
 def _denied(cmd: str, tool: str = "Bash") -> bool:
     return check({"tool_name": tool, "tool_input": {"command": cmd}}, SURFACES) is not None
 

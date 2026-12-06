@@ -107,7 +107,7 @@ def test_gate_waiter_is_withdrawn_before_the_client_deadline_as_queued(tmp_path)
     out = ctx._pool_dispatch(_msg(MUTATING), dispatch_key=key)
     elapsed = time.monotonic() - t0
 
-    assert out["error"]["code"] == server.INTERNAL_ERROR
+    assert out["error"]["code"] == server.POOL_NOT_STARTED_ERROR
     assert _phase(out) == "queued"
     assert elapsed < CLIENT_DEADLINE
     assert len(pool.submitted) == 0
@@ -125,7 +125,7 @@ def test_gate_withdrawn_request_is_never_submitted_after_the_holders_release(tmp
     t0 = time.monotonic()
     out = ctx._pool_dispatch(_msg(MUTATING), dispatch_key=key)
     assert time.monotonic() - t0 < CLIENT_DEADLINE
-    assert out["error"]["code"] == server.INTERNAL_ERROR
+    assert out["error"]["code"] == server.POOL_NOT_STARTED_ERROR
 
     gate.release()
     time.sleep(0.2)
@@ -149,7 +149,7 @@ def test_claim_withdrawn_request_replies_before_the_client_deadline_and_body_nev
     out = ctx._pool_dispatch(_msg(MUTATING), dispatch_key=key)
     elapsed = time.monotonic() - t0
 
-    assert out["error"]["code"] == server.INTERNAL_ERROR
+    assert out["error"]["code"] == server.POOL_NOT_STARTED_ERROR
     assert _phase(out) == "queued"
     assert elapsed < CLIENT_DEADLINE
 

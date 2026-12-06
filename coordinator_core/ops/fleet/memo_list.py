@@ -65,9 +65,9 @@ Two modes, selected by whether `to` is supplied:
     `memo.send`'s own param and defaults identically to the engine actor id
     when absent. Prior to this, `resolved_filename` was computed with the
     engine actor id HARDCODED regardless of what `from_id` an actual send
-    would use — correct only for claude-klabauter-origin sends, silently wrong for
+    would use — correct only for agent-klabauter-origin sends, silently wrong for
     every other caller (reported by DoE/claude-central-em: `cross-repo-memo
-    --dry-run` previewed `claude-klabauter-engine`-namespaced filenames for DoE-origin
+    --dry-run` previewed `agent-klabauter-engine`-namespaced filenames for DoE-origin
     sends that actually land `claude-central-em`-namespaced). `to` supplied
     without `topic` (or vice versa) behaves exactly as before this addition —
     no `resolved_filename` key is added to the candidate dict at all.
@@ -97,7 +97,7 @@ Both modes always return the `dry_run:true` envelope (`build_dry_run_result`)
 
 Spec backlink:
     docs/plans/2026-07-21-memo-tool-rebuild-full-ownership.md § C2, AC2.
-    docs/decisions/DR-210-claude-klabauter-native-tooling-ownership-strangler.md § Amendment
+    docs/decisions/DR-210-agent-klabauter-native-tooling-ownership-strangler.md § Amendment
     2026-07-21 (Option A, full ownership move).
     Resolver: coordinator_core/ops/fleet/_memo_resolver.py (C3).
     Parity source: DoE coordinator/bin/cross-repo-memo.py receiver-listing section
@@ -294,7 +294,7 @@ def _normalize_registry_path(path_str: str) -> str:
 
     Collision detection between a `repos.*` receiver and a `publish.mirrors.*`
     entry must be on the RESOLVED PATH, not on string-similar ids — a
-    `repos.claude_klabauter` and a `publish.mirrors.claude_klabauter` collide
+    `repos.agent_klabauter` and a `publish.mirrors.agent_klabauter` collide
     because both resolve to the same on-disk path, not because their key
     names happen to match (a machine could register them under unrelated
     key names and still collide, or register similar key names pointing at

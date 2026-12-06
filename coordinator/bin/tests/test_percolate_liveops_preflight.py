@@ -4,12 +4,12 @@ and verdict line (docs/plans/2026-08-15-klabauter-release-channels.md, C11).
 
 Fixture-based via a stub of the CLI's own `_import_modules` seam — mirrors
 test_session_liveness_cli.py's `stub_import_module` idiom. Never depends on
-this machine's real live peer list, never requires CLAUDE_KLABAUTER_ROOT to resolve,
+this machine's real live peer list, never requires AGENT_KLABAUTER_ROOT to resolve,
 never spawns `git rev-parse`.
 
 Pins:
   - AC: a live session in the repo that resolves as the engine's own source
-    tree (C4, 2026-08-18 — `_resolve_claude_klabauter_source_root`, not
+    tree (C4, 2026-08-18 — `_resolve_agent_klabauter_source_root`, not
     `engine.working_repos.*`) is reported "unaffected" and does not count
     toward the verdict's N.
   - AC: a live session in a repo that is NOT the resolved source tree is
@@ -125,7 +125,7 @@ def _run(
     _patch_import_modules(monkeypatch, liveness, peer_roster, machine_resolver)
     if source_tree_path is not None:
         monkeypatch.setattr(
-            _cli, "_resolve_claude_klabauter_source_root", lambda _ml_dir: source_tree_path
+            _cli, "_resolve_agent_klabauter_source_root", lambda _ml_dir: source_tree_path
         )
     rc = _cli.main(["run"])
     out = capsys.readouterr().out
@@ -342,9 +342,9 @@ def test_help_flag_exits_0_without_importing_modules(monkeypatch: pytest.MonkeyP
     assert rc == 0
 
 
-def test_claude_klabauter_root_resolution_failure_is_transport_fail(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_agent_klabauter_root_resolution_failure_is_transport_fail(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     def _boom():
-        raise RuntimeError("CLAUDE_KLABAUTER_ROOT not resolvable")
+        raise RuntimeError("AGENT_KLABAUTER_ROOT not resolvable")
 
     monkeypatch.setattr(_cli, "_import_modules", _boom)
     rc = _cli.main(["run"])

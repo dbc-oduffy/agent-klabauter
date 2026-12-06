@@ -139,8 +139,8 @@ def measure(repo: Path) -> dict:
         with booted_warm_engine(
             _REPO, prefix="cxchild", entrypoint=ENTRYPOINT, label="codex-child-ask-gate-warm"
         ) as (clone, engine_pid, _clone_env):
-            _link_tree(_REPO / "coordinator" / "lib" / "resolve-claude-klabauter",
-                       clone / "coordinator" / "lib" / "resolve-claude-klabauter", skip_dirs=("__pycache__", "tests"))
+            _link_tree(_REPO / "coordinator" / "lib" / "resolve-agent-klabauter",
+                       clone / "coordinator" / "lib" / "resolve-agent-klabauter", skip_dirs=("__pycache__", "tests"))
             report_path = scratch / "child-record.json"
             env = child_env(clone, report_path)
             script = clone / "coordinator" / "bin" / f"{ENTRYPOINT}.py"

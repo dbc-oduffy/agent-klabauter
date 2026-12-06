@@ -47,11 +47,9 @@ Negative-spec:
       hand-roll a ``held_sid == sid`` string compare — that reintroduces the
       per-session bug and skips the session_id-vs-legacy-pid discrimination +
       internal TOCTOU re-read of ``liveness.claim_held_by_me``.
-    - The re-entrant self-claim branch is PLAN-CLASS-ONLY. handoff/memo are
-      claimed ONCE per session and their contract is "a same-session re-claim
-      is REJECTED" (regression tests T16a/T18c). A global re-entrant branch
-      would silently flip that to return-True and break byte-for-byte
-      compatibility. Do NOT broaden it.
+    - The re-entrant self-claim branch applies to every class: a claim whose
+      recorded session is this session's own is held, never taken over as
+      stale (the brief-phase PID is transient).
     - Do NOT re-port ``cs_reap_stale_claims`` (already native ->
       ``ops/session/reap.py``) nor the RETIRED review-claim helpers.
     - Do NOT call ``cs_claim_artifact`` (this ``claim_artifact``) from a hook
@@ -92,7 +90,7 @@ import sys
 import tempfile
 from pathlib import Path
 from types import ModuleType
-from typing import List, Optional, Tuple, Union
+from typing import Any, List, Optional, Tuple, Union
 
 from coordinator_core.locked_write import LockTimeout, held_lock
 from coordinator_core.module_load_lock import held_during_load
@@ -159,7 +157,7 @@ def handoff_lifecycle() -> ModuleType:
             "resolve claim holders without the single shared lifecycle read "
             "site (never inline a dual-read here)"
         )
-    module_name = "_claude_klabauter_handoff_lifecycle_accessor"
+    module_name = "_agent_klabauter_handoff_lifecycle_accessor"
     with held_during_load(module_name):
         if _handoff_lifecycle_cache is not None:
             return _handoff_lifecycle_cache
@@ -983,6 +981,82 @@ def _report_warm_uncarried_resolve(site: str) -> None:
         )
 
 
+def _recency_liveness_basis(held_sid: str, cwd: Optional[str]) -> str:
+    """The ``recency-window*`` basis when ``held_sid`` is live ONLY by session
+    recency (no process-identity witness), else ``""``. Never raises."""
+    try:
+        verdict = liveness.session_verdict(held_sid, cwd=cwd)
+    except Exception as exc:
+        print(f"claims: _recency_liveness_basis probe failed for {held_sid}: {exc!r}", file=sys.stderr)
+        return ""
+    if verdict is not None and verdict[0] and str(verdict[1]).startswith("recency-window"):
+        return str(verdict[1])
+    return ""
+
+
+def _granted_handover(
+    class_: str,
+    basename: str,
+    baton_repo_root: str,
+    cwd: Optional[str],
+    held_sid: str,
+) -> bool:
+    """True iff ``pickup_brief.compute_claim_grant`` grants this live holder's
+    claim as a lineage handover (verdict ``granted``, holder live, not self).
+    Handoff/memo classes only; fails closed (False) on any error so a real
+    concurrent holder still warns."""
+    if class_ not in ("handoff", "memo"):
+        return False
+    try:
+        from coordinator_core import pickup_brief
+        from coordinator_core.git import repo_root as _repo_root_mod
+
+        top = _repo_root_mod.show_toplevel(baton_repo_root or cwd)
+        if not top:
+            return False
+        root = Path(top)
+        artifact = pickup_brief.resolve_artifact(basename, root)
+        grant = pickup_brief.compute_claim_grant(
+            root, class_, basename, artifact["path"], cwd=str(root),
+            fm=artifact.get("frontmatter") or {},
+        )
+    except Exception as exc:
+        print(
+            f"claims: _granted_handover failed closed for {class_}/{basename}: {exc!r}",
+            file=sys.stderr,
+        )
+        return False
+    return bool(
+        grant.get("verdict") == "granted"
+        and grant.get("holder") == held_sid
+        and grant.get("holder_live") is True
+        and not grant.get("held_by_self")
+    )
+
+
+def _fleet_memo_claim() -> ModuleType:
+    """The fleet claim module, imported on first use (it pulls the box and host registries)."""
+    from coordinator_core.session import fleet_memo_claim
+
+    return fleet_memo_claim
+
+
+def _fleet_repo_root(baton_repo_root: str, cwd: Optional[str]) -> str:
+    """The git root a memo's fleet claim ref is read from: the baton repo, else the cwd repo; "" when neither resolves."""
+    if baton_repo_root:
+        return baton_repo_root
+    from coordinator_core.ops.ceremony.git_native import _git
+
+    res = _git(["rev-parse", "--show-toplevel"], cwd=cwd or os.getcwd(), timeout=15.0)
+    return res.stdout.strip() if res.ok else ""
+
+
+def _fleet_release(held: bool, basename: str, repo_root: str, sid: str) -> None:
+    """Drop a fleet claim this call took when the box-local claim then refused."""
+    if held and repo_root:
+        _fleet_memo_claim().release(basename, repo_root, sid)
+
+
 def claim_artifact(
     class_: str,
     basename: str,
@@ -1019,14 +1093,12 @@ def claim_artifact(
 
     On EEXIST — liveness is evaluated against the HOLDER (the claim dir's OWN
     metadata via ``liveness.claim_holder_live``), NEVER the caller:
-      - PLAN-CLASS-ONLY re-entrant branch FIRST: if ``class_ == "plan"`` and
-        ``liveness.claim_held_by_me(claim_dir, sid)``, return True immediately
-        (re-entrant success). A plan is claimed at two seams — execute-plan +
-        workstream-complete — which may both run in the same live session;
-        without this branch the second seam would fail loud against itself.
-        SCOPED to plan deliberately: handoff/memo are claimed once per session
-        and their contract is "same-session re-claim REJECTED" (T16a/T18c). Do
-        NOT broaden (module negative-spec).
+      - Re-entrant branch FIRST, for every class: if the recorded holder
+        session is this session's own (``liveness.claim_held_by_me`` or any
+        ``core.session_env_candidates()`` value), return True immediately
+        (re-entrant success, row class additionally touches its lease). The
+        holder's recorded PID may be a dead transient spawn (pickup brief
+        phase), so liveness must not be consulted for one's own claim.
       - Live holder -> failure (concurrent /pickup detected), UNLESS the
         existing claim is an EXPIRED ``brief``-stage lease (``brief_lease_
         expired``) — a reservation whose holder never came back to apply it.
@@ -1121,6 +1193,46 @@ def claim_artifact(
     claims_dir = Path(base) / f"{class_}-claims"
     claim_dir = claims_dir / basename
 
+    fleet_held = False
+    fleet_root = ""
+    if class_ == "memo":
+        fleet_root = _fleet_repo_root(baton_repo_root, cwd)
+        if fleet_root:
+            verdict = _fleet_memo_claim().acquire(basename, fleet_root, sid)
+            if not verdict.admitted:
+                print(_fleet_memo_claim().refusal_text(verdict, basename), file=sys.stderr)
+                return False
+            if verdict.fleet_check != "performed":
+                print(
+                    f"cs_claim_memo: fleet claim check {verdict.fleet_check}; "
+                    f"admitted on the box-local claim only",
+                    file=sys.stderr,
+                )
+            fleet_held = verdict.created
+
+    try:
+        return _claim_local_section(
+            class_, basename, baton_repo_root, cwd, sid, stage, claim_dir, claims_dir,
+            fleet_held, fleet_root,
+        )
+    except BaseException:
+        _fleet_release(fleet_held, basename, fleet_root, sid)
+        raise
+
+
+def _claim_local_section(
+    class_: str,
+    basename: str,
+    baton_repo_root: str,
+    cwd: Optional[str],
+    sid: str,
+    stage: str,
+    claim_dir: Path,
+    claims_dir: Path,
+    fleet_held: bool,
+    fleet_root: str,
+) -> bool:
+    """Box-local half of ``claim_artifact``; every refusal return releases a held fleet claim."""
     try:
         # Judged, not overlooked: ``<class>-claims/`` is a claim namespace
         # under the hub, not a session dir — the session-id-named thing here
@@ -1162,6 +1274,7 @@ def claim_artifact(
             f"If {basename!r} looks like a path, pass the basename alone.",
             file=sys.stderr,
         )
+        _fleet_release(fleet_held, basename, fleet_root, sid)
         return False
     if created:
         _write_claim_meta(claim_dir, sid, stage)
@@ -1172,7 +1285,8 @@ def claim_artifact(
     held_pid = _read_claim_field(claim_dir, "pid")
     held_sid = _read_claim_field(claim_dir, "session_id")
 
-    # Re-entrant self-claim (PLAN CLASS ONLY) — BEFORE the liveness branch.
+    # invariant: re-entrant self-claim (EVERY CLASS) runs BEFORE the liveness
+    # branch; the recorded PID of one's own claim may be a dead transient.
     #
     # ``sid`` is the TOP-precedence identity this call resolved (``core.
     # resolve_session_id`` — COORDINATOR_SESSION_ID > CLAUDE_SESSION_ID >
@@ -1192,28 +1306,31 @@ def claim_artifact(
     # candidate is still read out of THIS process's own environment, never a
     # peer's), it only stops the ladder's own precedence order from
     # rejecting this session's own earlier claim.
-    if class_ == "plan" and (
+    held_by_self = bool(
         liveness.claim_held_by_me(str(claim_dir), sid, cwd)
         or (held_sid and held_sid in core.session_env_candidates())
-    ):
-        _report_claim_neighbours(class_, basename, cwd)
-        return True
-
-    if class_ == ROW_CLAIM_CLASS and (
-        liveness.claim_held_by_me(str(claim_dir), sid, cwd)
-        or (held_sid and held_sid in core.session_env_candidates())
-    ):
+    )
+    if held_by_self and class_ == ROW_CLAIM_CLASS:
         touch_brief_claim(class_, basename, baton_repo_root, cwd)
+        return True
+    if held_by_self:
+        _report_claim_neighbours(class_, basename, cwd)
         return True
 
     lease_expired = brief_lease_expired(claim_dir)
 
     if liveness.claim_holder_live(str(claim_dir), cwd) and not lease_expired:
+        if held_sid and _granted_handover(class_, basename, baton_repo_root, cwd, held_sid):
+            _fleet_release(fleet_held, basename, fleet_root, sid)
+            return False
         live_pid = ""
+        recency_basis = ""
         if held_sid:
             holder_sdir = core.session_dir(held_sid, cwd)
             if holder_sdir:
                 live_pid = core.read_meta_field(holder_sdir, "stable_pid")
+            if not live_pid:
+                recency_basis = _recency_liveness_basis(held_sid, cwd)
         if live_pid:
             pid_clause = f"live PID {live_pid} (session registry stable_pid)"
         elif not held_sid:
@@ -1227,6 +1344,11 @@ def claim_artifact(
             # for the two distinct unknowns (19ac2abf fixed this message once
             # already; conflating them again is the same defect class).
             pid_clause = f"live PID {held_pid or '?'} (confirmed via legacy pid-liveness check, no session registry entry)"
+        elif recency_basis:
+            pid_clause = (
+                f"live by session recency ({recency_basis}); recorded-at-claim-time "
+                f"PID {held_pid or '?'} is not the liveness signal"
+            )
         else:
             pid_clause = f"recorded-at-claim-time PID {held_pid or '?'} (not confirmed live)"
         takeover_clause = (
@@ -1244,6 +1366,7 @@ def claim_artifact(
             f"{takeover_clause}",
             file=sys.stderr,
         )
+        _fleet_release(fleet_held, basename, fleet_root, sid)
         return False
 
     # Holder is dead / >30-min idle, or holds an expired brief-stage lease —
@@ -1271,6 +1394,7 @@ def claim_artifact(
             f"after stale takeover",
             file=sys.stderr,
         )
+        _fleet_release(fleet_held, basename, fleet_root, sid)
         return False
     _write_claim_meta(claim_dir, sid, stage)
     _report_claim_neighbours(class_, basename, cwd)
@@ -1925,6 +2049,28 @@ def _is_stale_deferred(plan_path: str, pst) -> bool:
     return pst.stale_reopen_target(read_fm_field_unquoted(split.fm_text, "status_reason")) is not None
 
 
+def _resolve_plan_rel(root: str, slug: str) -> Tuple[Optional[str], str]:
+    """Locate ``slug``'s plan under ``root``: ``docs/plans/<slug>.md`` first,
+    else the single ``docs/plans/YYYY-MM/<slug>.md``.
+
+    Returns ``(repo-relative posix path or None, where-looked text)``. Zero or
+    several dated matches resolve to ``None`` (an ambiguous slug is refused,
+    never guessed).
+    """
+    flat = f"docs/plans/{slug}.md"
+    if (Path(root) / flat).is_file():
+        return flat, flat
+    pattern = f"docs/plans/[0-9][0-9][0-9][0-9]-[0-9][0-9]/{slug}.md"
+    hits = sorted(
+        p for p in Path(root).glob(pattern)
+        if p.is_file()
+    )
+    looked = f"{flat} or {pattern}"
+    if len(hits) == 1:
+        return hits[0].relative_to(root).as_posix(), looked
+    return None, looked
+
+
 def claim_plan(
     slug: str,
     cwd: Optional[str] = None,
@@ -1954,7 +2100,7 @@ def claim_plan(
     that module's ``_stamp_executing``/``_stamp_rung`` docstrings for the
     transition's own contract (AC2-AC6). Set ONLY by ``session-claim-cli
     claim-plan --for-execution``, which ``/execute-plan`` Step 0 alone
-    passes (a DoE ``SKILL.md`` line-edit, tracked cross-repo, not a claude-klabauter
+    passes (a DoE ``SKILL.md`` line-edit, tracked cross-repo, not a agent-klabauter
     change) — the plan's OTHER production ``claim_plan`` caller
     (``wsc-coverage-gate-runner.py cmd_claim_plan`` at workstream-complete)
     stays at the default and never flips status. Anchored on the claim
@@ -2065,12 +2211,19 @@ def claim_plan(
     # exactly when session id fails to resolve, reintroducing the
     # best-effort posture for_execution exists to remove.
     if for_execution:
-        rel = rel_path.as_posix() if rel_path is not None else f"docs/plans/{slug}.md"
         root = core.git_root(cwd)
-        if not root or not (Path(root) / rel).is_file():
+        if rel_path is not None:
+            rel, looked = rel_path.as_posix(), rel_path.as_posix()
+            if not root or not (Path(root) / rel).is_file():
+                rel = None
+        elif root:
+            rel, looked = _resolve_plan_rel(root, slug)
+        else:
+            rel, looked = None, f"docs/plans/{slug}.md"
+        if not root or rel is None:
             print(
                 f"cs_claim_plan: for_execution stamp-executing requires a "
-                f"resolvable plan file for {slug!r} (looked for {rel} under "
+                f"resolvable plan file for {slug!r} (looked for {looked} under "
                 f"{root or '<unresolved git root>'}) — claim refused",
                 file=sys.stderr,
             )
@@ -2161,8 +2314,13 @@ def claim_plan(
         rel = f"docs/plans/{slug}.md"
         scope = ""
         root = core.git_root(cwd)
-        if root and (Path(root) / rel).is_file():
-            scope = _read_scope_mode(Path(root) / rel)
+        if root:
+            if rel_path is not None and (Path(root) / rel_path).is_file():
+                rel = rel_path.as_posix()
+            else:
+                rel = _resolve_plan_rel(root, slug)[0] or rel
+            if (Path(root) / rel).is_file():
+                scope = _read_scope_mode(Path(root) / rel)
         # A dict fragment lets session_shape_set / json.dump handle escaping —
         # no hand-rolled JSON string-escaping needed (bash escaped inline).
         fragment = {"plan": {"path": rel, "scope_mode": scope if scope else None}}
@@ -2520,7 +2678,7 @@ def _release_path_claims_bulk(
     paths: Optional[List[str]],
     baton_repo_root: str = "",
     cwd: Optional[str] = None,
-) -> bool:
+) -> Tuple[str, List[str]]:
     """Bulk counterpart to ``_release_path_claim_artifact``: releases THIS
     session's own touch-claims on *paths* (``None``: every claim it holds) in
     ONE pass over its claim sinks via ``scope.release_own_path_claims``, so
@@ -2530,22 +2688,31 @@ def _release_path_claims_bulk(
     session's own sink and agent sinks back-pointed to it are touched, never
     a peer's; no git-clean gate. ``cwd`` must be the worktree root (the
     scope seam's requirement); a *baton_repo_root* stands in for it. An empty
-    list is a no-op, distinct from ``None``. Always returns True; a bad baton
-    root or unresolvable session id is an idempotent no-op.
+    list is a no-op, distinct from ``None``. A bad baton
+    root or unresolvable session id is an idempotent no-op (reported via the status).
+
+    Returns ``(status, released)``: *released* is the sorted list of paths the
+    one release pass released (empty unless status is ``"released"``);
+    *status* is ``"released"`` (resolved and ran; an empty list is a true
+    zero), ``"bad-base"`` (a supplied baton root that is not a git root),
+    ``"no-sessions"`` (no sessions dir, so no claim can exist) or
+    ``"unresolved-session"`` (no session id could be resolved).
     """
     base, ok = _resolve_path_claim_base(baton_repo_root, cwd)
-    if not ok or not base:
-        return True
+    if not ok:
+        return "bad-base", []
+    if not base:
+        return "no-sessions", []
     my_sid = core.resolve_session_id(cwd)
     _report_warm_uncarried_resolve("_release_path_claims_bulk")
     if not my_sid:
-        return True
-    scope.release_own_path_claims_bulk(
+        return "unresolved-session", []
+    released = scope.release_own_path_claims_bulk(
         my_sid,
         None if paths is None else list(paths),
         cwd=baton_repo_root or cwd,
     )
-    return True
+    return "released", list(released or [])
 
 
 def _clear_path_claim_if_dead(
@@ -3022,7 +3189,8 @@ def _clear_shape_plan_pointer(
     plan_block = parsed.get("plan")
     if not isinstance(plan_block, dict):
         return
-    if plan_block.get("path") != f"docs/plans/{slug}.md":
+    pointed = str(plan_block.get("path") or "")
+    if not (pointed.startswith("docs/plans/") and pointed.endswith(f"/{slug}.md")):
         return
     try:
         shape.session_shape_set(sid, {"plan": {}}, cwd)
@@ -3226,6 +3394,11 @@ def _evidence_still_holds(
     return False
 
 
+def _takeover_evidence_path(evidence: Any) -> str:
+    """Path label for the takeover evidence: the derived handoff, else the relinquish marker."""
+    return evidence.handoff if evidence.kind == "derived" else "relinquished.json"
+
+
 def take_over_claim(
     basename: str,
     justification: str,
@@ -3351,26 +3524,211 @@ def take_over_claim(
         return False
 
     # ---- Mutation ----
+    evidence_path = _takeover_evidence_path(evidence)
+    return _apply_takeover(
+        "take_over_claim",
+        "plan",
+        basename,
+        claim_dir,
+        sid,
+        {
+            "taken_from_session_id": held_sid,
+            "takeover_evidence": f"{evidence.kind} {evidence_path}",
+            "justification": justification,
+        },
+        cwd,
+    )
+
+
+def _apply_takeover(
+    fn_name: str,
+    class_: str,
+    basename: str,
+    claim_dir: Path,
+    sid: str,
+    takeover_meta: dict,
+    cwd: Optional[str],
+) -> bool:
+    """Shared mutation tail of the takeover verbs: ``rmtree`` then ``os.mkdir``
+    (a ``FileExistsError`` means a racer won the dir -- fail loud, claim
+    nothing), then record the taker and ``takeover_meta`` and fire the
+    post-claim neighbour report. Callers have already passed their grant gate
+    and Read 2."""
     shutil.rmtree(claim_dir, ignore_errors=True)
     try:
         os.mkdir(claim_dir)
     except FileExistsError:
         print(
-            f"claims.take_over_claim: a racer claimed plan {basename!r} "
+            f"claims.{fn_name}: a racer claimed {class_} {basename!r} "
             "first — fail loud, nothing was taken over",
             file=sys.stderr,
         )
         return False
-
-    evidence_path = evidence.handoff if evidence.kind == "derived" else "relinquished.json"
-    takeover_meta = {
-        "taken_from_session_id": held_sid,
-        "takeover_evidence": f"{evidence.kind} {evidence_path}",
-        "justification": justification,
-    }
     _write_claim_meta(claim_dir, sid, CLAIM_STAGE_APPLY, takeover=takeover_meta)
-    _report_claim_neighbours("plan", basename, cwd)
+    _report_claim_neighbours(class_, basename, cwd)
     return True
+
+
+#: ``liveness.session_live_with_basis`` bases that are a POSITIVE dead verdict
+#: (a witness proved the holder gone), as opposed to a bare not-live read on
+#: recency, ``unknown`` or a missing record.
+_POSITIVE_DEAD_BASES = frozenset({"host-gone", "harness-registry-superseded"})
+
+
+def _handoff_takeover_ground(
+    claim_dir: Path, held_sid: str, cwd: Optional[str]
+) -> Optional[Tuple[str, "Optional[liveness.RelinquishmentEvidence]"]]:
+    """The grant ground for a handoff takeover, or ``None`` (refuse).
+
+    ``("relinquished", evidence)`` when the holder left relinquishment
+    evidence; ``("dead:<basis>", None)`` when the holder's recorded session id
+    reads not-live on a positive dead basis. A pid-only claim (no
+    ``session_id``) and every bare not-live verdict return ``None``."""
+    evidence = liveness.claim_holder_relinquished(str(claim_dir), cwd)
+    if evidence is not None:
+        return ("relinquished", evidence)
+    if not held_sid:
+        return None
+    live, basis = liveness.session_live_with_basis(held_sid, cwd)
+    if not live and basis in _POSITIVE_DEAD_BASES:
+        return (f"dead:{basis}", None)
+    return None
+
+
+def take_over_handoff_claim(
+    basename: str,
+    justification: str,
+    baton_repo_root: str = "",
+    cwd: Optional[str] = None,
+) -> bool:
+    """PM-authorised takeover of a ``handoff`` claim -- the sibling of
+    ``take_over_claim`` (which stays plan-only, DR-205 D2).
+
+    Grants only over a holder with relinquishment evidence, or whose recorded
+    ``session_id`` reads not-live on a positive dead basis (``host-gone``,
+    ``harness-registry-superseded``). Never grants over a live holder, a bare
+    not-live verdict (recency, ``unknown``, missing record) or a pid-only
+    claim (DR-205's pid-only inversion); ``justification`` is the PM
+    authorisation record, required, and is not a liveness override.
+
+    Refuses with a named reason (False + stderr) on an empty justification, an
+    unresolvable caller id, an absent claim. The caller already holding the
+    claim is a no-op True. Read 2 (immediately before the mutation) re-checks
+    the recorded ``session_id`` is unchanged and the same grant ground still
+    holds.
+    """
+    if not basename:
+        raise ValueError("basename required")
+    if not justification or not justification.strip():
+        print(
+            "claims.take_over_handoff_claim: --justification is required and "
+            "must be non-empty -- a takeover with no stated reason is not "
+            "fail-loud, it is silent",
+            file=sys.stderr,
+        )
+        return False
+
+    sid = core.resolve_session_id(cwd)
+    if not sid:
+        print(
+            "claims.take_over_handoff_claim: session id unresolvable under "
+            "concurrency — run: export CLAUDE_SESSION_ID=<harness-id>",
+            file=sys.stderr,
+        )
+        return False
+
+    claim_dir = claim_dir_for("handoff", basename, baton_repo_root, cwd)
+    if claim_dir is None or not claim_dir.is_dir():
+        print(
+            f"claims.take_over_handoff_claim: no claim on handoff {basename!r} "
+            "— nothing to take over; claim it normally with claim-artifact",
+            file=sys.stderr,
+        )
+        return False
+
+    if liveness.claim_held_by_me(str(claim_dir), sid, cwd):
+        print(
+            f"claims.take_over_handoff_claim: handoff {basename!r} is already "
+            "held by this session — no-op",
+            file=sys.stderr,
+        )
+        return True
+
+    held_sid = _read_claim_field(claim_dir, "session_id")
+
+    # ---- Read 1: grant ground ----
+    ground = _handoff_takeover_ground(claim_dir, held_sid, cwd)
+    if ground is None:
+        if not held_sid:
+            print(
+                f"claims.take_over_handoff_claim: handoff {basename!r} is a "
+                "pid-only claim — not-live is not evidence (DR-205 pid-only "
+                "inversion); run clear-claim-if-dead",
+                file=sys.stderr,
+            )
+        elif liveness.claim_holder_live(str(claim_dir), cwd):
+            print(
+                f"claims.take_over_handoff_claim: handoff {basename!r} held by "
+                f"live session {held_sid} with no relinquishment evidence — "
+                "reconcile with that session",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"claims.take_over_handoff_claim: handoff {basename!r} held by "
+                f"session {held_sid} which is not live on a recency or unknown "
+                "basis only — no positive dead verdict; run clear-claim-if-dead",
+                file=sys.stderr,
+            )
+        return False
+    ground_label, evidence = ground
+
+    # ---- Read 2: the TOCTOU bracket, immediately before mutation ----
+    if not claim_dir.is_dir():
+        print(
+            f"claims.take_over_handoff_claim: aborting — claim on handoff "
+            f"{basename!r} vanished before the takeover could complete",
+            file=sys.stderr,
+        )
+        return False
+    if _read_claim_field(claim_dir, "session_id") != held_sid:
+        print(
+            f"claims.take_over_handoff_claim: aborting — the holder of "
+            f"handoff {basename!r} changed between reads",
+            file=sys.stderr,
+        )
+        return False
+    if evidence is not None:
+        still_holds = _evidence_still_holds(claim_dir, evidence, held_sid)
+    else:
+        again = _handoff_takeover_ground(claim_dir, held_sid, cwd)
+        still_holds = again is not None and again[0] == ground_label
+    if not still_holds:
+        print(
+            f"claims.take_over_handoff_claim: aborting — the grant ground "
+            f"for handoff {basename!r} no longer verifies",
+            file=sys.stderr,
+        )
+        return False
+
+    return _apply_takeover(
+        "take_over_handoff_claim",
+        "handoff",
+        basename,
+        claim_dir,
+        sid,
+        {
+            "taken_from_session_id": held_sid,
+            "takeover_evidence": (
+                f"{evidence.kind} "
+                f"{_takeover_evidence_path(evidence)}"
+                if evidence is not None
+                else ground_label
+            ),
+            "justification": justification,
+        },
+        cwd,
+    )
 
 
 def _handoff_has_named_successor(handoff_path: Path, worktree: Path) -> Optional[bool]:
@@ -3489,8 +3847,8 @@ def reconcile_dead_handoff_claim_frontmatter(basename: str, sessions_dir: Path) 
     some other baton already names as its predecessor is NOT returned to the
     pool, whatever the holder's liveness: the unclaim is SKIPPED and only the
     caller's lock clear proceeds. Two distinct harms made this break-class,
-    both observed on disk (three claude-klabauter batons: the DR-084 vocabulary-migration,
-    claude-klabauter-driven-ceremony-redesign, and registration-quad chains, reaped at
+    both observed on disk (three agent-klabauter batons: the DR-084 vocabulary-migration,
+    agent-klabauter-driven-ceremony-redesign, and registration-quad chains, reaped at
     ``796ebf5b`` / ``8a90946c`` / ``2892e394``):
 
       - RESURRECTION. ``_unclaim`` restores ``status: open`` +

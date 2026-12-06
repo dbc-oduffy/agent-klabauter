@@ -2,7 +2,7 @@
 coordinator_core.ops.emit.doe_drift — DoE-HEAD conformance fixture resolver + drift-check.
 
 Purpose: resolve the DoE-HEAD emission-conformance fixture at check-time and run a
-fail-loud drift-check when claude-klabauter's vendored schema-version lags the DoE-HEAD
+fail-loud drift-check when agent-klabauter's vendored schema-version lags the DoE-HEAD
 ``min_supported_contract_version``.  Implements the three-piece resolution contract
 (dedicated ref + version band + shared provenance normalizer) ratified in
 cross-repo/archive/2026-07-04-strang-emission-fixture-answers.md § Ask 1.
@@ -29,7 +29,7 @@ Resolution contract (DoE emission-conformance-contract.md § CD-1/CD-2):
     is an expected reader-first re-vendor and emits ``AheadOfReleaseWarning`` rather than
     ``DriftError``.  Only when the pin is behind/diverged (or ancestry is indeterminate)
     does DriftError fire.  Indeterminate → DriftError is the fail-loud safe default.
-  - **Version band — min_supported, not == HEAD.** Fail loud ONLY when claude-klabauter's pinned
+  - **Version band — min_supported, not == HEAD.** Fail loud ONLY when agent-klabauter's pinned
     version < ``min_supported_contract_version`` from the fixture.  A ``contract_version``
     bump alone MUST NOT fire (reader-first mechanism).
 
@@ -42,7 +42,7 @@ vendored pin (reader-first window — pin AHEAD of tag is expected and graceful)
 ancestry helper uses the DoE local clone only; it issues NO network call.
 
 Spec backlink: state/handoffs/2026-07-04_201949_roadmap-strang-02.md (strang-02)
-Spec backlink: docs/decisions/DR-210-claude-klabauter-native-tooling-ownership-strangler.md § 2
+Spec backlink: docs/decisions/DR-210-agent-klabauter-native-tooling-ownership-strangler.md § 2
 Oracle: /Users/example-operator/X/coordinator-content-repo/coordinator/docs/wiki/emission-conformance-contract.md
 """
 
@@ -77,7 +77,7 @@ from coordinator_core.git_scope import (
 _VENDOR_CONTRACT = Path(__file__).resolve().parent / "_vendor" / "cockpit-contract"
 
 # PIN_SHA_FILE records the cockpit-contract-release ref SHA at vendoring time.
-# Written by the re-vendor step (bin/claude-klabauter-revendor-cockpit-contract.py); ``ABSENT`` when the ref was not
+# Written by the re-vendor step (bin/agent-klabauter-revendor-cockpit-contract.py); ``ABSENT`` when the ref was not
 # yet published (live constraint at strang-02 pickup — DoE lands it in parallel).
 PIN_SHA_FILE = _VENDOR_CONTRACT / ".doe-ref-pin"
 
@@ -140,7 +140,7 @@ class DriftWarning(UserWarning):
 
     Currently used when the pin file contains the ABSENT sentinel but DoE has already
     published the ``cockpit-contract-release`` ref on origin — the SHA-mismatch
-    freshness gate is disabled until ``bin/claude-klabauter-revendor-cockpit-contract.py`` is re-run.
+    freshness gate is disabled until ``bin/agent-klabauter-revendor-cockpit-contract.py`` is re-run.
 
     Negative-spec: DriftWarning is NOT a DriftError — it does NOT abort execution.
     It is distinct from bare UserWarning so callers can filter or escalate it by
@@ -154,13 +154,13 @@ class DriftWarning(UserWarning):
 class AheadOfReleaseWarning(UserWarning):
     """Emitted when the vendored pin is AHEAD of the cockpit-contract-release tag.
 
-    Purpose: signal the expected reader-first window state — claude-klabauter has re-vendored a
+    Purpose: signal the expected reader-first window state — agent-klabauter has re-vendored a
     new contract version before DoE has advanced the ``cockpit-contract-release`` tag
     (per DR-203 reader-first invariant).  This is NOT a drift error; the SHA difference
     will self-heal when DoE advances the tag.
 
     Negative-spec: AheadOfReleaseWarning does NOT subclass DriftWarning.  It must not —
-    ``bin/claude-klabauter-revendor-cockpit-contract.py``'s ``_post_vendor_drift_check`` kills on
+    ``bin/agent-klabauter-revendor-cockpit-contract.py``'s ``_post_vendor_drift_check`` kills on
     DriftWarning but only logs plain UserWarning.  AheadOfReleaseWarning ⊂ UserWarning,
     ⊄ DriftWarning → logged, not fatal → the re-vendor post-check passes in the
     reader-first window.
@@ -363,9 +363,9 @@ def check_version_band(pinned_version: str, fixture: dict) -> None:
     min_t = _parse_semver(min_supported_str)
     if pinned_t < min_t:
         raise DriftError(
-            f"claude-klabauter vendored schema-version {pinned_version} is below the DoE "
+            f"agent-klabauter vendored schema-version {pinned_version} is below the DoE "
             f"min_supported_contract_version {min_supported_str}.  Re-vendor the "
-            "cockpit-contract pin (python3 bin/claude-klabauter-revendor-cockpit-contract.py) to satisfy the version-band gate "
+            "cockpit-contract pin (python3 bin/agent-klabauter-revendor-cockpit-contract.py) to satisfy the version-band gate "
             "(DR-210 § 2 / strang-02 AC_Q-a-band)."
         )
 
@@ -404,7 +404,7 @@ def check_fixture_body(fixture: dict) -> None:
         raise DriftError(
             f"vendored envelope schema not found at {_ENVELOPE_SCHEMA_FILE} — cannot "
             "validate the DoE fixture body. Re-run the vendor step "
-            "(python3 bin/claude-klabauter-revendor-cockpit-contract.py) to repopulate it."
+            "(python3 bin/agent-klabauter-revendor-cockpit-contract.py) to repopulate it."
         )
     schema = json.loads(_ENVELOPE_SCHEMA_FILE.read_text(encoding="utf-8"))
 
@@ -682,7 +682,7 @@ def check_freshness(doe_clone: Optional[Path] = None) -> None:
 
     When pin contains ABSENT, still probe origin.  If the
     ref has appeared on origin, emit DriftWarning (not DriftError — hard-fail the moment
-    DoE publishes would break claude-klabauter before re-vendor can run; a loud, distinct,
+    DoE publishes would break agent-klabauter before re-vendor can run; a loud, distinct,
     category-distinguishable warning is the safer choice that preserves operations while
     demanding action).  The two states — "ref absent on origin" vs "ref present but pin
     not updated" — are now distinguishable.
@@ -698,7 +698,7 @@ def check_freshness(doe_clone: Optional[Path] = None) -> None:
                 "No cockpit-contract-release SHA recorded in vendor pin "
                 f"({PIN_SHA_FILE}) and DoE clone unavailable for origin probe — "
                 "freshness check skipped.  "
-                "Run python3 bin/claude-klabauter-revendor-cockpit-contract.py to populate the pin when DoE publishes the ref.",
+                "Run python3 bin/agent-klabauter-revendor-cockpit-contract.py to populate the pin when DoE publishes the ref.",
                 stacklevel=2,
             )
             return
@@ -708,13 +708,13 @@ def check_freshness(doe_clone: Optional[Path] = None) -> None:
         if origin_sha is not None:
             # State (B): DoE published the ref, but re-vendor hasn't been run.
             # Emit a LOUD, category-distinct DriftWarning — not DriftError, because a hard
-            # failure the instant DoE publishes would break claude-klabauter before
-            # bin/claude-klabauter-revendor-cockpit-contract.py runs.
+            # failure the instant DoE publishes would break agent-klabauter before
+            # bin/agent-klabauter-revendor-cockpit-contract.py runs.
             warnings.warn(
                 "[ACTION REQUIRED] DoE has published the cockpit-contract-release ref "
                 f"(SHA={origin_sha!r}) but the vendored pin ({PIN_SHA_FILE}) still "
                 "contains the ABSENT sentinel — the SHA-mismatch freshness gate is "
-                "disabled.  Re-vendor via python3 bin/claude-klabauter-revendor-cockpit-contract.py to arm the gate and enable "
+                "disabled.  Re-vendor via python3 bin/agent-klabauter-revendor-cockpit-contract.py to arm the gate and enable "
                 "drift detection (strang-02 AC_Q-a-sha / DR-210 § 2).",
                 DriftWarning,
                 stacklevel=2,
@@ -752,7 +752,7 @@ def check_freshness(doe_clone: Optional[Path] = None) -> None:
             warnings.warn(
                 f"[READER-FIRST] Vendored pin SHA={pin_sha!r} is AHEAD of the "
                 f"cockpit-contract-release tag SHA={origin_sha!r}.  "
-                "This is expected during the DR-203 reader-first re-vendor window — claude-klabauter "
+                "This is expected during the DR-203 reader-first re-vendor window — agent-klabauter "
                 "has vendored the new contract version before DoE has advanced the release "
                 "tag.  The discrepancy will self-heal when DoE runs the tag-advance step.  "
                 "No action required until the release tag catches up.",
@@ -764,7 +764,7 @@ def check_freshness(doe_clone: Optional[Path] = None) -> None:
             f"DoE cockpit-contract-release ref SHA mismatch: "
             f"vendored-pin SHA={pin_sha!r}, DoE origin SHA={origin_sha!r}.  "
             "The contract has advanced since this pin was cut.  "
-            "Re-vendor the cockpit-contract (python3 bin/claude-klabauter-revendor-cockpit-contract.py) to update the pin."
+            "Re-vendor the cockpit-contract (python3 bin/agent-klabauter-revendor-cockpit-contract.py) to update the pin."
         )
     # SHA match — freshness confirmed.
 

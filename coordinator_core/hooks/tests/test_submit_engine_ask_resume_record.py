@@ -5,6 +5,7 @@ through a one-child launcher. The hook never composes and never reads git."""
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from pathlib import Path
 
@@ -86,19 +87,26 @@ def test_matching_fingerprint_emits_the_stored_script(tmp_path: Path, seams) -> 
     assert spawned == [] and emitted == []
 
 
-@pytest.mark.parametrize("changed", ["sizing", "plan", "head"])
+@pytest.mark.parametrize("changed", ["sizing", "plan", "head", "session"])
 def test_stale_fingerprint_spawns_recompose_and_starts_via_launcher(tmp_path: Path, seams, changed) -> None:
     spawned, emitted, emit = seams
     root = _repo(tmp_path)
+    payload = _payload(root)
     if changed == "sizing":
         (root / SIZING_REL).write_text("schema: sizing-object\nname: edited\n", encoding="utf-8")
     elif changed == "plan":
         (root / PLAN_REL).write_text("# edited\n", encoding="utf-8")
+    elif changed == "session":
+        payload["session_id"] = "00000000-0000-4000-8000-000000000001"
+        (root / RECORD_DIR_ROOT / HALTED_ID / "run-stage.json").write_text(
+            json.dumps({"stage": "halted", "session_id": payload["session_id"]}),
+            encoding="utf-8",
+        )
     else:
         rd = root / RECORD_DIR_ROOT / HALTED_ID
         marker = rd / "halted.json"  # a re-halt keeps the first base, so move it in the record itself
         marker.write_text(marker.read_text(encoding="utf-8").replace(HEAD, "b" * 40), encoding="utf-8")
-    env = mod.evaluate(_payload(root), emit=emit)
+    env = mod.evaluate(payload, emit=emit)
     assert _hso(env)["permissionDecision"] == "allow"
     launcher = Path(_hso(env)["updatedInput"]["scriptPath"])
     assert launcher != root / STORED_REL and HALTED_ID in launcher.read_text(encoding="utf-8")
@@ -434,9 +442,19 @@ def test_every_read_stalled_with_a_halt_hint_resumes_through_the_launcher(tmp_pa
     root = _repo(tmp_path)
     hrr.write_hint(root, SIZING_REL, HALTED_ID)
     _stall_every_read_but_the_hint(monkeypatch, [])
-    started = time.perf_counter()
+    popens: list = []
+    real_popen = subprocess.Popen
+
+    def counting_popen(*a, **k):
+        popens.append(a)
+        return real_popen(*a, **k)
+
+    monkeypatch.setattr(subprocess, "Popen", counting_popen)
+    started = time.process_time()
     env = mod.evaluate(_payload(root), emit=emit)
-    assert time.perf_counter() - started < 0.5
+    cpu = time.process_time() - started
+    assert cpu < 0.5
+    assert popens == []
     assert _hso(env)["permissionDecision"] == "allow"
     assert emitted == [] and spawned == [HALTED_ID]
 

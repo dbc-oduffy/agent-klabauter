@@ -16,7 +16,7 @@ threaded to every probe that needs it; nothing here calls `machine-local`.
     command is the one thing no in-process read can answer).
 
 Reuse over reimplementation: REQ-H1/H2/H4 call the existing zero-spawn detectors in
-`workday-start-health-probes.py` (`cmd_claude_klabauter_bin_sentinel`,
+`workday-start-health-probes.py` (`cmd_agent_klabauter_bin_sentinel`,
 `cmd_working_repo_registration`, `cmd_git_perf_currency`) in process and carry their
 stderr as the directive detail. REQ-H3 is `cmd_hook_currency --check-only`'s contract
 (one walk, check only, a walk that could not run reads as stale) run through
@@ -158,7 +158,7 @@ def _state_root(flat: Mapping[str, Any]) -> Optional[str]:
     if not git_root:
         return None
     if cws._same_path(git_root, cws._claude_home()):
-        engine_tree = str(flat.get("repos.claude_klabauter") or "").strip()
+        engine_tree = str(flat.get("repos.agent_klabauter") or "").strip()
         return str(Path(engine_tree) / "state") if engine_tree else None
     return os.path.join(git_root, "state")
 
@@ -167,15 +167,15 @@ def _state_root(flat: Mapping[str, Any]) -> Optional[str]:
 # Probes, in R0 order
 # ---------------------------------------------------------------------------
 
-def _claude_klabauter_bin_sentinel(ctx: _Ctx) -> ReaderResult:
+def _agent_klabauter_bin_sentinel(ctx: _Ctx) -> ReaderResult:
     """REQ-H1: is the engine repo's `coordinator/bin/` a populated checkout?"""
     return ReaderResult(directives=_stderr_probe(
-        "cmd_claude_klabauter_bin_sentinel", [], "d-claude-klabauter-bin-sentinel", ["claude-klabauter-bin-sentinel"]
+        "cmd_agent_klabauter_bin_sentinel", [], "d-agent-klabauter-bin-sentinel", ["agent-klabauter-bin-sentinel"]
     ))
 
 
 def _working_repo_registration(ctx: _Ctx) -> ReaderResult:
-    """REQ-H2: is `engine.working_repos.claude_klabauter` registered at this engine root?
+    """REQ-H2: is `engine.working_repos.agent_klabauter` registered at this engine root?
 
     The bare detector is identity-gated and never raises; only the bare form runs here,
     the directive names the `--fix` form.
@@ -505,7 +505,7 @@ def _trail_scope(ctx: _Ctx) -> ReaderResult:
 # (name, probe, cadences it runs at)
 _ALL = ("session", "week")
 _PROBES: tuple[tuple[str, Callable[[_Ctx], ReaderResult], tuple[str, ...]], ...] = (
-    ("REQ-H1", _claude_klabauter_bin_sentinel, _ALL),
+    ("REQ-H1", _agent_klabauter_bin_sentinel, _ALL),
     ("REQ-H2", _working_repo_registration, _ALL),
     ("REQ-H3", _hook_currency, _ALL),
     ("REQ-H4", _git_perf_currency, _ALL),

@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core.git.run import GitResult
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
 
@@ -45,14 +46,15 @@ def _str_list(value) -> Optional[list]:
     return list(dict.fromkeys(value))
 
 
-def _git(root: Path, *args: str, stdin: Optional[bytes] = None):
+def _git(root: Path, *args: str, stdin: Optional[bytes] = None, index_file: Optional[str] = None) -> "GitResult":
     from coordinator_core.git.run import run_git
 
-    return run_git(["-C", str(root), *args], input=stdin)
+    env = {**os.environ, "GIT_INDEX_FILE": index_file} if index_file else None
+    return run_git(["-C", str(root), *args], input=stdin, env=env)
 
 
-def _staged_set(root: Path) -> tuple[Optional[set], Optional[str]]:
-    done = _git(root, "diff", "--cached", "--name-only", "-z")
+def _staged_set(root: Path, index_file: Optional[str] = None) -> tuple[Optional[set], Optional[str]]:
+    done = _git(root, "diff", "--cached", "--name-only", "-z", index_file=index_file)
     if not done.ok:
         return None, f"git diff --cached failed: {done.stderr.strip() or done.returncode}"
     names = [_norm(n) for n in done.stdout.split("\0") if n]
@@ -226,8 +228,8 @@ def _peer_holder(root: Path, declared: set, credited: set) -> Optional[tuple[str
     return None
 
 
-def _classify(root: Path, run_id: str, declared: set) -> tuple[Optional[str], list]:
-    """``(refusal, missing)``: *missing* is the credited run's withheld paths outside *declared*."""
+def _classify(root: Path, run_id: str, declared: set, exempt: frozenset = frozenset()) -> tuple[Optional[str], list]:
+    """``(refusal, missing)``: *missing* is the credited run's withheld paths outside *declared* and *exempt*."""
     from coordinator_core.ops._path_guard import safe_id
     from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
     from coordinator_core.ops.dispatch_emit.halted_run_landed import _live_successor
@@ -253,23 +255,27 @@ def _classify(root: Path, run_id: str, declared: set) -> tuple[Optional[str], li
             return f"{run_id} is resumed and its successor {successor} is still live", []
     if not withheld:
         return f"{run_id} withholds no paths; a combined landing credits only a run whose withheld paths it carries", []
-    return None, [p for p in withheld if p not in declared]
+    return None, [p for p in withheld if p not in declared and p not in exempt]
 
 
-def _unkept_at_head(root: Path, run_id: str) -> list:
-    """The run's withheld paths whose kept content is not at the new HEAD (blob-equal or kept diff present);
-    a path with no kept blob counts as unkept, so an override that dropped the run's hunk never credits it."""
+def _unkept_at_head(root: Path, run_id: str, exempt: frozenset = frozenset()) -> list:
+    """The run's withheld paths, less *exempt*, whose kept content is not at the new HEAD (blob-equal or kept
+    diff present); a path with no kept blob counts as unkept, so an override that dropped the run's hunk never
+    credits it."""
     from coordinator_core.ops.dispatch_emit import ask_contract, halted_hold_release, halted_run
 
     record_dir = ask_contract.record_dir(root, run_id)
     marker = halted_run._read(record_dir) or {}
     withheld = {_norm(p) for p in halted_run.halted_withheld_strict(record_dir)}
-    return sorted(withheld - halted_hold_release.kept_at_head_paths(root, record_dir, marker))
+    return sorted(withheld - halted_hold_release.kept_at_head_paths(root, record_dir, marker) - set(exempt))
 
 
-def _commit_index(root: Path, message: str, expected_head: str) -> tuple[Optional[str], Optional[str]]:
+def _commit_index(
+    root: Path, message: str, expected_head: str, index_file: Optional[str] = None
+) -> tuple[Optional[str], Optional[str]]:
     """Commit the index tree on *expected_head*, the HEAD read before the staged set was verified: a HEAD that
-    moved since would make the commit revert the peer's commit on every undeclared file."""
+    moved since would make the commit revert the peer's commit on every undeclared file. *index_file* names a
+    private index (``GIT_INDEX_FILE``) to commit instead of the repo's own."""
     from coordinator_core.git.git_state import head_sha
 
     head = head_sha(root, fresh=True)
@@ -277,7 +283,7 @@ def _commit_index(root: Path, message: str, expected_head: str) -> tuple[Optiona
         return None, "HEAD is unreadable; retry"
     if head != expected_head:
         return None, "HEAD moved after the staged set was verified; nothing committed; retry"
-    tree = _git(root, "write-tree")
+    tree = _git(root, "write-tree", index_file=index_file)
     if not tree.ok:
         return None, f"git write-tree failed: {tree.stderr.strip() or tree.returncode}"
     made = _git(root, "commit-tree", tree.stdout.strip(), "-p", head, "-m", message)
@@ -291,8 +297,11 @@ def _commit_index(root: Path, message: str, expected_head: str) -> tuple[Optiona
 
 
 @register_op(OP_NAME)
-def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """JSON-RPC "dispatch.land_combined_index": verify the staged set, commit the index, credit the runs."""
+def _handler(
+    params: dict, repo_root: Optional[Path] = None, index_file: Optional[str] = None, exempt: Optional[dict] = None
+) -> dict:
+    """JSON-RPC "dispatch.land_combined_index": verify the staged set, commit the index, credit the runs.
+    *index_file* and *exempt* (``{run_id: paths}`` a run owes nothing for) are in-process only, never RPC params."""
     from coordinator_core.ops.dispatch_emit.halted_run_landed import _close_landed
 
     if repo_root is None:
@@ -311,7 +320,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     expected_head = head_sha(root, fresh=True)
     if not expected_head:
         return _refuse("HEAD is unreadable; retry")
-    staged, problem = _staged_set(root)
+    staged, problem = _staged_set(root, index_file)
     if problem:
         return _refuse(problem)
     if staged != declared:
@@ -322,20 +331,21 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     held = _peer_holder(root, declared, set(run_ids))
     if held:
         return _refuse(f"{held[0]} is held by halted run {held[1]}; it lands whole with that run or not at all")
+    skip = {r: frozenset(_norm(p) for p in ps) for r, ps in (exempt or {}).items()}
     plan: dict = {}
     for run_id in run_ids:
-        problem, missing = _classify(root, run_id, declared)
+        problem, missing = _classify(root, run_id, declared, skip.get(run_id, frozenset()))
         if problem:
             return _refuse(problem)
         plan[run_id] = missing
 
-    sha, problem = _commit_index(root, message, expected_head)
+    sha, problem = _commit_index(root, message, expected_head, index_file)
     if problem:
         return _refuse(problem)
     landed, partial = [], []
     for run_id, missing in plan.items():
         if not missing:
-            missing = _unkept_at_head(root, run_id)
+            missing = _unkept_at_head(root, run_id, skip.get(run_id, frozenset()))
         if missing:
             partial.append({"run_id": run_id, "missing": missing})
         else:
@@ -348,6 +358,9 @@ def classify(root: Path, run_id: str, declared: set) -> tuple[Optional[str], lis
     return _classify(root, run_id, declared)
 
 
-def land_combined(params: dict, repo_root: Path) -> dict:
-    """Public seam of ``_handler`` for the joint land: commit the staged index and credit ``params["run_ids"]``."""
-    return _handler(params, repo_root)
+def land_combined(
+    params: dict, repo_root: Path, index_file: Optional[str] = None, exempt: Optional[dict] = None
+) -> dict:
+    """Public seam of ``_handler`` for the joint land: commit the staged index (or the private index at
+    *index_file*) and credit ``params["run_ids"]``; *exempt* maps a run id to withheld paths it owes nothing for."""
+    return _handler(params, repo_root, index_file, exempt)

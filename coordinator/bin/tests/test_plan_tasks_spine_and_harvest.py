@@ -6,7 +6,7 @@ harvest (C4a/C4b/C6).
 
 Spec backlink: coordinator-content-repo:pln-full-coverage-planning-posture-bca96f § C7
 
-This suite is coordinator-side only (no claude-klabauter-side test — M1 is a
+This suite is coordinator-side only (no agent-klabauter-side test — M1 is a
 collaborative consultation memo, not an engine commission per the plan's
 Architecture section). It exercises the pinned interfaces:
 
@@ -112,7 +112,7 @@ from coordinator_data_root import data_root  # noqa: E402
 
 _HARVEST_CLI = os.path.join(_BIN_DIR, "coordinator-harvest-deferrals.py")
 # schemas/ is DoE-resident post-2026-07-22 executable-surface migration (this
-# script moved to claude-klabauter; schemas/ did not) — resolve via the shared
+# script moved to agent-klabauter; schemas/ did not) — resolve via the shared
 # two-rung helper rather than a bare _COORDINATOR_DIR-relative path.
 _PLAN_TASKS_SCHEMA = os.path.join(str(data_root("schemas")), "plan-tasks.schema.json")
 _FIXTURES_DIR = os.path.join(_THIS_DIR, "fixtures", "plan-tasks-spine")
@@ -152,7 +152,7 @@ def _isolated_harvest_env(tmpdir: str) -> dict[str, str]:
     real corpus. Measured 2026-09-05: fixture-derived rows
     (`retro-migrate-old-widgets`, `central-scope-deferred-doctrine-note`,
     traceable by their `from_repo: harvest-*-test-*-em`) sitting in
-    claude-klabauter's own `state/improvement-queue/` and in coordinator-content-repo's
+    agent-klabauter's own `state/improvement-queue/` and in coordinator-content-repo's
     `state/lessons-outbox/`, dated 09-02, 09-04 and 09-05, seven of them
     already staged in DoE's index. `COORDINATOR_WARM=0` forces the cold route,
     which is what makes the isolation these tests promise actually hold.
@@ -175,12 +175,12 @@ def _isolated_harvest_env(tmpdir: str) -> dict[str, str]:
     os.makedirs(outbox_dir, exist_ok=True)
     env["LESSON_PROMOTE_OUTBOX_ROOT"] = outbox_dir
     env["COORDINATOR_WARM"] = "0"
-    # Avoid any ambient content-root override or CLAUDE_KLABAUTER_ROOT bleeding writes
-    # out of the isolated tmpdir. REPO_DOE_CLAUDE is exported in a login
+    # Avoid any ambient content-root override or AGENT_KLABAUTER_ROOT bleeding writes
+    # out of the isolated tmpdir. REPO_CONTENT_ROOT is exported in a login
     # shell on a provisioned machine — strip it alongside the registry override.
     env.pop("MACHINE_LOCAL_REPOS_CONTENT_ROOT", None)
-    env.pop("REPO_DOE_CLAUDE", None)
-    env.pop("CLAUDE_KLABAUTER_ROOT", None)
+    env.pop("REPO_CONTENT_ROOT", None)
+    env.pop("AGENT_KLABAUTER_ROOT", None)
     return env
 
 

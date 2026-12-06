@@ -12,10 +12,10 @@ import pytest
 pytestmark = pytest.mark.complete
 
 BIN = Path(__file__).resolve().parents[1]
-CWD = "C:/dev/claude-klabauter"
+CWD = "C:/dev/agent-klabauter"
 EMS = {
     "coordinator-content-repo-codex-machine-b-lo-127": ("019a0000-1270-7000-8000-000000000127", 424227),
-    "claude-klabauter-codex-machine-b-lo-126": ("019a0000-1260-7000-8000-000000000126", 424226),
+    "agent-klabauter-codex-machine-b-lo-126": ("019a0000-1260-7000-8000-000000000126", 424226),
 }
 AGED_MS = 3 * 60 * 60 * 1000
 
@@ -91,7 +91,7 @@ def test_a_codex_em_with_no_recorded_process_anywhere_is_still_dropped_once_its_
 
 THREAD = "019a0000-1260-7000-8000-000000000126"
 ADDRESS = {"schema_version": 1, "provider": "codex", "session_id": THREAD, "address_version": 1,
-           "name": "claude-klabauter-codex-machine-b-lo-126"}
+           "name": "agent-klabauter-codex-machine-b-lo-126"}
 
 
 def _hook_box(tmp_path, monkeypatch):
@@ -113,6 +113,7 @@ def _hook_box(tmp_path, monkeypatch):
     (registry / f"{THREAD}.json").write_text(
         json.dumps({**ADDRESS, "box": socket.gethostname()}), encoding="utf-8")
     monkeypatch.setattr(hook, "codex_holder", lambda pid=None: {"codexPid": os.getpid()})
+    monkeypatch.setattr(hook, "codex_cli_ancestor", lambda pid: None)
     return hook, registry
 
 

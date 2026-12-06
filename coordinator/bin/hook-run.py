@@ -116,24 +116,84 @@ def _read_event() -> dict:
     return obj if isinstance(obj, dict) else {}
 
 
-def _engine_down_pass(event_name: "str | None", detail: str) -> dict:
-    """`hook_http.unreachable_response`'s shape, inlined because that module is
-    what failed to import. An unreachable engine PASSES LOUDLY, never denies:
-    these guards are ergonomics, and a deny here walls off every tool call on
-    the box (coordinator-content-repo coordinator/docs/wiki/coordinator-tripwires/
-    an-unreachable-engine-passes-loudly-never-denies.md). `systemMessage`
-    reaches the operator and `additionalContext` the model, so an unrun guard
-    never reads as one that passed. `SessionEnd` refuses `hookSpecificOutput`
-    (`hook_http.EVENTS_REJECTING_HOOK_SPECIFIC_OUTPUT`)."""
-    body: dict = {
-        "systemMessage": "coordinator: guard did not run (engine unreachable: %s)" % detail,
-        "suppressOutput": False,
-    }
-    if event_name != "SessionEnd":
+_CONTINUATION_EVENTS = frozenset({"Stop", "SubagentStop"})  # hook_http._CONTINUATION_EVENTS, inlined
+_ENGINE_DOWN_TEXT = {
+    "not_found": (
+        "the coordinator engine was not found or is not running (looked in %s).",
+        "To fix it, reinstall or update the coordinator plugin, or set COORDINATOR_ENGINE_ROOT "
+        "to the engine's folder.",
+        "engine not found",
+    ),
+    "broken": (
+        "the coordinator engine was found but is broken or too old to run this check.",
+        "To fix it, update the coordinator plugin and restart the session.",
+        "engine broken or too old",
+    ),
+}
+
+
+def _engine_down_log(event_name: "str | None", cause: str, detail: str, session_id: "str | None") -> tuple:
+    """Append `detail` whole to `<settings home>/state/door-fail-open.log` (hook_http's rule, inlined);
+    returns `(path or None, this session already logged this cause)`."""
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    try:
+        override = os.environ.get("COORDINATOR_SETTINGS_HOME")
+        home = Path(override) if override else Path.home() / ".coordinator-claude-settings"
+        path = home / "state" / "door-fail-open.log"
+        sid = "".join(str(session_id).split()) if session_id else ""
+        key = "class=%s session=%s " % (cause, sid or "-")
+        repeat = False
+        if sid:
+            try:
+                with open(path, "rb") as fh:
+                    fh.seek(0, 2)
+                    fh.seek(max(0, fh.tell() - 16384))
+                    repeat = key in fh.read().decode("utf-8", "replace")
+            except OSError:
+                repeat = False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = "ts=%s op=hook leg=hook-run event=%s %sdetail=%s\n" % (
+            datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            event_name,
+            key,
+            " ".join(str(detail).split()),
+        )
+        with open(path, "ab") as fh:
+            fh.write(line.encode("utf-8"))
+        return str(path), repeat
+    except Exception:  # noqa: BLE001 -- a failed log write never changes the answer
+        return None, False
+
+
+def _engine_down_pass(
+    event_name: "str | None", detail: str, session_id: "str | None" = None, cause: str = "not_found"
+) -> dict:
+    """`hook_http.failure_response`'s shape, inlined because that module is what failed to import.
+    An unreachable engine PASSES LOUDLY, never denies (coordinator-content-repo coordinator/docs/wiki/
+    coordinator-tripwires/an-unreachable-engine-passes-loudly-never-denies.md). `systemMessage`
+    states the cause plainly and names the log holding `detail`; `additionalContext` reaches
+    the model except on a continuation event (a Stop context starts a new turn that fires the
+    same failing hook again) and `SessionEnd` (`hook_http.EVENTS_REJECTING_HOOK_SPECIFIC_OUTPUT`)."""
+    why, todo, label = _ENGINE_DOWN_TEXT[cause]
+    where = os.environ.get("COORDINATOR_ENGINE_ROOT") or "the usual install locations"
+    log, repeat = _engine_down_log(event_name, cause, detail, session_id)
+    tail = " Details: %s." % log if log else ""
+    if repeat:
+        message = "coordinator: guard did not run again (%s).%s" % (label, tail)
+    else:
+        message = (
+            "coordinator: guard did not run -- %s Nothing was blocked and your work is not "
+            "affected; the check was skipped. %s%s"
+            % (why % where if "%s" in why else why, todo, tail)
+        )
+    body: dict = {"systemMessage": message, "suppressOutput": False}
+    if event_name != "SessionEnd" and event_name not in _CONTINUATION_EVENTS:
         body["hookSpecificOutput"] = {
             "hookEventName": event_name,
-            "additionalContext": "A coordinator guard for %s could not be evaluated "
-            "(engine unreachable: %s). It did not pass -- it did not run." % (event_name, detail),
+            "additionalContext": "A coordinator guard for %s could not be evaluated (%s: %s). "
+            "It did not pass -- it did not run." % (event_name, label, detail),
         }
     return body
 
@@ -278,7 +338,15 @@ def _serve(op_name: str, advisory: bool) -> int:
         sys.stderr.write("hook-run: %s: engine unreachable (%s)\n" % (op_name, exc))
         if advisory:
             return 0
-        sys.stdout.write(json.dumps(_engine_down_pass(_read_event().get("hook_event_name"), str(exc))))
+        down_event = _read_event()
+        sid = down_event.get("session_id")
+        down = _engine_down_pass(
+            down_event.get("hook_event_name"),
+            str(exc),
+            sid if isinstance(sid, str) else None,
+            "not_found" if isinstance(exc, RuntimeError) else "broken",
+        )
+        sys.stdout.write(json.dumps(down))
         sys.stdout.write("\n")
         return 0
 
@@ -310,7 +378,12 @@ def _serve(op_name: str, advisory: bool) -> int:
         if advisory:
             return 0
         _ = is_blocking_event(event_name)
-        sys.stdout.write(json.dumps(unreachable_response(event_name, str(exc))))
+        sid = event.get("session_id")
+        sys.stdout.write(
+            json.dumps(
+                unreachable_response(event_name, str(exc), session_id=sid if isinstance(sid, str) else None)
+            )
+        )
         sys.stdout.write("\n")
         return 0
 

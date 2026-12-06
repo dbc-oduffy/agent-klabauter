@@ -419,7 +419,11 @@ def _topology(source_root: Path, *, journal_files: int = 0, journal_delay_ms: fl
         (work / "out").mkdir(parents=True)
         shutil.copyfile(next((source_root / "docs" / "plans").rglob("*hnd-warm-engine-pool-stall-root-ca-*.md")),
                         work / "plan.md")
-        subprocess.run(["git", "init", "-q", str(work)], check=True, **no_console_creationflags())
+        from coordinator_core.git.run import run_git
+
+        done = run_git(["init", "-q", str(work)])
+        if done.returncode != 0:
+            raise subprocess.CalledProcessError(done.returncode, ["git", "init", "-q", str(work)], done.stderr)
         for name, module in (("supervisor", "coordinator_core.warm.supervisor"), ("front_door", _MODULE),
                              ("server", "coordinator_core.warm.server")):
             procs[name], job = _spawn_module(root, env, module)

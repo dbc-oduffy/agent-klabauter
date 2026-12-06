@@ -26,7 +26,7 @@ Coverage:
 Fixture shape: production-shaped YAML-fenced Markdown files (---...---) mirroring the real
 plan/handoff frontmatter format.  Initiatives are minimal YAML files (label + status).
 
-Spec backlink: pln-claude-klabauter-deliverable-spine-fact--cd004e § AC7
+Spec backlink: pln-agent-klabauter-deliverable-spine-fact--cd004e § AC7
 """
 
 from __future__ import annotations
@@ -260,7 +260,7 @@ def rollup_repo(tmp_path) -> RollupRepo:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "rollup-test@claude-klabauter.test")
+    _git("config", "user.email", "rollup-test@agent-klabauter.test")
     _git("config", "user.name", "Rollup Test")
     _git("config", "commit.gpgsign", "false")
 
@@ -277,20 +277,20 @@ def _reset_central_root_memo(monkeypatch: pytest.MonkeyPatch) -> None:
     on fixture order.
 
     The fixture also:
-    - Unsets CLAUDE_KLABAUTER_ROOT so existing tests use worktree-local fallback by default
+    - Unsets AGENT_KLABAUTER_ROOT so existing tests use worktree-local fallback by default
       (matching the pre-C1 behaviour: tests that write initiatives into rollup_repo.root
-      must resolve from there, not from a stale or ambient CLAUDE_KLABAUTER_ROOT).
+      must resolve from there, not from a stale or ambient AGENT_KLABAUTER_ROOT).
     - Patches _machine_local_get to return None, suppressing the registry subprocess
       for tests that do not need central resolution.  Individual tests that need a
       non-None registry result override this with their own monkeypatch/mock.
     """
     _rollup_mod._reset_central_root_cache()
 
-    # COORDINATOR_ENGINE_ROOT is the live var name (the CLAUDE_KLABAUTER_ROOT -> COORDINATOR_ENGINE_ROOT
+    # COORDINATOR_ENGINE_ROOT is the live var name (the AGENT_KLABAUTER_ROOT -> COORDINATOR_ENGINE_ROOT
     # dual-read window is closed; coordinator_engine_root_env() answers from the new name only).
     # Both are cleared so a process-level COORDINATOR_ENGINE_ROOT (e.g. set by this host's own
     # install/session environment) cannot leak into a test expecting worktree-local fallback.
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
     monkeypatch.setattr(_rollup_mod, "_machine_local_get", lambda key: None)
 
@@ -315,11 +315,11 @@ def test_resolvable_single_artifact(rollup_repo: RollupRepo) -> None:
     rollup_repo.write_plan(
         "2026-07-06-my-feature.md",
         deliverable_id="dlv-single-a",
-        initiative="claude-klabauter-strangler",
+        initiative="agent-klabauter-strangler",
     )
     rollup_repo.write_initiative(
-        "claude-klabauter-strangler",
-        label="Claude-Klabauter Strangler Initiative",
+        "agent-klabauter-strangler",
+        label="Agent-Klabauter Strangler Initiative",
         status="active",
     )
 
@@ -332,8 +332,8 @@ def test_resolvable_single_artifact(rollup_repo: RollupRepo) -> None:
     assert result["artifacts_matched"] == 1
     assert len(result["advances_initiatives"]) == 1
     entry = result["advances_initiatives"][0]
-    assert entry["id"] == "claude-klabauter-strangler"
-    assert entry["label"] == "Claude-Klabauter Strangler Initiative"
+    assert entry["id"] == "agent-klabauter-strangler"
+    assert entry["label"] == "Agent-Klabauter Strangler Initiative"
     assert entry["status"] == "active"
 
 
@@ -637,21 +637,21 @@ def test_traversal_guard_in_initiative_id(rollup_repo: RollupRepo) -> None:
 
 
 # ---------------------------------------------------------------------------
-# (x) AC1 — central resolution via CLAUDE_KLABAUTER_ROOT env
+# (x) AC1 — central resolution via AGENT_KLABAUTER_ROOT env
 # ---------------------------------------------------------------------------
 
 
-def test_ac1_central_resolve_via_claude_klabauter_root_env(
+def test_ac1_central_resolve_via_agent_klabauter_root_env(
     rollup_repo: RollupRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AC1: CLAUDE_KLABAUTER_ROOT set to a tree with state/initiatives/<fk>.yaml; DoE-style scan
+    """AC1: AGENT_KLABAUTER_ROOT set to a tree with state/initiatives/<fk>.yaml; DoE-style scan
     worktree has NO local state/initiatives/ — advances_initiatives still resolves the FK
-    from the central (CLAUDE_KLABAUTER_ROOT) tree.
+    from the central (AGENT_KLABAUTER_ROOT) tree.
 
     This is the primary failure mode fixed by C1: DoE deliverables with a complete FK
     population return advances_initiatives=[] when the entity lives only centrally.
     """
-    central_root = tmp_path / "claude-klabauter-central"
+    central_root = tmp_path / "agent-klabauter-central"
     central_initiatives = central_root / "state" / "initiatives"
     central_initiatives.mkdir(parents=True)
     (central_initiatives / "fleet-deliverable-spine.yaml").write_text(
@@ -667,7 +667,7 @@ def test_ac1_central_resolve_via_claude_klabauter_root_env(
         initiative="fleet-deliverable-spine",
     )
     # Intentionally do NOT call rollup_repo.write_initiative(...) —
-    # the initiative entity lives only in the central (CLAUDE_KLABAUTER_ROOT) tree.
+    # the initiative entity lives only in the central (AGENT_KLABAUTER_ROOT) tree.
 
     result = _handler(
         {"deliverable_id": "dlv-doe-central-ac1"},
@@ -684,23 +684,23 @@ def test_ac1_central_resolve_via_claude_klabauter_root_env(
 
 
 # ---------------------------------------------------------------------------
-# (xi) AC2 — dual-gate fallback: CLAUDE_KLABAUTER_ROOT unset AND registry returns None
+# (xi) AC2 — dual-gate fallback: AGENT_KLABAUTER_ROOT unset AND registry returns None
 # ---------------------------------------------------------------------------
 
 
 def test_ac2_fallback_to_worktree_local_dual_gate(
     rollup_repo: RollupRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AC2: CLAUDE_KLABAUTER_ROOT unset AND _machine_local_get mocked to None → resolution falls
+    """AC2: AGENT_KLABAUTER_ROOT unset AND _machine_local_get mocked to None → resolution falls
     back to worktree-local state/initiatives/ — byte-identical to pre-C1 behaviour.
 
     Both gates are independently suppressed (AC2 test-seam lesson 2026-07-02-a):
-    merely unsetting CLAUDE_KLABAUTER_ROOT on a configured machine would still resolve centrally
+    merely unsetting AGENT_KLABAUTER_ROOT on a configured machine would still resolve centrally
     via the machine-local registry and silently miss the fallback branch.
     Patching the exact module-local _machine_local_get (not queue_append's copy) is
     the correct seam; patching queue_append's copy is a no-op for this op.
     """
-    # autouse fixture already: unsets CLAUDE_KLABAUTER_ROOT, patches _machine_local_get → None.
+    # autouse fixture already: unsets AGENT_KLABAUTER_ROOT, patches _machine_local_get → None.
     # Explicitly patch again to assert the exact target and make the test self-documenting.
     with patch("coordinator_core.ops.deliverable_rollup._machine_local_get", return_value=None):
         rollup_repo.write_plan(
@@ -726,14 +726,14 @@ def test_ac2_fallback_to_worktree_local_dual_gate(
 
 
 # ---------------------------------------------------------------------------
-# (xii) AC3 — coincident-dir case: CLAUDE_KLABAUTER_ROOT == scan worktree root
+# (xii) AC3 — coincident-dir case: AGENT_KLABAUTER_ROOT == scan worktree root
 # ---------------------------------------------------------------------------
 
 
 def test_ac3_coincident_dir_realpath_equivalence(
     rollup_repo: RollupRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """AC3: When CLAUDE_KLABAUTER_ROOT equals the scan worktree root (claude-klabauter's own invocation),
+    """AC3: When AGENT_KLABAUTER_ROOT equals the scan worktree root (agent-klabauter's own invocation),
     the resolved initiatives_dir and worktree_root/"state"/"initiatives" compare EQUAL
     under Path.resolve() — asserting the coincident-dir claim in § Fix shape.
 
@@ -778,7 +778,7 @@ def test_ac3_coincident_dir_realpath_equivalence(
     assert result["advances_initiatives"][0]["id"] == "own-initiative-ac3"
 
 
-def test_claude_klabauter_root_refuses_a_root_that_is_the_published_mirror(
+def test_agent_klabauter_root_refuses_a_root_that_is_the_published_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(_rollup_mod, "_engine_source_root", lambda: None)
@@ -786,18 +786,18 @@ def test_claude_klabauter_root_refuses_a_root_that_is_the_published_mirror(
     monkeypatch.setattr(_rollup_mod, "_is_published_engine_mirror", lambda root: True)
     monkeypatch.setattr(_rollup_mod, "coordinator_engine_root_env", lambda _name: "")
 
-    assert _rollup_mod._claude_klabauter_root() is None
+    assert _rollup_mod._agent_klabauter_root() is None
 
 
-def test_claude_klabauter_root_returns_a_live_working_tree_unchanged(
+def test_agent_klabauter_root_returns_a_live_working_tree_unchanged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(_rollup_mod, "_engine_source_root", lambda: None)
-    monkeypatch.setattr(_rollup_mod, "_machine_local_get", lambda key: "/repos/claude-klabauter")
+    monkeypatch.setattr(_rollup_mod, "_machine_local_get", lambda key: "/repos/agent-klabauter")
     monkeypatch.setattr(_rollup_mod, "_is_published_engine_mirror", lambda root: False)
     monkeypatch.setattr(_rollup_mod, "coordinator_engine_root_env", lambda _name: "")
 
-    assert _rollup_mod._claude_klabauter_root() == "/repos/claude-klabauter"
+    assert _rollup_mod._agent_klabauter_root() == "/repos/agent-klabauter"
 
 
 def test_env_override_route_is_also_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -807,17 +807,17 @@ def test_env_override_route_is_also_refused(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(op_latency, "execution_route", lambda: op_latency.IN_PROCESS)
     monkeypatch.setattr(_rollup_mod, "_is_published_engine_mirror", lambda root: True)
 
-    assert _rollup_mod._claude_klabauter_root() is None
+    assert _rollup_mod._agent_klabauter_root() is None
 
 
 def test_transform_proof_key_wins_over_a_mirror_naming_registry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(_rollup_mod, "coordinator_engine_root_env", lambda _name: "")
-    monkeypatch.setattr(_rollup_mod, "_engine_source_root", lambda: "/repos/claude-klabauter")
+    monkeypatch.setattr(_rollup_mod, "_engine_source_root", lambda: "/repos/agent-klabauter")
     monkeypatch.setattr(_rollup_mod, "_machine_local_get", lambda key: "/repos/publish-mirror")
 
-    assert _rollup_mod._claude_klabauter_root() == "/repos/claude-klabauter"
+    assert _rollup_mod._agent_klabauter_root() == "/repos/agent-klabauter"
 
 
 def test_central_initiatives_dir_falls_back_when_root_is_the_mirror(
@@ -871,11 +871,11 @@ def test_ac4_initiatives_dir_resolved_once_per_handler_call(
 def test_ac9_warn_emitted_on_unresolvable_fallback(
     rollup_repo: RollupRepo, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """AC9 (part 1): A WARN is logged (once) when the claude-klabauter central root is
-    unresolvable (CLAUDE_KLABAUTER_ROOT unset AND registry returns None) and resolution
+    """AC9 (part 1): A WARN is logged (once) when the agent-klabauter central root is
+    unresolvable (AGENT_KLABAUTER_ROOT unset AND registry returns None) and resolution
     falls back to worktree-local.  The WARN makes systemic misconfiguration observable.
     """
-    # autouse fixture: CLAUDE_KLABAUTER_ROOT unset, _machine_local_get → None → fallback path.
+    # autouse fixture: AGENT_KLABAUTER_ROOT unset, _machine_local_get → None → fallback path.
     rollup_repo.write_plan(
         "2026-07-06-ac9-warn.md",
         deliverable_id="dlv-ac9-warn",
@@ -891,17 +891,17 @@ def test_ac9_warn_emitted_on_unresolvable_fallback(
     ]
     assert warn_messages, "Expected at least one WARNING from deliverable_rollup; got none"
     assert any(
-        "unresolvable" in m or "CLAUDE_KLABAUTER_ROOT" in m
+        "unresolvable" in m or "AGENT_KLABAUTER_ROOT" in m
         for m in warn_messages
     ), (
-        f"Expected a WARN mentioning 'unresolvable' or 'CLAUDE_KLABAUTER_ROOT'; got: {warn_messages}"
+        f"Expected a WARN mentioning 'unresolvable' or 'AGENT_KLABAUTER_ROOT'; got: {warn_messages}"
     )
 
 
 def test_ac9_no_warn_on_coincident_case(
     rollup_repo: RollupRepo, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """AC9 (part 2): No 'unresolvable' WARN is emitted when CLAUDE_KLABAUTER_ROOT is set (coincident
+    """AC9 (part 2): No 'unresolvable' WARN is emitted when AGENT_KLABAUTER_ROOT is set (coincident
     case — central root resolves successfully, even though it happens to equal the worktree).
 
     The WARN is guarded to the unresolvable-root fallback branch only; a successful
@@ -937,7 +937,7 @@ def test_ac10_machine_local_get_memoized_across_handler_calls(
     calls, _machine_local_get fires at most once total — the second call hits the memo
     and skips the registry subprocess entirely.
 
-    CLAUDE_KLABAUTER_ROOT is unset so the env fast-path is inactive and the registry path fires
+    AGENT_KLABAUTER_ROOT is unset so the env fast-path is inactive and the registry path fires
     on the first call; the second call must return the cached result without re-invoking
     the registry subprocess.
     """
@@ -983,7 +983,7 @@ def test_ac9_warn_fires_exactly_once_across_sequential_calls(
     at startup. Under CPython's GIL this is benign; the once-per-process invariant is
     sequential (best-effort for the concurrent case). See _central_initiatives_dir comment.
     """
-    # autouse fixture: CLAUDE_KLABAUTER_ROOT unset, _machine_local_get → None → fallback path.
+    # autouse fixture: AGENT_KLABAUTER_ROOT unset, _machine_local_get → None → fallback path.
     rollup_repo.write_plan(
         "2026-07-06-ac9-once-call1.md",
         deliverable_id="dlv-ac9-once-1",
@@ -1329,7 +1329,7 @@ def test_ac10_resolvable_root_sets_are_equal() -> None:
     DESIGN pending leg (a) of C10. The gate cleared
     (cross-repo/inbox/2026-08-13-coordinator-content-repo-em-spec-backlink-id-form-ruled-
     and-rollup-cleared.md): the reader (`coordinator_render_rollup.py`) is
-    count-agnostic over `artifacts_matched` and claude-klabauter-resident — no DoE-side
+    count-agnostic over `artifacts_matched` and agent-klabauter-resident — no DoE-side
     reader change was required. `SIZINGS_ONLY_ROOT` is now folded into
     `RESOLVABLE_ARTIFACT_ROOTS` as its own entry — both callers import the
     SAME tuple, so `SIZINGS_ONLY_ROOT` must appear in it EXACTLY once. A

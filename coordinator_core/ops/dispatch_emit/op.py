@@ -192,7 +192,7 @@ The receipt is a property of emitting, not of one repo's wrapper:
     ``json.dumps(..., indent=2, sort_keys=True) + "\\n"`` serialisation. A
     receipt differing by one key reads as tampering to that hook, which is
     worse than no receipt at all. The shape is REIMPLEMENTED here, never
-    imported: claude-klabauter must not depend on a DoE path. Before this op wrote it,
+    imported: agent-klabauter must not depend on a DoE path. Before this op wrote it,
     provenance depended on WHICH route emitted — a script emitted through the
     registered op was indistinguishable from a hand-authored one.
 
@@ -266,6 +266,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_SOURCE_RELAYED,
     ASK_SOURCES,
     ASK_TEXT_FILE,
+    RECORD_DIR_ROOT,
     RELAYED_ASK_FILE,
     RUN_DIR_ROOT,
     HALT_PARKED,
@@ -279,7 +280,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 )
 from coordinator_core.ops.dispatch_emit import route_preference as _route_pref
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import slice_ask_source
-from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR, bind_script_literals
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR, deliver_script
 from coordinator_core.ops.dispatch_emit.extant_work import normalized_ask_hash
 from coordinator_core.ops.dispatch_emit.run_id_occupancy import spent_run_reason
 from coordinator_core.ops.dispatch_emit.run_token import normalize_sizing_rel
@@ -294,6 +295,7 @@ from coordinator_core.ops.dispatch_emit.emission_receipt import (
     emission_receipt_path,
 )
 from coordinator_core.ops.dispatch_emit.emit import (
+    _AGENT_MODEL_GRAMMAR_RE,
     check_agent_types_resolve,
     NoReviewStageError,  # noqa: F401 -- re-exported for callers
     NoWavesError,
@@ -346,30 +348,46 @@ from coordinator_core.ops.review_mint.roster import (
 from coordinator_core.session.record_homes import home_dir
 from coordinator_core.ops._param_alias import aliased_param, spellings
 
-def _require_em_context_arrival(params: dict, em_brief: Any, root: Path) -> None:
-    """Refuse a run whose params name an `em_context_digest` when no EM-context block in its brief matches it.
-    No digest, no check. Trap: the digest names the full brief, which `load_em_brief` truncates past its byte cap."""
-    from coordinator_core.ops.sizing_intake_contract import EM_CONTEXT_MARKER, em_context_digest
+def _require_em_context_arrival(params: dict, em_brief: Any, root: Path) -> Any:
+    """Return the EmBrief the emit composes, carrying the EM-context block named by `em_context_digest`.
+    No digest, no check. A block missing from the brief is recomposed from the recorded body (and `params["ask_brief"]`
+    updated when the inline brief was the carrier); a digest with no record refuses, naming the drop site.
+    Trap: the digest names the full brief, which `load_em_brief` truncates past its byte cap."""
+    from coordinator_core.ops.dispatch_emit import em_context_record
+    from coordinator_core.ops.sizing_intake_contract import EM_CONTEXT_MARKER, em_context_digest, with_em_context
 
     digest = params.get("em_context_digest")
     if not digest:
-        return
+        return em_brief
     text = params.get("ask_brief")
     if not text and params.get("ask_brief_file"):
         try:
-            text = (Path(root) / str(params["ask_brief_file"])).read_text(encoding="utf-8")
+            text = (Path(root) / str(params["ask_brief_file"])).read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError):
             text = None
     if not text and em_brief is not None:
         text = em_brief.text
     if isinstance(text, str) and EM_CONTEXT_MARKER in text:
         if em_context_digest(text.rsplit(EM_CONTEXT_MARKER, 1)[1]) == digest:
-            return
+            return em_brief
+    from coordinator_core.ops.dispatch_emit import ask_brief as _ask_brief
     from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused
 
+    body = em_context_record.recorded(root, str(digest))
+    if body is not None:
+        if params.get("ask_brief"):
+            params["ask_brief"] = with_em_context(params["ask_brief"], body)
+            return _ask_brief.EmBrief(
+                text=params["ask_brief"], source="inline", context=em_brief.context if em_brief is not None else ()
+            )
+        if em_brief is not None:
+            return replace(em_brief, text=with_em_context(em_brief.text, body))
+        return _ask_brief.EmBrief(text=with_em_context(None, body), source="inline", context=())
+    site = em_context_record.drop_site(params, em_brief.text if em_brief is not None else None, root)
     raise SizingFireRefused([
-        f"em_context {str(digest)[:12]} did not arrive: the loaded brief has no matching EM-context block. "
-        "Resubmit with em_context."
+        f"em_context {str(digest)[:12]} did not arrive at {site}: no EM-context block matches it and no body is "
+        "recorded under it. Recover with "
+        f"`dispatch.minted_run {{\"run_id\":\"<run>\",\"action\":\"{em_context_record.RECOMPOSE_ACTION}\"}}`."
     ])
 
 
@@ -666,11 +684,14 @@ def _is_halt_resume_hint(
     root: Path, reserved: object, sizing_doc: Optional[dict], sizing_rel: Optional[str],
     caller_session: Optional[str] = None,
 ) -> bool:
-    """True when `reserved` is the halted run (`warp-` or `ask-`) the hook's lookup resumes for the sizing.
+    """True when `reserved` is a halted run (`warp-` or `ask-`) of the sizing: the lookup's pick, a candidate it chose
+    between, or a run still halted under the sizing's stem that the listings have since dropped.
 
     invariant: a slice's own reservation (`ask_parent` run) is never a hint; it settles in `_reserved_run`."""
     from coordinator_core.ops.dispatch_emit.ask_fanout_contract import parse_ask_parent
-    from coordinator_core.ops.dispatch_emit.halted_run import AmbiguousHaltedRuns, halted_run_to_resume
+    from coordinator_core.ops.dispatch_emit.halted_run import (
+        AmbiguousHaltedRuns, halted_run_to_resume, still_halted_for,
+    )
 
     if not sizing_rel or sizing_doc is None:
         return False
@@ -678,9 +699,14 @@ def _is_halt_resume_hint(
     if marker is not None and marker[1] == reserved:
         return False
     try:
-        return reserved == halted_run_to_resume(root, sizing_rel, caller_session=caller_session)
+        picked = halted_run_to_resume(root, sizing_rel, caller_session=caller_session)
     except AmbiguousHaltedRuns as exc:
-        return reserved in exc.candidates
+        picked = None
+        if reserved in exc.candidates:
+            return True
+    if reserved == picked:
+        return True
+    return still_halted_for(root, reserved, sizing_rel)
 
 
 def _terminal_under_fresh(root: Path, run_id: Optional[str], params: dict) -> bool:
@@ -790,16 +816,37 @@ def ask_identity_hash(ask: str, brief: Optional[dict] = None) -> str:
     return normalized_ask_hash(f"{ask}\0{json.dumps(given, sort_keys=True)}")
 
 
+def _holder_source(root: Path, run_id: str) -> Optional[str]:
+    """The ask source a run's record dir stamps (relayed-ask.md: relayed; ask.md: pm); None when it holds neither."""
+    try:
+        rec = record_dir(root, run_id)
+        if (rec / RELAYED_ASK_FILE).is_file():
+            return ASK_SOURCE_RELAYED
+        if (rec / ASK_TEXT_FILE).is_file():
+            return ASK_SOURCE_PM
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+
 def _resend_holder(
-    root: Path, sizing_rel: Optional[str], ask: object, exclude: Optional[str] = None, brief: Optional[dict] = None
+    root: Path, sizing_rel: Optional[str], ask: object, exclude: Optional[str] = None, brief: Optional[dict] = None,
+    ask_source: Optional[str] = None,
 ) -> Optional[str]:
     """Run id already minted for this emit's key (the sizing, else the normalized ask hash): a minted
     run nothing has fired yet inside `_UNFIRED_RESEND_WINDOW_SECS` (the lost-reply case: the caller
     never learned the id, so never fired it), else a live one. None when no held token carries the
     key. The live lookup runs only when a token carries the key, so a first emit lists nothing extra.
-    `exclude` is the emit's `chain_parent`: a successor is never a resend of the run it chains from."""
+    `exclude` is the emit's `chain_parent`: a successor is never a resend of the run it chains from.
+    `ask_source` (raw ask only): a holder whose record stamps the other source is no holder, so a submit
+    stating `pm` never folds into a run minted `relayed` (nor the reverse); an unstamped holder still folds."""
     from coordinator_core import warp_live
     from coordinator_core.ops.dispatch_emit import run_token
+
+    def same_source(run_id: str) -> bool:
+        stamped = None if sizing_rel or ask_source is None else _holder_source(root, run_id)
+        return stamped is None or stamped == ask_source
 
     if sizing_rel:
         key = lambda r: isinstance(r.get("sizing_rel"), str) and run_token.normalize_sizing_rel(root, r["sizing_rel"]) == sizing_rel  # noqa: E731
@@ -825,6 +872,7 @@ def _resend_holder(
             isinstance(minted, (int, float)) and now - minted <= _UNFIRED_RESEND_WINDOW_SECS
             and _script_written(root, record)
             and warp_live._unfired(root, record, dirs)
+            and same_source(record["run_id"])
         ):
             return record["run_id"]
     if sizing_rel:
@@ -832,6 +880,8 @@ def _resend_holder(
     else:
         found = warp_live.run_for_ask(root, digest)
         live = found[1] if found is not None and found[0] == "live" else None
+    if isinstance(live, str) and not same_source(live):
+        return None
     return None if live == exclude else live
 
 
@@ -842,16 +892,30 @@ def _resent_live_emit(
     id, no new run. A re-send after a lost reply (-32004) lands here and yields exactly one run.
     `gated` is the sizing gate's verdict for the re-send (`batons`, `uncommitted`), so the reply
     keeps the accepted receipt's keys. A still-unfired run is re-tokened under `carry_prior` and
-    `fire_args` carries the new `runToken`; a fired run's token is never touched (a re-mint drops
-    its claim). A halted run still rebinds and a landed one still refuses or residues; a
+    the new token goes to escrow for a launcher child and to `fire_args` otherwise. A fired run's
+    token is never touched (a re-mint drops its claim). A halted run still rebinds,
+    a landed one still refuses or residues, and a
     `reserved_run_id` emit keeps its own live-run refusal. None when no run holds the key."""
     if params.get("reserved_run_id") is not None:
         return None
     chain_parent = params.get("chain_parent")
-    holder = _resend_holder(root, sizing_rel, ask, chain_parent if isinstance(chain_parent, str) else None, params)
+    holder = _resend_holder(
+        root, sizing_rel, ask, chain_parent if isinstance(chain_parent, str) else None, params,
+        params.get("ask_source") or ASK_SOURCE_RELAYED,
+    )
     if holder is None:
         return None
-    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import minted_run, requirements_ledger, run_token
+
+    held = run_token._read_rec(root, holder) or {}
+    if (
+        sizing_rel and held.get("run_id") == holder and minted_run._never_staged(record_dir(root, holder))
+        and warp_live._unfired(root, held, warp_live._launch_dirs(None))
+        and requirements_ledger.register_drift(root, holder, sizing_rel)
+    ):
+        run_token.consume(root, holder)
+        return None
 
     from coordinator_core.ops.dispatch_emit.fanout_cost import read_fanout
 
@@ -880,13 +944,16 @@ def _resent_live_emit(
 
         if warp_live._unfired(root, record, warp_live._launch_dirs(None)):
             try:
-                fire_args["runToken"] = run_token.mint(
+                token = run_token.mint(
                     root, holder, script, session_id=record.get("session_id"),
                     sizing_rel=record.get("sizing_rel"), carry_prior=True,
                     ask_sha256=record.get("ask_sha256"),
                 )
             except (OSError, ValueError):
                 pass
+            else:
+                if params.get("launcher_child") is not True or not run_token.escrow(root, holder, token):
+                    fire_args["runToken"] = token
     reply = {
         "run_id": holder,
         "path": str(path) if path is not None else None,
@@ -1458,6 +1525,7 @@ _PARAM_FIELDS = (
     Field("ask_context", "str_list"),
     Field("all_of_pm_ask", "bool"),
     Field("launcher_child", "bool"),
+    Field("headless_runner", "bool"),
     Field("abandon_run", "str"),
     # A fresh refire of a cancelled, closed or superseded run: the hook passes it through; see `_terminal_under_fresh`.
     Field("fresh", "bool"),
@@ -1500,9 +1568,6 @@ def _unknown_param_refusal(params: Any) -> Optional[dict]:
     return None
 
 
-_STAGE_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
-
-
 def _validated_stage_models(value: Any) -> Optional[dict]:
     """The queue route's ``stage_models`` mapping, or ValueError naming the bad key and the valid ones."""
     if not value:
@@ -1514,9 +1579,9 @@ def _validated_stage_models(value: Any) -> Optional[dict]:
     for kind, model in value.items():
         if kind not in STAGE_MODELS:
             raise ValueError(f"stage_models key {kind!r} is not a stage; valid keys: {valid}")
-        if not isinstance(model, str) or not _STAGE_MODEL_RE.match(model):
+        if not isinstance(model, str) or not _AGENT_MODEL_GRAMMAR_RE.fullmatch(model):
             raise ValueError(
-                f"stage_models[{kind!r}] = {model!r} is not a model name matching {_STAGE_MODEL_RE.pattern}"
+                f"stage_models[{kind!r}] = {model!r} is not a model name matching {_AGENT_MODEL_GRAMMAR_RE.pattern}"
             )
     return dict(value)
 
@@ -2119,9 +2184,51 @@ def _research_route_setup(
         "next_action": {"op": "research.close", "params": close_params},
         "legs": research_emit.halt_legs([m.pipeline for m, _, _ in segments]),
         "stage_family_binding": stage_family_binding,
+        "belts": _research_belts_for(
+            root,
+            sizing_rel=sizing_rel or brief_rel,
+            tshirt=(loaded_sizing.get("estimate") or {}).get("tshirt") if isinstance(loaded_sizing.get("estimate"), dict) else None,
+            ask_text=str(ask or sizing_intent or brief_rel),
+            writes=[*_cited_research_paths(root, research), scratch_rel],
+        ),
     }
     pipeline_ctx = {"root": root, "run_id": run_id, "resume_missing": False, "inputs": segments[0][1]}
     return research_ctx, pipeline_ctx, params
+
+
+def _cited_research_paths(root: Path, research: dict) -> list[str]:
+    """Repo-relative paths a research block cites as targets; URLs and non-path refs are left out."""
+    out: list[str] = []
+    for target in research.get("targets") or ():
+        ref = str(target.get("ref") or "").strip() if isinstance(target, dict) else ""
+        if not ref or "://" in ref:
+            continue
+        try:
+            ref = Path(ref).resolve().relative_to(Path(root).resolve()).as_posix() if Path(ref).is_absolute() else ref
+        except (OSError, ValueError):
+            continue
+        out.append(ref)
+    return out
+
+
+def _repo_relative(root: Path, value: str) -> str:
+    """`value` as a forward-slash path relative to `root` when it sits under it, else as given."""
+    try:
+        return Path(value).resolve().relative_to(Path(root).resolve()).as_posix() if Path(value).is_absolute() else Path(value).as_posix()
+    except (OSError, ValueError):
+        return Path(value).as_posix()
+
+
+def _research_belts_for(
+    root: Path, *, sizing_rel: str, tshirt: object, ask_text: str, writes: list[str]
+) -> object:
+    """The research-belt providers of a research or pipeline run (a run with no writes of its own), or None when no installed declaration matches."""
+    from coordinator_core.ops.dispatch_emit.pipeline_compose import resolve_research_belts
+
+    return resolve_research_belts(
+        Path(root).as_posix(), sizing_rel=sizing_rel, tshirt=str(tshirt) if tshirt else None,
+        ask_text=ask_text, writes=writes, research=True,
+    )
 
 
 def _emit_per_group(params: dict, repo_root: Optional[Path], from_sizing: object, emit: Callable) -> dict:
@@ -2279,7 +2386,8 @@ def _run_checks_memoized(script: str) -> list:
     return list(hit)
 
 
-STAGED_WRITE_DEADLINE_MS = 150.0
+#: PM 2026-12-01 (via example-retrieval-repo-cd): a fast but busy box misses 150ms; the bar is 250ms.
+STAGED_WRITE_DEADLINE_MS = 250.0
 
 
 class StagedPromptWriteIndeterminate(Exception):
@@ -2347,19 +2455,29 @@ def _emit_script_file(
         }
         for f in findings
     ]
-    script = bind_script_literals(script)  # the delivered text: composers keep the portable command form
+    script = deliver_script(script)  # the delivered text: composers keep the portable command form
     script_bytes = script.encode("utf-8")
     # Binding can grow the script past the cap `compose_script` measured it under; the cap binds the delivered bytes.
     from coordinator_core.ops.dispatch_emit import emit as _emit_mod
 
-    cap = _emit_mod._WORKFLOW_SCRIPT_BYTE_CAP
-    if len(script_bytes) > cap:
+    cap = _emit_mod.runner_byte_cap()
+    if cap is not None and len(script_bytes) > cap:
+        row_count = script.count("] = _runRow(")
+        if row_count or params.get("inventory_path") or tranche_record:
+            remedy = (
+                "split the inventory into parts of fewer rows "
+                "(`emit-dispatch-workflow --inventory <record> --lanes` writes write-disjoint, byte-bounded parts)"
+            )
+        else:
+            remedy = (
+                "the composed ask script is over the cap with no inventory rows: "
+                "an engine defect in the composition, report it (or submit through the headless executor to run this ask)"
+            )
         over = ScriptOverCapError(
             f"bound script is {len(script_bytes)} bytes, over the Workflow runner's "
-            f"{cap}-byte cap -- split the inventory into parts of fewer rows "
-            "(`emit-dispatch-workflow --inventory <record> --lanes` writes write-disjoint, byte-bounded parts)",
+            f"{cap}-byte cap -- {remedy}",
             script_size=len(script_bytes),
-            row_count=script.count("] = _runRow("),
+            row_count=row_count,
         )
         if tranche_record:
             over.tranche_inventory = tranche_record
@@ -2618,6 +2736,91 @@ def _write_record_file_bounded(path: Path, text: str) -> None:
         raise TimeoutError(f"dispatch.emit: record file write degraded (filesystem stalled): {path}")
 
 
+_CHAIN_CARRY_ID = re.compile(r"defer-[0-9a-f]{12}")
+
+
+def _chain_record_dir(root: Path, run_id: str) -> Path:
+    rdir = record_dir(root, run_id)
+    # record_dir resolves symlinks, so compare against the named run in each record home.
+    if rdir not in ((root / RECORD_DIR_ROOT).resolve() / run_id, (root / RUN_DIR_ROOT).resolve() / run_id):
+        raise ValueError("carry is not bound to the owning run")
+    return rdir
+
+
+def _chain_carry_path(root: Path, owner: str, carry_id: str) -> Path:
+    """Resolve the fixed carry artifact for a deferred emit's owning run."""
+    if not isinstance(carry_id, str) or not _CHAIN_CARRY_ID.fullmatch(carry_id):
+        raise ValueError("invalid deferred emit id")
+    rdir = _chain_record_dir(root, owner)
+    path = rdir / f"{carry_id}.carry.json"
+    if not rdir.is_dir() or path.is_symlink():
+        raise ValueError("carry is not bound to the owning run")
+    return path
+
+
+def _prepare_chain_carry(params: dict, ref: object) -> dict:
+    """Merge a deferred run's carry over the hand-off before ordinary emit validation."""
+    from coordinator_core.ops.dispatch_emit.deferred_emit_script import _brief_carry
+
+    if (
+        not isinstance(ref, dict)
+        or not {"id", "owner"} <= ref.keys()
+        or ref.keys() - {"id", "owner", "run_json_parent"}
+        or not isinstance(params.get("target_root"), str)
+        or not Path(params["target_root"]).is_absolute()
+    ):
+        raise ValueError("expected a deferred emit id, owning run and absolute target_root")
+    root = Path(params["target_root"])
+    path = _chain_carry_path(root, ref["owner"], ref["id"])
+    if not path.is_file():
+        raise ValueError("carry is not bound to the owning run")
+    carry = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(carry, dict) or carry.get("launcher_child") is not True:
+        raise ValueError("invalid deferred emit carry artifact")
+    saved_headless_runner = carry.get("headless_runner") is True
+    # Carry owns only the brief and launcher context written by _bind_chain_carry.
+    carry = {
+        **_brief_carry(carry),
+        **{key: carry[key] for key in ("target_root", "session_id") if key in carry},
+        "launcher_child": True,
+    }
+    if saved_headless_runner:
+        carry["headless_runner"] = True
+    if "run_json_parent" in ref:
+        parent = ref["run_json_parent"]
+        run_file = _chain_record_dir(root, parent) / "run.json"
+        if run_file.is_symlink() or not run_file.is_file():
+            raise ValueError("run.json must belong to the parent run")
+        run = json.loads(run_file.read_text(encoding="utf-8"))
+        if not isinstance(run, dict):
+            raise ValueError("invalid parent run.json")
+        if parent != ref["owner"] and run.get("chain_parent") != ref["owner"]:
+            raise ValueError("parent run is outside the carry's chain")
+        sizing = run.get("sizing_rel")
+        if not isinstance(sizing, str) or not sizing:
+            raise ValueError("parent run.json has no sizing_rel")
+        params = {**params, "ask": True, "sizing_path": sizing, "chain_parent": parent}
+    # The inline and spilled forms are mutually exclusive in the emit validator.
+    if "ask_brief" in carry or "ask_brief_file" in carry:
+        params = {key: value for key, value in params.items() if key not in ("ask_brief", "ask_brief_file")}
+    return {**params, **carry}
+
+
+def _bind_chain_carry(params: dict, reply: dict, carry_id: str) -> None:
+    """Bind the staged emit's brief and launcher context to the run it emitted."""
+    from coordinator_core.ops.dispatch_emit.deferred_emit_script import _brief_carry
+
+    target = params["target_root"]
+    root = (reply.get("fire_args") or {}).get("repoRoot") or target
+    path = _chain_carry_path(Path(root), reply.get("run_id"), carry_id)
+    carry = {**_brief_carry(params), "target_root": target, "launcher_child": True}
+    if params.get("headless_runner") is True:
+        carry["headless_runner"] = True
+    if isinstance(params.get("session_id"), str) and params["session_id"]:
+        carry["session_id"] = params["session_id"]
+    atomic_write_bytes(path, json.dumps(carry, ensure_ascii=True).encode("utf-8"))
+
+
 @register_op("dispatch.emit")
 def _dispatch_emit(
     params: dict,
@@ -2627,6 +2830,31 @@ def _dispatch_emit(
     _research_ready: Optional[tuple] = None,
     _tagged_row_ids: Optional[frozenset[str]] = None,
 ) -> dict:
+    carry_id = None
+    if isinstance(params, dict) and ("_bind_chain_carry" in params or "_chain_carry" in params):
+        params = dict(params)
+        has_ref = "_chain_carry" in params
+        has_bind = "_bind_chain_carry" in params
+        carry_id = params.pop("_bind_chain_carry", None)
+        ref = params.pop("_chain_carry", None)
+        if (has_ref and has_bind) or "emits" in params or "abandon_run" in params:
+            return {"error": "dispatch.emit chain carry requires a single emit"}
+        if has_bind and (
+            not isinstance(carry_id, str)
+            or not _CHAIN_CARRY_ID.fullmatch(carry_id)
+            or params.get("launcher_child") is not True
+            or not isinstance(params.get("target_root"), str)
+            or not Path(params["target_root"]).is_absolute()
+        ):
+            return {"error": "dispatch.emit chain carry requires a deferred emit id, launcher_child and absolute target_root"}
+        if has_ref:
+            unknown = _unknown_param_refusal(params)
+            if unknown is not None:
+                return unknown
+            try:
+                params = _prepare_chain_carry(params, ref)
+            except (OSError, ValueError) as exc:
+                return {"error": f"dispatch.emit chain carry: {exc}"}
     unknown = _unknown_param_refusal(params)
     if unknown is not None:
         return unknown
@@ -2638,21 +2866,75 @@ def _dispatch_emit(
         return _abandon_run(params, repo_root)
     params = _anchor_relative_paths(params, repo_root)
     writes = _EmitWrites()
+    import contextlib
+
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    liveness_root = _emit_liveness_root(params, repo_root)
+    premint = params.get("preminted_run_id")
+    premint = premint if isinstance(premint, str) and premint else None
+    if premint and liveness_root and minted_run.emit_held_by_other(liveness_root, premint):
+        return {"run_id": premint, "path": "", "status": minted_run.STATUS_EMIT_PENDING,
+                "retry_after": minted_run.EMIT_RETRY_AFTER_SECS}
+    with contextlib.ExitStack() as liveness:
+        if premint and liveness_root:
+            liveness.enter_context(minted_run.emit_scope(liveness_root, premint))
+        stack_token = _EMIT_LIVENESS.set(liveness)
+        from coordinator_core.ops.dispatch_emit import emit as _runner_emit
+
+        runner_token = _runner_emit._HEADLESS_RUNNER.set(params.get("headless_runner") is True)
+        try:
+            reply = _dispatch_emit_body(
+                params,
+                repo_root,
+                only_review_plans=only_review_plans,
+                _research_ready=_research_ready,
+                _tagged_row_ids=_tagged_row_ids,
+                _writes=writes,
+            )
+            if (
+                carry_id is not None
+                and (params.get("ask") or params.get("sizing_path"))
+                and reply.get("path")
+                and not reply.get("error")
+                and not reply.get("retry_safe")
+            ):
+                try:
+                    _bind_chain_carry(params, reply, carry_id)
+                except (OSError, ValueError) as exc:
+                    return {"error": f"dispatch.emit chain carry: {exc}", "run_id": reply.get("run_id")}
+            return reply
+        except ScriptOverCapError:
+            # The over-cap re-entry cuts parts from the tranche record this emit minted.
+            raise
+        except BaseException:
+            writes.rollback()
+            raise
+        finally:
+            _runner_emit._HEADLESS_RUNNER.reset(runner_token)
+            _EMIT_LIVENESS.reset(stack_token)
+
+
+_EMIT_LIVENESS: "contextvars.ContextVar[Optional[Any]]" = contextvars.ContextVar("dispatch_emit_liveness", default=None)
+
+
+def _emit_liveness_root(params: dict, repo_root: Optional[Path]) -> Optional[Path]:
+    """The root the emit liveness record resolves against; None when no root names one."""
     try:
-        return _dispatch_emit_body(
-            params,
-            repo_root,
-            only_review_plans=only_review_plans,
-            _research_ready=_research_ready,
-            _tagged_row_ids=_tagged_row_ids,
-            _writes=writes,
-        )
-    except ScriptOverCapError:
-        # The over-cap re-entry cuts parts from the tranche record this emit minted.
-        raise
-    except BaseException:
-        writes.rollback()
-        raise
+        sizing_path = params.get("sizing_path")
+        root = _sizing_root(params, repo_root, str(sizing_path)) if sizing_path else (repo_root or params.get("target_root"))
+    except (ValueError, OSError):
+        return None
+    return Path(root) if root and isinstance(root, (str, Path)) else None
+
+
+def _hold_emit_liveness(root: Path, run_id: str) -> None:
+    """Hold the emit liveness record of a run this emit minted until `_dispatch_emit` exits (a deferred start waits on it)."""
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    stack = _EMIT_LIVENESS.get()
+    if stack is not None:
+        stack.enter_context(minted_run.emit_scope(root, run_id))
 
 
 def _dispatch_emit_body(
@@ -2786,6 +3068,9 @@ def _dispatch_emit_body(
     refusal = validate_params("dispatch.emit", params, _PARAM_FIELDS)
     if refusal is not None:
         return refusal
+    blocked = _ue_run_block_refusal(params, repo_root)
+    if blocked is not None:
+        return {"error": blocked}
     from coordinator_core.ops.dispatch_emit.fanout_cost import FANOUT_GROUP_MODES, read_fanout
 
     fanout_group = params.get("fanout_group")
@@ -3179,11 +3464,15 @@ def _dispatch_emit_body(
             ask_ctx["baton"] = ask_baton
         from coordinator_core.ops.dispatch_emit import ask_brief as _ask_brief
 
+        brief_file = params.get("ask_brief_file")
         try:
+            if (params.get("em_context_digest") and not params.get("ask_brief")
+                    and _ask_brief.brief_file_missing(ask_root, brief_file)):
+                brief_file = None
             em_brief = _ask_brief.load_em_brief(
                 ask_root,
                 brief=params.get("ask_brief"),
-                brief_file=params.get("ask_brief_file"),
+                brief_file=brief_file,
                 context=params.get("ask_context")
                 or (read_em_context_paths(intake_doc) if intake_doc is not None else ()),
                 session_id=_receipt_session_id(params),
@@ -3199,7 +3488,7 @@ def _dispatch_emit_body(
                     text=sizing_brief, source=sizing_rel,
                     context=em_brief.context if em_brief is not None else (),
                 )
-        _require_em_context_arrival(params, em_brief, ask_root)
+        em_brief = _require_em_context_arrival(params, em_brief, ask_root)
         if em_brief is not None:
             ask_ctx["em_brief"] = em_brief
             receipt_extras = {"em_brief": _ask_brief.receipt_fields(em_brief)}
@@ -3524,6 +3813,7 @@ def _dispatch_emit_body(
             next_action=research_ctx["next_action"],
             legs=research_ctx["legs"],
             rag_root=Path(research_ctx["root"]).as_posix(),
+            belts=research_ctx.get("belts"),
             **family_kwargs,
             **({**fanout_kwargs, "fanout_group": "split"} if research_ctx.get("scouts_per_question") else fanout_kwargs),
         )
@@ -3566,6 +3856,13 @@ def _dispatch_emit_body(
             run_id=pipeline_ctx["run_id"],
             agent_type_host=agent_type_host,
             rag_root=Path(pipeline_ctx["root"]).as_posix(),
+            belts=_research_belts_for(
+                pipeline_ctx["root"],
+                sizing_rel=_repo_relative(pipeline_ctx["root"], pipeline_ctx["inputs"].brief),
+                tshirt=None,
+                ask_text=pipeline_ctx["inputs"].brief,
+                writes=[pipeline_ctx["inputs"].scratch_dir],
+            ),
             **fanout_kwargs,
         )
         receipt_extras = {
@@ -3591,6 +3888,7 @@ def _dispatch_emit_body(
         # (a resume or rebind keeps its token).
         dir_absent_at_entry = not record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]).is_dir()
         rollback_token = False
+        _hold_emit_liveness(Path(ask_ctx["root"]), ask_ctx["run_id"])
         try:
             try:
                 ask_run_token = _run_token.mint(
@@ -4079,6 +4377,7 @@ def _plan_probe_bytes(
             repo_root=root,
             plan_path=spec,
             plan_text=text,
+            belts=emit.resolve_plan_belts(text, root, plan_path=spec),
             plan_context=emit.derive_plan_context(
                 text, fallback_title=Path(spec).stem, repo_root=root.as_posix(), plan_path=spec
             ),
@@ -4123,6 +4422,7 @@ def _cost_model(
         name="lane-probe",
         description="lane-probe",
         plan_path=context["plan_path"],
+        belts=emit.resolve_plan_belts(None, root, plan_path=context["plan_path"]),
         review_roster_fragment=fragment,
         review_stage_schemas=schemas,
         predispatch=True,
@@ -4654,6 +4954,22 @@ def _repoint_fire_holds(root: Path, batons: "list[str]", script: Path) -> None:
         return
     for baton in batons:
         repoint_fire_hold(Path(root), baton, cite)
+
+
+def _ue_run_block_refusal(params: dict, repo_root: Optional[Path]) -> Optional[str]:
+    """The run-block refusal for the repo this emit composes for (`target_root`, else the request root, else the
+    `.git` ancestor of the plan, sizing or inventory path), or None. Never the engine's own checkout."""
+    from coordinator_core.ops.dispatch_emit import ue_mandatory_belt
+
+    target = params.get("target_root") or repo_root
+    if not target:
+        for value in (aliased_param(params, "plan_path", "plan"), params.get("sizing_path"), params.get("from_sizing"), params.get("inventory_path")):
+            if isinstance(value, str) and value.strip():
+                target = _repo_root_for_plan(value)
+                break
+    if not target:
+        return None
+    return ue_mandatory_belt.run_block_refusal(target)
 
 
 def _sizing_root(params: dict, repo_root: Optional[Path], sizing_path: str) -> Path:

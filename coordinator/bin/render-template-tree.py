@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-render-template-tree.py — CLI trampoline over claude-klabauter
+render-template-tree.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.render_template_tree.
 
 Port (DOE-PORT R1, template-variant #1 — direct-import, no registered op): the
@@ -9,12 +9,12 @@ tree-walker that copies a template dir tree and delegates per-file {{KEY}}
 substitution to render-template.py) has been ported to
 coordinator_core/ops/render_template_tree.py, co-located test
 test_render_template_tree.py. This file is now a thin DoE-side (contract)
-trampoline over that claude-klabauter (engine) module, per DR-047 (DoE owns
-contract/generator, claude-klabauter owns engine).
+trampoline over that agent-klabauter (engine) module, per DR-047 (DoE owns
+contract/generator, agent-klabauter owns engine).
 
 render-template.py itself (the single-file token renderer this script
 delegates each token-bearing file to) has NOT been ported in this wave — the
-Claude-klabauter module shells out to it by resolving the DoE clone root and locating
+Agent-klabauter module shells out to it by resolving the DoE clone root and locating
 `coordinator/bin/render-template.py` there, exactly as this bash oracle located
 it as a script-directory-relative sibling. That division of labor
 (tree-walk here, substitution there) is unchanged by the port.
@@ -38,7 +38,7 @@ writes is an orphan at the `scoped_git_commit` sink.
 
 Fail-loud convention (unchanged from the bash oracle): usage errors, an
 unreadable src dir, a non-empty dst dir, a missing render-template.py, or any
-per-file render failure all exit non-zero. A claude-klabauter-link failure (the engine root
+per-file render failure all exit non-zero. A agent-klabauter-link failure (the engine root
 unresolvable, or the op module not importable) is treated the same way —
 sys.exit(1), not a silent no-op — because callers (new-project-scaffold.py)
 depend on this script's exit code to gate scaffold success.
@@ -55,7 +55,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main
@@ -65,7 +65,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_runner()
     except RuntimeError as exc:
-        print(f"render-template-tree.sh: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"render-template-tree.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(

@@ -5,17 +5,21 @@ its waiter's record stays `started: false`. The warm idle tick calls `on_idle_ti
 
 - every blocker cleared: the record starts and `run_token._resume_stage_waiter` runs its `resume_action`
   (`refire`, `close_landed` at the landed-marker sha, `notify`), stamped `resumed_by: engine`, `session: null`.
-- a halted owner (`live` with a sizing): the OWNER's `engine-ask` refire is spooled (`pending_oracle.spool_refire`,
-  source `stranded-wait`), at most `MAX_STRANDED_REFIRES` per owner, once none is outstanding.
-- a dead blocker: `on_blocker_dead: surface` holds the park (`status: attention`, one `pending_oracle` PM flag,
-  never `proceeded_without`); the flag's removal ends it, `resumed_by: pm`. `proceed` refires a dead owner up to
-  the cap, then records it under `proceeded_without` and drops it, so the wait always ends.
+- a halted owner with a verified cleared dependency: shared recovery admission queues its successor.
+- a dead blocker or a halt undriven past `UNDRIVEN_HALT_AGE_S` with no refire spooled:
+  `on_blocker_dead: surface` holds the park (`status: attention`, never `proceeded_without`) and tells the waiter's
+  repo EM through one bridge message (the waiter's own session, else a live session of the repo); no PM flag is
+  written. Deleting the engine-owned `<waiter>.hold` marker proceeds without the blocker, `resumed_by: pm`; the
+  blocker turning cleared ends the hold on its own. `proceed` drops a dead blocker with no recovery sizing.
+- a halted owner whose work is landed (`unlanded_ask.landed_work`) is not refired: its blocker is dropped as cleared,
+  or a `close_landed` waiter is held for the PM.
 
 Stat/json reads only; no git, no spawn, no sleep. Only a `close_landed` resume spawns, and only on that event.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -23,17 +27,22 @@ import time
 from pathlib import Path
 from typing import Iterable, Optional
 
+from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ops.dispatch_emit import blocker_check, pending_oracle, run_token, stage_wait
 
 SOURCE = "stranded-wait"
 
-#: Owner refires per waiter before the waiter proceeds without the owner.
-MAX_STRANDED_REFIRES = pending_oracle.MAX_AUTO_REFIRES
-
-#: Seconds an owner refire may sit unconsumed (owner still halted, marker untouched) before the next attempt.
+#: Interval used by unlanded-ask reconciliation.
 REFIRE_COOLDOWN_S = 900.0
 
 STATUS_ATTENTION = "attention"
+
+#: Seconds a halt may sit undriven before its waiter's repo EM is told even when no refire is spooled.
+UNDRIVEN_HALT_AGE_S = blocker_check.UNDRIVEN_HALT_AGE_S
+
+HOLD_SUFFIX = ".hold"
+
+ROSTER_FILE = "unlanded-repos.json"
 
 # invariant: an attention park never expires; `stage_wait.expired` reads this deadline.
 _ATTENTION_DEADLINE_S = 10 * 365 * 24 * 3600.0
@@ -44,12 +53,6 @@ _log = logging.getLogger(__name__)
 # engine is long-lived, so a steady idle tick opens no record file: an open costs ~1.4ms on a loaded
 # Windows box, which over 50 records broke the 50ms tick budget.
 _RECORDS: dict = {}
-
-
-def _cooling(record: dict, owner: str, marker_mtime: float, now: float) -> bool:
-    """True while `owner`'s last refire for this waiter is unconsumed and inside the cooldown."""
-    last = (record.get("owner_refire_at") or {}).get(owner)
-    return last is not None and marker_mtime <= float(last) and now - float(last) < REFIRE_COOLDOWN_S
 
 
 def _cached_records(root: Path, directory: Path) -> list:
@@ -113,7 +116,9 @@ def _verdict(root: Path, blocker: dict, memo: dict, home: Optional[Path]) -> blo
 def _drop_and_start(root: Path, path: Path, record: dict, cleared: set, proceeded: set) -> Optional[dict]:
     """With the record locked: drop the `(kind, ref)` pairs in `cleared` and `proceeded` (the latter recorded under
     `proceeded_without`) and start the record when no blocker is left. The started record, else None."""
-    left = [b for b in stage_wait.typed_blockers(record) if (b["kind"], b["ref"]) not in (cleared | proceeded)]
+    typed = stage_wait.typed_blockers(record)
+    record.setdefault("recovery_blockers", typed)
+    left = [b for b in typed if (b["kind"], b["ref"]) not in (cleared | proceeded)]
     record["typed_blockers"] = left
     record["blockers"] = sorted({b["ref"] for b in left})
     if proceeded:
@@ -121,13 +126,7 @@ def _drop_and_start(root: Path, path: Path, record: dict, cleared: set, proceede
     if left:
         stage_wait._write_quiet(path, record)
         return None
-    if not stage_wait._claim_start(path):
-        return None
-    stage_wait._notify_started(root, record)
-    record["started"] = True
-    record["started_at"] = time.time()
-    stage_wait._write_quiet(path, record)
-    return record
+    return stage_wait._start_cleared(root, path, record)
 
 
 def _apply_drop(root: Path, path: Path, cleared: set, proceeded: set) -> Optional[dict]:
@@ -139,68 +138,237 @@ def _apply_drop(root: Path, path: Path, cleared: set, proceeded: set) -> Optiona
         return _drop_and_start(root, path, record, cleared, proceeded)
 
 
-def _flag_row(kind: str, ref: str) -> str:
-    return "blocker-" + re.sub(r"[^A-Za-z0-9._-]", "_", f"{kind}-{ref}")[:80]
+def _notify_waiter_em(root: Path, path: Path, blocker: dict, payload: dict, now: float, record: dict) -> dict:
+    """Tell the waiter's repo EM that the wait is held: one bridge message naming the waiter run id, the blocker
+    kind and ref, the seconds waited and both clearing actions. Targets in order: the waiter record's own
+    `session_id`, then `unlanded_ask._live_repo_ems(root)`; an ended session passes to the next, a failed delivery
+    stops the walk. Returns `em_notice`: `{target, sent_at}`, both None when nobody was told (retried next sweep).
+    Never the Group EM."""
+    from coordinator_core.ops.dispatch_emit import halt_pauses, unlanded_ask
+
+    kind, ref = blocker["kind"], blocker["ref"]
+    waited = max(0.0, now - float(record.get("parked_at") or now))
+    undriven = payload.get("undriven_s")
+    why = "no live driver" + (f", undriven {int(undriven)}s" if undriven is not None else "")
+    hold = path.with_suffix(HOLD_SUFFIX)
+    clearing = f"delete {hold} to proceed without it"
+    if kind in ("run_end", "run_landed"):
+        clearing = f"resume the blocker with `{halt_pauses.resume_command_for(ref)}`, or {clearing}"
+    line = f"stage wait of {path.stem} is held on {kind} {ref} ({why}) after {int(waited)}s."
+    entry = {"line": line, "call": clearing}
+    targets: list = []
+    for candidate in [record.get("session_id"), *unlanded_ask._live_repo_ems(root)]:
+        if isinstance(candidate, str) and candidate and candidate not in targets:
+            targets.append(candidate)
+    for target in targets:
+        sent = unlanded_ask._wake(target, entry)
+        if sent:
+            return {"target": target, "sent_at": now}
+        if sent is None:
+            break
+    return {"target": None, "sent_at": None}
 
 
-def _surface(root: Path, path: Path, blocker: dict, now: float) -> Optional[dict]:
-    """Hold the waiter for the PM: one `pending_oracle` flag naming the dead blocker and the wait time, record
-    `status: attention`. A held record, or an existing flag for this wait and blocker, is left as is."""
+_RUN_SUFFIX = re.compile(r"-\d{8}T\d{6}-[0-9a-f]{6}$")
+
+
+def _landed_run(root: Path, run_id: str, plan_rel: Optional[str]) -> Optional[bool]:
+    """True when `run_id` reads landed (halt marker status `landed`, or `unlanded_ask.landed_work`); None while
+    `landed_work`'s one uncached verdict is spent."""
+    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, unlanded_ask
+
+    try:
+        marker = halted_run.read_strict_run(ask_contract.record_dir(root, run_id))
+    except (ValueError, halted_run.UnreadableHaltRecord):
+        marker = None
+    if marker is not None and marker.get("status") == halted_run.STATUS_LANDED:
+        return True
+    return unlanded_ask.landed_work(root, run_id, plan_rel)
+
+
+def _own_ask_landed(root: Path, waiter: str, record: dict) -> Optional[str]:
+    """The run id under which the waiter's own ask landed (the waiter itself, else a sibling run of the same ask: the
+    same id up to its `-<timestamp>-<tag>` tail), `""` when none landed, None while a verdict is deferred. A minted,
+    never-ran waiter has no halt marker, so only a sibling can prove it."""
+    from coordinator_core.ops.dispatch_emit import ask_contract, unlanded_ask
+
+    sizing = record.get("sizing_rel")
+    plan = (unlanded_ask._sizing_info(root, sizing) or {}).get("plan") if sizing else None
+    candidates = [waiter]
+    stem = _RUN_SUFFIX.sub("", waiter)
+    if stem != waiter and re.search(r"-[0-9a-f]{6}$", stem):
+        try:
+            siblings = sorted(e.name for e in os.scandir(ask_contract.record_dir(root, waiter).parent) if e.is_dir())
+        except (OSError, ValueError):
+            siblings = []
+        candidates += [s for s in siblings if s != waiter and _RUN_SUFFIX.sub("", s) == stem]
+    deferred = False
+    for run_id in candidates:
+        verdict = _landed_run(root, run_id, plan)
+        if verdict:
+            return run_id
+        deferred = deferred or verdict is None
+    return None if deferred else ""
+
+
+def _retire_landed(root: Path, path: Path, landed_under: str) -> Optional[dict]:
+    """End a waiter whose own ask landed: the record is started and stamped `retired_landed` with no resume, no
+    hold and no notice; the action dict, None when the record is gone, started or already held."""
+    with stage_wait._lock, stage_wait._record_lock(path):
+        record = stage_wait.read(root, path.stem)
+        if not record or record.get("started") or record.get("status") == STATUS_ATTENTION:
+            return None
+        if not stage_wait._claim_start(path):
+            return None
+        record.update(
+            started=True, started_at=time.time(), retired_landed=landed_under, typed_blockers=[], blockers=[]
+        )
+        stage_wait._write_quiet(path, record)
+    return {"waiter": path.stem, "owner": landed_under, "action": "retired-landed"}
+
+
+def _surface(root: Path, path: Path, blocker: dict, payload: dict, now: float) -> Optional[dict]:
+    """Hold the waiter and tell its repo EM: the engine-owned `<waiter>.hold` marker, record `status: attention`
+    with `hold` and `em_notice`. A held record is left as is. Never writes a PM flag. A waiter whose own ask has
+    landed (itself or a sibling run) is retired instead and raises nothing; a deferred landed verdict holds the
+    surfacing to the next sweep."""
     kind, ref = blocker["kind"], blocker["ref"]
     record = stage_wait.read(root, path.stem)
     if not record or record.get("started") or record.get("status") == STATUS_ATTENTION:
         return None
+    if record.get("resume_action") != "close_landed":
+        landed_under = _own_ask_landed(root, path.stem, record)
+        if landed_under is None:
+            return None
+        if landed_under:
+            return _retire_landed(root, path, landed_under)
     waited = max(0.0, now - float(record.get("parked_at") or now))
-    citation = f"stage wait of {path.stem} blocked on dead {kind} {ref} for {int(waited)}s; remove this flag to proceed without it"
-    try:
-        flag = pending_oracle.write_pm_flag(
-            root, path.stem, _flag_row(kind, ref), {"owner": ref, "closing_check": {}, "requester_citation": citation}
-        )
-    except (OSError, ValueError):
-        _log.warning("stranded-wait attention flag for %s on %s failed", path.stem, ref, exc_info=True)
-        return None
+    hold = path.with_suffix(HOLD_SUFFIX)
+    notice: dict = {"target": None, "sent_at": None}
     with stage_wait._lock, stage_wait._record_lock(path):
         fresh = stage_wait.read(root, path.stem)
         if not fresh or fresh.get("started") or fresh.get("status") == STATUS_ATTENTION:
             return None
+        try:
+            hold.write_text(
+                json.dumps({"waiter": path.stem, "kind": kind, "ref": ref, "held_at": now}) + "\n", encoding="utf-8"
+            )
+        except OSError:
+            _log.warning("stranded-wait hold marker for %s on %s failed", path.stem, ref, exc_info=True)
+            return None
         fresh.update(
             status=STATUS_ATTENTION,
-            flag=str(flag),
+            hold=str(hold),
+            em_notice=notice,
             attention={"kind": kind, "ref": ref, "flagged_at": now, "waited_s": round(waited, 1)},
             deadline=now + _ATTENTION_DEADLINE_S,
         )
         stage_wait._write_quiet(path, fresh)
-    return {"waiter": path.stem, "owner": ref, "action": STATUS_ATTENTION, "flag": str(flag)}
+    notice = _notify_waiter_em(root, path, blocker, payload, now, record)
+    with stage_wait._lock, stage_wait._record_lock(path):
+        held = stage_wait.read(root, path.stem)
+        if held and held.get("hold") == str(hold) and held.get("status") == STATUS_ATTENTION:
+            held["em_notice"] = notice
+            stage_wait._write_quiet(path, held)
+    return {"waiter": path.stem, "owner": ref, "action": STATUS_ATTENTION, "hold": str(hold), "em_notice": notice}
 
 
 def hold_close_landed(root: Path, waiter: dict, sha: Optional[str], reason: str) -> None:
-    """A `close_landed` resume the handler refused: reopen the start claim, flag the PM once, record
-    `status: attention`; the flag's removal resumes the waiter by `refire`."""
+    """A `close_landed` resume the handler refused: reopen the start claim, hold the park behind the `<waiter>.hold`
+    marker, tell the waiter's repo EM, record `status: attention`; deleting the marker resumes by `refire`."""
     run_id = waiter["run_id"]
-    flag = pending_oracle.write_pm_flag(
-        root, run_id, "close-landed-refused",
-        {"owner": run_id, "closing_check": {}, "requester_citation": f"close_landed of {run_id} at {sha} refused: {reason}"},
-    )
     path = stage_wait._path(root, run_id)
+    moment = time.time()
+    fields: dict = {
+        "started": False,
+        "status": STATUS_ATTENTION,
+        "attention": {"kind": "close_landed", "ref": run_id, "sha": sha, "reason": reason, "resume_action": "refire"},
+        "deadline": moment + _ATTENTION_DEADLINE_S,
+    }
     if path is not None:
         try:
             path.with_suffix(stage_wait._STARTED_SUFFIX).unlink()
         except OSError:
             pass
-    run_token._stamp_resume(root, run_id, {
-        "started": False,
-        "status": STATUS_ATTENTION,
-        "flag": str(flag),
-        "attention": {"kind": "close_landed", "ref": run_id, "sha": sha, "reason": reason, "resume_action": "refire"},
-        "deadline": time.time() + _ATTENTION_DEADLINE_S,
-    })
+        hold = path.with_suffix(HOLD_SUFFIX)
+        try:
+            hold.write_text(
+                json.dumps({"waiter": run_id, "kind": "close_landed", "ref": run_id, "held_at": moment}) + "\n",
+                encoding="utf-8",
+            )
+            fields["hold"] = str(hold)
+        except OSError:
+            _log.warning("stranded-wait hold marker for %s failed", run_id, exc_info=True)
+        record = stage_wait.read(root, run_id)
+        if record and "hold" in fields:
+            try:
+                fields["em_notice"] = _notify_waiter_em(
+                    root, path, {"kind": "close_landed", "ref": run_id}, {"reason": reason}, moment, record
+                )
+            except Exception:  # noqa: BLE001 -- an undeliverable notice never blocks the hold
+                _log.warning("stranded-wait close_landed notice for %s failed", run_id, exc_info=True)
+    run_token._stamp_resume(root, run_id, fields)
 
 
-def _attention_tick(root: Path, path: Path, record: dict, actions: list, resumes: list) -> None:
-    """A held park ends when its flag file is gone: the blocker named by the flag is dropped, recorded under
-    `proceeded_without`, and the record resumes `resumed_by: pm` once none is left."""
-    flag = record.get("flag")
-    if not isinstance(flag, str) or not flag or os.path.exists(flag):
+def _hold_tick(
+    root: Path, path: Path, record: dict, memo: dict, home: Optional[Path], now: float, actions: list, resumes: list,
+) -> None:
+    """A held park whose hold marker still stands: end it when the held blocker's verdict turned cleared (the
+    blocker is dropped as cleared, the marker removed), else retry an `em_notice` nobody received."""
+    held = record.get("attention") or {}
+    blocker = next(
+        (b for b in stage_wait.typed_blockers(record) if (b["kind"], b["ref"]) == (held.get("kind"), held.get("ref"))),
+        None,
+    )
+    close_landed = blocker is None and held.get("kind") == "close_landed" and bool(held.get("ref"))
+    if close_landed:
+        blocker, state, payload = {"kind": "close_landed", "ref": held["ref"]}, None, {"reason": held.get("reason")}
+    elif blocker is None:
+        return
+    else:
+        state, payload = _verdict(root, blocker, memo, home)
+    if state == blocker_check.CLEARED:
+        with stage_wait._lock, stage_wait._record_lock(path):
+            fresh = stage_wait.read(root, path.stem)
+            if not fresh or fresh.get("started") or fresh.get("status") != STATUS_ATTENTION:
+                return
+            for field in ("attention", "status", "hold", "em_notice"):
+                fresh.pop(field, None)
+            woken = _drop_and_start(root, path, fresh, {(blocker["kind"], blocker["ref"])}, set())
+        try:
+            path.with_suffix(HOLD_SUFFIX).unlink()
+        except OSError:
+            pass
+        actions.append({"waiter": path.stem, "owner": blocker["ref"], "action": "wake"})
+        if woken is not None:
+            resumes.append((woken, payload.get("sha") if blocker["kind"] == "run_landed" else None))
+        return
+    if (record.get("em_notice") or {}).get("sent_at") is not None:
+        return
+    notice = _notify_waiter_em(root, path, blocker, payload, now, record)
+    if notice["sent_at"] is None:
+        return
+    with stage_wait._lock, stage_wait._record_lock(path):
+        fresh = stage_wait.read(root, path.stem)
+        if not fresh or fresh.get("started") or fresh.get("status") != STATUS_ATTENTION:
+            return
+        fresh["em_notice"] = notice
+        stage_wait._write_quiet(path, fresh)
+    actions.append({"waiter": path.stem, "owner": blocker["ref"], "action": "em-notice", "em_notice": notice})
+
+
+def _attention_tick(
+    root: Path, path: Path, record: dict, memo: dict, home: Optional[Path], now: float, actions: list, resumes: list,
+) -> None:
+    """A held park ends when its hold marker (or a legacy PM flag file) is gone: the blocker it names is dropped,
+    recorded under `proceeded_without`, and the record resumes `resumed_by: pm` once none is left. While a hold
+    marker stands, `_hold_tick` watches for the blocker clearing."""
+    flag = record.get("hold") or record.get("flag")
+    if not isinstance(flag, str) or not flag:
+        return
+    if os.path.exists(flag):
+        if record.get("hold"):
+            _hold_tick(root, path, record, memo, home, now, actions, resumes)
         return
     with stage_wait._lock, stage_wait._record_lock(path):
         fresh = stage_wait.read(root, path.stem)
@@ -209,6 +377,8 @@ def _attention_tick(root: Path, path: Path, record: dict, actions: list, resumes
         held = fresh.pop("attention", None) or {}
         fresh.pop("status", None)
         fresh.pop("flag", None)
+        fresh.pop("hold", None)
+        fresh.pop("em_notice", None)
         fresh["pm_resolved"] = True
         if held.get("resume_action") in stage_wait.RESUME_ACTIONS:
             fresh["resume_action"] = held["resume_action"]
@@ -220,34 +390,36 @@ def _attention_tick(root: Path, path: Path, record: dict, actions: list, resumes
 
 
 def _owner_refire(
-    root: Path, path: Path, owner: str, sizing_rel: str, marker_mtime: float, now: float,
+    root: Path, path: Path, owner: str, sizing_rel: str, halt_kind: Optional[str],
 ) -> Optional[dict]:
-    """Spool one refire of `owner` for the waiter record at `path`, or end its wait on the owner past the cap.
+    """Admit a cleared owner or release the waiter when the owner's work has landed."""
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
 
-    Returns the action dict, plus `woken` when the record started; `action: cap` when the cap is spent under a
-    surface policy (the caller holds the waiter for the PM); None when a refire is still outstanding."""
+    landed = unlanded_ask.landed_work(root, owner, (unlanded_ask._sizing_info(root, sizing_rel) or {}).get("plan"))
+    if landed is None:
+        return None
+    witness = None if landed else stage_wait._holder_witness(root, owner, halt_kind)
+    if not landed and witness is None:
+        return None
     with stage_wait._lock, stage_wait._record_lock(path):
         record = stage_wait.read(root, path.stem)
         if not record or record.get("started") or owner not in (record.get("blockers") or ()):
             return None
-        counts = dict(record.get("owner_refires") or {})
-        stamps = dict(record.get("owner_refire_at") or {})
-        done = int(counts.get(owner, 0))
-        if _cooling(record, owner, marker_mtime, now):
-            return None
-        if done >= MAX_STRANDED_REFIRES:
-            if record.get("on_blocker_dead", stage_wait.ON_BLOCKER_DEAD[0]) != "proceed":
-                return {"waiter": path.stem, "owner": owner, "action": "cap"}
+        if landed:
+            if record.get("resume_action") == "close_landed":
+                return {"waiter": path.stem, "owner": owner, "action": "landed-sha-needed"}
             gone = {(b["kind"], b["ref"]) for b in stage_wait.typed_blockers(record) if b["ref"] == owner}
-            woken = _drop_and_start(root, path, record, set(), gone)
-            return {"waiter": path.stem, "owner": owner, "action": "proceed-without-owner", "woken": woken}
-        attempt = done + 1
-        pending_oracle.spool_refire(
-            root, owner, sizing_rel, attempt, source=SOURCE, reason="stranded-wait: owner halted",
-        )
+            woken = _drop_and_start(root, path, record, gone, set())
+            return {"waiter": path.stem, "owner": owner, "action": "owner-landed", "woken": woken}
+        counts = dict(record.get("owner_refires") or {})
+        attempt = int(counts.get(owner, 0)) + 1
+        if not stage_wait._spool_holder_recovery(
+            root, owner, sizing_rel, attempt, source=SOURCE, reason="stranded-wait: owner dependencies cleared",
+            witness=witness,
+        ):
+            return None
         counts[owner] = attempt
-        stamps[owner] = now
-        record["owner_refires"], record["owner_refire_at"] = counts, stamps
+        record["owner_refires"] = counts
         stage_wait._write_quiet(path, record)
         return {"waiter": path.stem, "owner": owner, "action": "owner-refire", "attempt": attempt}
 
@@ -276,26 +448,27 @@ def _tick_record(
     if dead and surface:
         if cleared:
             _apply_drop(root, path, cleared, set())
-        acted = _surface(root, path, dead[0][0], now)
+        acted = _surface(root, path, dead[0][0], dead[0][1], now)
         if acted is not None:
             actions.append(acted)
         return
     proceeded: set = set()
     for blocker, payload in dead:
-        if payload.get("sizing_rel"):
-            refire.append((blocker, payload))
-        else:
+        if not payload.get("sizing_rel"):
             proceeded.add((blocker["kind"], blocker["ref"]))
     for blocker, payload in refire:
-        owner, mtime = blocker["ref"], payload.get("marker_mtime", 0.0)
-        if _cooling(record, owner, mtime, now):
-            continue
-        acted = _owner_refire(root, path, owner, payload["sizing_rel"], mtime, now)
+        owner = blocker["ref"]
+        acted = _owner_refire(root, path, owner, payload["sizing_rel"], payload.get("halted"))
         if acted is None:
+            if surface and float(payload.get("undriven_s") or 0.0) >= UNDRIVEN_HALT_AGE_S:
+                acted = _surface(root, path, blocker, payload, now)
+            if acted is None:
+                continue
+            actions.append(acted)
             continue
         woken = acted.pop("woken", None)
-        if acted["action"] == "cap":
-            acted = _surface(root, path, blocker, now)
+        if acted["action"] == "landed-sha-needed":
+            acted = _surface(root, path, blocker, payload, now)
             if acted is None:
                 continue
         actions.append(acted)
@@ -314,6 +487,9 @@ def sweep(root: Path, now: Optional[float] = None) -> list[dict]:
     `wake`, `attention`, `pm-resolved`), each with its `waiter` and `owner`. Idempotent: a second pass with
     nothing changed acts on nothing."""
     moment = time.time() if now is None else now
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
+    unlanded_ask.new_landed_window()
     directory = stage_wait._wait_dir(Path(root))
     if directory is None:
         return []
@@ -326,7 +502,7 @@ def sweep(root: Path, now: Optional[float] = None) -> list[dict]:
             continue
         path = directory / name
         if record.get("status") == STATUS_ATTENTION:
-            _attention_tick(root, path, record, actions, resumes)
+            _attention_tick(root, path, record, memo, home, moment, actions, resumes)
         else:
             _tick_record(root, path, record, memo, home, moment, actions, resumes)
     for waiter, sha in resumes:
@@ -337,13 +513,71 @@ def sweep(root: Path, now: Optional[float] = None) -> list[dict]:
     return actions
 
 
-def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
-    """Run `sweep` over each served repo; True when any wait was acted on. Never raises."""
-    any_acted = False
+def _roster_path() -> Optional[Path]:
+    try:
+        from coordinator_core._settings_home import settings_home
+
+        return settings_home() / ROSTER_FILE
+    except Exception:  # noqa: BLE001 -- no settings home: only served repos are swept
+        return None
+
+
+def _recorded_repos(path: Path) -> set:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    repos = data.get("repos") if isinstance(data, dict) else None
+    return {r for r in repos if isinstance(r, str)} if isinstance(repos, list) else set()
+
+
+def _roster(served: list) -> list:
+    """Served repos plus the ones recorded in the settings-home `unlanded-repos.json`; a served repo not yet
+    recorded is added there (atomic, written on change). Recorded roots that no longer exist are skipped, not
+    dropped."""
+    path = _roster_path()
+    names = {str(r) for r in served}
+    if path is None:
+        return sorted(names)
+    recorded = _recorded_repos(path)
+    if not names <= recorded:
+        try:
+            atomic_write_bytes(
+                path, json.dumps({"repos": sorted(recorded | names)}).encode("utf-8"), preserve_mode=False
+            )
+        except OSError:
+            _log.warning("unlanded-repos roster write failed", exc_info=True)
+    return sorted(r for r in recorded | names if os.path.isdir(r))
+
+
+def _unlanded_pass(repos: list, now: Optional[float]) -> bool:
+    """`unlanded_ask.tick` over `repos`; each call is guarded so one repo's failure stops no other."""
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
+    acted = False
     for repo in repos:
+        try:
+            if unlanded_ask.tick(Path(repo), now):
+                acted = True
+        except Exception:  # noqa: BLE001 -- one repo's failure must not stop the others
+            _log.warning("unlanded-ask tick failed for %s", repo, exc_info=True)
+    return acted
+
+
+def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
+    """Run `sweep` over each served repo, then `unlanded_ask.tick` over the served plus recorded repos; True when
+    any wait was acted on or the tick acted. Never raises."""
+    served = list(repos)
+    any_acted = False
+    for repo in served:
         try:
             if sweep(Path(str(repo)), now):
                 any_acted = True
         except Exception:  # noqa: BLE001 -- no stranded-wait failure may escape the idle tick
             _log.warning("stranded-wait sweep failed for %s", repo, exc_info=True)
+    try:
+        if _unlanded_pass(_roster(served), now):
+            any_acted = True
+    except Exception:  # noqa: BLE001 -- no unlanded-ask failure may escape the idle tick
+        _log.warning("unlanded-ask pass failed", exc_info=True)
     return any_acted

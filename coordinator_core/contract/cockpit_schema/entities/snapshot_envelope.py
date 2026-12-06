@@ -5,13 +5,13 @@ Pydantic port of DoE `coordinator/cockpit-contract/src/entities/snapshot-envelop
 
 Spec backlink: state/roadmap/cockpit-contract-ext-2026-06-22/COORDINATOR-RESOLUTIONS.md
 § R5 (the Staff Engineer F0): formalize the ad-hoc jq-assembled top-level object
-(originally bin/emit-cockpit-snapshot.sh, since ported to claude-klabauter's
+(originally bin/emit-cockpit-snapshot.sh, since ported to agent-klabauter's
 Python `artifact.emit` — DR-208/DR-210, the sole production emitter as of
 2026-07-08) as a governed schema so adding new keys (`plans`, `lessons`) is a
 governed schema change, not silent shape drift.
 
 This is the breaking surface that justifies the 1.0 major bump (R1 amendment,
-F7). Claude-klabauter's `artifact.emit` assembles this object; tc-6 / MCP / cockpit
+F7). Agent-klabauter's `artifact.emit` assembles this object; tc-6 / MCP / cockpit
 consume it as the parse root.
 
 Arrays new in 1.0 (`plans`, `lessons`) are present-but-can-be-empty (D9) so

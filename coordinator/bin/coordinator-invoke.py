@@ -10,7 +10,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.invoke.__main__ import main as _op_main
     return _op_main
 
@@ -23,7 +23,7 @@ def main(argv: "list[str] | None" = None) -> int:
         print(
             "coordinator-invoke.py: engine unreachable (searched "
             "COORDINATOR_ENGINE_ROOT, machine-local pointer files, "
-            "repos.claude_klabauter, self-location). Run: python3 "
+            "repos.agent_klabauter, self-location). Run: python3 "
             "<engine repo>/scripts/setup.py (cloud box: scripts/cloud_setup.py)",
             file=sys.stderr,
         )

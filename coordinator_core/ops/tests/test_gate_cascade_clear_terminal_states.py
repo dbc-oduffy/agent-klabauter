@@ -116,7 +116,7 @@ def gcc_repo(tmp_path) -> _GateCascadeRepo:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "gcc-terminal-test@claude-claude-klabauter.test")
+    _git("config", "user.email", "gcc-terminal-test@claude-agent-klabauter.test")
     _git("config", "user.name", "Gate Cascade Terminal Test")
     _git("config", "commit.gpgsign", "false")
 

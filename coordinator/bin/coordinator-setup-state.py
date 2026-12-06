@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-coordinator-setup-state.py — CLI trampoline over claude-klabauter
+coordinator-setup-state.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.coordinator_setup_state.
 
 Single writer/reader primitive for the coordinator setup/orientation milestone
@@ -36,7 +36,7 @@ Environment: CLAUDE_HOME (defaults to $HOME/.claude) selects the install root.
 
 Exit-convention note: this is a fail-loud config-writer/gate script (matching
 its own pre-port usage-exits-2 convention), NOT a never-block hook shape like
-coordinator-auto-push — a claude-klabauter-link failure here exits 2, mirroring the
+coordinator-auto-push — a agent-klabauter-link failure here exits 2, mirroring the
 oracle's own usage() exit code for malformed invocations, rather than
 swallowing to 0.
 
@@ -58,7 +58,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

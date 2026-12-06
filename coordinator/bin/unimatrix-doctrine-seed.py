@@ -9,7 +9,8 @@ Surfaces: a managed coordinator-doctrine block in a host rules file under a byte
 `project_doc_max_bytes` 32768, agy 24000); agy `skills.json` `entries[]` path entries; Codex user
 skills at SKILL.md under each skill's folder in the home directory's .agents/skills (not moved by CODEX_HOME), one symlink per skill
 (a copy where the symlink is refused) with a sibling `<skill>.coordinator-managed` marker that
-uninstall requires before removing anything.
+uninstall requires before removing anything. `seed_host_skills` serves every host: codex the
+core list, any other host every user-invocable skill plus each command converted to a skill.
 """
 from __future__ import annotations
 
@@ -17,7 +18,12 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
+import tempfile
+from contextlib import contextmanager
+from functools import cache
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path, PurePosixPath
 
 DOCTRINE_BEGIN = "<!-- BEGIN coordinator-doctrine (managed by unimatrix-install; edits inside are overwritten) -->"
@@ -67,12 +73,44 @@ def _managed_parts(text, begin, end):
     return text[:start], text[start:stop], tail, note
 
 
-def _read_rules(path):
-    return path.read_bytes().decode("utf-8", errors="surrogateescape")
+def _decode(raw) -> str:
+    return raw.decode("utf-8", errors="surrogateescape")
 
 
-def _write_rules(path, text):
-    path.write_bytes(text.encode("utf-8", errors="surrogateescape"))
+_UNSET = object()
+
+
+def _write_rules(path, text, expected=_UNSET) -> None:
+    """Replace the resolved file atomically (a slot symlink stays a symlink); OSError when it no longer holds `expected` bytes (None: absent)."""
+    target = Path(os.path.realpath(path))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = stat.S_IMODE(target.stat().st_mode)
+    except FileNotFoundError:
+        mode = None
+    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(text.encode("utf-8", errors="surrogateescape"))
+        if mode is None:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        os.chmod(tmp, mode)
+        if expected is not _UNSET:
+            try:
+                current = target.read_bytes()
+            except FileNotFoundError:
+                current = None
+            if current != expected:
+                raise OSError(f"{target} changed while it was being rewritten; left as found")
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def split_block(text, begin, end):
@@ -85,17 +123,18 @@ def _outside(before, after, note):
     return (before.removesuffix("\n") if note else before) + after
 
 
-def seed_block(path, block, begin, end) -> str:
-    """Append after operator rules, or update the existing span in place."""
+def seed_block(path, block, begin, end, check=False) -> str:
+    """Append after operator rules, or update the existing span in place; check=True returns the status and writes nothing."""
     path = Path(path)
     exists = path.exists()
-    text = _read_rules(path) if exists else ""
+    raw = path.read_bytes() if exists else None
+    text = _decode(raw) if exists else ""
     parts = _managed_parts(text, begin, end)
     if parts is None:
         # invariant: each new block owns one preceding LF and carries the original file's existence.
         note = _CREATED if not exists or _CREATED in text.splitlines() else _EXISTING
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _write_rules(path, text + "\n" + block.rstrip("\r\n") + "\n" + note + "\n")
+        if not check:
+            _write_rules(path, text + "\n" + block.rstrip("\r\n") + "\n" + note + "\n", raw)
         return "added" if exists else "created"
     before, managed, _, _ = parts
     eol = re.match(r"\r\n|[\r\n]", managed[len(begin):]).group()
@@ -103,16 +142,17 @@ def seed_block(path, block, begin, end) -> str:
     new = content.replace("\n", eol) + managed[managed.rindex(end) + len(end):]
     if new == managed:
         return "present"
-    _write_rules(path, before + new + text[len(before) + len(managed):])
+    if not check:
+        _write_rules(path, before + new + text[len(before) + len(managed):], raw)
     return "updated"
 
 
-def unmanaged_extent(path, *blocks):
+def unmanaged_extent(path, *blocks) -> "tuple[int, int]":
     """Return the count of non-blank lines and the exact byte extent of unmanaged text."""
     path = Path(path)
     if not path.exists():
         return 0, 0
-    outside = _read_rules(path)
+    outside = _decode(path.read_bytes())
     for begin, end in blocks:
         parts = _managed_parts(outside, begin, end)
         if parts:
@@ -126,13 +166,14 @@ def unseed_block(path, begin, end) -> str:
     path = Path(path)
     if not path.exists():
         return "absent"
-    parts = _managed_parts(_read_rules(path), begin, end)
+    raw = path.read_bytes()
+    parts = _managed_parts(_decode(raw), begin, end)
     if parts is None:
         return "absent"
     before, _, after, note = parts
     rest = _outside(before, after, note)
     if rest or note != _CREATED:
-        _write_rules(path, rest)
+        _write_rules(path, rest, raw)
     else:
         path.unlink()
     return "removed"
@@ -141,7 +182,12 @@ def unseed_block(path, begin, end) -> str:
 def render_coordinator_doctrine(plugin_root, cap_bytes) -> str:
     """Return the managed block of global-doctrine CLAUDE.md then rules.md; ValueError above cap_bytes UTF-8 bytes."""
     root = Path(plugin_root)
-    body = "\n\n".join((root / rel).read_text(encoding="utf-8").strip("\n") for rel in DOCTRINE_SOURCES)
+    return render_doctrine_block(*((root / rel).read_text(encoding="utf-8") for rel in DOCTRINE_SOURCES), cap_bytes)
+
+
+def render_doctrine_block(claude_text, rules_text, cap_bytes) -> str:
+    """Return the managed block of the two doctrine texts; ValueError above cap_bytes UTF-8 bytes."""
+    body = "\n\n".join(t.strip("\n") for t in (claude_text, rules_text))
     block = f"{DOCTRINE_BEGIN}\n{body}\n\n{PER_PROJECT_STEER}\n{PROJECT_STEER}\n{DOCTRINE_END}\n"
     size = len(block.encode("utf-8")) + len(_EXISTING) + 2
     if size > cap_bytes:
@@ -267,7 +313,7 @@ def _core_skill_names(skills_root) -> "list[str] | None":
     return names
 
 
-def _skill_dirs(skills_root, names=None) -> list[Path]:
+def _skill_dirs(skills_root, names=None, allow_empty=False) -> list[Path]:
     root = Path(skills_root)
     if not root.is_dir():
         raise ValueError(f"required skills source is not a directory: {root}")
@@ -278,7 +324,7 @@ def _skill_dirs(skills_root, names=None) -> list[Path]:
         for d in sources:
             if not (d.is_dir() and os.path.lexists(d / "SKILL.md")):
                 raise ValueError(f"required skill source has no readable SKILL.md: {d}")
-    if not sources:
+    if not sources and not allow_empty:
         raise ValueError(f"required skills inventory is empty: {root}")
     for source in sources:
         (source / "SKILL.md").read_bytes()
@@ -296,35 +342,336 @@ def _marker(dest):
     return dest.with_name(dest.name + MANAGED_SUFFIX)
 
 
+_MARKER_TEXT = "managed by unimatrix-install\n"
+_MARKER_BYTES = (_MARKER_TEXT.encode(), _MARKER_TEXT.replace("\n", "\r\n").encode())
+_TOKEN_RE = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT\b")
+_REL_REF_RE = re.compile(r"(?<![\w./~-])((?:\.\./)+[\w.-][\w./-]*)")
+_FRONTMATTER_RE = re.compile(r"\A\ufeff?---\r?\n(.*?)\r?\n---", re.S)
+_NOT_INVOCABLE_RE = re.compile(r"^user-invocable:\s*[\"']?false[\"']?\s*$", re.M | re.I)
+CODEX_HOST = "codex"
+_PLUGIN_GEN = None
+
+
+def _is_junction(path) -> bool:
+    isjunction = getattr(os.path, "isjunction", None)
+    return bool(isjunction and isjunction(path))
+
+
+def _is_link(path) -> bool:
+    return path.is_symlink() or _is_junction(path)
+
+
 def _remove_entry(dest) -> None:
-    if dest.is_symlink() or dest.is_file():
+    if _is_junction(dest):
+        os.rmdir(dest)
+    elif dest.is_symlink() or dest.is_file():
         dest.unlink()
     elif dest.is_dir():
         shutil.rmtree(dest)
 
 
-def seed_codex_skills(agents_skills_dir, skills_root) -> list[str]:
-    """Expose each skills_root SKILL.md dir under agents_skills_dir; return the names seeded.
+def _prefers_junction() -> bool:
+    return os.name == "nt"
 
-    skills_root/CORE_SKILLS_LIST, when present, restricts the set to its names (a listed name with
-    no skill dir is ignored; a listed dir without a readable SKILL.md raises); absent, every skill
-    seeds. Validate sources and foreign collisions before mutation; a valid inventory prunes
-    obsolete managed entries, which removes a previously seeded non-core one.
+
+def _make_junction(src, dest) -> None:
+    import _winapi
+    _winapi.CreateJunction(str(src), str(dest))
+
+
+def _link_dir(src, dest) -> bool:
+    """Link dest to the src directory (a junction first on Windows, then a symlink); False when neither is possible."""
+    if _prefers_junction():
+        try:
+            _make_junction(src, dest)
+            return True
+        except (OSError, ImportError, AttributeError):
+            pass
+    try:
+        os.symlink(src, dest, target_is_directory=True)
+        return True
+    except OSError:
+        return False
+
+
+def _absolutize(text, base, plugin_root) -> str:
+    """Replace plugin-root tokens with plugin_root and `../` references that resolve from base with their absolute path."""
+    def relative(m) -> str:
+        ref = m.group(1)
+        trimmed = ref.rstrip(".")
+        target = os.path.normpath(os.path.join(base, trimmed))
+        if trimmed and os.path.lexists(target):
+            return Path(os.path.abspath(target)).as_posix() + ref[len(trimmed):]
+        return ref
+
+    return _REL_REF_RE.sub(relative, _TOKEN_RE.sub(lambda _m: plugin_root, text))
+
+
+def _rewrite_copy(src, dest, plugin_root) -> None:
+    """Make a copied skill's plugin-root and `../` references absolute; they only resolved from the linked source."""
+    for path in sorted(p for p in Path(dest).rglob("*") if p.is_file()):
+        raw = path.read_bytes()
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        new = _absolutize(text, Path(src) / path.relative_to(dest).parent, plugin_root)
+        if new != text:
+            path.write_bytes(new.encode("utf-8"))
+
+
+def _is_invocable(data) -> bool:
+    head = _FRONTMATTER_RE.match(data.decode("utf-8", errors="replace"))
+    return not (head and _NOT_INVOCABLE_RE.search(head.group(1)))
+
+
+def _plugin_gen() -> "object":
+    global _PLUGIN_GEN
+    if _PLUGIN_GEN is None:
+        import importlib.util
+        path = Path(__file__).with_name("unimatrix-plugin-gen.py")
+        spec = importlib.util.spec_from_file_location("unimatrix_plugin_gen_for_seed", path)
+        if spec is None or spec.loader is None or not path.is_file():
+            raise ValueError(f"command conversion unavailable: {path} not found")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _PLUGIN_GEN = mod
+    return _PLUGIN_GEN
+
+
+def _command_skill_files(skills_root, plugin_root) -> "dict[str, dict[str, bytes]]":
+    """`{skill name: {rel path: bytes}}` for each invocable plugin command, converted by the agy generator's command-to-skill step."""
+    commands = Path(skills_root).parent / "commands"
+    if not commands.is_dir():
+        return {}
+    gen = _plugin_gen()
+    cfg = dict(gen.load_table()["agy"])
+    cfg.update(plugin_root_token="${CLAUDE_PLUGIN_ROOT}", max_text_bytes=10 ** 9)
+    plan = gen._Plan(cfg, ())
+    plan.host = "seed"
+    gen._command_skills(plan, commands.parent)
+    out = {}
+    for rel, data in sorted(plan.files.items()):
+        _skills, name, inner = rel.split("/", 2)
+        text = _absolutize(data.decode("utf-8"), commands, plugin_root)
+        out.setdefault(name, {})[inner] = text.encode("utf-8")
+    return {n: f for n, f in out.items() if _is_invocable(f.get("SKILL.md", b""))}
+
+
+def _host_entries(skills_root, plugin_root) -> "tuple[list, set[str]]":
+    """(name, source dir | None, generated files | None) for every user-invocable skill and command; skills win a name clash."""
+    sources = _skill_dirs(skills_root, allow_empty=True)
+    entries = [(d.name, d, None) for d in sources if _is_invocable((d / "SKILL.md").read_bytes())]
+    taken = {d.name for d in sources}
+    for name, files in _command_skill_files(skills_root, plugin_root).items():
+        if name not in taken:
+            entries.append((name, None, files))
+    if not entries:
+        raise ValueError(f"required skills inventory is empty: {skills_root}")
+    return sorted(entries, key=lambda e: e[0]), taken
+
+
+def _plugin_root_of(skills_root) -> str:
+    return Path(os.path.abspath(Path(skills_root).parent)).as_posix()
+
+
+def host_skill_names(skills_root, host) -> "list[str] | None":
+    """Skill names `host` is seeded with: codex the CORE_SKILLS_LIST names (None when the list is absent, meaning every skill); any other host every user-invocable skill and command."""
+    if host == CODEX_HOST:
+        return _core_skill_names(skills_root)
+    return [name for name, _src, _files in _host_entries(skills_root, _plugin_root_of(skills_root))[0]]
+
+
+def _files_current(dest, files) -> bool:
+    if _is_link(dest) or not dest.is_dir():
+        return False
+    have = {p.relative_to(dest).as_posix(): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+    return have == files
+
+
+_SKILL_STAGE = ".unimatrix-skill-"
+_SKILL_INTENT = "intent.json"
+
+
+@cache
+def _skill_transport():
+    path = Path(__file__).with_name("_unimatrix") / "transport.py"
+    spec = spec_from_file_location("unimatrix_skill_transport", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@contextmanager
+def _skill_refresh_lock(root):
+    root.parent.mkdir(parents=True, exist_ok=True)
+    path = root.with_name(f".{root.name}.unimatrix-skill.lock")
+    if _is_link(path):
+        raise OSError(f"managed skill refresh lock is a link: {path}")
+    flags = (os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(os.open(path, flags, 0o600), "r+b") as lock:
+        if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
+            raise OSError(f"managed skill refresh lock is not a regular file: {path}")
+        transport = _skill_transport()
+        # trap: the lock is a real OS call; sys.platform can be faked to win32 while os.name stays posix.
+        if not transport.lock_file(lock, windows=os.name == "nt"):
+            raise OSError(f"managed skill refresh in progress: {root}")
+        try:
+            yield
+        finally:
+            transport.unlock_file(lock, windows=os.name == "nt")
+
+
+def _skill_entry_identity(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not info.st_ino:
+        raise OSError(f"managed skill refresh cannot verify file identity: {path}")
+    return [info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode), getattr(info, "st_birthtime_ns", None)]
+
+
+def _discard_skill_stage(stage):
+    _remove_entry(stage / "prepared")
+    _remove_entry(stage / "previous")
+    shutil.rmtree(stage)
+
+
+def _recover_skill_stage(root, stage):
+    intent = json.loads((stage / _SKILL_INTENT).read_bytes())
+    name = intent["name"]
+    if (not isinstance(name, str) or not name or name in (".", "..")
+            or any(char in name for char in ("/", "\\", ":")) or intent["destination"] != str(root / name)
+            or intent["stage"] != _skill_entry_identity(stage)):
+        raise ValueError(f"invalid managed skill refresh intent: {stage}")
+    if intent["phase"] == "preparing" and not os.path.lexists(stage / "previous"):
+        _discard_skill_stage(stage)
+        return
+    if intent["phase"] != "promoting":
+        raise ValueError(f"invalid managed skill refresh phase: {stage}")
+    target = root / name
+    marker = _marker(target)
+    prepared, previous = stage / "prepared", stage / "previous"
+    old, new = intent["old"], intent["new"]
+    prior, replacement = _skill_entry_identity(previous), _skill_entry_identity(prepared)
+    current, current_marker = _skill_entry_identity(target), _skill_entry_identity(marker)
+    conflict = f"managed skill refresh recovery found different entries: {target}"
+    if new is None or intent["new_marker"] is None or prior not in (None, old) or replacement not in (None, new):
+        raise OSError(conflict)
+    if current_marker == intent["new_marker"]:
+        if current != new or replacement is not None or marker.read_bytes() not in _MARKER_BYTES:
+            raise OSError(conflict)
+    else:
+        if current_marker != intent["old_marker"]:
+            raise OSError(conflict)
+        if current == new:
+            if replacement is not None or prior != old:
+                raise OSError(conflict)
+            os.replace(target, prepared)
+            current = None
+        if prior is not None:
+            if current is not None:
+                raise OSError(conflict)
+            os.replace(previous, target)
+        elif current != old:
+            raise OSError(conflict)
+    _discard_skill_stage(stage)
+
+
+def _recover_skill_refreshes(root):
+    for stage in root.glob(_SKILL_STAGE + "*"):
+        if stage.is_dir() and not _is_link(stage):
+            intent = stage / _SKILL_INTENT
+            if intent.is_file() and not intent.is_symlink():
+                _recover_skill_stage(root, stage)
+
+
+def _replace_skill_entry(root, target, src, files, plugin_root, adoptable):
+    marker = _marker(target)
+    stage = Path(tempfile.mkdtemp(prefix=_SKILL_STAGE, dir=root))
+    prepared, previous, staged_marker = stage / "prepared", stage / "previous", stage / "marker"
+    intent = stage / _SKILL_INTENT
+    try:
+        witness = {"name": target.name, "destination": str(target), "stage": _skill_entry_identity(stage)}
+        preparing = json.dumps({**witness, "phase": "preparing"})
+        _write_rules(intent, preparing, expected=None)
+        if src is None:
+            for rel, data in files.items():
+                path = prepared.joinpath(*rel.split("/"))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+        elif not _link_dir(src.absolute(), prepared):
+            shutil.copytree(src, prepared)
+            _rewrite_copy(src, prepared, plugin_root)
+        staged_marker.write_text(_MARKER_TEXT, encoding="utf-8")
+        old = _skill_entry_identity(target)
+        if old is not None and not adoptable(target, src):
+            raise ValueError(f"retryable drift: foreign skill destination appeared: {target}")
+        _write_rules(intent, json.dumps({
+            **witness, "phase": "promoting", "old": old, "new": _skill_entry_identity(prepared),
+            "old_marker": _skill_entry_identity(marker), "new_marker": _skill_entry_identity(staged_marker),
+        }), expected=preparing.encode("utf-8"))
+        if old is not None:
+            os.replace(target, previous)
+        os.replace(prepared, target)
+        os.replace(staged_marker, marker)
+    except BaseException:
+        if intent.is_file():
+            _recover_skill_stage(root, stage)
+        else:
+            _discard_skill_stage(stage)
+        raise
+    _discard_skill_stage(stage)
+
+
+def seed_host_skills(dest, skills_root, host) -> list[str]:
+    """Expose `host`'s skill set (see host_skill_names) under dest; return the names seeded.
+
+    A skill dir is linked (junction on Windows, symlink, else a copy whose plugin-root and `../`
+    references are made absolute); a command becomes a generated skill dir. Every entry carries a
+    `<name>.coordinator-managed` marker; an existing marker, or a link already pointing at the
+    source, is adopted. Sources and foreign collisions are validated before any mutation, and a
+    valid inventory prunes managed entries it no longer lists. A codex core list restricts the set
+    to its names (a listed name with no skill dir is ignored; a listed dir without a readable
+    SKILL.md raises).
     """
-    dest_root = Path(agents_skills_dir)
-    core = _core_skill_names(skills_root)
-    sources = _skill_dirs(skills_root, core)
-    live = {src.name for src in sources}
-    if core is None:
+    dest_root = Path(dest).resolve()
+    plugin_root = _plugin_root_of(skills_root)
+    if host == CODEX_HOST:
+        core = _core_skill_names(skills_root)
+        sources = _skill_dirs(skills_root, core)
+        entries = [(src.name, src, None) for src in sources]
+        known = {src.name for src in sources} if core is None else None
+        label = "Codex"
+    else:
+        entries, known = _host_entries(skills_root, plugin_root)
+        known = known | {name for name, _s, _f in entries}
+        label = host
+    if not entries and not dest_root.is_dir():
+        return []
+    with _skill_refresh_lock(dest_root):
+        _recover_skill_refreshes(dest_root)
+        return _seed_skill_entries(dest_root, skills_root, plugin_root, entries, known, label)
+
+
+def _seed_skill_entries(dest_root, skills_root, plugin_root, entries, known, label):
+    live = {name for name, _src, _files in entries}
+    if known is not None:
         for marker in dest_root.glob("*" + MANAGED_SUFFIX):
             name = marker.name[: -len(MANAGED_SUFFIX)]
-            if name not in live and os.path.lexists(Path(skills_root) / name):
+            if name not in known and os.path.lexists(Path(skills_root) / name):
                 raise ValueError(f"required skill source has no readable SKILL.md: {Path(skills_root) / name}")
-    conflicts = [src.name for src in sources
-                 if os.path.lexists(dest_root / src.name) and not _marker(dest_root / src.name).is_file()]
+
+    def adoptable(dest_path, src) -> bool:
+        return _marker(dest_path).is_file() or (
+            src is not None and _is_link(dest_path) and dest_path.is_dir() and dest_path.samefile(src))
+
+    conflicts = [name for name, src, _files in entries
+                 if os.path.lexists(dest_root / name) and not adoptable(dest_root / name, src)]
     if conflicts:
-        raise ValueError(f"required Codex skills unresolved (foreign destinations): {', '.join(conflicts)}")
-    marker_text = "managed by unimatrix-install\n"
+        raise ValueError(f"required {label} skills unresolved (foreign destinations): {', '.join(conflicts)}")
     seeded = []
     if dest_root.is_dir():
         for marker in sorted(dest_root.glob("*" + MANAGED_SUFFIX)):
@@ -332,40 +679,41 @@ def seed_codex_skills(agents_skills_dir, skills_root) -> list[str]:
             if name not in live:
                 _remove_entry(dest_root / name)
                 marker.unlink()
-    for src in sources:
-        dest = dest_root / src.name
-        marker = _marker(dest)
-        if (dest.exists() or dest.is_symlink()) and not marker.exists():
-            raise ValueError(f"retryable drift: foreign skill destination appeared: {dest}")
-        if (dest.is_symlink() and dest.is_dir() and dest.samefile(src)
-                and marker.is_file() and marker.read_bytes() in
-                (marker_text.encode(), marker_text.replace("\n", "\r\n").encode())):
-            seeded.append(src.name)
+    for name, src, files in entries:
+        target = dest_root / name
+        marker = _marker(target)
+        if os.path.lexists(target) and not adoptable(target, src):
+            raise ValueError(f"retryable drift: foreign skill destination appeared: {target}")
+        marked = marker.is_file() and marker.read_bytes() in _MARKER_BYTES
+        if marked and ((src is not None and _is_link(target) and target.is_dir() and target.samefile(src))
+                       or (files is not None and _files_current(target, files))):
+            seeded.append(name)
             continue
         dest_root.mkdir(parents=True, exist_ok=True)
-        if dest.exists() or dest.is_symlink():
-            _remove_entry(dest)
-        try:
-            os.symlink(src, dest, target_is_directory=True)
-        except OSError:
-            shutil.copytree(src, dest)
-        marker.write_text(marker_text, encoding="utf-8")
-        seeded.append(src.name)
+        _replace_skill_entry(dest_root, target, src, files, plugin_root, adoptable)
+        seeded.append(name)
     return seeded
+
+
+def seed_codex_skills(agents_skills_dir, skills_root) -> list[str]:
+    """seed_host_skills for codex: skills_root/CORE_SKILLS_LIST restricts the set; absent, every skill seeds."""
+    return seed_host_skills(agents_skills_dir, skills_root, CODEX_HOST)
 
 
 def unseed_codex_skills(agents_skills_dir):
     """Remove only marker-carrying skill entries (and their markers); return the names removed."""
-    dest_root = Path(agents_skills_dir)
+    dest_root = Path(agents_skills_dir).resolve()
     if not dest_root.is_dir():
         return []
-    removed = []
-    for marker in sorted(dest_root.glob("*" + MANAGED_SUFFIX)):
-        dest = dest_root / marker.name[: -len(MANAGED_SUFFIX)]
-        _remove_entry(dest)
-        marker.unlink()
-        removed.append(dest.name)
-    return removed
+    with _skill_refresh_lock(dest_root):
+        _recover_skill_refreshes(dest_root)
+        removed = []
+        for marker in sorted(dest_root.glob("*" + MANAGED_SUFFIX)):
+            dest = dest_root / marker.name[: -len(MANAGED_SUFFIX)]
+            _remove_entry(dest)
+            marker.unlink()
+            removed.append(dest.name)
+        return removed
 
 
 if __name__ == "__main__":

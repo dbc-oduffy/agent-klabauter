@@ -106,7 +106,7 @@ _DRY_RUN_FLAG = "--dry-run"
 _CAP = 150
 
 
-def _ensure_claude_klabauter_on_path() -> str:
+def _ensure_agent_klabauter_on_path() -> str:
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     import cc_invoke
 
@@ -120,7 +120,7 @@ def _import_housekeeping_seam():
     the retired predecessor's own seam import.
     """
     try:
-        _ensure_claude_klabauter_on_path()
+        _ensure_agent_klabauter_on_path()
         from coordinator_core.ops.ceremony.housekeeping_liveness import (
             ARCHIVE_SWEEPS,
             stamp_liveness,
@@ -226,7 +226,7 @@ def main(argv: "list[str] | None" = None) -> int:
     dispatch_failed = False
     archived = 0
 
-    _ensure_claude_klabauter_on_path()
+    _ensure_agent_klabauter_on_path()
     from coordinator_core.ops.fleet.archive_terminal_handoffs import plan_sweep
     from coordinator_core.ops.fleet._common import main_worktree_root
     from coordinator_core.git.repo_root import git_common_dir
@@ -298,7 +298,7 @@ def main(argv: "list[str] | None" = None) -> int:
         if isinstance(failed, list) and failed:
             print(
                 f"sweep-terminal-handoffs.py: WARN: {len(failed)} move(s) failed "
-                f"(acted={archived}) -- check claude-klabauter logs",
+                f"(acted={archived}) -- check agent-klabauter logs",
                 file=sys.stderr,
             )
             dispatch_failed = True
@@ -320,7 +320,7 @@ def main(argv: "list[str] | None" = None) -> int:
 
 
 if __name__ == "__main__":
-    _ensure_claude_klabauter_on_path()
+    _ensure_agent_klabauter_on_path()
     from coordinator_core.cli_entry import recording_declared_writes
 
     with recording_declared_writes():

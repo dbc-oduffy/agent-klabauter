@@ -102,16 +102,16 @@ def main(argv: list[str] | None = None) -> int:
     # tree before argv is validated. Root resolution is layout-INDEPENDENT
     # (not a fixed dirname-hop count): a published-mirror consumer puts bin/
     # at the repo root, not <root>/coordinator/bin as our tree and
-    # klabauter's do, so this reuses cc_invoke._resolve_claude_klabauter_root -- the
+    # klabauter's do, so this reuses cc_invoke._resolve_agent_klabauter_root -- the
     # same idiom coordinator-invoke.py already uses -- rather than a third
     # root-resolution scheme.
     # Spec backlink: cross-repo/inbox/2026-08-17-coordinator-content-repo-em-mirror-entrypoints-missing-coordinator-core.md
     try:
         if _LIB_DIR not in sys.path:
             sys.path.insert(0, _LIB_DIR)
-        from cc_invoke import _resolve_claude_klabauter_root
+        from cc_invoke import _resolve_agent_klabauter_root
 
-        _root = _resolve_claude_klabauter_root()
+        _root = _resolve_agent_klabauter_root()
         if _root not in sys.path:
             sys.path.insert(0, _root)
         from coordinator_core.ops.gate_validate_invocable import _gate_validate_invocable

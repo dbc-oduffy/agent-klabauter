@@ -27,10 +27,10 @@ bare-or-chain, 9 forward-slash, 1 colon-join). Extraction design:
 extraction -- same AST logic, same matching semantics -- not a rewrite.
 
 **Why this file lives here and not vendored per-repo.** This path
-(`claude-klabauter/coordinator/lib/`) is already covered by the `bin,lib`
+(`agent-klabauter/coordinator/lib/`) is already covered by the `bin,lib`
 multi-source percolation row (`coordinator-content-repo/setup/publish-targets.portable`),
 so it reaches the OSS mirror with zero new allowlist configuration, and it
-respects the DoE-prose/claude-klabauter-engine plane split (a lint is executable
+respects the DoE-prose/agent-klabauter-engine plane split (a lint is executable
 Python -- engine-subject, not doctrine). Every consuming repo (including
 this one's own test suite, see the shim at
 `coordinator_core/tests/test_home_resolution_lint.py`) imports this module
@@ -1541,7 +1541,7 @@ class HomeResolutionLintEngine:
 # baseline file format.
 # ---------------------------------------------------------------------------
 
-# Negative-spec: this JSON ledger is NOT claude-klabauter's enforced baseline. The
+# Negative-spec: this JSON ledger is NOT agent-klabauter's enforced baseline. The
 # enforced one is the pytest shim (coordinator_core/tests/_home_resolution_lint_baseline.py),
 # checked at test time; nothing in this repo invokes the CLI below. A checked-in copy of
 # this file therefore goes stale silently and then reports phantom NEW findings against
@@ -1599,11 +1599,11 @@ def _cli_write_ledger(ledger_path: Path, findings_by_rule: dict[str, list[Findin
 
 def _cli_build_engine(root: Path) -> HomeResolutionLintEngine:
     """The CLI's own engine construction, deliberately generic rather than
-    claude-klabauter-shaped: ``scan_roots=("",)`` walks ``root`` itself (a
+    agent-klabauter-shaped: ``scan_roots=("",)`` walks ``root`` itself (a
     single empty path component is a `Path.__truediv__` no-op, so
     ``root / ""`` resolves to ``root``), because an arbitrary fleet repo has
     no fixed ``coordinator_core``/``coordinator``/``bin``/``scripts`` layout
-    to assume -- that layout is specific to claude-klabauter's own pytest shim.
+    to assume -- that layout is specific to agent-klabauter's own pytest shim.
     ``forward_slash_scope`` stays empty (this rule is opt-in per the engine's
     own docstring -- a generic CLI invocation must not silently inherit a
     scope tuned for a different repo's resolution-code family)."""

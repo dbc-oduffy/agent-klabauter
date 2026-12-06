@@ -178,8 +178,8 @@ def test_guarded_powershell_shape_only():
 
 
 def _oracle_fixture_paths():
-    claude_klabauter_root = Path(__file__).resolve().parents[2]
-    colocated = claude_klabauter_root / "coordinator" / "bin" / "fixtures" / "gen-settings-hooks"
+    agent_klabauter_root = Path(__file__).resolve().parents[2]
+    colocated = agent_klabauter_root / "coordinator" / "bin" / "fixtures" / "gen-settings-hooks"
     if (colocated / "hooks.json").is_file():
         return colocated / "hooks.json"
     from coordinator_core.testing.content_root import resolve_content_root

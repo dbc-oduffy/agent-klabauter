@@ -94,15 +94,15 @@ from coordinator_core.ops.platform_outcome_records import (
 #: Candidate repo-root-relative manifest paths, probed in order, when no
 #: --manifest-path is given. Two layouts coexist by design across the fleet:
 #: `coordinator/docs/install/...` (the coordinator-content-repo layout) and
-#: `docs/install/...` (claude-klabauter's own layout — see the coordinator-content-repo repo's
+#: `docs/install/...` (agent-klabauter's own layout — see the coordinator-content-repo repo's
 #: `coordinator/docs/install/AGENT.md`, the only repo where that file exists).
 #: Before this list existed, only the DoE relpath was probed, so `main()`
-#: with no args in THIS repo (claude-klabauter) always landed on "no manifest
-#: declared" and exited 0 — a green-by-skip on the guard for claude-klabauter's own
+#: with no args in THIS repo (agent-klabauter) always landed on "no manifest
+#: declared" and exited 0 — a green-by-skip on the guard for agent-klabauter's own
 #: manifest, in a repo with no CI lane to expose it. Probing both, in this
 #: order (DoE-shaped first, matching the oracle's one and only prior
 #: default), keeps every existing DoE-shaped caller's default behavior byte-
-#: identical while making the op actually run against claude-klabauter's manifest by
+#: identical while making the op actually run against agent-klabauter's manifest by
 #: default too, rather than merely naming the miss in the SKIP text.
 _DEFAULT_MANIFEST_RELPATHS = (
     "coordinator/docs/install/agent-install-manifest.json",
@@ -194,7 +194,7 @@ def _check_point1(manifest: dict, failures: _Failures) -> None:
             dep = dep if isinstance(dep, dict) else {}
             # Two conforming shapes coexist by design (2026-07-19, W0.5 Option
             # B+C): a nested {"functional_probe": {"kind": ...}} object (used
-            # by e.g. Claude-klabauter's OWN manifest, walked by a different
+            # by e.g. Agent-klabauter's OWN manifest, walked by a different
             # consumer) and a FLAT "functional_probe_kind" string (used by
             # coordinator-claude's own manifest — the shape its actual parser,
             # coordinator_core.ops.setup_chain_walker.dep_probe, reads).
@@ -212,7 +212,7 @@ def _check_point1(manifest: dict, failures: _Failures) -> None:
                     f"direct_deps[{i}] ('{dep_id}') has no functional_probe.kind / functional_probe_kind",
                     "add a functional probe (nested functional_probe.kind, or flat "
                     "functional_probe_kind — kind: sibling_dir_exists|file_exists|"
-                    "python_import|command_succeeds|claude_klabauter_seam_resolvable|claude_klabauter_seam_resolvable) — a "
+                    "python_import|command_succeeds|agent_klabauter_seam_resolvable|agent_klabauter_seam_resolvable) — a "
                     "presence check alone (sibling dir exists) is not a functional probe.",
                 )
 
@@ -539,7 +539,7 @@ def _check_point6(manifest: dict, failures: _Failures) -> None:
             )
         # Dep/sibling-root class (dependency_id present): the per-dep override is
         # the load-bearing knob — it MUST carry BOTH a flag and an env
-        # (2026-07-11 claude-klabauter point-6 ruling). A single-root derivation is only a
+        # (2026-07-11 agent-klabauter point-6 ruling). A single-root derivation is only a
         # subordinate default candidate.
         if is_dep_root:
             has_flag = _truthy(override, "flag")

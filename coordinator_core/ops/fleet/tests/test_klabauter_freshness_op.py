@@ -1,4 +1,4 @@
-"""`fleet.klabauter_freshness` handler resolves the box's klabauter clone, never the claude-klabauter tree."""
+"""`fleet.klabauter_freshness` handler resolves the box's klabauter clone, never the agent-klabauter tree."""
 
 import functools
 import os
@@ -69,7 +69,7 @@ def world(tmp_path, monkeypatch):
 
 def _resolve_to(monkeypatch, kind, root):
     result = eri.InstallEngineRoot(
-        kind=kind, root=root, remediation=None if root else "machine-local set repos.claude_klabauter <path>"
+        kind=kind, root=root, remediation=None if root else "machine-local set repos.agent_klabauter <path>"
     )
     monkeypatch.setattr(eri, "resolve_engine_root_for_install", lambda: result)
 
@@ -78,7 +78,7 @@ def _handler(params):
     return op._handler(params)
 
 
-def test_default_params_fast_forward_the_resolved_clone_not_the_claude_klabauter_tree(world, monkeypatch):
+def test_default_params_fast_forward_the_resolved_clone_not_the_agent_klabauter_tree(world, monkeypatch):
     tip = _commit(world["seed"], "docs/note.md", "x\n")
     _g(world["seed"], "push", "-q", "origin", "candidate")
     _resolve_to(monkeypatch, "published", world["box"])
@@ -125,8 +125,8 @@ def test_kind_none_refuses_naming_the_registry_key_and_never_probes(world, monke
 
     res = _handler({})
 
-    assert "repos.claude_klabauter" in res["reason"]
-    assert "machine-local set repos.claude_klabauter" in res["reason"]
+    assert "repos.agent_klabauter" in res["reason"]
+    assert "machine-local set repos.agent_klabauter" in res["reason"]
     assert res["action"] == kf.ACTION_CURRENT
     assert res["moved"] is False
     assert res["hostname"]

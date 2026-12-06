@@ -68,7 +68,7 @@ def test_receipt_counts_rag_and_grep_per_agent_and_matches_the_gate(env):
     assert receipt["totals"] == {"rag_calls": 1, "grep_calls": 4}
     verdicts = {a["agent_id"]: a["verdict"] for a in receipt["agents"]}
     assert verdicts == {"a1": "pass", "a2": "fail", "a3": "exempt"}
-    assert out["halted_by"]["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED
+    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
     # receipt and gate name the same agents
     g = gate._handler({"repo_root": str(env.tmp / "repo"), "run_id": RUN_ID, "session_id": SESSION,
                        "plugin_root": str(env.tmp / "plugin")})
@@ -96,6 +96,30 @@ def test_unreadable_run_dir_is_an_error_never_zeros(env):
     assert env(run_id="ask-not-in-any-transcript")["error"] == "transcript_unreadable"
     assert env(session_id="no-such-session")["error"] == "transcript_unreadable"
     assert env(run_id="")["error"] == "transcript_unreadable"
+
+
+def test_headless_receipt_keeps_unknown_workers_out_of_measured_totals(env, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    def worker(agent_id, calls, **more):
+        return {"agent_id": agent_id, "label": agent_id, "agent_type": "coordinator:scout",
+                "rag_calls": calls, **more}
+
+    workers = [worker("searched", 1), worker("silent", 0), worker("unknown", None, reason="incomplete transcript")]
+    monkeypatch.setattr(headless_transcript, "read_headless_evidence", lambda root, run, **kw: (
+        headless_transcript.HeadlessEvidence("fire", "codex", tuple(workers))
+    ))
+
+    out = env(session_id="no-claude-session")
+    assert out["rag_use"]["totals"]["rag_calls"] == 1
+    assert [r["agent_id"] for r in out["rag_use"]["agents"]] == ["searched", "silent"]
+    assert [r["agent_id"] for r in out["halted_by"]["agents"]] == ["silent"]
+    assert out["headless_evidence"]["unknown_workers"][0]["reason"] == "incomplete transcript"
+
+    unknown = env(session_id="no-claude-session", labels=["unknown"])
+    assert unknown["error"] == "transcript_unreadable"
+    assert "rag_use" not in unknown and "halted_by" not in unknown
+    assert unknown["headless_evidence"]["backend"] == "codex"
 
 
 def _ue(env, monkeypatch, ue=True):
@@ -165,18 +189,18 @@ def test_outage_phrase_in_final_report_halts_and_plain_text_does_not(env, monkey
         assert "halted_by" not in env(), benign
     _report(env, "a1", "Done.\nThe example-retrieval-repo server was unreachable for the whole run")
     hb = env()["halted_by"]
-    assert hb["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED
+    assert hb["halted"] == rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED
     assert "unreachable" in hb["reports"][0] and hb["reports"][0].startswith("scout-A:")
     for stated in ("example-retrieval-repo is down", "example-retrieval-repo outage: every call timed out"):
         _report(env, "a1", "Done.\n" + stated)
-        assert env()["halted_by"]["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED, stated
+        assert env()["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED, stated
 
 
 def test_recovery_word_in_a_later_clause_does_not_clear_an_outage(env, monkeypatch):
     _ue(env, monkeypatch)
     env.add("a1", "scout-A", ["mcp__project-rag__project_engine_symbol_source"])
     _report(env, "a1", "Done.\nexample_retrieval_repo was down; fine, used grep instead")
-    assert env()["halted_by"]["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED
+    assert env()["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED
 
 
 def test_ue_run_with_no_worker_rows_is_unreadable_never_a_pass(env, monkeypatch):

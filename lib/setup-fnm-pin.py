@@ -1,5 +1,5 @@
 """
-setup-fnm-pin.py — CLI trampoline over claude-klabauter coordinator_core.ops.setup_fnm_pin.
+setup-fnm-pin.py — CLI trampoline over agent-klabauter coordinator_core.ops.setup_fnm_pin.
 
 Repo-setup-time fnm pin resolution: if the target repo has a .node-version or
 .nvmrc pin file, installs the pinned Node version via fnm and emits activation
@@ -21,7 +21,7 @@ edit) no longer applies now that every remaining `.sh` is being killed
 outright.
 
 Exit convention: fail-loud (gate/config-writer shape, NOT the never-block
-auto-push shape) — exits 1 on claude-klabauter-link failure, matching the original
+auto-push shape) — exits 1 on agent-klabauter-link failure, matching the original
 script's own `exit 1` on fnm-absent / repo-root-missing / pin-file-empty.
 
 NOT a capability probe — does not re-implement _co_probe_node from
@@ -43,7 +43,7 @@ from cc_invoke import require_dispatch_engine_on_path  # noqa: E402
 
 
 def _import_main():
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.setup_fnm_pin import main as _op_main
     return _op_main
 
@@ -52,7 +52,7 @@ def main() -> None:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"setup-fnm-pin.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"setup-fnm-pin.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         sys.exit(1)
     except ImportError as exc:
         print(f"setup-fnm-pin.py: coordinator_core.ops.setup_fnm_pin not importable: {exc}", file=sys.stderr)

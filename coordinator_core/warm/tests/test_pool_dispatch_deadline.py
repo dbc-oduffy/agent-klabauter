@@ -68,7 +68,7 @@ def test_a_task_that_never_started_is_a_determinate_safe_to_rerun(monkeypatch: p
     assert fut.cancel_called
     assert out["id"] == 7
     assert out["error"]["code"] != WARM_DISPATCH_INDETERMINATE
-    assert out["error"]["code"] == server.INTERNAL_ERROR
+    assert out["error"]["code"] == server.POOL_NOT_STARTED_ERROR
     assert "safe to re-run" in out["error"]["message"]
     assert "not started" in out["error"]["message"]
 
@@ -79,7 +79,7 @@ def test_a_compute_only_task_that_never_started_is_the_same_determinate(monkeypa
     assert not _op_may_mutate("ping")
     out = _ctx_with(_Future(cancellable=True), monkeypatch)._pool_dispatch(_msg("ping"))
 
-    assert out["error"]["code"] == server.INTERNAL_ERROR
+    assert out["error"]["code"] == server.POOL_NOT_STARTED_ERROR
     assert out["error"]["code"] != WARM_DISPATCH_INDETERMINATE
     assert "safe to re-run" in out["error"]["message"]
 

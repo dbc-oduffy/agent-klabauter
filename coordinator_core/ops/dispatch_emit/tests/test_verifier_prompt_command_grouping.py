@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_compose, cli, prompt_fragments
+from coordinator_core.ops.dispatch_emit import ask_compose, cli, prompt_fragments, script_minify, script_rename
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import MIN_STAGE_BYTES, stage_literal_runs
 from coordinator_core.ops.workflow_scaffold import _js_string_literal
 from coordinator_core.win_portability import no_console_creationflags
@@ -39,6 +39,9 @@ def _run(argv, **kwargs):
 def emitted(tmp_path, monkeypatch):
     # The directory fixture disables hoisting for text assertions; this oracle uses defaults.
     monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", True)
+    # The oracle slices the script by its source spelling.
+    monkeypatch.setattr(script_rename, "shorten_identifiers", lambda script, _reserved: script)
+    monkeypatch.setattr(script_minify, "minify_code", lambda script, _protected: script)
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".git").mkdir()
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "11111111-2222-3333-4444-555555555555")

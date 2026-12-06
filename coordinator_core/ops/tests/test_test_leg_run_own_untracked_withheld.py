@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -41,6 +43,7 @@ def _repo(tmp_path, monkeypatch, files):
     _git(root, "init", "-q")
     _git(root, "config", "core.autocrlf", "false")
     _put(root, "pytest.ini", "[pytest]\n")
+    _put(root, "coordinator.local.md", f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n')
     _put(root, "pkg/__init__.py", "")
     _put(root, "pkg/tests/__init__.py", "")
     for rel, text in files.items():

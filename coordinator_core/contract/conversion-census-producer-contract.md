@@ -3,13 +3,13 @@
 > **What this is.** The row-shape contract for coordinator-content-repo's **conversion census** — the
 > per-step classification record produced when converting a skill into a computed skill. It
 > defines the fields a conforming census row carries (step identity, classification, and —
-> when the step is `MIXED` — the forced mechanical/judgment split) so that claude-klabauter's
+> when the step is `MIXED` — the forced mechanical/judgment split) so that agent-klabauter's
 > compute-layer scaffolder (`coordinator_core/ops/compute_layer_scaffold/`) can read a
 > conforming census and know what to generate versus stub, **without further co-design on the
-> claude-klabauter side**. Coordinator-content-repo *classifies and produces rows*; claude-klabauter *reads rows and scaffolds*.
+> agent-klabauter side**. Coordinator-content-repo *classifies and produces rows*; agent-klabauter *reads rows and scaffolds*.
 >
 > **Who consumes this.** A context-less coordinator-content-repo EM building the census procedure/tooling,
-> and claude-klabauter's own compute-layer scaffolder implementation. Everything needed to emit a
+> and agent-klabauter's own compute-layer scaffolder implementation. Everything needed to emit a
 > conforming row is in this file: the field table, the `classification` enum, the `MIXED`
 > split rule, and the worked example. The machine-checkable shape is
 > `coordinator_core/contract/conversion-census.schema.json`.
@@ -17,7 +17,7 @@
 > **What this is NOT.** This is the *row shape* — not the census procedure, not the tooling
 > that produces rows, and not the compute-layer scaffolder's own emitter/check-mode
 > implementation. It does not specify how a step is judged `MECHANICAL` vs `JUDGMENT` vs
-> `MIXED`, nor how a census file is assembled, stored, or delivered to claude-klabauter. See § "Out of
+> `MIXED`, nor how a census file is assembled, stored, or delivered to agent-klabauter. See § "Out of
 > scope — not our surface".
 >
 > **Status: DRAFT — one confirmation short of FROZEN.** The co-design round-trip the FROZEN
@@ -25,15 +25,15 @@
 > (twice, the second correcting the first). The `MIXED`-split rule is confirmed workable, and the
 > corrected field set is implemented here. What is still owed is coordinator-content-repo's read of the
 > **implemented shape** rather than of the memo that requested it — two shaping calls inside it
-> were delegated to claude-klabauter (§ 2.3, § 2.4) and only they can say the result is what they meant.
+> were delegated to agent-klabauter (§ 2.3, § 2.4) and only they can say the result is what they meant.
 > **§ 6 states the exact one-line confirmation that closes the gate.** Until it lands, treat every
-> field here as negotiable on coordinator-content-repo's say-so, not claude-klabauter's — but note that the DRAFT
-> exemption is claude-klabauter-local and does not reach the artifact-shape-contract bundle, which vendors
+> field here as negotiable on coordinator-content-repo's say-so, not agent-klabauter's — but note that the DRAFT
+> exemption is agent-klabauter-local and does not reach the artifact-shape-contract bundle, which vendors
 > this row shape and takes a MAJOR from this revision regardless (§ 7).
 >
 > **Changelog:**
 > - **2026-08-13 (initial authoring, DRAFT):** authored as the deliverable discharging
->   claude-klabauter's counter-proposal reply to
+>   agent-klabauter's counter-proposal reply to
 >   `cross-repo/inbox/2026-08-13-coordinator-content-repo-em-computed-conversion-vehicle.md`. Source:
 >   `docs/plans/2026-08-13-compute-layer-scaffolder.md`, chunk C3.
 > - **2026-08-14 (field-set revision, still DRAFT):** coordinator-content-repo's § 6 confirmation arrived as
@@ -74,7 +74,7 @@ arrives at a classification.
 **Two roles:**
 - **coordinator-content-repo** — runs the conversion procedure, classifies each step, produces census rows.
   Owns the procedure and its tooling.
-- **claude-klabauter** — reads a conforming census; the compute-layer scaffolder consumes rows
+- **agent-klabauter** — reads a conforming census; the compute-layer scaffolder consumes rows
   to decide generate-vs-stub per step. Owns this row-shape contract and the scaffolder that
   reads it.
 
@@ -204,7 +204,7 @@ model them. Three ways to allow it were on the table; this contract takes the fi
 - **A single `x_producer` object, open inside — adopted.** The row itself stays
   `additionalProperties: false`, so a misspelling of a field this schema *does* model
   (`judgement_part`) still fails loudly. Inside `x_producer`, anything goes, and the producer
-  needs no claude-klabauter change to add a field.
+  needs no agent-klabauter change to add a field.
 - **Dropping the whole row to `additionalProperties: true` — rejected.** It buys the same
   flexibility by disabling the typo detection that is most of what a closed row is *for*. A
   misspelled required field would be silently absorbed as an extra property rather than reported.
@@ -297,7 +297,7 @@ of this contract** and are **coordinator-content-repo's own decisions**:
 - **The tooling that produces census rows** — how a census file is assembled, generated,
   reviewed, or revised. Coordinator-content-repo's own build.
 - **Census file delivery/storage** — the format the census is packaged in, its filename, its
-  location, or how it reaches claude-klabauter. This contract fixes the shape of one row; it does not
+  location, or how it reaches agent-klabauter. This contract fixes the shape of one row; it does not
   fix a file format or a transport. **coordinator-content-repo has taken this half up**: the document envelope
   `{ schema_version, skill, source_path, source_sha, unit, taken_at, round_trip_shape, rows }`
   is theirs, authored as `coordinator/schemas/census-document.schema.json` in their tree and
@@ -336,7 +336,7 @@ set; this revision implements it, with two shaping decisions that were theirs to
 therefore theirs to check — the explicit-`classification` choice over the derived alternative they
 leaned toward (§ 2.3), and `x_producer` over the other two escape hatches (§ 2.4). Reading their
 memo as a confirmation of the shape *this file now contains* would be confirming a paraphrase:
-they described fields, claude-klabauter built a schema, and only they can say the schema is what they meant.
+they described fields, agent-klabauter built a schema, and only they can say the schema is what they meant.
 **The freeze needs one line back — "the implemented shape matches" — against this revision, not
 against the memo that requested it.**
 
@@ -344,7 +344,7 @@ Until that confirmation lands, this file and its schema are subject to change on
 say-so without triggering the reader-widen-before-writer-flips bump protocol the FROZEN
 exemplars in this directory use — that protocol applies only after freeze.
 
-**That DRAFT exemption is claude-klabauter-local and does not reach the bundle.** Because coordinator-content-repo's
+**That DRAFT exemption is agent-klabauter-local and does not reach the bundle.** Because coordinator-content-repo's
 census-document envelope vendors this row shape into the artifact-shape-contract bundle, a change
 here changes their bundle body whether or not this contract has frozen. The bundle's own bump rule
 has no DRAFT carve-out — see § 7.

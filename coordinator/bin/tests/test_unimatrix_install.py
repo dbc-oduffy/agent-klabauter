@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import tomllib
+import types
 from pathlib import Path
 
 import pytest
@@ -73,7 +74,7 @@ def _engine(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def _doctrine_beside_plugin(monkeypatch, tmp_path):
-    # claude-klabauter carries no global-doctrine/ tree: a minimal one beside a stand-in plugin root keeps installs complete.
+    # agent-klabauter carries no global-doctrine/ tree: a minimal one beside a stand-in plugin root keeps installs complete.
     doc = tmp_path / "std-doctrine" / "global-doctrine"
     (doc / "rules").mkdir(parents=True)
     (doc / "CLAUDE.md").write_text("# doctrine\n", encoding="utf-8")
@@ -138,6 +139,53 @@ def _no_real_grok_link(monkeypatch):
     monkeypatch.setattr(ui, "link_grok_local_bin", lambda *a, **k: "skipped")
 
 
+@pytest.fixture(autouse=True)
+def native_plugins(monkeypatch):
+    """A fake native agy and grok CLI for every test: nothing spawns the real binaries on this box.
+
+    `agy` holds the staged trees natively registered; the default is an absent CLI (status deferred) until a test
+    sets `agy_status`. `grok_status` is what reconcile_plugin reports.
+    """
+    from coordinator_core.install import host_install_agy as hia
+    from coordinator_core.install import host_install_grok as hig
+    state = types.SimpleNamespace(agy=[], grok=[], registered=set(), agy_status=hia.PLUGIN_DEFERRED,
+                                  grok_status=hig.PLUGIN_CURRENT, agy_cli=False)
+
+    def register(tree=None, *, check=False, **kw):
+        tree = Path(tree)
+        state.agy.append((tree, check))
+        if not state.agy_cli:
+            return hia.PluginRegistration(state.agy_status, tree, ("agy CLI absent",) if state.agy_status == hia.PLUGIN_DEFERRED else ())
+        if tree in state.registered:
+            return hia.PluginRegistration(hia.PLUGIN_CURRENT, tree)
+        if check:
+            return hia.PluginRegistration(hia.PLUGIN_WOULD_REGISTER, tree)
+        if state.agy_status == hia.PLUGIN_FAILED:
+            return hia.PluginRegistration(hia.PLUGIN_FAILED, tree, ("native registration not effective: disabled",))
+        state.registered.add(tree)
+        return hia.PluginRegistration(hia.PLUGIN_REGISTERED, tree)
+
+    def reconcile(source, *, check=False, **kw):
+        state.grok.append((Path(source), check))
+        return hig.PluginApply(state.grok_status, "coordinator", ("moved source",) if state.grok_status == hig.PLUGIN_FAILED else ())
+
+    monkeypatch.setattr(hia, "register_plugin", register)
+    monkeypatch.setattr(hig, "reconcile_plugin", reconcile)
+    return state
+
+
+_HOST_ROOT_VARIABLES = (("VIBE_HOME", "vibe"), ("CODEX_HOME", "codex"), ("GROK_HOME", "grok"),
+                        ("CLAUDE_HOME", "claude"), ("XDG_CONFIG_HOME", "config"))
+
+
+@pytest.fixture(autouse=True)
+def _host_roots_are_disposable(monkeypatch, tmp_path):
+    """Every host root names a disposable profile, so an install or uninstall that reaches a root never touches
+    the account's real one whether the variable is inherited or unset by the test."""
+    for variable, name in _HOST_ROOT_VARIABLES:
+        monkeypatch.setenv(variable, str(tmp_path / "host-roots" / name))
+
+
 _REAL_MAIN = ui.main
 
 
@@ -171,7 +219,8 @@ def test_mistral_install_and_uninstall_preserve_user_hooks(tmp_path, monkeypatch
     original = b'[[hooks]]\r\nname="mine"\r\ntype="pre_agent"\r\ncommand="true"\r\n'
     user_hooks.write_bytes(original)
     source = _engine_bin(tmp_path)
-    shutil.copy2(_SRC.with_name(ui.VIBE_DRAIN), source / ui.VIBE_DRAIN)
+    for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT):
+        shutil.copy2(_SRC.with_name(name), source / name)
     dest = tmp_path / "installed scripts"
     args = ["--install", "--hosts", "mistral"]
     for expected in ("created", "present"):
@@ -181,9 +230,23 @@ def test_mistral_install_and_uninstall_preserve_user_hooks(tmp_path, monkeypatch
     manifest = json.loads((plugin / "plugin.json").read_bytes())
     assert manifest["$schema"] == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
     hooks = tomllib.loads((plugin / "ai.mistral.vibe" / "hooks.toml").read_text())["hooks"]
-    assert hooks == [{"name": "unimatrix-receive", "type": "pre_agent",
-                      "command": ui._hook_command(dest, ui.VIBE_DRAIN)}]
+    pin = ui.forced_command_interpreter()
+    def booted(script, *args):
+        return ui._hook_command(dest, ui.VIBE_BOOT, dest / script, *args, interpreter=pin)
+
+    assert hooks == [{"name": "unimatrix-receive", "type": "pre_agent", "command": booted(ui.VIBE_DRAIN)},
+                     {"name": "unimatrix-session-start", "type": "session_start",
+                      "command": booted(ui.VIBE_SESSIONSTART_SCRIPT)},
+                     {"name": "unimatrix-status", "type": "pre_agent",
+                      "command": booted(ui.VIBE_SESSIONSTART_SCRIPT, "--status")},
+                     {"name": "unimatrix-receive-tool", "type": "post_tool", "command": booted(ui.VIBE_DRAIN)},
+                     {"name": "unimatrix-guard", "type": "pre_tool", "match": ui.VIBE_TOOL_MATCHER,
+                      "command": booted(ui.GUARD_SCRIPT, "--host", "mistral")}]
+    assert not any("--engine-root" in row["command"] for row in hooks)
+    assert all("strict" not in row for row in hooks)
+    assert (dest / "vibe-status-companion.py").is_file()
     assert (dest / ui.VIBE_DRAIN).read_bytes() == (source / ui.VIBE_DRAIN).read_bytes()
+    assert (dest / ui.VIBE_SESSIONSTART_SCRIPT).is_file()
     rc, out = _run(["--uninstall", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
     assert rc == 0 and "Vibe receive plugin removed" in out
     assert not plugin.exists()
@@ -219,7 +282,8 @@ def test_plain_install_muse_hooks_merge_and_uninstall(tmp_path, monkeypatch, lay
 
     main(args)
     installed = json.loads(path.read_text())
-    command = ui._hook_command(dest, ui.MUSE_DRAIN, "--settings-home", settings.resolve())
+    command = ui._hook_command(dest, ui.MUSE_DRAIN, "--settings-home", settings.resolve(),
+                                interpreter=ui.forced_command_interpreter())
     wanted = {"matcher": "", "hooks": [{"type": "command", "command": command}]}
     assert (dest / ui.MUSE_DRAIN).read_bytes() == src.read_bytes()
     sid = "aa001122-3344-4567-8abc-0123456789ab"
@@ -263,8 +327,13 @@ def test_plain_install_muse_hooks_merge_and_uninstall(tmp_path, monkeypatch, lay
     assert "private-nonce" in json.loads(fire("UserPromptSubmit"))["hookSpecificOutput"]["additionalContext"]
     fire("SessionEnd")
     assert not owner.exists()
+    guard_command = ui._hook_command(dest, ui.GUARD_SCRIPT, "--host", "muse", interpreter=ui.forced_command_interpreter())
+    guard = {"matcher": ui.MUSE_TOOL_MATCHER, "hooks": [{"type": "command", "command": guard_command}]}
+    assert "--engine-root" not in guard_command and str(engine) not in guard_command
     assert installed["hooks"] == {"SessionStart": [wanted], "UserPromptSubmit": [foreign, wanted],
-                                  "SessionEnd": [wanted], "Stop": [foreign]}
+                                  "PostToolUse": [wanted], "PreLLMCall": [wanted], "SessionEnd": [wanted],
+                                  "PreToolUse": [guard],
+                                  "Stop": [foreign]}
     stamp = path.stat().st_mtime_ns
     main(args)
     assert path.stat().st_mtime_ns == stamp
@@ -273,6 +342,27 @@ def test_plain_install_muse_hooks_merge_and_uninstall(tmp_path, monkeypatch, lay
     stamp = path.stat().st_mtime_ns
     main(["--uninstall", "--hosts", "muse"])
     assert path.stat().st_mtime_ns == stamp
+
+
+def test_muse_guard_group_is_written_once_beside_the_workflow_handler_and_removed_on_uninstall(tmp_path):
+    dest = tmp_path / "unimatrix"
+    dest.mkdir()
+    (dest / ui.MUSE_DRAIN).touch()
+    path = tmp_path / "settings.json"
+    workflow = {"matcher": "workflow", "hooks": [{"type": "command", "command": "muse-workflow-bind"}]}
+    original = {"hooks": {"PreToolUse": [workflow]}}
+    path.write_text(json.dumps(original))
+    assert ui.seed_muse_hooks(path, dest) == "written"
+    assert ui.seed_muse_hooks(path, dest) == "present"
+    groups = json.loads(path.read_text())["hooks"]["PreToolUse"]
+    owned = [g for g in groups if g != workflow]
+    assert groups[0] == workflow and len(owned) == 1
+    assert owned[0]["matcher"] == ui.MUSE_TOOL_MATCHER
+    command = owned[0]["hooks"][0]["command"]
+    assert ui.GUARD_SCRIPT in command and "--host muse" in command.replace("'", "")
+    assert str(dest) in command and "--engine-root" not in command
+    assert ui.seed_muse_hooks(path, dest, uninstall=True) == "removed"
+    assert json.loads(path.read_text()) == original
 
 
 def test_muse_hooks_preserve_foreign_same_name_and_reject_malformed(tmp_path):
@@ -340,10 +430,13 @@ def test_range_constant_and_scripts():
         "unimatrix-agy-hook-launch.py",
         "unimatrix-agy-hook-sessionstart.py",
         "unimatrix-codex-hook-sessionstart.py",
+        "unimatrix-vibe-hook-sessionstart.py",
+        "vibe-status-companion.py",
         "unimatrix-host-guard.py",
         "coordinator-external-session.py",
         "unimatrix-doctrine-seed.py",
         "unimatrix-autolink.py",
+        "unimatrix-inbound-gate.py",
         "unimatrix-liveness.py",
         "unimatrix-mirror-all.py",
         "unimatrix-reshape.py",
@@ -366,9 +459,9 @@ def test_publish_list_names_the_membership_scripts():
     if not targets.exists():
         pytest.skip(f"{targets} absent: publish targets are not part of this tree")
     line = next((l for l in targets.read_text(encoding="utf-8").splitlines()
-                 if l.startswith("claude-klabauter-coordinator-bin|")), None)
+                 if l.startswith("agent-klabauter-coordinator-bin|")), None)
     if line is None:
-        pytest.skip("publish-targets.portable has no claude-klabauter-coordinator-bin row")
+        pytest.skip("publish-targets.portable has no agent-klabauter-coordinator-bin row")
     names = set(line.split("|")[6].split(","))
     assert {"unimatrix-membership.py", "unimatrix-doctor.py", "unimatrix-pair.py"} <= names
 
@@ -570,6 +663,48 @@ def test_install_seeds_hooks_json_when_absent(monkeypatch, tmp_path):
     assert _fwd(ui._BIN_DIR) not in cmd.replace("\\", "/")
 
 
+@pytest.mark.skipif(os.name != "nt", reason="executes the installed Windows command line")
+@pytest.mark.parametrize("initial", ["fresh", "legacy-current", "legacy-old-root"])
+def test_windows_agy_install_repairs_legacy_command_quoting(monkeypatch, tmp_path, _engine, initial):
+    source = _stub_src(monkeypatch, tmp_path)
+    (source / ui.AGY_HOOK_SCRIPT).write_text(
+        "import json, sys; print(json.dumps(sys.argv[1:]))\n", encoding="utf-8"
+    )
+    dest = tmp_path / "installed scripts"
+    hooks = tmp_path / "hooks.json"
+    personal = b'"personal": { "command": "my-hook" }'
+    document = b"{" + personal
+    if initial != "fresh":
+        old_root = _engine if initial == "legacy-current" else _engine.with_name("previous engine")
+        with monkeypatch.context() as legacy:
+            legacy.setattr(ui, "os", _OsName("posix"))
+            if initial == "legacy-old-root":
+                legacy.setattr(ui, "_engine_args", lambda root: ("--engine-root", _fwd(root)))
+            entry = ui.agy_hook_entry(dest, old_root, sys.executable)
+        assert all("'" in command for command in _agy_commands(entry))
+        document += b", " + json.dumps({ui.AGY_HOOK_KEY: entry}).encode("utf-8")[1:-1]
+        monkeypatch.setattr(ui, "_console_python", lambda: "different-python.exe")
+    hooks.write_bytes(document + b"}\n")
+
+    args = ["--install", "--hosts", "agy"]
+    rc, out = _run(args, "2.1.316", dest, hooks)
+    assert rc == 0, out
+    command = _hook_cmd(hooks)
+    result = subprocess.run(command, capture_output=True, text=True, check=True, timeout=10,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert json.loads(result.stdout) == []
+    expected = "added" if initial == "fresh" else "updated"
+    assert f"agy hook {expected}" in out
+    installed = hooks.read_bytes()
+    assert json.loads(installed)["personal"] == {"command": "my-hook"}
+    commands = _agy_commands(json.loads(installed)[ui.AGY_HOOK_KEY])
+    assert all("'" not in cmd and _fwd(sys.executable) in cmd for cmd in commands)
+
+    rc, out = _run(args, "2.1.316", dest, hooks)
+    assert rc == 0 and "agy hook present" in out, out
+    assert hooks.read_bytes() == installed
+
+
 def test_install_leaves_existing_key_byte_identical(monkeypatch, tmp_path):
     _stub_src(monkeypatch, tmp_path)
     hp = tmp_path / "hooks.json"
@@ -633,7 +768,7 @@ def test_uninstall_refuses_unparseable_untouched(tmp_path):
 def test_settings_home_derives_from_home(monkeypatch, tmp_path):
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
     monkeypatch.setattr(ui.Path, "home", classmethod(lambda cls: tmp_path))
-    assert ui.settings_home() == tmp_path / ".coordinator-claude-settings"
+    assert ui.settings_home() == tmp_path / ".agent-coordinator-settings"
 
 
 @pytest.mark.parametrize("plat,expect_flag", [("win32", True), ("darwin", False), ("linux", False)])
@@ -782,12 +917,29 @@ def test_agy_seed_keeps_a_working_entry_byte_identical_when_the_process_resolves
 
 def test_agy_seed_argv_change_keeps_existing_interpreter_and_quoting_form(tmp_path, monkeypatch):
     hp = tmp_path / "hooks.json"
-    hp.write_text(json.dumps({ui.AGY_HOOK_KEY: _double_quoted(ui.agy_hook_entry(tmp_path, "/e/old", _INTERP_A))}), encoding="utf-8")
+    with monkeypatch.context() as legacy:
+        legacy.setattr(ui, "os", _OsName("posix"))
+        old = _double_quoted(ui.agy_hook_entry(tmp_path, "/e/old", _INTERP_A))
+
+    def with_engine(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "command" and isinstance(value, str):
+                    node[key] = value + ' "--engine-root" "/e/old"'
+                else:
+                    with_engine(value)
+        elif isinstance(node, list):
+            for value in node:
+                with_engine(value)
+
+    with_engine(old)
+    hp.write_text(json.dumps({ui.AGY_HOOK_KEY: old}), encoding="utf-8")
+    assert any("--engine-root" in c for c in _agy_commands(json.loads(hp.read_text(encoding="utf-8"))[ui.AGY_HOOK_KEY]))
     monkeypatch.setattr(ui, "_console_python", lambda: _INTERP_B)
     assert ui.seed_agy_hook(hp, tmp_path, "/e/new") == "updated"
     commands = _agy_commands(json.loads(hp.read_text(encoding="utf-8"))[ui.AGY_HOOK_KEY])
-    assert commands and all("'" not in c and c.startswith(_INTERP_A + " ") for c in commands)
-    assert any('"/e/new"' in c for c in commands) and not any("/e/old" in c for c in commands)
+    assert commands and all(c.startswith(_INTERP_A + " ") for c in commands)
+    assert not any("--engine-root" in c or "/e/old" in c or "/e/new" in c for c in commands)
     assert ui.seed_agy_hook(hp, tmp_path, "/e/new") == "present"
 
 
@@ -903,10 +1055,17 @@ def test_strict_runtime_renders_packaged_peer_template(runtime_box, monkeypatch)
     rules.write_text("Operator paragraph.\n")
     assert ui.enroll_codex_runtime(root, consent=True) == 0
     expected = _REAL_RENDER_PEER(ui.settings_home() / "unimatrix")
-    assert expected.index("at most 2 files and 30 lines") < expected.index("coordinator-invoke engine_ask.submit")
+    assert (
+        expected.index("including confident XS, sizing-only and research-only")
+        < expected.index("coordinator-invoke engine_ask.submit")
+        < expected.index("contract/xs-stop-rule.json")
+    )
     assert "check a large valid range with a small result" in expected
     assert "headless-em-launch codex --cwd <repo> -- exec -s workspace-write" in expected
-    assert "reconcile it with the engine records" in expected
+    assert (
+        "Reconcile an unanswered fire, run-only reply or `fire_error` using the original dispatch key"
+        in expected
+    )
     assert "returned no ID, report the denied path" in expected
     assert "On timeout, keep watching that fire" in expected
     assert "verify the product at `commit_sha`" in expected
@@ -931,6 +1090,311 @@ def test_runtime_enrollment_rerun_preserves_foreign_handlers(runtime_box):
     assert before == {p: p.read_bytes() for p in hp.parent.rglob("*") if p.is_file()}
     assert foreign in json.loads(hp.read_text())["hooks"]["SessionStart"]
     assert 'model = "operator-choice"\n' in config.read_text()
+
+
+def test_strict_host_reports_completed_operations_on_apply_repeat_and_failure(runtime_box, monkeypatch):
+    root, hooks = runtime_box
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    assert hooks.exists()
+    assert "hooks=created" in out.getvalue()
+    assert "exec rule created" in out.getvalue()
+    assert "example-retrieval-repo MCP written" in out.getvalue()
+
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    assert "hooks=present" in out.getvalue()
+    assert "exec rule present" in out.getvalue()
+    assert "example-retrieval-repo MCP current" in out.getvalue()
+
+    hooks.unlink()
+    monkeypatch.setattr(ui, "trust_codex_hook", lambda *a, **kw: (False, "trust failed"))
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 5
+    assert hooks.exists()
+    assert "hooks=created; trust failed" in out.getvalue()
+    assert "Codex runtime ready" not in out.getvalue()
+
+
+def test_runtime_check_is_read_only(runtime_box, monkeypatch):
+    root, hp = runtime_box
+    monkeypatch.setattr(ui, "install_scripts", lambda *a: pytest.fail("must not copy"))
+    monkeypatch.setattr(ui, "trust_codex_hook", lambda *a: pytest.fail("must not change trust"))
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, check=True, out=out) == 0
+    assert "read-only" in out.getvalue()
+    assert "runtime ready" not in out.getvalue()
+    assert not hp.parent.exists()
+
+
+@pytest.mark.parametrize(("doctrine", "hook_drift"), [
+    ("current", False), ("stale", False), ("missing", False), ("current", True),
+])
+def test_codex_runtime_check_reports_managed_peer_doctrine(runtime_box, doctrine, hook_drift):
+    root, hp = runtime_box
+    dest = ui.settings_home() / "unimatrix"
+    ui.seed_codex_hook(hp, dest, str(root))
+    if hook_drift:
+        data = json.loads(hp.read_text())
+        del data["hooks"]["Stop"]
+        hp.write_text(json.dumps(data))
+    rules = ui.codex_rules_path()
+    block = ui.render_peer_doctrine(dest)
+    content = {"current": block, "stale": block.replace("peer doctrine", "old doctrine"), "missing": ""}[doctrine]
+    rules.write_text(f"operator before\n{content}operator after\n")
+    before = (rules.read_bytes(), hp.read_bytes())
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, check=True, out=out) == 0
+    assert f"peer_doctrine={doctrine}" in out.getvalue()
+    assert ("hook Stop drift" in out.getvalue()) is hook_drift
+    assert (rules.read_bytes(), hp.read_bytes()) == before
+
+
+@pytest.mark.parametrize("failure", ["missing", "empty", "conflict"])
+def test_runtime_skill_failure_withholds_ready_and_allows_retry(runtime_box, monkeypatch, failure):
+    root, hp = runtime_box
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", _REAL_SEED_STANDING_DOCTRINE)
+    source = root / "skills"
+    monkeypatch.setattr(ui, "SKILLS_ROOT", source)
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    dest = Path.home() / ".agents" / "skills"
+    if failure != "missing":
+        source.mkdir(parents=True)
+    if failure == "conflict":
+        (source / "one").mkdir()
+        (source / "one" / "SKILL.md").write_text("required")
+        (source / "codex-core-skills.txt").write_text("one\n")
+        (dest / "one").mkdir(parents=True)
+        (dest / "one" / "SKILL.md").write_text("foreign")
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 7
+    assert "incomplete" in out.getvalue() and "Codex runtime ready" not in out.getvalue()
+    if failure == "conflict":
+        assert (dest / "one" / "SKILL.md").read_text() == "foreign"
+        (dest / "one").rename(dest / "operator-one")
+    else:
+        (source / "one").mkdir(parents=True)
+        (source / "one" / "SKILL.md").write_text("required")
+        (source / "codex-core-skills.txt").write_text("one\n")
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    assert "Codex runtime ready" in out.getvalue()
+
+
+def _klabauter_layout(tmp_path, monkeypatch, with_skills):
+    """A klabauter-shaped engine: no <engine>/coordinator/skills; skills (when present) under templates/ beside it."""
+    klab = tmp_path / "klab"
+    monkeypatch.setattr(ui, "SKILLS_ROOT", klab / "coordinator" / "skills")
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    monkeypatch.setattr(ui, "_content_root_pointer", lambda: (None, []))
+    skills = klab / "templates" / "skills"
+    if with_skills:
+        (skills / "one").mkdir(parents=True)
+        (skills / "one" / "SKILL.md").write_text("required")
+        (skills / "codex-core-skills.txt").write_text("one\n")
+    return skills
+
+
+def test_codex_enrollment_without_plugin_root_finds_skills_beside_install(runtime_box, monkeypatch):
+    root, _ = runtime_box
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", _REAL_SEED_STANDING_DOCTRINE)
+    _klabauter_layout(runtime_box[0].parent, monkeypatch, with_skills=True)
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    assert (Path.home() / ".agents" / "skills" / "one" / "SKILL.md").exists()
+    assert "Codex runtime ready" in out.getvalue()
+
+
+def test_codex_enrollment_installs_skills_from_the_pointers_coordinator_skills_without_warn(runtime_box, monkeypatch):
+    root, _ = runtime_box
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", _REAL_SEED_STANDING_DOCTRINE)
+    _klabauter_layout(runtime_box[0].parent, monkeypatch, with_skills=False)
+    doe = runtime_box[0].parent / "doe"
+    (doe / "coordinator" / "skills" / "one").mkdir(parents=True)
+    (doe / "coordinator" / "skills" / "one" / "SKILL.md").write_text("required")
+    monkeypatch.setattr(ui, "_content_root_pointer", lambda: (str(doe), ["pointer-file"]))
+    monkeypatch.setattr(ui, "PLUGIN_ROOT", runtime_box[0].parent / "no-doctrine-beside-install")
+    out = io.StringIO()
+    assert ui._seed_standing_doctrine(out, True, False, root / "c-rules", root / "a-rules", Path.home() / ".agents" / "skills",
+                                      root / "skills.json") == ["codex coordinator doctrine"]
+    assert "skills not installed" not in out.getvalue()
+    assert (Path.home() / ".agents" / "skills" / "one" / "SKILL.md").exists()
+
+
+def test_skills_root_miss_names_every_candidate_and_a_named_plugin_root_is_unchanged(runtime_box, monkeypatch):
+    root, _ = runtime_box
+    skills = _klabauter_layout(runtime_box[0].parent, monkeypatch, with_skills=False)
+    found, detail = ui.resolve_skills_root()
+    assert found is None
+    assert str(skills) in detail and str(ui.SKILLS_ROOT) in detail and "pointer" in detail
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", _REAL_SEED_STANDING_DOCTRINE)
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 7
+    assert str(skills) in out.getvalue()
+    named = root / "named" / "plugin"
+    assert ui.resolve_skills_root(str(named)) == (named / "skills", f"--plugin-root {named}")
+
+
+@pytest.mark.parametrize("command", [
+    'echo "unimatrix-codex-hook-sessionstart.py"',
+    '"/foreign tool/echo" "unimatrix-host-guard.py"',
+    'python -c "print(123)" unimatrix-codex-hook-sessionstart.py',
+    'python foreign.py unimatrix-codex-hook-sessionstart.py',
+    'echo unimatrix-host-guard.py.backup',
+])
+def test_codex_hook_merge_and_uninstall_preserve_argument_mentions(tmp_path, command):
+    hp = tmp_path / "hooks.json"
+    foreign = {"matcher": "*", "operator": "retain", "hooks": [{"type": "command", "command": command}]}
+    owned = ui.codex_hook_events(tmp_path / "new path", "old-engine")["SessionStart"]
+    mixed = {**foreign, "hooks": foreign["hooks"] + owned["hooks"]}
+    hp.write_text(json.dumps({"operator": True, "hooks": {"SessionStart": [foreign, mixed]}}))
+    ui.seed_codex_hook(hp, tmp_path / "new path")
+    assert json.loads(hp.read_text())["hooks"]["SessionStart"][:2] == [foreign, foreign]
+    assert ui.seed_codex_hook(hp, tmp_path / "new path") == "present"
+    ui.seed_codex_hook(hp, tmp_path / "new path", "new-engine")
+    assert ui.unseed_codex_hook(hp, tmp_path / "new path") == "removed"
+    assert json.loads(hp.read_text()) == {"operator": True, "hooks": {"SessionStart": [foreign, foreign]}}
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_codex_hook_full_script_identity_preserves_foreign_groups(tmp_path, windows):
+    hp = tmp_path / "hooks.json"
+    dest = tmp_path / "installed path"
+    script = ui.CODEX_SESSIONSTART_SCRIPT
+    if windows:
+        foreign_command = f'"C:\\Python Home\\python.exe" "C:\\foreign path\\{script}"'
+    else:
+        foreign_command = f'python "/foreign path/{script}"'
+    foreign = {"matcher": "*", "operator": {"keep": True}, "hooks": [
+        {"type": "command", "command": foreign_command}]}
+    # Earlier installers emitted Windows backslashes and double-quoted script paths.
+    legacy = {"type": "command", "command": f'python "{str(dest / script).replace(chr(47), chr(92))}"'}
+    mixed = {**foreign, "hooks": [*foreign["hooks"], legacy]}
+    hp.write_text(json.dumps({"hooks": {"SessionStart": [foreign, mixed]}}))
+    ui.seed_codex_hook(hp, dest)
+    assert _hooks_file(hp)["hooks"]["SessionStart"][:2] == [foreign, foreign]
+    assert ui.seed_codex_hook(hp, dest) == "present"
+    assert len(ui._codex_expected_handlers(hp, dest)) == 11
+    assert ui.unseed_codex_hook(hp, dest) == "removed"
+    assert _hooks_file(hp) == {"hooks": {"SessionStart": [foreign, foreign]}}
+
+
+def test_codex_hook_windows_target_uses_full_case_insensitive_identity():
+    dest = r'C:\Users\Operator\Settings Home\unimatrix'
+    handler = {"command": r'"C:\Python Home\python.exe" -u "c:\users\operator\settings home\unimatrix\Unimatrix-Codex-Hook-SessionStart.PY"'}
+    assert ui._codex_handler_script(handler, dest) == ui.CODEX_SESSIONSTART_SCRIPT
+    handler["command"] = handler["command"].replace('settings home', 'foreign home')
+    assert ui._codex_handler_script(handler, dest) is None
+
+
+def test_codex_uninstall_unc_share_keeps_foreign_handler(tmp_path):
+    hp = tmp_path / "hooks.json"
+    dest = r"\\Fleet\Profiles\Settings Home\unimatrix"
+    owned = {"command": rf'python.exe "{dest.upper()}\{ui.CODEX_SESSIONSTART_SCRIPT.upper()}"'}
+    foreign = {"command": owned["command"].replace("PROFILES", "BACKUPS")}
+    hp.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [owned, foreign]}]}}))
+    assert ui.unseed_codex_hook(hp, dest) == "removed"
+    assert _hooks_file(hp)["hooks"]["SessionStart"] == [{"hooks": [foreign]}]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX path identity")
+def test_codex_double_slash_posix_destination_preserves_case():
+    dest = "//fleet/Profiles"
+    handler = {"command": f"python //fleet/profiles/{ui.CODEX_SESSIONSTART_SCRIPT}"}
+    assert ui._codex_handler_script(handler, dest) is None
+
+
+@pytest.mark.parametrize("uninstall", [False, True])
+def test_codex_hooks_detect_intervening_foreign_edit(tmp_path, monkeypatch, uninstall):
+    hp = tmp_path / "hooks.json"
+    ui.seed_codex_hook(hp, tmp_path / "initial")
+    original = ui._codex_ours
+    foreign = {"hooks": {"SessionStart": [{"hooks": [{"command": "foreign edit"}]}]}}
+
+    def edited(group, dest_dir=None):
+        hp.write_text(json.dumps(foreign))
+        return original(group, dest_dir)
+
+    monkeypatch.setattr(ui, "_codex_ours", edited)
+    with pytest.raises(ValueError, match="drift"):
+        if uninstall:
+            ui.unseed_codex_hook(hp, tmp_path / "initial")
+        else:
+            ui.seed_codex_hook(hp, tmp_path / "new")
+    assert json.loads(hp.read_text()) == foreign
+
+
+def test_runtime_enrollment_names_each_drifted_hook_entry(runtime_box):
+    root, hp = runtime_box
+    assert ui.enroll_codex_runtime(root, consent=True) == 0
+    data = json.loads(hp.read_text())
+    data["hooks"]["SessionStart"] = [g for g in data["hooks"]["SessionStart"] if not ui._codex_ours(g, ui.settings_home() / "unimatrix")]
+    hp.write_text(json.dumps(data), encoding="utf-8")
+
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, check=True, out=out) == 0
+    lines = [l for l in out.getvalue().splitlines() if "hook SessionStart drift" in l]
+    assert len(lines) == 1 and str(hp) in lines[0] and "no managed entry" in lines[0]
+    assert not any("hook PreToolUse drift" in l for l in out.getvalue().splitlines())
+
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    assert "hook SessionStart drift" in out.getvalue()
+    assert "Codex runtime ready" in out.getvalue()
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    assert "drift in" not in out.getvalue()
+
+
+def test_runtime_enrollment_converges_stale_hook_and_dead_mcp_with_backups_and_keeps_foreign(runtime_box):
+    root, hp = runtime_box
+    assert ui.enroll_codex_runtime(root, consent=True) == 0
+    dest = ui.settings_home() / "unimatrix"
+    data = json.loads(hp.read_text())
+    foreign = {"matcher": "", "hooks": [{"type": "command", "command": "/opt/operator/own-hook.sh"}]}
+    owned = [g for g in data["hooks"]["PreToolUse"] if ui._codex_ours(g, dest)]
+    assert len(owned) == 1
+    stale = json.loads(json.dumps(owned[0]))
+    stale["hooks"][0]["command"] += " --stale-flag"
+    data["hooks"]["PreToolUse"] = [foreign, stale]
+    hp.write_text(json.dumps(data), encoding="utf-8")
+    config = hp.with_name("config.toml")
+    dead = str(root / "gone" / "example-retrieval-repo-mcp")
+    config.write_text(f'[mcp_servers."project-rag"]\ncommand = {json.dumps(dead)}\nargs = []\ntool_timeout_sec = 120\n', encoding="utf-8")
+
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    text = out.getvalue()
+    assert "Codex runtime: hooks=drift mcp=would-replace" in text
+    assert any("hook PreToolUse drift" in l and "differs from the generated entry" in l and str(hp) in l for l in text.splitlines())
+    assert any("missing launcher" in l and dead in l for l in text.splitlines())
+    assert text.rstrip().endswith("Codex runtime ready")
+    assert list(hp.parent.glob("hooks.json.bak-*")) and list(hp.parent.glob("config.toml.bak-*"))
+    after = json.loads(hp.read_text())["hooks"]["PreToolUse"]
+    assert foreign in after and stale not in after
+    assert len([g for g in after if ui._codex_ours(g, dest)]) == 1
+    assert "example-retrieval-repo-mcp" not in config.read_text() and "url =" in config.read_text()
+
+
+def test_runtime_enrollment_leaves_unprovable_foreign_hook_and_live_foreign_mcp_untouched(runtime_box):
+    root, hp = runtime_box
+    hp.parent.mkdir(parents=True, exist_ok=True)
+    foreign = {"matcher": "", "hooks": [{"type": "command", "command": "/opt/operator/own-hook.sh"}]}
+    hp.write_text(json.dumps({"hooks": {"SessionStart": [foreign]}}), encoding="utf-8")
+    config = hp.with_name("config.toml")
+    live = root / "live-launcher"
+    live.parent.mkdir(parents=True, exist_ok=True)
+    live.write_text("x")
+    body = f'[mcp_servers."project-rag"]\ncommand = {json.dumps(str(live))}\nargs = []\n'
+    config.write_text(body, encoding="utf-8")
+
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    assert out.getvalue().rstrip().endswith("Codex runtime enrolled; example-retrieval-repo MCP entry unverified")
+    assert "mcp=drift" in out.getvalue() and "not overwritten" in out.getvalue()
+    assert foreign in json.loads(hp.read_text())["hooks"]["SessionStart"]
+    assert body in config.read_text()
+    assert not list(hp.parent.glob("config.toml.bak-*"))
 
 
 def test_strict_host_reports_completed_operations_on_apply_repeat_and_failure(runtime_box, monkeypatch):
@@ -1148,7 +1612,7 @@ def test_runtime_enrollment_uses_selected_homes_and_leaves_defaults(runtime_box,
     default.mkdir()
     sentinel = default / "config.toml"
     sentinel.write_bytes(b'model = "default-home-sentinel"\n')
-    default_settings = Path.home() / ".coordinator-claude-settings"
+    default_settings = Path.home() / ".agent-coordinator-settings"
     default_settings.mkdir()
     settings_sentinel = default_settings / "sentinel"
     settings_sentinel.write_bytes(b"unchanged")
@@ -1167,7 +1631,7 @@ def test_runtime_enrollment_uses_selected_homes_and_leaves_defaults(runtime_box,
     assert list(default_settings.iterdir()) == [settings_sentinel]
 
 
-@pytest.mark.parametrize("failure", ["absent", "lifecycle", "trust", "doctrine", "malformed", "mcp-drift"])
+@pytest.mark.parametrize("failure", ["absent", "lifecycle", "trust", "doctrine", "malformed"])
 def test_runtime_readiness_failure_is_nonzero(runtime_box, monkeypatch, failure):
     root, hp = runtime_box
     if failure == "absent":
@@ -1180,9 +1644,9 @@ def test_runtime_readiness_failure_is_nonzero(runtime_box, monkeypatch, failure)
         monkeypatch.setattr(ui, "_seed_standing_doctrine", lambda *a: ["doctrine"])
     else:
         hp.parent.mkdir()
-        hp.with_name("config.toml").write_text("[broken" if failure == "malformed" else '[mcp_servers.project-rag]\nurl = "foreign"\n', encoding="utf-8")
+        hp.with_name("config.toml").write_text("[broken", encoding="utf-8")
     assert ui.enroll_codex_runtime(root, consent=True) != 0
-    if failure in ("absent", "lifecycle", "malformed", "mcp-drift"):
+    if failure in ("absent", "lifecycle", "malformed"):
         assert not hp.exists()
 
 
@@ -1205,6 +1669,16 @@ def test_enrolled_update_uses_shared_runtime_callable(monkeypatch, tmp_path):
     monkeypatch.setattr(ui, "enroll_codex_runtime", lambda root, **kw: seen.append((root, kw)) or 7)
     assert ui.main(["--install", "--hosts", "codex", "--enroll-runtime"], out=io.StringIO()) == 7
     assert len(seen) == 1 and seen[0][1]["consent"] is True
+
+
+def _assert_managed_skills_root(rules: str, expected: Path) -> None:
+    _, begin, rest = rules.partition(ui.DOCTRINE_BEGIN)
+    block, end, _ = rest.partition(ui.DOCTRINE_END)
+    assert begin and end
+    assert expected.is_absolute()
+    assert f"`{expected}`" in block
+    assert f"`{expected}/<name>/SKILL.md`" in block
+    assert not re.search(r"\{[A-Z_]+\}", block)
 
 
 def test_strict_codex_cli_honors_relative_plugin_root_from_later_project(runtime_box, monkeypatch):
@@ -1233,8 +1707,8 @@ def test_strict_codex_cli_honors_relative_plugin_root_from_later_project(runtime
     rules = override.read_text(encoding="utf-8")
     assert "Operator override." in rules and ui._seed().DOCTRINE_BEGIN in rules
     assert not override.with_name("AGENTS.md").exists()
-    catalog = Path(re.search(r"The full skill catalog is `([^`]+)`", rules).group(1))
-    assert catalog.is_absolute() and catalog == plugin / "skills"
+    catalog = plugin / "skills"
+    _assert_managed_skills_root(rules, catalog)
     assert (catalog / "plan" / "SKILL.md").read_text(encoding="utf-8") == "on-demand plan"
     core_skill = Path.home() / ".agents" / "skills" / "one" / "SKILL.md"
     assert core_skill.read_text(encoding="utf-8") == "# one\n"
@@ -1455,13 +1929,11 @@ def test_doctrine_reinstall_is_idempotent_and_keeps_foreign_text(tmp_path):
 def test_rendered_doctrine_binds_skills_root_to_the_named_skills_tree_and_leaves_no_token(tmp_path):
     skills = tmp_path / "plugin" / "skills"
     block = ui.render_peer_doctrine(tmp_path, skills_root=skills)
-    assert f"The full skill catalog is `{skills}`" in block
-    assert f"read `{skills}/<name>/SKILL.md`" in block
-    assert not re.search(r"\{[A-Z_]+\}", block)
+    _assert_managed_skills_root(block, skills)
 
 
 def test_rendered_doctrine_defaults_skills_root_to_the_installers_skills_tree(tmp_path):
-    assert f"The full skill catalog is `{ui.SKILLS_ROOT}`" in ui.render_peer_doctrine(tmp_path)
+    _assert_managed_skills_root(ui.render_peer_doctrine(tmp_path), ui.SKILLS_ROOT)
 
 
 def test_doctrine_uninstall_removes_only_the_block(tmp_path):
@@ -1535,13 +2007,66 @@ def test_grok_install_seeds_core_skills_into_grok_home_skills_and_uninstall_remo
     dest = tmp_path / "grokhome" / "skills"
     buf = io.StringIO()
     assert ui.main(["--install", "--hosts", "grok"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0
-    assert f"grok skills available 2 in {dest}" in buf.getvalue()
+    count = re.search(rf"grok skills available (\d+) in {re.escape(str(dest))}", buf.getvalue())
+    assert count and int(count.group(1)) >= 3, buf.getvalue()
     assert (dest / "pickup" / "SKILL.md").is_file() and (dest / "sizing" / "SKILL.md").is_file()
-    assert not (dest / "not-core").exists()
+    assert (dest / "not-core" / "SKILL.md").is_file()
     buf = io.StringIO()
     assert ui.main(["--uninstall", "--hosts", "grok"], dest_dir=tmp_path / "dest", out=buf) == 0
     assert "grok skills" in buf.getvalue()
     assert not (dest / "pickup").exists() and not (dest / "sizing").exists()
+
+
+def _grok_plugin_box(monkeypatch, tmp_path, exposed):
+    """A grok home whose registry lists the coordinator plugin; `exposed` gives its installed copy per-skill dirs."""
+    _stub_src(monkeypatch, tmp_path)
+    _home(monkeypatch, tmp_path)
+    grok = tmp_path / "grokhome"
+    monkeypatch.setenv("GROK_HOME", str(grok))
+    skills = ui.SKILLS_ROOT
+    (skills / "pickup").mkdir()
+    (skills / "pickup" / "SKILL.md").write_text("# pickup\n", encoding="utf-8")
+    (skills.parent / ".claude-plugin").mkdir(exist_ok=True)
+    (skills.parent / ".claude-plugin" / "plugin.json").write_text('{"name": "coordinator"}', encoding="utf-8")
+    installed = grok / "installed-plugins" / "coordinator-x"
+    (installed / "skills" / "pickup").mkdir(parents=True, exist_ok=exposed)
+    if exposed:
+        (installed / "skills" / "pickup" / "SKILL.md").write_text("# pickup\n", encoding="utf-8")
+    registry = {"version": 1, "repos": {"coordinator-x": {"path": str(installed), "plugins": {"coordinator": {}}}}}
+    (grok / "installed-plugins" / "registry.json").write_text(json.dumps(registry), encoding="utf-8")
+    dest = grok / "skills"
+    (dest / "pickup").mkdir(parents=True)
+    (dest / "pickup.coordinator-managed").write_text(ui._seed()._MARKER_TEXT, encoding="utf-8")
+    (dest / "mine").mkdir()
+    (dest / "mine" / "SKILL.md").write_text("# mine\n", encoding="utf-8")
+    return dest
+
+
+def test_grok_install_prunes_seeded_skills_when_the_coordinator_plugin_exposes_them(monkeypatch, tmp_path):
+    dest = _grok_plugin_box(monkeypatch, tmp_path, exposed=True)
+    buf = io.StringIO()
+    assert ui.main(["--install", "--hosts", "grok"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0, buf.getvalue()
+    assert "grok skills exposed by the coordinator plugin" in buf.getvalue()
+    assert not list(dest.glob("*.coordinator-managed")) and not (dest / "pickup").exists()
+    assert (dest / "mine" / "SKILL.md").is_file()
+
+
+def test_grok_install_still_seeds_when_the_plugin_copy_exposes_no_skills(monkeypatch, tmp_path):
+    dest = _grok_plugin_box(monkeypatch, tmp_path, exposed=False)
+    buf = io.StringIO()
+    assert ui.main(["--install", "--hosts", "grok"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0, buf.getvalue()
+    assert "grok skills available" in buf.getvalue()
+    assert (dest / "pickup.coordinator-managed").is_file() and (dest / "pickup").resolve() == (ui.SKILLS_ROOT / "pickup").resolve()
+    assert (dest / "mine" / "SKILL.md").is_file()
+
+
+def test_grok_install_still_seeds_when_the_registry_is_unreadable(monkeypatch, tmp_path):
+    dest = _grok_plugin_box(monkeypatch, tmp_path, exposed=True)
+    (tmp_path / "grokhome" / "installed-plugins" / "registry.json").write_text("{not json", encoding="utf-8")
+    buf = io.StringIO()
+    assert ui.main(["--install", "--hosts", "grok"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0, buf.getvalue()
+    assert "grok skills available" in buf.getvalue()
+    assert (dest / "pickup.coordinator-managed").is_file()
 
 
 def test_install_without_grok_host_seeds_no_grok_skills(monkeypatch, tmp_path):
@@ -1572,6 +2097,24 @@ def test_missing_peer_doctrine_template_flags_grok_partial(monkeypatch, tmp_path
     buf = io.StringIO()
     rc = ui.main(["--install", "--hosts", "grok"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf)
     assert rc == 7 and "not installed: grok peer doctrine" in buf.getvalue()
+
+
+def test_shipped_peer_doctrine_template_carries_the_off_box_line_without_naming_a_family():
+    text = ui.PEER_DOCTRINE_TEMPLATE.read_text(encoding="utf-8")
+    line = next((l for l in text.splitlines() if l.startswith("Off-box peers:")), None)
+    assert line is not None and "coordinator:live-peers" in line
+    assert not any(f in line.lower() for f in ("codex", "agy", "grok"))
+
+
+def test_peer_doctrine_template_policy_strict_by_default_and_packaged_when_optional(tmp_path):
+    root = tmp_path / "plugin-without-template"
+    root.mkdir()
+    assert ui._peer_doctrine_template(root) == root / "templates" / "unimatrix" / "peer-doctrine.md"
+    assert ui._peer_doctrine_template(root, optional=True) is None
+    shipped = root / "templates" / "unimatrix" / "peer-doctrine.md"
+    shipped.parent.mkdir(parents=True)
+    shipped.write_text("x", encoding="utf-8")
+    assert ui._peer_doctrine_template(root, optional=True) == shipped
 
 
 def test_install_copies_send_script_when_present(monkeypatch, tmp_path):
@@ -1621,7 +2164,7 @@ def _default_install(monkeypatch, tmp_path, argv=("--install",)):
 
 
 def test_default_install_registers_guards_doctrine_and_skills(monkeypatch, tmp_path, _engine):
-    # claude-klabauter carries no global-doctrine/ tree: a minimal one stands in for the doctrine source.
+    # agent-klabauter carries no global-doctrine/ tree: a minimal one stands in for the doctrine source.
     doc = tmp_path / "doctrine-root" / "global-doctrine"
     (doc / "rules").mkdir(parents=True)
     (doc / "CLAUDE.md").write_text("# doctrine\n", encoding="utf-8")
@@ -1637,9 +2180,9 @@ def test_default_install_registers_guards_doctrine_and_skills(monkeypatch, tmp_p
     assert guard["matcher"] == ".*"
     handler = guard["hooks"][0]
     assert "unimatrix-host-guard.py" in handler["command"] and "--host codex" in _shown(handler["command"])
-    assert _fwd(_engine) in _shown(handler["command"]) and isinstance(handler["timeout"], int)
+    assert _fwd(_engine) not in _shown(handler["command"]) and isinstance(handler["timeout"], int)
     agy = _hooks_file(home / ".gemini" / "config" / "hooks.json")[ui.AGY_HOOK_KEY]
-    assert len(agy["PreToolUse"]) == 1 and _fwd(_engine) in _shown(agy["PreToolUse"][0]["hooks"][0]["command"])
+    assert len(agy["PreToolUse"]) == 1 and _fwd(_engine) not in _shown(agy["PreToolUse"][0]["hooks"][0]["command"])
     assert "hooks" not in agy["SessionStart"][0] and agy["SessionStart"][0]["type"] == "command"
     for rules in (home / ".codex" / "AGENTS.md", home / ".gemini" / "GEMINI.md"):
         text = rules.read_text(encoding="utf-8")
@@ -1715,8 +2258,8 @@ def test_reinstall_with_changed_engine_root_updates_guard(monkeypatch, tmp_path)
     buf = io.StringIO()
     assert ui.main(["--install"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0
     codex = _hooks_file(home / ".codex" / "hooks.json")["hooks"]
-    assert len(codex["PreToolUse"]) == 1 and _fwd(other) in _shown(codex["PreToolUse"][0]["hooks"][0]["command"])
-    assert "codex hook updated" in buf.getvalue()
+    assert len(codex["PreToolUse"]) == 1 and _fwd(other) not in _shown(codex["PreToolUse"][0]["hooks"][0]["command"])
+    assert "codex hook present" in buf.getvalue() and "governance engine root: " + str(other) in buf.getvalue()
 
 
 def test_plain_install_no_claude_on_path_hosts_skip_gate_but_bare_install_refuses(monkeypatch, tmp_path):
@@ -1770,9 +2313,10 @@ def test_hook_command_parses_to_one_argv_under_bash_and_pwsh(monkeypatch, tmp_pa
     monkeypatch.setattr(ui, "_console_python", lambda: py.name)
     env = dict(os.environ, PATH=str(py.parent) + os.pathsep + os.environ.get("PATH", ""))
     engine = str(tmp_path / "engine root").replace("/", os.sep)
-    command = ui._hook_command(dest, "echo_argv.py", "--host", "grok", *ui._engine_args(engine))
+    command = ui._hook_command(dest, "echo_argv.py", "--host", "grok", "--engine-root", engine)
     assert "\\" not in command
     assert _run_in_shell(shell, command, env) == ["--host", "grok", "--engine-root", engine.replace("\\", "/")]
+    assert ui._engine_args(engine) == ()
 
 
 def test_interpreter_with_a_space_takes_its_short_form_and_is_quoted_only_without_one(monkeypatch):
@@ -1806,23 +2350,22 @@ def test_agy_hook_commands_carry_no_backslash_on_any_os(tmp_path):
     assert len(commands) == 5 and all("\\" not in c for c in commands)
 
 
-def test_tui_status_command_has_no_backslash_for_bash_to_strip(monkeypatch):
-    monkeypatch.setattr(ui, "_console_python", lambda: "\\py\\python.exe")
-    for root in ("\\eng\\root", None):
-        cmd = ui._tui_status_command("grok", root)
+def test_tui_status_command_has_no_backslash_for_bash_to_strip(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "settings_home", lambda: Path("C:\\Users\\me\\.coordinator-claude-settings"))  # abs-path-ok: carve-out=coordinator-bin-tests-statusline-door-mirror-fixtures
+    for host in ("grok", "agy"):
+        cmd = ui._tui_status_command(host, platform="nt")
         assert "\\" not in cmd
-        assert ui._status_command_ours({"command": cmd}, "grok")
+        assert ui._status_command_ours({"command": cmd}, host)
 
 
 def test_tui_status_command_quotes_short_and_spaced_arguments(monkeypatch):
-    spaced = "C:\\Program Files\\py\\python.exe"
-    monkeypatch.setattr(ui, "_console_python", lambda: spaced)
-    monkeypatch.setattr(ui, "_short_path", lambda p: p.replace("Program Files", "PROGRA~1"))
-    cmd = ui._tui_status_command("agy", "C:\\Program Files\\eng", "C:\\Program Files\\u")
-    assert shlex.split(cmd) == ["C:/PROGRA~1/py/python.exe", "C:/PROGRA~1/u/unimatrix-tui-status-launch.py", "C:/PROGRA~1/eng", "agy"]
-    assert "-c" not in cmd.split()
+    monkeypatch.setattr(ui, "settings_home", lambda: Path("C:\\Users\\Jo Do\\.coordinator-claude-settings"))  # abs-path-ok: carve-out=coordinator-bin-tests-statusline-door-mirror-fixtures
+    monkeypatch.setattr(ui, "_short_path", lambda p: p.replace("Jo Do", "JODO~1"))
+    assert shlex.split(ui._tui_status_command("agy", platform="nt")) == [
+        "C:/Users/JODO~1/.coordinator-claude-settings/bin/statusline.exe", "agy"]  # abs-path-ok: carve-out=coordinator-bin-tests-statusline-door-mirror-fixtures
     monkeypatch.setattr(ui, "_short_path", lambda p: p)
-    assert shlex.split(ui._tui_status_command("agy", "C:\\Program Files\\eng", "C:\\Program Files\\u")) == ["C:/Program Files/py/python.exe", "C:/Program Files/u/unimatrix-tui-status-launch.py", "C:/Program Files/eng", "agy"]
+    assert shlex.split(ui._tui_status_command("agy", platform="nt")) == [
+        "C:/Users/Jo Do/.coordinator-claude-settings/bin/statusline.exe", "agy"]  # abs-path-ok: carve-out=coordinator-bin-tests-statusline-door-mirror-fixtures
 
 
 def test_hook_command_is_forward_slash_quoted_and_old_forms_are_still_claimed(monkeypatch, tmp_path):
@@ -1844,11 +2387,22 @@ def _grok_guard_commands(hooks_file):
     return [(g.get("matcher"), h["command"]) for g in groups for h in g["hooks"]]
 
 
-def test_hosts_grok_ships_the_adapter_and_registers_only_the_grok_pretooluse_hook(monkeypatch, tmp_path):
+@pytest.mark.parametrize("scripts", [
+    (),
+    ("grok-session-start.py",),
+    ("grok-session-context.py",),
+    ("grok-session-start.py", "grok-session-context.py"),
+])
+def test_hosts_grok_ships_the_adapter_and_registers_available_hooks(monkeypatch, tmp_path, scripts):
     _stub_src(monkeypatch, tmp_path)
     home = _home(monkeypatch, tmp_path)
     monkeypatch.delenv("GROK_HOME", raising=False)
     monkeypatch.setattr(ui.shutil, "which", lambda name: None)
+    script_dir = ui.PLUGIN_ROOT / "hooks" / "scripts"
+    if scripts:
+        script_dir.mkdir(parents=True)
+    for name in scripts:
+        (script_dir / name).touch()
     (home / ".grok").mkdir()
     dest = tmp_path / "d"
     buf = io.StringIO()
@@ -1859,8 +2413,18 @@ def test_hosts_grok_ships_the_adapter_and_registers_only_the_grok_pretooluse_hoo
     assert not (home / ".gemini").exists()
     assert tomllib.loads((home / ".grok" / "config.toml").read_text())["ui"]["status_line"]["type"] == "command"
     assert not (home / ".grok" / "hooks.json").exists()
-    ((matcher, command),) = _grok_guard_commands(home / ".grok" / "hooks" / "coordinator.json")
+    hooks_file = home / ".grok" / "hooks" / "coordinator.json"
+    ((matcher, command),) = _grok_guard_commands(hooks_file)
     assert "unimatrix-host-guard.py" in command and "--host grok" in _shown(command)
+    events = json.loads(hooks_file.read_text(encoding="utf-8"))["hooks"]
+    if len(scripts) == 2:
+        group, = events["SessionStart"]
+        assert set(group) == {"hooks"}
+        handler, = group["hooks"]
+        assert handler["type"] == "command" and handler["timeout"] == 15
+        assert shlex.split(handler["command"])[1:] == [(script_dir / scripts[0]).as_posix()]
+    else:
+        assert "SessionStart" not in events
     for tool in ("Bash", "run_command", "Edit", "Write", "MultiEdit", "NotebookEdit", "edit_file", "write_file",
                  "read_file", "spawn_subagent"):
         assert tool in matcher.split("|")
@@ -1904,6 +2468,61 @@ def test_uninstall_removes_only_the_grok_hook_entry(tmp_path):
     rc = ui.main(["--uninstall", "--hosts", "grok"], out=buf, hooks_path=tmp_path / "h.json")
     assert rc == 0 and "grok hook removed" in buf.getvalue()
     assert json.loads(ghp.read_text(encoding="utf-8")) == foreign
+
+
+def test_grok_sessionstart_replaces_duplicates_and_uninstalls_only_owned_handlers(monkeypatch, tmp_path):
+    plugin = tmp_path / "plugin with spaces"
+    monkeypatch.setattr(ui, "PLUGIN_ROOT", plugin)
+    script_dir = plugin / "hooks" / "scripts"
+    script_dir.mkdir(parents=True)
+    for name in ("grok-session-start.py", "grok-session-context.py"):
+        (script_dir / name).touch()
+    monkeypatch.setattr(ui, "_console_python", lambda: "python.exe")
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "grok-home"))
+    ghp = ui.grok_hooks_path()
+    ghp.parent.mkdir(parents=True)
+    foreign = {"type": "command", "command": "python /foreign/grok-session-start.py.backup"}
+    owned = {"type": "command", "command": "python /old/hooks/scripts/grok-session-start.py"}
+    foreign_handler = {**owned, "type": "custom"}
+    current = {"hooks": [{"type": "command", "timeout": 15,
+                         "command": f"python.exe '{(script_dir / 'grok-session-start.py').as_posix()}'"}]}
+    mixed = {"matcher": "new", "custom": True, "hooks": [foreign, foreign_handler, owned]}
+    kept = {**mixed, "hooks": [foreign, foreign_handler]}
+    unrelated = {"hooks": [foreign]}
+    data = {"theme": "x", "hooks": {"SessionStart": [mixed, current, current], "Stop": [unrelated]}}
+    ghp.write_text(json.dumps(data), encoding="utf-8")
+
+    assert ui.seed_grok_hook(ghp, tmp_path) == "updated"
+    once = ghp.read_bytes()
+    assert json.loads(once)["hooks"]["SessionStart"] == [kept, current]
+    assert ui.seed_grok_hook(ghp, tmp_path) == "present"
+    assert ghp.read_bytes() == once
+
+    (script_dir / "grok-session-context.py").unlink()
+    assert ui.seed_grok_hook(ghp, tmp_path) == "updated"
+    assert json.loads(ghp.read_bytes())["hooks"]["SessionStart"] == [kept]
+    assert len(_grok_guard_commands(ghp)) == 1
+    (script_dir / "grok-session-context.py").touch()
+    assert ui.seed_grok_hook(ghp, tmp_path) == "updated"
+    assert ui.main(["--uninstall", "--hosts", "grok"], dest_dir=tmp_path, out=io.StringIO()) == 0
+    assert json.loads(ghp.read_bytes()) == {"theme": "x", "hooks": {
+        "SessionStart": [kept], "Stop": [unrelated],
+    }}
+
+
+def test_grok_seed_preserves_non_list_sessionstart_and_installs_guard(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "PLUGIN_ROOT", tmp_path)
+    scripts = tmp_path / "hooks" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("grok-session-start.py", "grok-session-context.py"):
+        (scripts / name).touch()
+    path = tmp_path / "coordinator.json"
+    foreign = {"custom": True}
+    path.write_text(json.dumps({"hooks": {"SessionStart": foreign}}), encoding="utf-8")
+
+    assert ui.seed_grok_hook(path, tmp_path) == "added"
+    assert len(_grok_guard_commands(path)) == 1
+    assert json.loads(path.read_bytes())["hooks"]["SessionStart"] == foreign
 
 
 def _stale_grok_file(path, foreign):
@@ -1955,9 +2574,12 @@ def test_main_refresh_hooks_rerenders_a_stale_grok_file_without_install(tmp_path
 def test_seed_grok_hook_heals_a_stale_engine_root_and_uninstall_empties_it(tmp_path):
     ghp = tmp_path / "hooks.json"
     assert ui.seed_grok_hook(ghp, tmp_path, "/old") == "created"
+    stale = json.loads(ghp.read_text(encoding="utf-8"))
+    stale["hooks"]["PreToolUse"][-1]["hooks"][0]["command"] += " --engine-root /old"
+    ghp.write_text(json.dumps(stale), encoding="utf-8")
     assert ui.seed_grok_hook(ghp, tmp_path, "/new") == "updated"
     ((_, command),) = _grok_guard_commands(ghp)
-    assert "/new" in command and "/old" not in command
+    assert "/new" not in command and "/old" not in command
     assert ui.unseed_grok_hook(ghp) == "removed"
     assert json.loads(ghp.read_text(encoding="utf-8")) == {}
     assert ui.unseed_grok_hook(ghp) == "absent"
@@ -2289,7 +2911,7 @@ def test_main_success_says_wiring_verified_and_enforcement_unverified(monkeypatc
 
 # Split so the publish rename (authoring key -> published key) cannot collapse the two
 # registry keys into one: a repeated keyword is a SyntaxError in the published mirror.
-_AUTHORING_KEY = "project_" + "claude-klabauter"
+_AUTHORING_KEY = "project_" + "agent-klabauter"
 
 
 def _registry(monkeypatch, tmp_path, **repos):
@@ -2310,21 +2932,21 @@ def _stamped_root(path):
 def test_resolver_returns_published_klabauter_never_the_authoring_checkout(monkeypatch, tmp_path):
     klabauter = _stamped_root(tmp_path / "klabauter")
     authoring = _stamped_root(tmp_path / "authoring")
-    _registry(monkeypatch, tmp_path, **{"claude_klabauter": klabauter, _AUTHORING_KEY: authoring})
+    _registry(monkeypatch, tmp_path, **{"agent_klabauter": klabauter, _AUTHORING_KEY: authoring})
     monkeypatch.setattr(ui, "PLUGIN_ROOT", tmp_path / "std-doctrine" / "coordinator")
     root, prov = _REAL_RESOLVE()
-    assert root == str(klabauter) and "repos.claude_klabauter" in prov
+    assert root == str(klabauter) and "repos.agent_klabauter" in prov
 
 
 @pytest.mark.parametrize("repos", ["none", "unstamped", "authoring-only"])
 def test_resolver_refuses_naming_the_key_when_klabauter_is_not_published(monkeypatch, tmp_path, repos):
     authoring = _stamped_root(tmp_path / "authoring")
     kwargs = {"none": {}, "authoring-only": {_AUTHORING_KEY: authoring},
-              "unstamped": {"claude_klabauter": tmp_path}}[repos]
+              "unstamped": {"agent_klabauter": tmp_path}}[repos]
     _registry(monkeypatch, tmp_path, **kwargs)
     monkeypatch.setattr(ui, "PLUGIN_ROOT", tmp_path / "std-doctrine" / "coordinator")
     root, prov = _REAL_RESOLVE()
-    assert root is None and "repos.claude_klabauter" in prov
+    assert root is None and "repos.agent_klabauter" in prov
 
 
 def test_default_install_resolves_engine_root_through_settings_home_door(monkeypatch, tmp_path):
@@ -2342,21 +2964,21 @@ def test_default_install_resolves_engine_root_through_settings_home_door(monkeyp
     _write_stubs(_engine_bin(tmp_path, "door-root"))
     monkeypatch.setattr(ui, "resolve_engine_root", _REAL_RESOLVE)
     monkeypatch.setattr(ui, "PLUGIN_ROOT", tmp_path / "std-doctrine" / "coordinator")
-    _registry(monkeypatch, tmp_path, claude_klabauter=root)
+    _registry(monkeypatch, tmp_path, agent_klabauter=root)
     home, rc, out = _default_install(monkeypatch, tmp_path)
-    assert rc == 0 and f"governance engine root: {root} (published klabauter (repos.claude_klabauter))" in out
+    assert rc == 0 and f"governance engine root: {root} (published klabauter (repos.agent_klabauter))" in out
     assert "governance DEGRADED" not in out
     codex = _hooks_file(home / ".codex" / "hooks.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     agy = _hooks_file(home / ".gemini" / "config" / "hooks.json")[ui.AGY_HOOK_KEY]["PreToolUse"][0]["hooks"][0]["command"]
-    assert f"--engine-root {_fwd(root)}" in _shown(codex) and f"--engine-root {_fwd(root)}" in _shown(agy)
+    assert "--engine-root" not in _shown(codex) and "--engine-root" not in _shown(agy)
 
 
 def test_degraded_line_names_the_resolver_failure_reason(monkeypatch, tmp_path):
     bin_dir = tmp_path / "fakeplugin" / "bin"
-    shim_dir = tmp_path / "fakeplugin" / "lib" / "resolve-claude-klabauter"
+    shim_dir = tmp_path / "fakeplugin" / "lib" / "resolve-agent-klabauter"
     shim_dir.mkdir(parents=True)
     bin_dir.mkdir(parents=True)
-    (shim_dir / "_resolve_claude_klabauter.py").write_text(
+    (shim_dir / "_resolve_agent_klabauter.py").write_text(
         "def _resolve_published_engine(ml):\n    return None\n"
         "def _ml_dir():\n    raise RuntimeError('no engine root\\nfix it')\n", encoding="utf-8")
     monkeypatch.setattr(ui, "resolve_engine_root", _REAL_RESOLVE)
@@ -2478,6 +3100,82 @@ def test_login_agent_uninstall_removes_it_and_tolerates_absence(monkeypatch, tmp
     ui.register_login_agent(tmp_path / "a", agents)
     assert ui.unregister_login_agent(agents) == "removed"
     assert list(agents.iterdir()) == [] and ui.unregister_login_agent(agents) == "absent"
+
+
+def _launchctl_log(loaded=True):
+    calls = []
+
+    def run(*args):
+        calls.append(args)
+        return _Proc(0 if loaded or args[0] != "print" else 113)
+
+    return run, calls
+
+
+def test_uninstall_agy_plugin_tree_removes_the_tree_and_says_so(tmp_path):
+    tree = tmp_path / "plugins" / "coordinator"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "f.txt").write_text("x", encoding="utf-8")
+    sibling = tmp_path / "plugins" / "other"
+    sibling.mkdir()
+    assert ui.uninstall_agy_plugin_tree(tmp_path) == f"removed {tree}"
+    assert not tree.exists() and sibling.is_dir()
+    assert ui.uninstall_agy_plugin_tree(tmp_path) == "absent"
+
+
+def test_uninstall_command_removes_the_agy_plugin_tree_not_only_the_registration(tmp_path):
+    hp = tmp_path / "h.json"
+    tree = tmp_path / "plugins" / "coordinator"
+    tree.mkdir(parents=True)
+    (tree / "plugin.json").write_text("{}", encoding="utf-8")
+    rc, out = _run(["--uninstall", "--hosts", "agy"], None, tmp_path / "dest", hp)
+    assert rc == 0 and f"agy plugin tree removed {tree}" in out
+    assert not tree.exists()
+
+
+def test_remove_login_agent_boots_out_and_unlinks_the_plist(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    agents = tmp_path / "LaunchAgents"
+    ui.register_login_agent(tmp_path / "a", agents)
+    plist = agents / f"{ui.LOGIN_AGENT_LABEL}.plist"
+    assert plist.exists()
+    run, calls = _launchctl_log()
+    assert ui.remove_login_agent(run, 501, agents) == "removed"
+    assert ("bootout", f"gui/501/{ui.LOGIN_AGENT_LABEL}") in calls and not plist.exists()
+    assert ui.remove_login_agent(_launchctl_log(loaded=False)[0], 501, agents) == "absent"
+
+
+def test_remove_login_agent_refused_by_the_machine_mutation_switch_prints_the_command_and_unlinks(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    agents = tmp_path / "LaunchAgents"
+    ui.register_login_agent(tmp_path / "a", agents)
+    monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
+    run, calls = _launchctl_log()
+    res = ui.remove_login_agent(run, 501, agents)
+    assert res.startswith("cannot-reverse-safely") and f"launchctl bootout gui/501/{ui.LOGIN_AGENT_LABEL}" in res
+    assert calls == [] and list(agents.iterdir()) == []
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_remove_login_agent_is_a_noop_off_darwin(monkeypatch, tmp_path, platform):
+    monkeypatch.setattr(sys, "platform", platform)
+    run, calls = _launchctl_log()
+    assert ui.remove_login_agent(run, 501, tmp_path) == "absent" and calls == []
+
+
+def test_uninstall_command_boots_the_login_agent_out(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    agents = tmp_path / "LaunchAgents"
+    ui.register_login_agent(tmp_path / "a", agents)
+    run, calls = _launchctl_log()
+    buf = io.StringIO()
+    rc = ui.main(["--uninstall"], out=buf, hooks_path=tmp_path / "h.json", dest_dir=tmp_path / "dest",
+                 agent_dir=agents, launchctl=run)
+    assert rc == 0 and "login agent removed" in buf.getvalue()
+    assert any(c[0] == "bootout" and c[1].endswith(ui.LOGIN_AGENT_LABEL) for c in calls)
+    assert list(agents.iterdir()) == []
 
 
 def test_test_home_refuses_the_real_hkcu_run_write_and_touches_no_registry(monkeypatch, tmp_path):
@@ -2827,14 +3525,26 @@ def test_plugin_root_seeds_doctrine_and_skills_from_outside_the_engine_tree(monk
     assert any((home / ".agents" / "skills").glob("*.coordinator-managed"))
 
 
+def test_install_renders_the_peer_block_from_the_plugin_root_template(monkeypatch, tmp_path):
+    plugin = _engine_tree_and_plugin(monkeypatch, tmp_path)
+    template = plugin / "templates" / "unimatrix" / "peer-doctrine.md"
+    template.parent.mkdir(parents=True)
+    template.write_text("Off-box peers: from the plugin root. Send {SEND}.\n", encoding="utf-8")
+    home, rc, out = _default_install(monkeypatch, tmp_path, ("--install", "--hosts", "codex,agy", "--plugin-root", str(plugin)))
+    assert rc == 0 and "WARN" not in out
+    for rules in (home / ".codex" / "AGENTS.md", home / ".gemini" / "GEMINI.md"):
+        text = rules.read_text(encoding="utf-8")
+        assert text.count("Off-box peers: from the plugin root.") == 1 and "{SEND}" not in text
+
+
 def test_install_binds_skills_root_to_the_plugin_skills_tree_and_a_reinstall_is_byte_identical(monkeypatch, tmp_path):
     plugin = _engine_tree_and_plugin(monkeypatch, tmp_path)
     argv = ("--install", "--hosts", "codex,agy", "--plugin-root", str(plugin))
     home, rc, _ = _default_install(monkeypatch, tmp_path, argv)
     agents = home / ".codex" / "AGENTS.md"
     first = agents.read_text(encoding="utf-8")
-    assert rc == 0 and f"The full skill catalog is `{plugin / 'skills'}`" in first
-    assert not re.search(r"\{[A-Z_]+\}", first.split(ui.DOCTRINE_BEGIN, 1)[1])
+    assert rc == 0
+    _assert_managed_skills_root(first, plugin / "skills")
     assert ui.main(list(argv), version_text="2.1.316", dest_dir=tmp_path / "dest", out=io.StringIO()) == 0
     assert agents.read_text(encoding="utf-8") == first
 
@@ -3086,13 +3796,12 @@ def test_codex_lifecycle_hooks_have_short_timeout_and_keep_transport(tmp_path):
     assert ui.CODEX_SESSIONSTART_SCRIPT in start[0]["command"]
     assert ui.EXTERNAL_SESSION_SCRIPT in start[1]["command"]
     assert "--event SessionStart" in _shown(start[1]["command"])
-    assert "--engine-root" in _shown(start[0]["command"])
-    assert _fwd(tmp_path / "published engine") in _shown(start[0]["command"])
-    assert "--engine-root" not in _shown(ui.codex_hook_events(tmp_path)["SessionStart"]["hooks"][0]["command"])
+    assert "--engine-root" not in _shown(start[0]["command"])
+    assert _fwd(tmp_path / "published engine") not in _shown(start[0]["command"])
     end = events["SessionEnd"]["hooks"][0]
     assert "--event SessionEnd" in _shown(end["command"])
     assert end["timeout"] <= 3 and start[1]["timeout"] <= 3
-    assert _fwd(tmp_path / "published engine") in _shown(end["command"])
+    assert _fwd(tmp_path / "published engine") not in _shown(end["command"])
 
 
 def test_codex_install_and_remove_preserve_foreign_handlers_inside_owned_group(tmp_path):
@@ -3233,16 +3942,16 @@ def test_codex_footer_default_is_idempotent_and_uninstall_owned(tmp_path,before)
     assert restored==original and restored_tui==original_tui
 
 
-def test_codex_footer_preserves_custom_widgets_and_foreign_toml(tmp_path):
+def test_codex_footer_replaces_box_drift_and_keeps_foreign_toml(tmp_path):
     cfg=tmp_path/'config.toml'
     before='# keep me\nmodel="m"\n[tui]\ntheme="custom" # keep exact\nstatus_line = [\n "git-branch", "current-dir", "five-hour-limit", "model", "reasoning"\n]\n[mcp_servers.foreign]\nurl="http://example"\n'
     cfg.write_text(before)
     assert ui.seed_codex_status_line(cfg)=='updated'
     text=cfg.read_text(); parsed=tomllib.loads(text)
-    assert parsed['tui']['status_line']==['git-branch','thread-name','five-hour-limit','model','reasoning']
+    assert parsed['tui']['status_line']==['thread-name']
     assert '# keep me\nmodel="m"' in text and 'theme="custom" # keep exact' in text
     assert '[mcp_servers.foreign]\nurl="http://example"' in text
-    cfg.write_text(text.replace('"git-branch"','"weekly-limit"'))
+    cfg.write_text(text.replace('"thread-name"','"weekly-limit"'))
     changed=cfg.read_bytes()
     assert ui.seed_codex_status_line(cfg,uninstall=True)=='retained-customized'
     assert cfg.read_bytes()==changed
@@ -3254,12 +3963,12 @@ def test_codex_footer_does_not_read_fake_tui_header_inside_string(tmp_path):
     assert ui.seed_codex_status_line(cfg)=='updated'
     parsed=tomllib.loads(cfg.read_text())
     assert '["current-dir"]' in parsed['notice']
-    assert parsed['tui']['status_line']==['thread-name','weekly-limit']
+    assert parsed['tui']['status_line']==['thread-name']
 
 
 @pytest.mark.parametrize('original,expected',[
     (None,['thread-name']),
-    (['git-branch','model','context-remaining'],['thread-name','git-branch','model','context-remaining']),
+    (['git-branch','model','context-remaining'],['thread-name']),
 ])
 def test_codex_footer_upgrade_drops_natives_we_seeded(tmp_path,original,expected):
     cfg=tmp_path/'config.toml'
@@ -3280,14 +3989,14 @@ def test_codex_footer_invalid_toml_never_overwritten(tmp_path):
     assert cfg.read_text()=='[tui\n'
 
 
-def test_codex_footer_upgrade_retains_custom_additions_without_seeded_duplicates(tmp_path):
+def test_codex_footer_upgrade_replaces_custom_additions_with_the_one_list(tmp_path):
     cfg = tmp_path / 'config.toml'
     old = ['thread-name', 'model-with-reasoning', 'context-remaining']
     cfg.write_text('[tui]\nstatus_line=' + json.dumps(old + ['git-branch']) + '\n')
     cfg.with_name('.coordinator-status-line.json').write_text(json.dumps(
         {'version': 1, 'present': False, 'original': None, 'managed': old}))
     assert ui.seed_codex_status_line(cfg) == 'updated'
-    assert tomllib.loads(cfg.read_text())['tui']['status_line'] == ['thread-name', 'git-branch']
+    assert tomllib.loads(cfg.read_text())['tui']['status_line'] == ['thread-name']
     assert ui.seed_codex_status_line(cfg) == 'present'
 
 
@@ -3300,7 +4009,7 @@ def test_codex_footer_is_automatic_in_install_and_owned_uninstall(monkeypatch,tm
     output=io.StringIO()
     assert ui.main(['--install','--hosts','codex'], version_text='2.1.316',dest_dir=tmp_path/'dest',out=output)==0
     assert 'codex status footer updated' in output.getvalue()
-    assert tomllib.loads(cfg.read_text())['tui']['status_line']==['thread-name','git-branch']
+    assert tomllib.loads(cfg.read_text())['tui']['status_line']==['thread-name']
     output=io.StringIO()
     assert ui.main(['--uninstall','--hosts','codex'],dest_dir=tmp_path/'dest',out=output)==0
     assert 'codex status footer restored' in output.getvalue()
@@ -3532,46 +4241,33 @@ def _fake_engine(tmp_path):
     return tmp_path / "eng"
 
 
-def test_tui_status_command_runs_from_a_cwd_without_the_engine(tmp_path):
-    root = _fake_engine(tmp_path)
-    dest = tmp_path / "dest"
-    dest.mkdir()
-    shutil.copy(ui._BIN_DIR / ui.TUI_STATUS_LAUNCHER, dest / ui.TUI_STATUS_LAUNCHER)
-    cmd = ui._tui_status_command("agy", root, dest)
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-    proc = subprocess.run(cmd, shell=True, cwd=elsewhere, env=env, capture_output=True, text=True)
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.strip() == "host=agy"
-    assert ui._status_command_ours({"command": cmd}, "agy")
-    assert not ui._status_command_ours({"command": cmd}, "grok")
+def test_tui_status_command_is_the_door_and_host_with_no_interpreter_or_engine(monkeypatch):
+    monkeypatch.setattr(ui, "settings_home", lambda: Path("/home/me/.coordinator-claude-settings"))
+    for host in ("grok", "agy"):
+        cmd = ui._tui_status_command(host, platform="posix")
+        assert shlex.split(cmd) == ["/home/me/.coordinator-claude-settings/bin/statusline", host]
+        assert ui._status_command_ours({"command": cmd}, host)
+        assert not ui._status_command_ours({"command": cmd}, "agy" if host == "grok" else "grok")
 
 
-def test_tui_status_command_is_launcher_with_no_space_or_quote_in_any_argument(monkeypatch):
-    monkeypatch.setattr(ui, "_console_python", lambda: "\\py\\python.exe")
-    cmd = ui._tui_status_command("agy", "\\eng\\root", "\\dest\\unimatrix")
-    argv = shlex.split(cmd, posix=False)
-    assert argv == ["/py/python.exe", "/dest/unimatrix/" + ui.TUI_STATUS_LAUNCHER, "/eng/root", "agy"]
-    assert not any(c in a for a in argv for c in " \"'") and "-c" not in argv
-    assert ui._status_command_ours({"command": cmd}, "agy")
-    assert not ui._status_command_ours({"command": cmd}, "grok")
+def test_every_earlier_status_command_form_is_ours(monkeypatch):
+    for legacy in (f'/py/python.exe -c "{ui._LEGACY_TUI_STATUS_BOOT}" /eng agy',
+                   "/py/python3 /u/unimatrix-tui-status-launch.py /eng agy",
+                   "/py/python3 -m coordinator_core.tui_status agy"):
+        assert ui._status_command_ours({"command": legacy}, "agy")
+        assert not ui._status_command_ours({"command": legacy}, "grok")
 
 
 def test_tui_status_legacy_dash_c_form_is_ours_and_replaced(tmp_path):
-    legacy = f'/py/python.exe -c "{ui._TUI_STATUS_BOOT}" /eng agy'
-    assert ui._status_command_ours({"command": legacy}, "agy")
+    legacy = f'/py/python.exe -c "{ui._LEGACY_TUI_STATUS_BOOT}" /eng agy'
     cfg = tmp_path / "settings.json"
     cfg.write_text(json.dumps({"statusLine": {"command": legacy}}))
-    assert ui.seed_host_status_line(cfg, "agy", engine_root="/eng", dest_dir=tmp_path / "u") == "updated"
-    new = json.loads(cfg.read_text())["statusLine"]["command"]
-    assert ui.TUI_STATUS_LAUNCHER in new and "-c" not in new.split()
+    assert ui.seed_host_status_line(cfg, "agy") == "updated"
+    assert json.loads(cfg.read_text())["statusLine"]["command"] == ui._tui_status_command("agy")
 
 
 def test_tui_status_install_upgrades_our_bare_module_form(monkeypatch, tmp_path):
     _, agy, grok = _tui_home(monkeypatch, tmp_path)
-    root = _fake_engine(tmp_path)
-    monkeypatch.setattr(ui, "resolve_engine_root", lambda: (str(root), "test"))
     agy.parent.mkdir(parents=True)
     grok.parent.mkdir(parents=True)
     agy.write_text(json.dumps({"theme": "dark", "statusLine": {"command": "/py/python3 -m coordinator_core.tui_status agy"}}))
@@ -3579,81 +4275,78 @@ def test_tui_status_install_upgrades_our_bare_module_form(monkeypatch, tmp_path)
     rc, out = _tui_main(tmp_path, "--install")
     assert "agy status line updated" in out and "grok status line updated" in out
     data = json.loads(agy.read_text())
-    assert data["theme"] == "dark" and data["statusLine"]["command"] == ui._tui_status_command("agy", str(root), tmp_path / "dest")
+    assert data["theme"] == "dark" and data["statusLine"]["command"] == ui._tui_status_command("agy")
     parsed = tomllib.loads(grok.read_text())
-    assert parsed["x"] == 1 and parsed["ui"]["status_line"]["command"] == ui._tui_status_command("grok", str(root), tmp_path / "dest", grok.parent)
+    assert parsed["x"] == 1 and parsed["ui"]["status_line"]["command"] == ui._tui_status_command("grok", grok.parent)
     rc, out = _tui_main(tmp_path, "--install")
     assert "agy status line present" in out and "grok status line present" in out
 
 
-def test_tui_status_grok_windows_command_is_one_ps1_path_and_script_runs(monkeypatch, tmp_path):
-    monkeypatch.setattr(ui, "_grok_ps1_form", lambda host: host == "grok")
-    monkeypatch.setattr(ui, "_console_python", lambda: sys.executable)
-    root = _fake_engine(tmp_path)
-    dest = tmp_path / "dest"
-    dest.mkdir()
-    shutil.copy(ui._BIN_DIR / ui.TUI_STATUS_LAUNCHER, dest / ui.TUI_STATUS_LAUNCHER)
+def test_tui_status_grok_windows_command_is_one_cmd_path_that_calls_the_door(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "_grok_cmd_form", lambda host, platform=None: host == "grok")
+    monkeypatch.setattr(ui, "settings_home", lambda: tmp_path / "settings")
     cfg = tmp_path / "grokhome" / "config.toml"
     cfg.parent.mkdir()
-    legacy = f'/py/python.exe -c "{ui._TUI_STATUS_BOOT}" /eng grok'
+    legacy = f'/py/python.exe -c "{ui._LEGACY_TUI_STATUS_BOOT}" /eng grok'
     cfg.write_text('[ui.status_line]\ntype = "command"\ncommand = ' + json.dumps(legacy) + "\n")
-    assert ui.seed_host_status_line(cfg, "grok", engine_root=str(root), dest_dir=dest) == "updated"
+    assert ui.seed_host_status_line(cfg, "grok") == "updated"
     cmd = tomllib.loads(cfg.read_text())["ui"]["status_line"]["command"]
-    assert cmd == (cfg.parent / ui.GROK_STATUS_SCRIPT).as_posix() and not any(c in cmd for c in " \"'\\")
-    assert (cfg.parent / ui.GROK_STATUS_SCRIPT).is_file()
+    script = cfg.parent / ui.GROK_STATUS_SCRIPT
+    assert cmd == script.as_posix() and not any(c in cmd for c in " \"'\\")
+    assert script.read_bytes().decode() == ui._grok_status_script_text("nt")
     assert ui._status_command_ours({"command": cmd}, "grok") and not ui._status_command_ours({"command": cmd}, "agy")
-    assert ui._status_command_ours({"command": legacy}, "grok")
-    assert ui.seed_host_status_line(cfg, "grok", engine_root=str(root), dest_dir=dest) == "present"
+    assert ui.seed_host_status_line(cfg, "grok") == "present"
+    script.write_text('@echo off\r\n"C:\\Python312\\python.exe" "C:\\u\\unimatrix-tui-status-launch.py" "C:\\dev\\claude-klabauter" grok\r\n')  # abs-path-ok: carve-out=coordinator-bin-tests-statusline-door-mirror-fixtures
+    assert ui.seed_host_status_line(cfg, "grok") == "updated"
+    assert script.read_bytes().decode() == ui._grok_status_script_text("nt")
     assert ui.seed_host_status_line(cfg, "grok", uninstall=True) == "restored"
-    assert not (cfg.parent / ui.GROK_STATUS_SCRIPT).exists()
+    assert not script.exists()
     cfg.write_text('[ui.status_line]\ntype = "command"\ncommand = "my-line"\n')
-    assert ui.seed_host_status_line(cfg, "grok", engine_root=str(root), dest_dir=dest) == "retained-customized"
+    assert ui.seed_host_status_line(cfg, "grok") == "retained-customized"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="spawns the installed status script as Grok does on Windows")
 def test_tui_status_grok_legacy_ps1_upgrades_to_a_directly_spawnable_script(monkeypatch, tmp_path):
-    """Grok 4.7 spawns `command` as one process image: a `.ps1` there is os error 193; ours must spawn."""
-    monkeypatch.setattr(ui, "_console_python", lambda: sys.executable)
-    root = _fake_engine(tmp_path)
-    dest = tmp_path / "dest"
-    dest.mkdir()
-    shutil.copy(ui._BIN_DIR / ui.TUI_STATUS_LAUNCHER, dest / ui.TUI_STATUS_LAUNCHER)
+    """Grok spawns `command` as one process image: a `.ps1` there is os error 193; ours must spawn."""
+    door = tmp_path / "door.cmd"
+    door.write_bytes(b"@echo off\r\necho host=%1\r\n")
+    monkeypatch.setattr(ui, "status_line_door", lambda platform=None: door.as_posix())
     cfg = tmp_path / "grokhome" / "config.toml"
     cfg.parent.mkdir()
     legacy_script = cfg.parent / ui.GROK_LEGACY_STATUS_SCRIPTS[0]
     legacy_script.write_text("old")
     cfg.write_text('[ui.status_line]\ntype = "command"\ncommand = ' + json.dumps(legacy_script.as_posix()) + "\n")
-    assert ui.seed_host_status_line(cfg, "grok", engine_root=str(root), dest_dir=dest) == "updated"
+    assert ui.seed_host_status_line(cfg, "grok") == "updated"
     cmd = tomllib.loads(cfg.read_text())["ui"]["status_line"]["command"]
     assert cmd.endswith(ui.GROK_STATUS_SCRIPT) and not legacy_script.exists()
     done = subprocess.run([cmd], input="{}", capture_output=True, text=True, timeout=60, cwd=tmp_path)
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0 and done.stdout.strip() == "host=grok", done.stderr
 
 
 def test_tui_status_grok_legacy_command_in_toml_literal_string_is_replaced(monkeypatch, tmp_path):
-    monkeypatch.setattr(ui, "_grok_ps1_form", lambda host: False)
-    legacy = f'C:\\py\\python.exe -c "{ui._TUI_STATUS_BOOT}" D:\\eng grok'
+    monkeypatch.setattr(ui, "_grok_cmd_form", lambda host, platform=None: False)
+    legacy = f'C:\\py\\python.exe -c "{ui._LEGACY_TUI_STATUS_BOOT}" D:\\eng grok'
     cfg = tmp_path / "config.toml"
     cfg.write_text(f"x = 1\n[ui.status_line]\ntype = \"command\"\ncommand = '''{legacy}'''\n")
-    assert ui.seed_host_status_line(cfg, "grok", engine_root="/eng", dest_dir=tmp_path / "u") == "updated"
+    assert ui.seed_host_status_line(cfg, "grok") == "updated"
     parsed = tomllib.loads(cfg.read_text())
-    assert parsed["x"] == 1 and ui.TUI_STATUS_LAUNCHER in parsed["ui"]["status_line"]["command"]
+    assert parsed["x"] == 1 and parsed["ui"]["status_line"]["command"] == ui._tui_status_command("grok")
     cfg.write_text('[ui.status_line]\ntype = "command"\ncommand = \'\'\'my-line\'\'\'\n')
-    assert ui.seed_host_status_line(cfg, "grok", engine_root="/eng") == "retained-customized"
+    assert ui.seed_host_status_line(cfg, "grok") == "retained-customized"
 
 
 def test_tui_status_agy_empty_type_key_is_ours(tmp_path):
     """agy rewrites its settings and adds `"type": ""` to our statusLine; that value is still ours."""
     cfg = tmp_path / "settings.json"
     cfg.write_text(json.dumps({"theme": "dark", "statusLine": {"type": "", "command": "/py/python3 -m coordinator_core.tui_status agy"}}))
-    assert ui.seed_host_status_line(cfg, "agy", engine_root="/eng") == "updated"
-    want = ui._tui_status_command("agy", "/eng")
+    assert ui.seed_host_status_line(cfg, "agy") == "updated"
+    want = ui._tui_status_command("agy")
     assert json.loads(cfg.read_text())["statusLine"]["command"] == want
-    assert ui.seed_host_status_line(cfg, "agy", engine_root="/eng") == "present"
+    assert ui.seed_host_status_line(cfg, "agy") == "present"
     cfg.write_text(json.dumps({"theme": "dark", "statusLine": {"type": "", "command": want}}, indent=4))
-    assert ui.seed_host_status_line(cfg, "agy", engine_root="/eng") == "present"
+    assert ui.seed_host_status_line(cfg, "agy") == "present"
     fresh = tmp_path / "fresh" / "settings.json"
-    assert ui.seed_host_status_line(fresh, "agy", engine_root="/eng") == "created"
+    assert ui.seed_host_status_line(fresh, "agy") == "created"
     fresh.write_text(json.dumps({"statusLine": {"type": "", "command": want}, "added": 1}))
     assert ui.seed_host_status_line(fresh, "agy", uninstall=True) == "restored"
     assert json.loads(fresh.read_text()) == {"added": 1}
@@ -4185,8 +4878,14 @@ def test_every_lib_module_an_installed_script_loads_by_path_is_vendored():
             for mod in pat.findall(path.read_text(encoding="utf-8")):
                 loaded.setdefault(mod, name)
     assert "unimatrix_pair_contract.py" in loaded, "the scan no longer sees the mirror-all load; fix the pattern"
-    missing = {m: s for m, s in loaded.items() if m not in ui.VENDORED_LIB and m not in ui.UNSHIPPED_LIB}
+    shipped_apart = {ui.HOST_REGISTRY_REL[-1]}
+    missing = {m: s for m, s in loaded.items() if m not in ui.VENDORED_LIB and m not in ui.UNSHIPPED_LIB and m not in shipped_apart}
     assert not missing, f"lib modules loaded by installed scripts but not vendored: {missing}"
+
+
+def test_install_scripts_ships_the_host_registry_beside_the_scripts(tmp_path):
+    ui.install_scripts(ui._BIN_DIR, tmp_path)
+    assert (tmp_path / "lib" / ui.HOST_REGISTRY_REL[-1]).is_file()
 
 
 def test_install_scripts_copies_the_pair_contract(tmp_path):
@@ -4417,6 +5116,20 @@ def test_missing_host_registry_is_a_typed_refusal_at_use_not_at_import(tmp_path,
     assert "REFUSE: --hosts cannot be checked" in buf.getvalue()
 
 
+def test_doctrine_slots_load_from_the_importable_engine_when_no_tree_carries_them(tmp_path, monkeypatch, _engine):
+    monkeypatch.setattr(ui, "_DOCTRINE_SLOTS_MODULE", None)
+    monkeypatch.setattr(ui, "_BIN_DIR", tmp_path / "plugin" / "coordinator" / "bin")
+    assert callable(ui._doctrine_slots().apply_slots)
+
+
+def test_doctrine_slots_found_nowhere_name_the_paths_tried(tmp_path, monkeypatch, _engine):
+    monkeypatch.setattr(ui, "_DOCTRINE_SLOTS_MODULE", None)
+    monkeypatch.setattr(ui, "_BIN_DIR", tmp_path / "plugin" / "coordinator" / "bin")
+    monkeypatch.setattr(ui, "_importable_doctrine_slots", lambda: None)
+    with pytest.raises(OSError, match="looked in .*engine.*plugin"):
+        ui._doctrine_slots()
+
+
 def test_host_registry_resolves_from_the_engine_root_when_no_source_tree_is_beside_the_installer(tmp_path, monkeypatch, _engine):
     carried = tmp_path / "carried" / "a" / "b" / "bin"
     lib = carried / "lib"
@@ -4456,6 +5169,25 @@ def test_host_present_reads_path_and_home(monkeypatch, tmp_path):
     (bindir / "codex.exe").write_text("x")
     (bindir / "grok.cmd").write_text("x")
     assert ui.host_present("codex") and ui.host_present("grok")
+
+
+@pytest.mark.parametrize("host", ["mistral", "muse"])
+def test_host_present_reads_the_registry_binaries_and_fails_open_when_it_is_unreadable(monkeypatch, tmp_path, host):
+    _bare_env(monkeypatch, tmp_path)
+    assert ui.host_present(host) is False
+    spec = ui._load_host_registry().spec(host)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / spec.binaries[0]).write_text("x")
+    monkeypatch.setenv("PATH", str(bindir))
+    assert ui.host_present(host) is True
+
+    def unreadable():
+        raise ui.HostRegistryUnavailable("unreadable")
+
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(ui, "_load_host_registry", unreadable)
+    assert ui.host_present(host) is True
 
 
 def _env_with_pwsh_dirs(tmp_path, *dirs):
@@ -4963,19 +5695,19 @@ def test_forced_command_interpreter_survives_an_unset_settings_home(monkeypatch,
     monkeypatch.setattr(ui, "_PIN_CACHE", {})
     monkeypatch.setattr(ui, "_pin_value", _REAL_PIN_VALUE)
     assert ui.forced_command_interpreter()
-    assert os.environ["COORDINATOR_SETTINGS_HOME"] == str(tmp_path / ".coordinator-claude-settings")
+    assert os.environ["COORDINATOR_SETTINGS_HOME"] == str(tmp_path / ".agent-coordinator-settings")
 
 
 def test_install_repoints_a_checkout_forced_relay_at_the_installed_copy(monkeypatch, tmp_path):
-    checkout = f'restrict,command="{ui.forced_command_interpreter()} /Users/x/claude-klabauter/coordinator/bin/unimatrix-relay.py" {_KEY}'
+    checkout = f'restrict,command="{ui.forced_command_interpreter()} /Users/x/agent-klabauter/coordinator/bin/unimatrix-relay.py" {_KEY}'
     py = ui.forced_command_interpreter()
     other = f'restrict,command="{py} /d/unimatrix-relay.py" {_KEY}'
-    filekey = f'restrict,command="{py} /Users/x/claude-klabauter/coordinator/bin/unimatrix-file-relay.py --peer b" {_KEY}'
+    filekey = f'restrict,command="{py} /Users/x/agent-klabauter/coordinator/bin/unimatrix-file-relay.py --peer b" {_KEY}'
     rc, out, keys = _install_with_keys(monkeypatch, tmp_path, "\n".join([checkout, other, filekey]) + "\n")
     installed = str(tmp_path / "home" / "unimatrix" / "unimatrix-relay.py")
     lines = keys.read_text(encoding="utf-8").splitlines()
     assert rc == 0 and "relay path(s) rewritten" in out
-    assert lines[0].endswith(f'{installed}" {_KEY}') and "claude-klabauter" not in lines[0]
+    assert lines[0].endswith(f'{installed}" {_KEY}') and "agent-klabauter" not in lines[0]
     assert lines[1:] == [other, filekey]
     assert ui.rewrite_forced_relay_paths(keys, tmp_path / "home" / "unimatrix") == 0
 
@@ -4986,3 +5718,1492 @@ def test_bin_lib_host_registry_fallback_target_is_tracked_and_equals_the_engine_
     assert lib_copy.is_file(), f"the bin/lib fallback target {lib_copy} is absent from the published layout"
     if engine_copy.is_file():
         assert lib_copy.read_bytes() == engine_copy.read_bytes()
+
+
+def _tree(*roots):
+    return {p: p.read_bytes() for r in roots if r.exists() for p in sorted(r.rglob("*")) if p.is_file()}
+
+
+def _device_box(monkeypatch, tmp_path, platform="darwin"):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    _stub_src(monkeypatch, tmp_path)
+    return _home(monkeypatch, tmp_path)
+
+
+def _device(tmp_path, *flags, version_text="0.0.1"):
+    hooks = tmp_path / "g" / "hooks.json"
+    buf = io.StringIO()
+    rc = _REAL_MAIN(["--enroll-device", *flags], version_text=version_text, dest_dir=tmp_path / "d", out=buf, hooks_path=hooks)
+    return rc, buf.getvalue(), hooks.parent
+
+
+def test_enroll_device_installs_relay_and_login_agent_skips_the_claude_gate_and_seeds_no_host(monkeypatch, tmp_path):
+    home = _device_box(monkeypatch, tmp_path)
+    rc, out, gdir = _device(tmp_path)
+    assert rc == 0, out
+    assert "login agent created" in out and "login agent takes effect at next login" in out
+    assert "device enrolment complete" in out
+    assert (tmp_path / "d" / ui.AUTOLINK_SCRIPT).is_file()
+    assert [p.name for p in (gdir / "login-agent").iterdir()] == [f"{ui.LOGIN_AGENT_LABEL}.plist"]
+    assert _host_files(gdir) == ["login-agent"]
+    for host_dir in (".codex", ".gemini", ".grok", ".agents"):
+        assert not (home / host_dir).exists()
+    assert "hook" not in out.lower().replace("hook wiring", "")
+
+
+def test_enroll_device_rerun_is_idempotent(monkeypatch, tmp_path):
+    _device_box(monkeypatch, tmp_path)
+    assert _device(tmp_path)[0] == 0
+    before = _tree(tmp_path / "d", tmp_path / "g")
+    rc, out, _ = _device(tmp_path)
+    assert rc == 0 and "login agent present" in out
+    assert _tree(tmp_path / "d", tmp_path / "g") == before
+
+
+@pytest.mark.parametrize("flags", [["--hosts", "codex"], ["--uninstall"], ["--enroll-runtime"], ["--refresh-hooks"]])
+def test_enroll_device_refuses_to_combine_and_writes_nothing(monkeypatch, tmp_path, flags):
+    _device_box(monkeypatch, tmp_path)
+    rc, out, gdir = _device(tmp_path, *flags)
+    assert rc == 2 and "REFUSE" in out
+    assert not (tmp_path / "d").exists() and not gdir.exists()
+
+
+def test_enroll_device_check_reports_drift_and_writes_nothing(monkeypatch, tmp_path):
+    _device_box(monkeypatch, tmp_path)
+    every = ",".join(ui._registered_foreign_hosts())
+    rc, out, gdir = _device(tmp_path, "--check", "--skip-hosts", every)
+    assert rc == 0 and "scripts=drift" in out and "login agent=absent" in out
+    assert not (tmp_path / "d").exists() and not gdir.exists()
+    assert _device(tmp_path)[0] == 0
+    before = _tree(tmp_path / "d", tmp_path / "g")
+    rc, out, _ = _device(tmp_path, "--check", "--skip-hosts", every)
+    assert rc == 0 and "scripts=current" in out and "login agent=current" in out
+    (tmp_path / "d" / ui.AUTOLINK_SCRIPT).write_text("# edited\n", encoding="utf-8")
+    before = _tree(tmp_path / "d", tmp_path / "g")
+    rc, out, _ = _device(tmp_path, "--check")
+    assert "scripts=drift" in out and _tree(tmp_path / "d", tmp_path / "g") == before
+
+
+def test_enroll_device_kill_switches_skip_with_rc_zero(monkeypatch, tmp_path):
+    _device_box(monkeypatch, tmp_path)
+    marker = tmp_path / "settings" / "unimatrix" / "DISABLED"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("", encoding="utf-8")
+    rc, out, gdir = _device(tmp_path)
+    assert rc == 0 and "SKIP" in out and not (tmp_path / "d").exists() and not gdir.exists()
+    marker.unlink()
+    monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
+    rc, out, gdir = _device(tmp_path, "--check")
+    assert rc == 0 and "SKIP" in out and not (tmp_path / "d").exists() and not gdir.exists()
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION")
+    assert _device(tmp_path)[0] == 0
+
+
+def test_enroll_device_login_agent_not_registered_is_rc7_where_plain_install_stays_rc0(monkeypatch, tmp_path):
+    _device_box(monkeypatch, tmp_path)
+    monkeypatch.setattr(ui, "register_login_agent", lambda *a, **k: ("skipped", "HKCU Run value write failed: denied"))
+    rc, out, _ = _device(tmp_path)
+    assert rc == 7 and "WARN: login agent not registered" in out and "INCOMPLETE" in out
+    rc, out, _ = _plain_main(tmp_path, ["--install", "--autolink"])
+    assert rc == 0 and "WARN: login agent not registered" in out
+
+
+def test_enroll_device_unsupported_platform_login_agent_is_rc0(monkeypatch, tmp_path):
+    _device_box(monkeypatch, tmp_path)
+    monkeypatch.setattr(ui, "register_login_agent", lambda *a, **k: ("skipped", f"{ui._NO_LOGIN_AGENT} 'freebsd'"))
+    rc, out, _ = _device(tmp_path)
+    assert rc == 0 and "WARN: login agent not registered" in out
+
+
+def test_enroll_device_reload_failure_is_rc7(monkeypatch, tmp_path):
+    _device_box(monkeypatch, tmp_path)
+    monkeypatch.setattr(ui, "register_login_agent", lambda *a, **k: ("updated, reload FAILED", "x"))
+    assert _device(tmp_path)[0] == 7
+
+
+def test_enroll_device_unresolved_engine_refuses_rc7(monkeypatch, tmp_path):
+    _device_box(monkeypatch, tmp_path)
+    monkeypatch.setattr(ui, "resolve_engine_root", lambda: (None, "unset"))
+    for flags in ((), ("--check",)):
+        rc, out, _ = _device(tmp_path, *flags)
+        assert rc == 7 and "REFUSE: engine root unresolved" in out
+    assert not (tmp_path / "d").exists()
+
+
+@pytest.fixture()
+def grok_box(tmp_path, monkeypatch):
+    from coordinator_core.install import host_install_grok
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "grok"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    plugin = tmp_path / "claude-clone"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text('{"name": "coordinator"}', encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin))
+    monkeypatch.setattr(host_install_grok, "default_checkouts", lambda *a, **k: [tmp_path / "engine"])
+    monkeypatch.setattr(ui, "host_present", lambda host: True)
+    monkeypatch.setattr(ui, "external_session_capability", lambda root: (True, "ready"))
+    monkeypatch.setattr(ui, "install_scripts", lambda *a: [])
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", lambda *a: [])
+    monkeypatch.setattr(ui, "render_peer_doctrine", lambda *a: f"{ui.DOCTRINE_BEGIN}\npeer doctrine\n{ui.DOCTRINE_END}\n")
+    return tmp_path / "engine", tmp_path / "grok"
+
+
+@pytest.mark.parametrize("consent", [False, None, "true", 1])
+def test_grok_enrollment_refuses_without_literal_consent(grok_box, monkeypatch, consent):
+    root, home = grok_box
+    monkeypatch.setattr(ui, "host_present", lambda *a: pytest.fail("must validate before work"))
+    assert ui.enroll_grok_runtime(root, consent=consent) == 2
+    assert not home.exists()
+
+
+@pytest.mark.parametrize("check", [True, False])
+def test_grok_enrollment_absent_cli_is_rc7_and_writes_nothing(grok_box, monkeypatch, check):
+    root, home = grok_box
+    monkeypatch.setattr(ui, "host_present", lambda host: False)
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, check=check, out=out) == 7
+    assert "grok CLI absent" in out.getvalue() and not home.exists()
+
+
+def test_grok_enrollment_seeds_every_surface_and_rerun_is_byte_identical(grok_box):
+    root, home = grok_box
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, out=out) == 0, out.getvalue()
+    assert "Grok runtime ready" in out.getvalue()
+    ((matcher, command),) = _grok_guard_commands(home / "hooks" / "coordinator.json")
+    assert "unimatrix-host-guard.py" in command and "--host grok" in _shown(command)
+    assert tomllib.loads((home / "config.toml").read_text())["ui"]["status_line"]["type"] == "command"
+    assert "peer doctrine" in (home / "rules" / "unimatrix-peer-doctrine.md").read_text()
+    assert f"[folders.'{root.resolve()}']" in (home / "trusted_folders.toml").read_text()
+    before = _tree(home)
+    assert ui.enroll_grok_runtime(root, consent=True) == 0
+    assert _tree(home) == before
+
+
+def test_grok_enrollment_keeps_foreign_hooks_and_config(grok_box):
+    root, home = grok_box
+    (home / "hooks").mkdir(parents=True)
+    foreign = {"matcher": "x", "hooks": [{"type": "command", "command": "theirs"}]}
+    (home / "hooks" / "coordinator.json").write_text(json.dumps({"hooks": {"PreToolUse": [foreign]}}), encoding="utf-8")
+    (home / "config.toml").write_text('model = "operator-choice"\n', encoding="utf-8")
+    assert ui.enroll_grok_runtime(root, consent=True) == 0
+    groups = json.loads((home / "hooks" / "coordinator.json").read_text())["hooks"]["PreToolUse"]
+    assert groups[0] == foreign and len(groups) == 2
+    assert 'model = "operator-choice"' in (home / "config.toml").read_text()
+
+
+def test_grok_enrollment_check_is_read_only_on_a_bare_and_a_drifted_home(grok_box):
+    root, home = grok_box
+    assert ui.enroll_grok_runtime(root, check=True) == 0
+    assert not home.exists()
+    assert ui.enroll_grok_runtime(root, consent=True) == 0
+    hooks = home / "hooks" / "coordinator.json"
+    hooks.write_text(hooks.read_text().replace("--host", "--hosted"), encoding="utf-8")
+    (home / "trusted_folders.toml").write_text("", encoding="utf-8")
+    before = _tree(home)
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, check=True, out=out) == 0
+    assert "trust=would-write" in out.getvalue() and _tree(home) == before
+
+
+@pytest.mark.parametrize("bad", ["config.toml", "hooks/coordinator.json", "trusted_folders.toml"])
+def test_grok_enrollment_malformed_operator_file_fails_before_any_write(grok_box, bad):
+    root, home = grok_box
+    (home / "hooks").mkdir(parents=True)
+    (home / bad).write_text("{ not valid", encoding="utf-8")
+    before = _tree(home)
+    assert ui.enroll_grok_runtime(root, consent=True) == 7
+    assert _tree(home) == before
+
+
+def test_grok_enrollment_incomplete_standing_doctrine_is_rc7(grok_box, monkeypatch):
+    root, _ = grok_box
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", lambda *a: ["host skills"])
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, out=out) == 7
+    assert "incomplete: host skills" in out.getvalue()
+
+
+def test_grok_enrollment_lifecycle_unavailable_is_rc7(grok_box, monkeypatch):
+    root, home = grok_box
+    monkeypatch.setattr(ui, "external_session_capability", lambda r: (False, "no lifecycle"))
+    assert ui.enroll_grok_runtime(root, consent=True) == 7 and not home.exists()
+
+
+def test_enroll_runtime_dispatches_grok_and_defaults_stay_codex(monkeypatch):
+    seen = []
+    for host, name in (("codex", "codex"), ("agy", "agy"), ("grok", "grok"), ("muse", "muse"), ("mistral", "vibe")):
+        monkeypatch.setattr(ui, f"enroll_{name}_runtime", lambda *a, host=host, **kw: seen.append((host, kw["consent"], kw["check"])) or 0)
+    assert ui.main(["--enroll-runtime", "--hosts", "grok", "--check"], out=io.StringIO()) == 0
+    assert seen == [("grok", True, True)]
+    seen.clear()
+    assert ui.main(["--enroll-runtime"], out=io.StringIO()) == 0
+    assert seen == [("codex", True, False)]
+    seen.clear()
+    assert ui.main(["--enroll-runtime", "--hosts", "muse,mistral"], out=io.StringIO()) == 0
+    assert seen == [("muse", True, False), ("mistral", True, False)]
+    out = io.StringIO()
+    assert ui.main(["--enroll-runtime", "--hosts", "claude"], out=out) == 2 and "unsupported host selection" in out.getvalue()
+
+
+def test_grok_enrollment_reconciles_the_resolved_plugin_and_exits_7_unless_ok(grok_box, native_plugins, monkeypatch):
+    from coordinator_core.install import host_install_grok as hig
+    root, home = grok_box
+    clone = Path(os.environ["CLAUDE_PLUGIN_ROOT"])
+    for status, rc in ((hig.PLUGIN_CURRENT, 0), (hig.PLUGIN_REGISTERED, 0), (hig.PLUGIN_FAILED, 7),
+                       (hig.PLUGIN_REFUSED, 7), (hig.PLUGIN_UNAVAILABLE, 7), (hig.PLUGIN_WOULD_CHANGE, 7)):
+        native_plugins.grok_status = status
+        out = io.StringIO()
+        assert ui.enroll_grok_runtime(root, consent=True, out=out) == rc, (status, out.getvalue())
+        assert native_plugins.grok[-1] == (clone, False)
+    explicit = grok_box[0].parent / "named-clone"
+    explicit.mkdir()
+    native_plugins.grok_status = hig.PLUGIN_CURRENT
+    assert ui.enroll_grok_runtime(root, consent=True, plugin_root=explicit) == 0
+    assert native_plugins.grok[-1] == (explicit, False)
+
+
+@pytest.mark.parametrize("exposed", [True, False])
+def test_grok_enrollment_prunes_seeded_skills_only_when_the_plugin_exposes_them(grok_box, native_plugins, monkeypatch, exposed):
+    root, home = grok_box
+    pruned = []
+    seed = ui._seed()
+    monkeypatch.setattr(seed, "unseed_codex_skills", lambda path: pruned.append(Path(path)) or [])
+    monkeypatch.setattr(ui, "grok_plugin_exposes_skills", lambda *a: exposed)
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, out=out) == 0, out.getvalue()
+    assert bool(pruned) is exposed
+    assert ("skills exposed by the plugin" in out.getvalue()) is exposed
+
+
+def test_grok_enrollment_with_a_missing_source_says_so_and_never_guesses_a_path(grok_box, native_plugins, monkeypatch):
+    root, home = grok_box
+    monkeypatch.setattr(ui, "resolve_skills_root", lambda plugin_root=None: (
+        (Path(plugin_root).absolute() / "skills", "named") if plugin_root else (None, "no DoE pointer")))
+    for check in (True, False):
+        monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+        out = io.StringIO()
+        assert ui.enroll_grok_runtime(root, consent=True, check=check, out=out) == 7
+        assert "plugin source missing" in out.getvalue()
+        out = io.StringIO()
+        assert ui.enroll_grok_runtime(root, consent=True, check=check, plugin_root=home.parent / "gone", out=out) == 7
+        assert "plugin source missing" in out.getvalue()
+    assert native_plugins.grok == []
+
+
+def test_grok_enrollment_check_asks_for_the_read_only_plan_and_pending_drift_stays_zero(grok_box, native_plugins):
+    from coordinator_core.install import host_install_grok as hig
+    root, home = grok_box
+    native_plugins.grok_status = hig.PLUGIN_WOULD_CHANGE
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, check=True, out=out) == 0
+    assert native_plugins.grok == [(Path(os.environ["CLAUDE_PLUGIN_ROOT"]), True)] and "would-change" in out.getvalue()
+    assert not home.exists()
+
+
+def test_grok_enrollment_after_the_planner_install_reconciles_once_and_a_repeat_changes_nothing(grok_box, monkeypatch):
+    from coordinator_core.install import host_install_grok as hig
+    root, home = grok_box
+    clone = Path(os.environ["CLAUDE_PLUGIN_ROOT"])
+    installs = []
+    registered = []
+
+    def reconcile(source, *, check=False, **kw):
+        if registered != [str(source)]:
+            installs.append(str(source))
+            registered[:] = [str(source)]
+            return hig.PluginApply(hig.PLUGIN_REGISTERED, "coordinator")
+        return hig.PluginApply(hig.PLUGIN_CURRENT, "coordinator")
+
+    registered.append(str(clone))
+    monkeypatch.setattr(hig, "reconcile_plugin", reconcile)
+    assert ui.enroll_grok_runtime(root, consent=True) == 0
+    assert ui.enroll_grok_runtime(root, consent=True) == 0
+    assert installs == [] and registered == [str(clone)]
+
+
+@pytest.fixture()
+def agy_box(tmp_path, monkeypatch, native_plugins):
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(ui, "launcher_sac_blocked", lambda: True)
+    monkeypatch.setattr(ui, "external_session_capability", lambda root: (True, "ready"))
+    monkeypatch.setattr(ui, "install_scripts", lambda *a: [])
+    plugin = tmp_path / "doe" / "coordinator"
+    (plugin / "skills").mkdir(parents=True)
+    seen = {"doctrine": [], "render": []}
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", lambda *a: [])
+    monkeypatch.setattr(ui, "render_peer_doctrine",
+                        lambda *a: seen["render"].append(a) or f"{ui.DOCTRINE_BEGIN}\npeer\n{ui.DOCTRINE_END}\n")
+    monkeypatch.setattr(ui, "_resolve_agy_plugin_root", lambda explicit=None: Path(explicit) if explicit else plugin)
+
+    def stage(args, out, dest=None):
+        tree = Path(args.out)
+        tree.mkdir(parents=True, exist_ok=True)
+        (tree / "plugin.json").write_text('{"version": "1"}', encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(ui, "_write_agy_plugin_tree", stage)
+    native_plugins.agy_cli = True
+    seen["tree"] = tmp_path / "settings" / "unimatrix" / ui.AGY_PLUGIN_TREE_DIR
+    seen["plugin"] = plugin
+    return tmp_path / "engine", seen
+
+
+def test_agy_enrollment_renders_the_peer_doctrine_with_the_resolved_plugins_skills_root(agy_box):
+    root, seen = agy_box
+    assert ui.enroll_agy_runtime(root, consent=True) == 0
+    ((dest, template, skills_root),) = seen["render"]
+    assert template is None and Path(skills_root) == seen["plugin"].absolute() / "skills"
+    other = seen["plugin"].parent / "elsewhere"
+    (other / "skills").mkdir(parents=True)
+    assert ui.enroll_agy_runtime(root, consent=True, plugin_root=other) == 0
+    assert Path(seen["render"][-1][2]) == other.absolute() / "skills"
+
+
+def test_agy_enrollment_renders_the_peer_block_from_the_plugin_root_template(agy_box, monkeypatch):
+    root, seen = agy_box
+    template = seen["plugin"] / "templates" / "unimatrix" / "peer-doctrine.md"
+    template.parent.mkdir(parents=True)
+    template.write_text("Off-box peers: plugin text\n", encoding="utf-8")
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    assert ui.enroll_agy_runtime(root, consent=True) == 0
+    assert seen["render"][-1][1] == template
+    other = seen["plugin"].parent / "elsewhere"
+    (other / "skills").mkdir(parents=True)
+    assert ui.enroll_agy_runtime(root, consent=True, plugin_root=other) == 0
+    assert seen["render"][-1][1] is None
+
+
+def test_agy_enrollment_writes_the_plugin_root_template_into_gemini_md(agy_box, monkeypatch):
+    root, seen = agy_box
+    monkeypatch.setattr(ui, "render_peer_doctrine", _REAL_RENDER_PEER)
+    template = seen["plugin"] / "templates" / "unimatrix" / "peer-doctrine.md"
+    template.parent.mkdir(parents=True)
+    template.write_text("Off-box peers: plugin text {SEND}\n", encoding="utf-8")
+    assert ui.enroll_agy_runtime(root, consent=True) == 0
+    text = ui.agy_rules_path().read_text(encoding="utf-8")
+    assert text.count("Off-box peers: plugin text") == 1 and "{SEND}" not in text
+
+
+def test_agy_enrollment_and_registration_load_the_engine_module_from_the_engine_root(agy_box, monkeypatch, tmp_path):
+    root, seen = agy_box
+    loaded = []
+    real = ui._engine_install_module
+    monkeypatch.setattr(ui, "_engine_install_module", lambda r, name: loaded.append((r, name)) or real(r, name))
+    assert ui.enroll_agy_runtime(root, consent=True) == 0
+    assert loaded and all(entry == (root, "host_install_agy") for entry in loaded)
+    loaded.clear()
+    ui.register_agy_plugin(seen["tree"], tmp_path / "plugins.json", io.StringIO(), check=True, engine_root=tmp_path / "eng")
+    assert loaded == [(tmp_path / "eng", "host_install_agy")]
+
+
+def test_agy_registration_imports_the_engine_when_coordinator_core_is_not_on_sys_path(monkeypatch, tmp_path):
+    engine = tmp_path / "fake-engine"
+    pkg = engine / "coordinator_core" / "install"
+    pkg.mkdir(parents=True)
+    (engine / "coordinator_core" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "host_install_agy.py").write_text(
+        "from types import SimpleNamespace\nPLUGIN_DEFERRED = 'deferred'\n"
+        "def register_plugin(tree, check=False):\n"
+        "    return SimpleNamespace(status='registered', notes=(), ok=True)\n", encoding="utf-8")
+    for name in [m for m in sys.modules if m == "coordinator_core" or m.startswith("coordinator_core.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if not (Path(p) / "coordinator_core").is_dir()])
+    monkeypatch.delitem(sys.modules, "coordinator_core.install.host_install_agy", raising=False)
+    out = io.StringIO()
+    reg = ui.register_agy_plugin(tmp_path, tmp_path / "plugins.json", out, engine_root=engine)
+    assert reg.status == "registered" and "native registration registered" in out.getvalue()
+
+
+@pytest.mark.parametrize("cli,status,rc", [(True, "registered", 0), (True, "failed", 7), (False, "deferred", 7)])
+def test_agy_enrollment_exits_7_unless_the_native_registration_is_effective(agy_box, native_plugins, cli, status, rc):
+    root, seen = agy_box
+    native_plugins.agy_cli, native_plugins.agy_status = cli, status
+    out = io.StringIO()
+    assert ui.enroll_agy_runtime(root, consent=True, out=out) == rc, out.getvalue()
+    assert native_plugins.agy[-1] == (seen["tree"], False)
+    if rc:
+        assert "registration not effective" in out.getvalue()
+
+
+def test_agy_enrollment_completes_over_a_differing_example_retrieval_repo_entry(agy_box, monkeypatch):
+    root, seen = agy_box
+    from coordinator_core.install import host_install_agy as hia
+    monkeypatch.setattr(hia, "apply", lambda *a, **k: types.SimpleNamespace(
+        mcp="drift", config_path=Path("mcp_config.json"), notes=("entry differs",)))
+    out = io.StringIO()
+    assert ui.enroll_agy_runtime(root, consent=True, out=out) == 0, out.getvalue()
+    assert "entry differs" in out.getvalue() and "hooks=" in out.getvalue()
+
+
+def test_agy_enrollment_runs_twice_leave_one_registration_and_no_path_entry_of_ours(agy_box, native_plugins):
+    root, seen = agy_box
+    pj = ui.agy_plugins_path()
+    pj.parent.mkdir(parents=True, exist_ok=True)
+    foreign = {"path": str(pj.parent / "elsewhere"), "include_only": ["theirs"]}
+    pj.write_text(json.dumps({"entries": [{"path": str(seen["tree"].parent), "include_only": [seen["tree"].name]}, foreign],
+                              "keep": 1}), encoding="utf-8")
+    (pj.parent / "elsewhere").mkdir()
+    for _ in range(2):
+        assert ui.enroll_agy_runtime(root, consent=True) == 0
+        data = json.loads(pj.read_text(encoding="utf-8"))
+        assert data["entries"] == [foreign] and data["keep"] == 1
+    assert native_plugins.registered == {seen["tree"]}
+
+
+def test_agy_enrollment_registers_before_it_seeds_and_a_deferred_cli_is_the_only_path_entry(agy_box, native_plugins):
+    root, seen = agy_box
+    native_plugins.agy_cli = False
+    pj = ui.agy_plugins_path()
+    assert ui.enroll_agy_runtime(root, consent=True) == 7
+    entries = json.loads(pj.read_text(encoding="utf-8"))["entries"]
+    assert entries == [{"path": str(seen["tree"].parent), "include_only": [seen["tree"].name]}]
+
+
+def test_agy_enrollment_check_writes_nothing_and_only_a_failed_state_is_7(agy_box, native_plugins, monkeypatch):
+    root, seen = agy_box
+    out = io.StringIO()
+    before = _tree(ui.settings_home(), Path.home() / ".gemini")
+    assert ui.enroll_agy_runtime(root, check=True, out=out) == 0
+    assert "not staged" in out.getvalue() and native_plugins.agy == []
+    assert _tree(ui.settings_home(), Path.home() / ".gemini") == before
+    seen["tree"].mkdir(parents=True)
+    (seen["tree"] / "plugin.json").write_text('{"version": "1"}', encoding="utf-8")
+    before = _tree(ui.settings_home(), Path.home() / ".gemini")
+    assert ui.enroll_agy_runtime(root, check=True) == 0
+    assert native_plugins.agy == [(seen["tree"], True)] and _tree(ui.settings_home(), Path.home() / ".gemini") == before
+    assert native_plugins.registered == set()
+    from coordinator_core.install import host_install_agy as hia
+    monkeypatch.setattr(hia, "register_plugin", lambda tree=None, *, check=False, **kw:
+                        hia.PluginRegistration(hia.PLUGIN_FAILED, Path(tree), ("agy plugin list failed",)))
+    assert ui.enroll_agy_runtime(root, check=True) == 7
+
+
+def test_install_leg_two_runs_register_once_and_leave_no_path_entry_of_ours(monkeypatch, tmp_path, native_plugins):
+    plugin = _engine_tree_and_plugin(monkeypatch, tmp_path)
+    native_plugins.agy_cli = True
+    tree = tmp_path / "dest" / "agy-plugin"
+    argv = ("--install", "--hosts", "agy", "--plugin-root", str(plugin))
+    home, rc, out = _default_install(monkeypatch, tmp_path, argv)
+    pj = home / ".gemini" / "config" / "plugins.json"
+    assert rc == 0 and native_plugins.registered == {tree}
+    ui.main(list(argv), version_text="2.1.316", dest_dir=tmp_path / "dest", out=io.StringIO())
+    assert native_plugins.registered == {tree}
+    assert not pj.exists() or json.loads(pj.read_text(encoding="utf-8"))["entries"] == []
+
+
+def test_a_skipped_host_never_reaches_a_native_registration(monkeypatch, native_plugins):
+    monkeypatch.setattr(ui, "enroll_codex_runtime", lambda *a, **kw: 0)
+    assert ui.main(["--enroll-runtime", "--hosts", "codex"], out=io.StringIO()) == 0
+    assert native_plugins.agy == [] and native_plugins.grok == []
+
+
+def _vibe_dest(tmp_path):
+    dest = tmp_path / "vibe-dest"
+    dest.mkdir()
+    for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT, ui.VIBE_SESSIONSTART_SCRIPT):
+        (dest / name).write_text("# script\n", encoding="utf-8")
+    return dest
+
+
+def _vibe_hooks_file():
+    return ui.vibe_plugin_root() / "ai.mistral.vibe" / "hooks.toml"
+
+
+def test_vibe_plugin_upgrades_the_legacy_single_row_and_keeps_personal_rows(tmp_path):
+    dest = _vibe_dest(tmp_path)
+    engine = str(tmp_path / "engine")
+    hooks = _vibe_hooks_file()
+    hooks.parent.mkdir(parents=True)
+    legacy_command = json.dumps(ui._hook_command(dest, ui.VIBE_DRAIN))
+    hooks.write_text(f'{ui.VIBE_HOOKS_MARKER}\n[[hooks]]\nname = "unimatrix-receive"\ntype = "pre_agent"\n'
+                     f'command = {legacy_command}\n', encoding="utf-8")
+    assert ui.seed_vibe_receive_plugin(dest, engine_root=engine) == "updated"
+    assert ui.seed_vibe_receive_plugin(dest, engine_root=engine) == "present"
+    personal = '\n[[hooks]]\nname = "mine"\ntype = "session_start"\ncommand = "true"\n'
+    hooks.write_text(hooks.read_text(encoding="utf-8") + personal, encoding="utf-8")
+    first = hooks.read_bytes()
+    assert ui.seed_vibe_receive_plugin(dest, engine_root=engine) == "present" and hooks.read_bytes() == first
+    assert ui.seed_vibe_receive_plugin(dest, engine_root=None) == "present"
+    rows = tomllib.loads(hooks.read_text(encoding="utf-8"))["hooks"]
+    assert [row["name"] for row in rows] == [*ui.VIBE_HOOK_ROWS, "mine"]
+    assert "--engine-root" not in rows[1]["command"] and hooks.read_text(encoding="utf-8").endswith(personal)
+    assert ui.seed_vibe_receive_plugin(None, uninstall=True) == "removed"
+    assert hooks.read_text(encoding="utf-8") == personal.lstrip("\n") and (ui.vibe_plugin_root() / "plugin.json").is_file()
+
+
+def test_vibe_plugin_upgrades_the_two_row_block_to_the_status_row_keeping_personal_rows(tmp_path):
+    dest = _vibe_dest(tmp_path)
+    engine = str(tmp_path / "engine")
+    hooks = _vibe_hooks_file()
+    hooks.parent.mkdir(parents=True)
+    drain = json.dumps(ui._hook_command(dest, ui.VIBE_DRAIN))
+    start = json.dumps(ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, "--engine-root", engine))
+    personal = '\n[[hooks]]\nname = "mine"\ntype = "pre_agent"\ncommand = "true"\n'
+    hooks.write_text(f'{ui.VIBE_HOOKS_MARKER}\n[[hooks]]\nname = "unimatrix-receive"\ntype = "pre_agent"\ncommand = {drain}\n\n'
+                     f'[[hooks]]\nname = "unimatrix-session-start"\ntype = "session_start"\ncommand = {start}\n'
+                     f'{ui.VIBE_HOOKS_END}\n{personal}', encoding="utf-8")
+    assert ui.seed_vibe_receive_plugin(dest, engine_root=engine, check=True) == "updated"
+    assert ui.seed_vibe_receive_plugin(dest, engine_root=engine) == "updated"
+    assert ui.seed_vibe_receive_plugin(dest, engine_root=engine) == "present"
+    rows = tomllib.loads(hooks.read_text(encoding="utf-8"))["hooks"]
+    assert [row["name"] for row in rows] == [*ui.VIBE_HOOK_ROWS, "mine"]
+    assert rows[2]["command"] == ui._hook_command(dest, ui.VIBE_BOOT, dest / ui.VIBE_SESSIONSTART_SCRIPT, "--status",
+                                                  interpreter=ui.forced_command_interpreter())
+    assert ui.seed_vibe_receive_plugin(None, uninstall=True) == "removed"
+    assert hooks.read_text(encoding="utf-8") == personal.lstrip("\n")
+
+
+def test_vibe_plugin_upgrades_the_three_row_block_to_the_guard_row(tmp_path):
+    dest = _vibe_dest(tmp_path)
+    hooks = _vibe_hooks_file()
+    hooks.parent.mkdir(parents=True)
+    pin = ui.forced_command_interpreter()
+    rows = [("unimatrix-receive", "pre_agent", ui._hook_command(dest, ui.VIBE_DRAIN, interpreter=pin)),
+            ("unimatrix-session-start", "session_start", ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, interpreter=pin)),
+            ("unimatrix-status", "pre_agent", ui._hook_command(dest, ui.VIBE_SESSIONSTART_SCRIPT, "--status", interpreter=pin))]
+    body = "\n".join(f'[[hooks]]\nname = "{n}"\ntype = "{t}"\ncommand = {json.dumps(c)}\n' for n, t, c in rows)
+    hooks.write_text(f"{ui.VIBE_HOOKS_MARKER}\n{body}{ui.VIBE_HOOKS_END}\n", encoding="utf-8")
+    assert ui.seed_vibe_receive_plugin(dest, check=True) == "updated"
+    assert ui.seed_vibe_receive_plugin(dest) == "updated"
+    assert ui.seed_vibe_receive_plugin(dest) == "present"
+    installed = tomllib.loads(hooks.read_text(encoding="utf-8"))["hooks"]
+    assert [row["name"] for row in installed] == list(ui.VIBE_HOOK_ROWS)
+    guard = installed[-1]
+    assert guard["type"] == "pre_tool" and guard["match"] == ui.VIBE_TOOL_MATCHER and "strict" not in guard
+    assert ui.GUARD_SCRIPT in guard["command"] and "--host mistral" in guard["command"].replace("'", "")
+    assert "--engine-root" not in guard["command"]
+    assert ui.seed_vibe_receive_plugin(None, uninstall=True) == "removed"
+    assert not hooks.exists()
+
+
+def test_vibe_plugin_reinstalls_after_an_uninstall_that_kept_personal_rows(tmp_path):
+    dest = _vibe_dest(tmp_path)
+    hooks = _vibe_hooks_file()
+    assert ui.seed_vibe_receive_plugin(dest) == "created"
+    personal = '[[hooks]]\nname = "mine"\ntype = "session_start"\ncommand = "true"\n'
+    hooks.write_text(hooks.read_text(encoding="utf-8") + "\n" + personal, encoding="utf-8")
+    assert ui.seed_vibe_receive_plugin(None, uninstall=True) == "removed"
+    assert hooks.read_text(encoding="utf-8") == personal
+    assert ui.seed_vibe_receive_plugin(dest, check=True) == "updated"
+    assert ui.seed_vibe_receive_plugin(dest) == "updated"
+    rows = tomllib.loads(hooks.read_text(encoding="utf-8"))["hooks"]
+    assert [row["name"] for row in rows] == [*ui.VIBE_HOOK_ROWS, "mine"]
+    assert ui.seed_vibe_receive_plugin(None, uninstall=True) == "removed"
+    assert hooks.read_text(encoding="utf-8") == personal
+
+
+def test_vibe_plugin_refuses_foreign_rows_and_an_unverified_engine_gets_no_argv(tmp_path):
+    dest = _vibe_dest(tmp_path)
+    hooks = _vibe_hooks_file()
+    hooks.parent.mkdir(parents=True)
+    original = '[[hooks]]\nname = "unimatrix-receive"\ntype = "pre_agent"\ncommand = "mine"\n'
+    hooks.write_text(original, encoding="utf-8")
+    with pytest.raises(ValueError, match="foreign hooks"):
+        ui.seed_vibe_receive_plugin(dest)
+    assert hooks.read_text(encoding="utf-8") == original
+    hooks.unlink()
+    unstamped = tmp_path / "unstamped"
+    (unstamped / "coordinator_core").mkdir(parents=True)
+    ui.seed_vibe_receive_plugin(dest, engine_root=str(unstamped))
+    assert "--engine-root" not in hooks.read_text(encoding="utf-8")
+    hooks.write_text(hooks.read_text(encoding="utf-8").replace(
+        '"unimatrix-session-start"', '"mine"'), encoding="utf-8")
+    with pytest.raises(ValueError, match="foreign hooks"):
+        ui.seed_vibe_receive_plugin(dest)
+
+
+def test_foreign_vibe_manifest_and_malformed_muse_hooks_refuse_alike_in_check_and_apply(tmp_path, monkeypatch):
+    source = _engine_bin(tmp_path)
+    for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT, ui.MUSE_DRAIN):
+        shutil.copy2(_SRC.with_name(name), source / name)
+    manifest = ui.vibe_plugin_root() / "plugin.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{"name": "someone-elses"}', encoding="utf-8")
+    muse = tmp_path / "muse-settings.json"
+    muse.write_text("{not json", encoding="utf-8")
+    dest = tmp_path / "never-created"
+    snapshot = (manifest.read_bytes(), muse.read_bytes())
+    args = ["--install", "--hosts", "mistral,muse"]
+    check_rc, check_out = _run(args + ["--check"], None, dest, tmp_path / "agy.json")
+    apply_rc, apply_out = _run(args, None, dest, tmp_path / "agy.json")
+    refusals = lambda out: [line for line in out.splitlines() if line.startswith("REFUSE")]
+    assert check_rc == apply_rc == 4
+    assert len(refusals(apply_out)) == 2 and refusals(check_out) == refusals(apply_out)
+    assert not dest.exists() and (manifest.read_bytes(), muse.read_bytes()) == snapshot
+    assert not (ui.vibe_plugin_root() / "ai.mistral.vibe").exists()
+
+
+def test_install_check_with_clean_receivers_writes_nothing(tmp_path):
+    source = _engine_bin(tmp_path)
+    for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT):
+        shutil.copy2(_SRC.with_name(name), source / name)
+    dest = tmp_path / "clean-dest"
+    rc, out = _run(["--install", "--hosts", "mistral", "--check"], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and "nothing written" in out and not dest.exists() and not ui.vibe_plugin_root().exists()
+
+
+def _fresh_box(monkeypatch, tmp_path):
+    """A settings home holding a current mistral install of the fixture engine: (dest, user hooks path, vibe home)."""
+    _home(monkeypatch, tmp_path)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    source = _engine_bin(tmp_path)
+    for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT):
+        shutil.copy2(_SRC.with_name(name), source / name)
+    (source / ui.INSTALLER_NAME).write_text("# installer v2\n", encoding="utf-8")
+    monkeypatch.setattr(ui, "_engine_holds_blob", lambda src_dir, data: data.replace(b"\r\n", b"\n") == b"# installer v1\n")
+    dest = tmp_path / "installed"
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and "STALE" not in out and "REFUSE" not in out, out
+    vibe_home = Path(os.environ["VIBE_HOME"])
+    return dest, vibe_home / "hooks.toml", vibe_home
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the row command is split with POSIX quoting")
+def test_generated_vibe_row_exits_zero_on_a_missing_script_and_passes_a_present_one_through(tmp_path):
+    dest = tmp_path / "vibe-dest"
+    dest.mkdir()
+    shutil.copy2(_SRC.with_name(ui.VIBE_BOOT), dest / ui.VIBE_BOOT)
+    rows = tomllib.loads(ui._vibe_generated_hooks(dest, interpreter=sys.executable))["hooks"]
+    start = next(row for row in rows if row["name"] == "unimatrix-session-start")["command"]
+    missing = subprocess.run(shlex.split(start), capture_output=True, text=True)
+    assert missing.returncode == 0
+    assert missing.stderr.count("\n") == 1 and "is missing; hook skipped" in missing.stderr
+    (dest / ui.VIBE_SESSIONSTART_SCRIPT).write_text("import sys\nsys.exit(3)\n", encoding="utf-8")
+    present = subprocess.run(shlex.split(start), capture_output=True, text=True)
+    assert present.returncode == 3 and present.stderr == ""
+
+
+def _stale_lines(out):
+    return [line for line in out.splitlines() if line.startswith("STALE: ")]
+
+
+def _age_the_install(tmp_path, dest, user_hooks, vibe_home):
+    """The five stale shapes: an old script, an old installer copy, a legacy plugin hooks.toml, the register-session row, an old launcher."""
+    (dest / "unimatrix-bridge.py").write_text("# pre-mistral\n", encoding="utf-8")
+    old_installer = vibe_home / "coordinator" / ui.INSTALLER_NAME
+    old_installer.parent.mkdir(parents=True)
+    old_installer.write_text("# installer v1\n", encoding="utf-8")
+    hooks = _vibe_hooks_file()
+    legacy = json.dumps(ui._hook_command(dest, ui.VIBE_DRAIN))
+    hooks.write_text(f'{ui.VIBE_HOOKS_MARKER}\n[[hooks]]\nname = "unimatrix-receive"\ntype = "pre_agent"\ncommand = {legacy}\n',
+                     encoding="utf-8")
+    user_hooks.write_text(f'[[hooks]]\nname = "{ui.VIBE_STALE_ROW}"\ntype = "session_start"\n'
+                          f'command = "python /gone/{ui.VIBE_STALE_SCRIPT}"\n', encoding="utf-8")
+    launcher = Path(ui.invoke_launcher_path())
+    launcher.parent.mkdir(parents=True)
+    Path(str(launcher) + ui.LAUNCHER_PROVENANCE_SUFFIX).write_text(
+        json.dumps({"engine_stamp": "sha:7cb084f0b94e4257480a15ffe08a6622f955b4fb"}), encoding="utf-8")
+    return {"script": dest / "unimatrix-bridge.py", "installer": old_installer, "plugin": hooks,
+            "user hooks": user_hooks, "launcher": launcher}
+
+
+def test_install_check_reports_each_stale_copy_and_writes_nothing(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    stale = _age_the_install(tmp_path, dest, user_hooks, vibe_home)
+    before = {name: path.read_bytes() for name, path in stale.items() if name != "launcher"}
+    rc, out = _run(["--install", "--hosts", "mistral", "--check"], None, dest, tmp_path / "agy.json")
+    lines = _stale_lines(out)
+    assert rc == 0 and len(lines) == len(stale), out
+    for name, path in stale.items():
+        assert sum(line.startswith(f"STALE: {path}:") for line in lines) == 1, (name, out)
+    assert {name: path.read_bytes() for name, path in stale.items() if name != "launcher"} == before
+
+
+def test_install_upgrades_what_it_ships_and_refuses_the_copies_it_does_not(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    stale = _age_the_install(tmp_path, dest, user_hooks, vibe_home)
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    refused = [line for line in out.splitlines() if line.startswith("REFUSE: ")]
+    assert rc == 4 and len(refused) == 1 and str(stale["launcher"]) in refused[0], out
+    source = _engine_bin(tmp_path) / ui.INSTALLER_NAME
+    assert stale["installer"].read_bytes() == source.read_bytes()
+    assert (dest / "unimatrix-bridge.py").read_bytes() == (_engine_bin(tmp_path) / "unimatrix-bridge.py").read_bytes()
+    assert ui.VIBE_STALE_ROW not in user_hooks.read_text(encoding="utf-8")
+    rows = tomllib.loads(stale["plugin"].read_text(encoding="utf-8"))["hooks"]
+    assert [row["name"] for row in rows] == list(ui.VIBE_HOOK_ROWS)
+    rc, out = _run(["--install", "--hosts", "mistral", "--check"], None, dest, tmp_path / "agy.json")
+    assert rc == 0
+    assert [line.split(": ")[1] for line in _stale_lines(out)] == [str(stale["launcher"])]
+
+
+def test_install_refusal_names_the_uncopyable_launcher_and_a_failed_recheck_still_exits_4(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    stale = _age_the_install(tmp_path, dest, user_hooks, vibe_home)
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    launcher_lines = [line for line in out.splitlines() if line.startswith(f"REFUSE: {stale['launcher']}:")]
+    assert rc == 4 and len(launcher_lines) == 1 and "cannot upgrade that copy" in launcher_lines[0], out
+    assert "setup.py --i-am-agent --warm on" in launcher_lines[0], out
+
+    real, calls = ui.installed_freshness, []
+
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            raise OSError("disk went away")
+        return real(*args, **kwargs)
+
+    (dest / "unimatrix-bridge.py").write_text("# pre-mistral\n", encoding="utf-8")
+    monkeypatch.setattr(ui, "installed_freshness", flaky)
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    assert len(calls) == 2 and rc == 4, out
+    assert "REFUSE: installed copies: could not be re-checked after the upgrade: disk went away" in out
+
+
+def test_an_unreadable_launcher_stamp_or_sidecar_is_not_reported_stale(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    stale = _age_the_install(tmp_path, dest, user_hooks, vibe_home)
+    engine = tmp_path / "engine_under_test"
+    (engine / "coordinator_core").mkdir(parents=True)
+    assert ui._launcher_stamp_stale(engine) is None
+    (engine / "coordinator_core" / "_engine_stamp").write_text("sha:new\n", encoding="utf-8")
+    assert "sha:new"[:12] in ui._launcher_stamp_stale(engine)
+    Path(str(stale["launcher"]) + ui.LAUNCHER_PROVENANCE_SUFFIX).unlink()
+    assert ui._launcher_stamp_stale(engine) is None
+
+
+def test_a_current_install_reports_no_stale_copy(monkeypatch, tmp_path):
+    dest, _, _ = _fresh_box(monkeypatch, tmp_path)
+    rc, out = _run(["--install", "--hosts", "mistral", "--check"], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and not _stale_lines(out)
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and "REFUSE" not in out and "STALE" not in out
+
+
+def test_the_register_session_row_is_repaired_when_mistral_is_not_selected(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    personal = '[[hooks]]\nname = "mine"\ntype = "pre_agent"\ncommand = "true"\n'
+    user_hooks.write_text(f'[[hooks]]\nname = "{ui.VIBE_STALE_ROW}"\ntype = "session_start"\n'
+                          f'command = "python /gone/{ui.VIBE_STALE_SCRIPT}"\n\n{personal}', encoding="utf-8")
+    rc, out = _run(["--install", "--hosts", "codex", "--check"], None, dest, tmp_path / "agy.json")
+    assert len(_stale_lines(out)) == 1 and str(user_hooks) in out and ui.VIBE_STALE_ROW in user_hooks.read_text(encoding="utf-8")
+    rc, out = _run(["--install", "--hosts", "codex"], None, dest, tmp_path / "agy.json")
+    assert "REFUSE: " + str(user_hooks) not in out
+    assert user_hooks.read_text(encoding="utf-8").strip() == personal.strip()
+
+
+@pytest.mark.parametrize("inherited", [True, False])
+@pytest.mark.parametrize("scope", [["--hosts", "mistral"], []])
+def test_uninstall_reaches_only_the_scoped_vibe_profile(tmp_path, monkeypatch, inherited, scope):
+    home = _home(monkeypatch, tmp_path)
+    scoped = Path(os.environ["VIBE_HOME"])
+    outer = home / ".vibe" if inherited else scoped
+    outer_receiver = outer / "plugins" / "unimatrix-receive" / "plugin.json"
+    outer_receiver.parent.mkdir(parents=True)
+    outer_receiver.write_text("outer receiver", encoding="utf-8")
+    sentinel = outer / "hooks.toml"
+    sentinel.write_text("personal", encoding="utf-8")
+    if not inherited:
+        monkeypatch.delenv("VIBE_HOME")
+        scoped = home / ".vibe"
+    dest = _vibe_dest(tmp_path)
+    ui.seed_vibe_receive_plugin(dest)
+    assert (ui.vibe_plugin_root()).is_relative_to(scoped)
+    rc, out = _run(["--uninstall", *scope], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and "Vibe receive plugin removed" in out and not ui.vibe_plugin_root().exists()
+    assert outer_receiver.read_text(encoding="utf-8") == "outer receiver" and sentinel.read_text(encoding="utf-8") == "personal"
+
+
+def test_host_roots_default_to_disposable_profiles(tmp_path):
+    for variable, _ in _HOST_ROOT_VARIABLES:
+        assert Path(os.environ[variable]).is_relative_to(tmp_path)
+
+
+def test_codex_box_footer_drift_converges_on_reapply_and_a_failed_read_is_kept(tmp_path, monkeypatch):
+    _home(monkeypatch, tmp_path)
+    config = tmp_path / "config.toml"
+    personal = 'model = "m"\n[tui]\nstatus_line = ["git-branch", "model", "five-hour-limit"]\n'
+    config.write_text(personal, encoding="utf-8")
+    dest = tmp_path / "codex-dest"
+    for _ in range(2):
+        rc, _ = _run(["--install", "--hosts", "codex"], None, dest, tmp_path / "agy.json")
+        assert rc in (0, 7)
+    widgets = tomllib.loads(config.read_text(encoding="utf-8"))["tui"]["status_line"]
+    assert widgets == ["thread-name"]
+    settled = config.read_bytes()
+    _run(["--install", "--hosts", "codex"], None, dest, tmp_path / "agy.json")
+    assert config.read_bytes() == settled
+    config.write_text("[tui\nstatus_line = broken\n", encoding="utf-8")
+    broken = config.read_bytes()
+    rc, out = _run(["--install", "--hosts", "codex"], None, dest, tmp_path / "agy.json")
+    assert "WARN: codex status footer not installed" in out
+    assert config.read_bytes() == broken
+
+
+_VIBE_PARSER = '''
+import asyncio, json, subprocess, sys, tomllib
+from vibe.app_server._host_hooks import HostHook, HostHooks
+from mistralai_vibe_local_harness.vibe._foreign_hooks import HostHookResult
+
+rows = tomllib.load(open(sys.argv[1], "rb"))["hooks"]
+hooks = [HostHook(name="unimatrix-receive:" + row["name"], command=row["command"], match=row.get("match"))
+         for row in rows if row["type"] == "session_start"]
+
+
+async def run(hook, payload):
+    done = subprocess.run(hook.command, shell=True, input=json.dumps(payload), capture_output=True, text=True)
+    return HostHookResult(stdout=done.stdout, failure=None if done.returncode == 0 else f"exit {done.returncode}")
+
+
+async def main():
+    seen = {}
+    for source in ("startup", "resume", "clear", "fork"):
+        payload = {"hook_event_name": "session_start", "session_id": sys.argv[2], "cwd": sys.argv[3],
+                   "source": source, "model": "mistral-medium-3-5"}
+        result = await HostHooks().run_session_start(hooks, source, payload, run=run)
+        seen[source] = {"context": result.additional_context, "failures": [list(f) for f in result.failures],
+                        "messages": [message for _, message in result.system_messages]}
+    print(json.dumps(seen))
+
+
+asyncio.run(main())
+'''
+
+
+def _vibe_python():
+    vibe = shutil.which("vibe", path=os.environ.get("PATH", "") + os.pathsep + str(Path.home() / ".local" / "bin"))
+    if not vibe:
+        return None
+    for name in ("python", "python.exe"):
+        candidate = Path(vibe).resolve().parent / name
+        if candidate.is_file():
+            probe = subprocess.run([str(candidate), "-I", "-c", "import vibe.app_server._host_hooks"],
+                                   capture_output=True, timeout=60)
+            if probe.returncode != 0:
+                pytest.fail(f"vibe is installed but its parser is not importable: {probe.stderr[-200:]!r}")
+            return str(candidate)
+    pytest.fail("vibe is installed but its interpreter was not found beside the launcher")
+
+
+@pytest.mark.parametrize("worker", [True, False])
+def test_installed_vibe_session_start_hooks_through_the_installed_parser(tmp_path, monkeypatch, worker):
+    python = _vibe_python()
+    if python is None:
+        pytest.skip("installed Vibe parser (vibe.app_server._host_hooks) not importable on this machine")
+    settings = tmp_path / "settings"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    monkeypatch.delenv("COORDINATOR_AGENT_WORKER", raising=False)
+    if worker:
+        monkeypatch.setenv("COORDINATOR_AGENT_WORKER", "1")
+    dest = tmp_path / "installed"
+    ui.install_scripts(_SRC.parent, dest)
+    engine = ui.resolve_engine_root()[0]
+    ui.seed_vibe_receive_plugin(dest, engine_root=engine)
+    session = "1f0e6d2e-8a41-4c66-9b2e-000000000001"
+    parser = tmp_path / "parser.py"
+    parser.write_text(_VIBE_PARSER, encoding="utf-8")
+    done = subprocess.run([python, "-I", str(parser), str(_vibe_hooks_file()), session, str(tmp_path)],
+                          capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "COORDINATOR_ENGINE_ROOT": str(engine)})
+    assert done.returncode == 0, done.stderr
+    seen = json.loads(done.stdout)
+    pointer = importlib.util.spec_from_file_location("codex_ss", _SRC.with_name("unimatrix-codex-hook-sessionstart.py"))
+    module = importlib.util.module_from_spec(pointer)
+    pointer.loader.exec_module(module)
+    assert set(seen) == {"startup", "resume", "clear", "fork"}
+    for source, result in seen.items():
+        assert result["failures"] == [], source
+        if worker:
+            assert result["context"] == module.WORKER_POINTER and result["messages"] == [], source
+        else:
+            assert "Unimatrix session name" in result["context"], source
+
+
+
+def _slot_box(monkeypatch, tmp_path, host):
+    source = _stub_src(monkeypatch, tmp_path)
+    for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT, ui.MUSE_DRAIN):
+        shutil.copy2(_SRC.with_name(name), source / name)
+    home = _home(monkeypatch, tmp_path)
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    spec = ui._load_host_registry().spec(host)
+    if spec.home_env:
+        monkeypatch.delenv(spec.home_env, raising=False)
+    slot = ui._doctrine_slots().slot_path(host, home, {})
+    live = ui.settings_home() / "global-doctrine"
+    return home, slot, live
+
+
+@pytest.mark.parametrize("host", ["mistral", "muse", "grok"])
+def test_install_hosts_seeds_the_shared_doctrine_slot_rerun_and_uninstall(monkeypatch, tmp_path, host):
+    home, slot, live = _slot_box(monkeypatch, tmp_path, host)
+    user = b"user line, no final newline"
+    if host != "grok":
+        slot.parent.mkdir(parents=True, exist_ok=True)
+        slot.write_bytes(user)
+    argv = ["--install", "--hosts", host]
+    buf = io.StringIO()
+    assert ui.main(argv, version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0, buf.getvalue()
+    assert f"{host} coordinator doctrine {'created' if host == 'grok' else 'added'} in {slot}" in buf.getvalue()
+    if host == "grok":
+        assert slot.is_symlink() and Path(os.path.realpath(slot)) == (live / "doctrine.md").resolve()
+    else:
+        assert ui._seed().DOCTRINE_BEGIN in slot.read_text(encoding="utf-8") and slot.read_bytes().startswith(user)
+    assert (live / "CLAUDE.md").read_text(encoding="utf-8") == "# doctrine\n"
+    before = slot.read_bytes()
+    buf = io.StringIO()
+    assert ui.main(argv, version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0, buf.getvalue()
+    assert f"{host} coordinator doctrine present in {slot}" in buf.getvalue() and slot.read_bytes() == before
+    buf = io.StringIO()
+    assert ui.main(["--uninstall", "--hosts", host], dest_dir=tmp_path / "dest", out=buf) == 0, buf.getvalue()
+    assert f"{host} coordinator doctrine removed" in buf.getvalue()
+    if host == "grok":
+        assert not os.path.lexists(slot)
+    else:
+        assert slot.read_bytes() == user
+    assert live.is_dir()
+
+
+@pytest.mark.parametrize("host", ["mistral", "muse", "grok"])
+def test_install_check_writes_no_doctrine_slot_or_live_copy(monkeypatch, tmp_path, host):
+    home, slot, live = _slot_box(monkeypatch, tmp_path, host)
+    buf = io.StringIO()
+    assert ui.main(["--install", "--check", "--hosts", host], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0
+    assert not os.path.lexists(slot) and not live.exists()
+
+
+def test_hosts_not_named_get_no_new_doctrine_slot(monkeypatch, tmp_path):
+    home, slot, live = _slot_box(monkeypatch, tmp_path, "mistral")
+    assert ui.main(["--install", "--hosts", "codex"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=io.StringIO()) == 0
+    for host in ("mistral", "muse", "grok"):
+        assert not os.path.lexists(ui._doctrine_slots().slot_path(host, home, {}))
+
+
+def test_overridden_hooks_path_puts_the_new_slots_and_live_copy_beside_it(monkeypatch, tmp_path):
+    source = _stub_src(monkeypatch, tmp_path)
+    for name in (ui.VIBE_DRAIN, ui.VIBE_BOOT, ui.MUSE_DRAIN):
+        shutil.copy2(_SRC.with_name(name), source / name)
+    home = _home(monkeypatch, tmp_path)
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    for var in ("VIBE_HOME", "GROK_HOME", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(var, raising=False)
+    hooks = tmp_path / "g" / "hooks.json"
+    rc, out = _run(["--install", "--hosts", "mistral,muse,grok"], "2.1.316", tmp_path / "d", hooks)
+    assert rc == 0, out
+    side = hooks.parent
+    assert ui._seed().DOCTRINE_BEGIN in (side / "mistral-AGENTS.md").read_text(encoding="utf-8")
+    assert ui._seed().DOCTRINE_BEGIN in (side / "muse-AGENTS.md").read_text(encoding="utf-8")
+    assert (side / "grok-global-doctrine.md").is_symlink()
+    assert (side / "doctrine-settings-home" / "global-doctrine" / "doctrine.md").is_file()
+    assert not (home / ".vibe" / "AGENTS.md").exists() and not (home / ".grok").exists()
+    assert not (home / ".config" / "muse" / "AGENTS.md").exists()
+    assert not (ui.settings_home() / "global-doctrine").exists()
+    before = _tree(side)
+    assert _run(["--install", "--hosts", "mistral,muse,grok"], "2.1.316", tmp_path / "d", hooks)[0] == 0
+    assert _tree(side) == before
+    buf = io.StringIO()
+    assert ui.main(["--uninstall", "--hosts", "mistral,muse,grok"], out=buf, hooks_path=hooks, dest_dir=tmp_path / "d") == 0, buf.getvalue()
+    assert not (side / "mistral-AGENTS.md").exists() and not (side / "muse-AGENTS.md").exists()
+    assert not os.path.lexists(side / "grok-global-doctrine.md")
+
+
+def test_plugin_root_still_names_the_doctrine_source_for_the_new_hosts(monkeypatch, tmp_path):
+    home, slot, live = _slot_box(monkeypatch, tmp_path, "mistral")
+    plugin = tmp_path / "named" / "coordinator"
+    doc = plugin.parent / "global-doctrine"
+    (doc / "rules").mkdir(parents=True)
+    (doc / "CLAUDE.md").write_text("# named source\n", encoding="utf-8")
+    (doc / "rules" / "rules.md").write_text("- named rule\n", encoding="utf-8")
+    (plugin / "skills" / "one").mkdir(parents=True)
+    (plugin / "skills" / "one" / "SKILL.md").write_text("# one\n", encoding="utf-8")
+    buf = io.StringIO()
+    rc = ui.main(["--install", "--hosts", "mistral", "--plugin-root", str(plugin)], version_text="2.1.316",
+                 dest_dir=tmp_path / "dest", out=buf)
+    assert rc == 0, buf.getvalue()
+    assert "named source" in slot.read_text(encoding="utf-8") and "# doctrine\n" != (live / "CLAUDE.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("host", ["mistral", "muse", "grok"])
+def test_install_without_a_doctrine_source_flags_the_new_host_partial(monkeypatch, tmp_path, host):
+    home, slot, live = _slot_box(monkeypatch, tmp_path, host)
+    monkeypatch.setattr(ui, "PLUGIN_ROOT", tmp_path / "no-doctrine" / "coordinator")
+    monkeypatch.setattr(ui, "_content_root_pointer", lambda: ("", []))
+    buf = io.StringIO()
+    rc = ui.main(["--install", "--hosts", host], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf)
+    assert rc == 7 and f"not installed: {host} coordinator doctrine" in buf.getvalue()
+    assert not os.path.lexists(slot)
+
+
+def test_a_user_owned_grok_file_is_left_and_reported_not_partial(monkeypatch, tmp_path):
+    home, slot, live = _slot_box(monkeypatch, tmp_path, "grok")
+    slot.parent.mkdir(parents=True)
+    slot.write_bytes(b"my own grok rule\n")
+    buf = io.StringIO()
+    assert ui.main(["--install", "--hosts", "grok"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0
+    assert "grok coordinator doctrine user-file" in buf.getvalue() and slot.read_bytes() == b"my own grok rule\n"
+    assert ui.main(["--uninstall", "--hosts", "grok"], dest_dir=tmp_path / "dest", out=io.StringIO()) == 0
+    assert slot.read_bytes() == b"my own grok rule\n"
+
+
+def test_grok_enrollment_seeds_the_shared_doctrine_slot_and_rerun_is_byte_identical(grok_box, monkeypatch):
+    root, home = grok_box
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", _REAL_SEED_STANDING_DOCTRINE)
+    plugin = Path(os.environ["CLAUDE_PLUGIN_ROOT"])
+    (plugin / "global-doctrine" / "rules").mkdir(parents=True)
+    (plugin / "global-doctrine" / "CLAUDE.md").write_text("# plugin doctrine\n", encoding="utf-8")
+    (plugin / "global-doctrine" / "rules" / "rules.md").write_text("- r\n", encoding="utf-8")
+    (plugin / "skills" / "required").mkdir(parents=True)
+    (plugin / "skills" / "required" / "SKILL.md").write_text("# required\n", encoding="utf-8")
+    (plugin / "skills" / "codex-core-skills.txt").write_text("required\n", encoding="utf-8")
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, out=out, plugin_root=str(plugin)) == 0, out.getvalue()
+    slot = home / "rules" / "coordinator-global-doctrine.md"
+    live = ui.settings_home() / "global-doctrine"
+    assert "grok coordinator doctrine created" in out.getvalue()
+    assert slot.is_symlink() and "plugin doctrine" in slot.read_text(encoding="utf-8")
+    assert (live / "doctrine.md").is_file()
+    before = _tree(home, live)
+    assert ui.enroll_grok_runtime(root, consent=True, plugin_root=str(plugin)) == 0
+    assert _tree(home, live) == before
+
+
+def test_grok_enrollment_resolves_the_plugin_source_from_the_doe_pointer(grok_box, native_plugins, monkeypatch):
+    root, home = grok_box
+    clone = Path(os.environ["CLAUDE_PLUGIN_ROOT"])
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT")
+    monkeypatch.setattr(ui, "resolve_skills_root", lambda plugin_root=None: (clone / "skills", "DoE pointer"))
+    out = io.StringIO()
+    assert ui.enroll_grok_runtime(root, consent=True, check=True, out=out) == 0, out.getvalue()
+    assert native_plugins.grok[-1] == (clone, True)
+
+
+def _muse_vibe_box(monkeypatch, tmp_path):
+    """A throwaway HOME with both hosts on PATH, a plugin tree carrying one skill, one command and the peer template."""
+    home = _home(monkeypatch, tmp_path)
+    for key in ("XDG_CONFIG_HOME", "MUSE_HOME", "VIBE_HOME", "CLAUDE_PLUGIN_ROOT", "COORDINATOR_ENGINE_ROOT"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    plugin = tmp_path / "plugin"
+    (plugin / "skills" / "live-peers").mkdir(parents=True)
+    (plugin / "skills" / "live-peers" / "SKILL.md").write_text("---\nname: live-peers\n---\n# live peers\n", encoding="utf-8")
+    (plugin / "templates" / "unimatrix").mkdir(parents=True)
+    (plugin / "templates" / "unimatrix" / "peer-doctrine.md").write_text("peer {SEND} {INVOKE} {SKILLS_ROOT}\n", encoding="utf-8")
+    (plugin / "commands").mkdir()
+    (plugin / "global-doctrine" / "rules").mkdir(parents=True)
+    (plugin / "global-doctrine" / "CLAUDE.md").write_text("# doctrine\n", encoding="utf-8")
+    (plugin / "global-doctrine" / "rules" / "rules.md").write_text("- rule\n", encoding="utf-8")
+    monkeypatch.setattr(ui, "_seed_standing_doctrine", functools.partial(_REAL_SEED_STANDING_DOCTRINE))
+    pin = sys.executable
+    monkeypatch.setattr(ui, "_pin_value", lambda: pin)
+    return home, plugin, _SRC.parents[2], tmp_path / "dest"
+
+
+def _enroll_muse_vibe(fn, root, dest, plugin):
+    out = io.StringIO()
+    rc = fn(root, consent=True, dest_dir=dest, out=out, plugin_root=str(plugin))
+    return rc, out.getvalue()
+
+
+def test_enroll_muse_runtime_writes_pinned_engine_free_hooks_skills_and_plugin_root(monkeypatch, tmp_path):
+    home, plugin, root, dest = _muse_vibe_box(monkeypatch, tmp_path)
+    rc, out = _enroll_muse_vibe(ui.enroll_muse_runtime, root, dest, plugin)
+    muse = home / ".config" / "muse"
+    settings = (muse / "settings.json").read_text(encoding="utf-8")
+    hooks = json.loads(settings)["hooks"]
+    commands = [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
+    assert rc == 0 and "Muse runtime: hooks=" in out
+    assert any(ui.MUSE_DRAIN in c and c.startswith(sys.executable) for c in commands)
+    registry = [c for c in commands if "external_registry" in c]
+    assert registry and all("hook_roots" in c and str(root) not in c and c.startswith(sys.executable) for c in registry)
+    assert "--engine-root" not in settings
+    assert (muse / "skills" / "live-peers" / "SKILL.md").is_file()
+    assert "CLAUDE_PLUGIN_ROOT" in (muse / "AGENTS.md").read_text(encoding="utf-8")
+    assert str(plugin) in (muse / "AGENTS.md").read_text(encoding="utf-8")
+    assert ui.enroll_muse_runtime(root, consent=False, dest_dir=dest, out=io.StringIO()) == 2
+
+
+def test_enroll_muse_rerun_under_another_python_leaves_the_bytes_unchanged(monkeypatch, tmp_path):
+    home, plugin, root, dest = _muse_vibe_box(monkeypatch, tmp_path)
+    _enroll_muse_vibe(ui.enroll_muse_runtime, root, dest, plugin)
+    settings = home / ".config" / "muse" / "settings.json"
+    before = settings.read_bytes()
+    other = "/opt/elsewhere/bin/python3.9"
+    monkeypatch.setattr(sys, "executable", other)
+    monkeypatch.setattr(ui, "_console_python", lambda: other)
+    assert _enroll_muse_vibe(ui.enroll_muse_runtime, root, dest, plugin)[0] == 0
+    assert settings.read_bytes() == before
+    assert other not in before.decode("utf-8")
+
+
+def test_enroll_vibe_runtime_writes_pinned_engine_free_hooks_skills_and_plugin_root(monkeypatch, tmp_path):
+    home, plugin, root, dest = _muse_vibe_box(monkeypatch, tmp_path)
+    rc, out = _enroll_muse_vibe(ui.enroll_vibe_runtime, root, dest, plugin)
+    vibe = home / ".vibe"
+    rows = tomllib.loads((vibe / "plugins" / "unimatrix-receive" / "ai.mistral.vibe" / "hooks.toml").read_text(encoding="utf-8"))["hooks"]
+    assert rc == 0 and "Vibe runtime: hooks=" in out
+    assert [r["name"] for r in rows] == list(ui.VIBE_HOOK_ROWS)
+    assert all(r["command"].startswith(sys.executable) and "--engine-root" not in r["command"] for r in rows)
+    assert (vibe / "skills" / "live-peers" / "SKILL.md").is_file()
+    assert "CLAUDE_PLUGIN_ROOT" in (vibe / "AGENTS.md").read_text(encoding="utf-8")
+    assert not (home / ".agents" / "skills").exists()
+    snapshot = _tree(vibe)
+    assert _enroll_muse_vibe(ui.enroll_vibe_runtime, root, dest, plugin)[0] in (0, 7)
+    assert _tree(vibe) == snapshot
+
+
+def test_uninstall_removes_what_enrolment_seeded_for_vibe_and_muse(monkeypatch, tmp_path):
+    home, plugin, root, dest = _muse_vibe_box(monkeypatch, tmp_path)
+    monkeypatch.setattr(ui, "resolve_engine_root", lambda: (str(root), "test"))
+    for fn in (ui.enroll_muse_runtime, ui.enroll_vibe_runtime):
+        assert _enroll_muse_vibe(fn, root, dest, plugin)[0] == 0
+    muse, vibe = home / ".config" / "muse", home / ".vibe"
+    assert (muse / "skills" / "live-peers").exists() and (vibe / "skills" / "live-peers").exists()
+    out = io.StringIO()
+    assert ui.main(["--uninstall", "--hosts", "muse,mistral"], dest_dir=dest, out=out) == 0, out.getvalue()
+    assert not (muse / "skills" / "live-peers").exists() and not (vibe / "skills" / "live-peers").exists()
+    assert not (vibe / "plugins" / "unimatrix-receive").exists()
+    assert not _config_commands_of(muse / "settings.json")
+    assert "CLAUDE_PLUGIN_ROOT" not in (muse / "AGENTS.md").read_text(encoding="utf-8") if (muse / "AGENTS.md").exists() else True
+
+
+def _config_commands_of(path):
+    return ui._config_commands(path) if Path(path).exists() else []
+
+
+def test_host_present_reads_the_registry_binaries_for_vibe_and_muse(monkeypatch, tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    monkeypatch.setenv("PATH", str(bindir))
+    assert not _REAL_HOST_PRESENT("mistral") and not _REAL_HOST_PRESENT("muse")
+    (bindir / "vibe").write_text("", encoding="utf-8")
+    assert _REAL_HOST_PRESENT("mistral") and not _REAL_HOST_PRESENT("muse")
+    (bindir / "muse").write_text("", encoding="utf-8")
+    assert _REAL_HOST_PRESENT("muse")
+
+
+def test_enroll_hosts_enrols_present_skips_recorded_stages_absent_and_one_failure_stops_nothing(tmp_path):
+    out, dest = io.StringIO(), tmp_path / "dest"
+    present = {"codex", "grok", "mistral"}
+    seen = []
+
+    def enroll(host, root):
+        seen.append(host)
+        if host == "grok":
+            raise RuntimeError("boom")
+        return 0
+
+    original = ui.host_present
+    ui.host_present = lambda host: host in present
+    try:
+        rc = ui._enroll_hosts(out, "/engine", dest, None, {"mistral"}, enroll)
+    finally:
+        ui.host_present = original
+    text = out.getvalue()
+    assert rc == 7 and seen == ["codex", "grok"]
+    assert "host codex: enrolled" in text and "host grok: ENROLMENT FAILED" in text and "boom" in text
+    assert "host mistral: SKIP" in text
+    staged = ui.read_deferred_hosts(dest)
+    assert sorted(staged) == ["agy", "muse"] and all(v["actions"] == ["runtime-enroll"] for v in staged.values())
+
+
+def test_enroll_device_runs_the_strict_enrolment_for_every_detected_host_and_persists_skips(monkeypatch, tmp_path):
+    _device_box(monkeypatch, tmp_path)
+    seen = []
+    hooks = tmp_path / "g" / "hooks.json"
+
+    def run(*flags):
+        buf = io.StringIO()
+        seen.clear()
+        rc = _REAL_MAIN(["--enroll-device", *flags], version_text="0.0.1", dest_dir=tmp_path / "d", out=buf, hooks_path=hooks,
+                        enroll_host=lambda host, root: seen.append(host) or 0)
+        return rc, buf.getvalue()
+
+    rc, out = run("--skip-hosts", "muse")
+    assert rc == 0 and sorted(seen) == ["agy", "codex", "grok", "mistral"] and "host muse: SKIP" in out
+    assert ui.read_skipped_hosts(tmp_path / "d") == ["muse"]
+    rc, out = run()
+    assert "muse" not in seen and "host muse: SKIP" in out
+    rc, out = run("--skip-hosts", "")
+    assert "muse" in seen and ui.read_skipped_hosts(tmp_path / "d") == []
+    out = io.StringIO()
+    assert _REAL_MAIN(["--enroll-device", "--skip-hosts", "nope"], version_text="0.0.1", dest_dir=tmp_path / "d", out=out,
+                      hooks_path=hooks) == 2
+
+
+def test_enroll_device_failure_of_one_host_makes_rc7_and_names_it(monkeypatch, tmp_path):
+    _device_box(monkeypatch, tmp_path)
+    buf = io.StringIO()
+    rc = _REAL_MAIN(["--enroll-device"], version_text="0.0.1", dest_dir=tmp_path / "d", out=buf, hooks_path=tmp_path / "g" / "hooks.json",
+                    enroll_host=lambda host, root: 7 if host == "muse" else 0)
+    assert rc == 7 and "host muse: ENROLMENT FAILED (rc 7)" in buf.getvalue() and "host codex: enrolled" in buf.getvalue()
+
+
+def test_enroll_runtime_of_a_host_clears_its_recorded_skip(monkeypatch, tmp_path):
+    dest = tmp_path / "d"
+    ui.write_skipped_hosts(dest, ["muse", "grok"])
+    monkeypatch.setattr(ui, "enroll_muse_runtime", lambda *a, **kw: 0)
+    monkeypatch.setattr(ui, "resolve_engine_root", lambda: (str(tmp_path), "t"))
+    assert ui.main(["--enroll-runtime", "--hosts", "muse"], dest_dir=dest, out=io.StringIO()) == 0
+    assert ui.read_skipped_hosts(dest) == ["grok"]
+
+
+_HOOK_SCRIPT = (
+    "import os,sys\n"
+    "sys.stdin.read()\n"
+    "print('degraded: MissingSettingsError' if os.environ.get('COORDINATOR_SETTINGS_HOME') or os.environ.get('MODE') == 'bad' else '{}')\n"
+)
+
+
+def _check_box(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "unimatrix-fake-hook.py").write_text(_HOOK_SCRIPT, encoding="utf-8")
+    monkeypatch.setattr(ui, "resolve_engine_root", lambda: (str(tmp_path), "t"))
+    monkeypatch.setattr(ui, "install_scripts", lambda *a, **k: [])
+    monkeypatch.setattr(ui, "login_agent_state", lambda *a: "absent")
+    monkeypatch.setattr(ui, "_hook_interpreter", lambda check=False: sys.executable)
+    return home, dest
+
+
+def _write_codex_config(home, command):
+    path = home / ".codex" / "hooks.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}), encoding="utf-8")
+
+
+def test_enroll_device_check_reports_each_type_prepared_enrolled_or_broken(monkeypatch, tmp_path):
+    home, dest = _check_box(monkeypatch, tmp_path)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "unrelated"))
+    hosts = ui._registered_foreign_hosts()
+    others = [h for h in hosts if h != "codex"]
+    ui.record_deferred_hosts(dest, others, actions={h: ["runtime-enroll"] for h in others})
+    probe = lambda host: host == "codex"
+    command = ui._hook_command(dest, "unimatrix-fake-hook.py", interpreter=sys.executable)
+
+    _write_codex_config(home, command)
+    out = io.StringIO()
+    rc = ui._enroll_device_check(out, dest, None, skip=[], present=probe)
+    text = out.getvalue()
+    assert "host codex: enrolled [inducted]" in text and text.count("[prepared]") == len(others)
+    assert "NOT ENROLLED" in text and rc == 7 or rc == 0
+
+    _write_codex_config(home, command + " --engine-root /gone")
+    out = io.StringIO()
+    assert ui._enroll_device_check(out, dest, None, skip=[], present=probe) == 7
+    assert "NOT ENROLLED: codex" in out.getvalue() and "engine root" in out.getvalue() and "[broken]" in out.getvalue()
+
+    _write_codex_config(home, ui._hook_command(dest, "unimatrix-fake-hook.py", interpreter="/opt/other/python3"))
+    out = io.StringIO()
+    assert ui._enroll_device_check(out, dest, None, skip=[], present=probe) == 7
+    assert "hook interpreter missing" in out.getvalue()
+
+
+def test_enroll_device_check_spawns_no_hook_and_decides_from_the_config_files(monkeypatch, tmp_path):
+    home, dest = _check_box(monkeypatch, tmp_path)
+    command = ui._hook_command(dest, "unimatrix-fake-hook.py", interpreter=sys.executable)
+    _write_codex_config(home, command)
+    skip = [h for h in ui._registered_foreign_hosts() if h != "codex"]
+    spawned = []
+    monkeypatch.setattr(ui.subprocess, "run", lambda *a, **k: spawned.append(a) or None)
+    monkeypatch.setattr(ui.subprocess, "Popen", lambda *a, **k: spawned.append(a) or None)
+    monkeypatch.setenv("MODE", "bad")
+    out = io.StringIO()
+    assert ui._enroll_device_check(out, dest, None, skip=skip, present=lambda h: h == "codex") == 0, out.getvalue()
+    assert "host codex: enrolled [inducted]" in out.getvalue()
+    assert spawned == []
+    _write_codex_config(home, command + " --engine-root /gone")
+    out = io.StringIO()
+    assert ui._enroll_device_check(out, dest, None, skip=skip, present=lambda h: h == "codex") == 7
+    assert "NOT ENROLLED: codex" in out.getvalue() and spawned == []
+
+
+def test_enroll_device_check_fails_for_an_absent_host_that_is_not_staged_and_honours_a_skip(monkeypatch, tmp_path):
+    home, dest = _check_box(monkeypatch, tmp_path)
+    out = io.StringIO()
+    hosts = ui._registered_foreign_hosts()
+    assert ui._enroll_device_check(out, dest, None, skip=hosts, present=lambda h: False) == 0
+    assert out.getvalue().count("skipped") == len(hosts)
+    out = io.StringIO()
+    assert ui._enroll_device_check(out, dest, None, skip=hosts[1:], present=lambda h: False) == 7
+    assert f"NOT ENROLLED: {hosts[0]}: CLI absent and not staged" in out.getvalue()
+
+
+def test_no_installed_host_command_names_an_engine_root(tmp_path):
+    engine = tmp_path / "an engine"
+    blobs = [json.dumps(ui.codex_hook_events(tmp_path, engine)), json.dumps(ui.grok_hook_entry(tmp_path, engine)),
+             json.dumps(ui.agy_hook_entry(tmp_path, str(engine))), ui._vibe_generated_hooks(tmp_path, str(engine), sys.executable)]
+    for blob in blobs:
+        assert "--engine-root" not in blob and "an engine" not in blob
+
+
+def test_enrolment_imports_the_engine_when_it_is_not_already_on_the_path(tmp_path):
+    import coordinator_core
+
+    root = Path(coordinator_core.__file__).resolve().parents[1]
+    script = ("import importlib.util,sys;spec=importlib.util.spec_from_file_location('ui',sys.argv[1]);"
+              "ui=importlib.util.module_from_spec(spec);spec.loader.exec_module(ui);"
+              "before='coordinator_core' in sys.modules;ui._put_engine_on_path(sys.argv[2]);"
+              "import coordinator_core.install;print(before)")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    done = subprocess.run([sys.executable, "-c", script, ui.__file__, str(root)], cwd=tmp_path, env=env,
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
+def test_install_clears_the_doctor_interpreter_split(monkeypatch, tmp_path):
+    doctor = importlib.util.spec_from_file_location("unimatrix_doctor_parity", _SRC.parent / "unimatrix-doctor.py")
+    doc = importlib.util.module_from_spec(doctor)
+    doctor.loader.exec_module(doc)
+    al = ui._sibling("unimatrix-autolink.py")
+    monkeypatch.setattr(al, "pin_key_value", lambda roster, run=None: None)
+    monkeypatch.setattr(al, "_PINNED", {})
+    roster = ui._sibling("unimatrix-roster.py")
+    stale = tmp_path / "stale" / "python3"
+    text = f'restrict,command="{stale} /d/unimatrix-relay.py" {_KEY}\n'
+    keys = tmp_path / "pre" / "authorized_keys"
+    keys.parent.mkdir()
+    keys.write_text(text, encoding="utf-8")
+    ctx = {"authorized_keys": keys, "autolink": al, "roster": roster}
+    assert len(doc.interpreter_split_problems(ctx)) == 1
+    rc, out, keys = _install_with_keys(monkeypatch, tmp_path, text)
+    assert rc == 0 and "rewritten" in out
+    ctx["authorized_keys"] = keys
+    assert doc.interpreter_split_problems(ctx) == []
+
+
+def test_install_on_win32_rewrites_the_admin_authorized_keys_file(monkeypatch, tmp_path):
+    _stub_src(monkeypatch, tmp_path)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    user_keys = tmp_path / "home" / ".ssh" / "authorized_keys"
+    admin_keys = tmp_path / "admin" / "administrators_authorized_keys"
+    admin_keys.parent.mkdir()
+    stale = tmp_path / "stale" / "python3"
+    text = f'restrict,command="{stale} /d/unimatrix-relay.py" {_KEY}\n'
+    admin_keys.write_text(text, encoding="utf-8")
+    seen = []
+    relay = ui._sibling("unimatrix-relay.py")
+
+    def effective(user_file, *a, **kw):
+        seen.append(Path(user_file))
+        return admin_keys, True
+
+    monkeypatch.setattr(relay, "effective_authorized_keys", effective)
+
+    class _Win32Sys:
+        platform = "win32"
+
+        def __getattr__(self, name):
+            return getattr(sys, name)
+
+    monkeypatch.setattr(ui, "sys", _Win32Sys())
+    buf = io.StringIO()
+    ui.main(["--install"], version_text="2.1.316", dest_dir=tmp_path / "home" / "unimatrix", out=buf)
+    assert seen == [user_keys]
+    assert str(stale) not in admin_keys.read_text(encoding="utf-8")
+    assert not user_keys.exists()
+
+
+def _codex_config(runtime_box_home, body):
+    cfg = runtime_box_home / "codex" / "config.toml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(body, encoding="utf-8")
+    return cfg
+
+
+def test_codex_enrollment_replaces_dead_foreign_example_retrieval_repo_entry(runtime_box):
+    root, _ = runtime_box
+    cfg = _codex_config(root.parent, '[mcp_servers."project-rag"]\ncommand = "/nonexistent/old/example-retrieval-repo-mcp"\nargs = []\ntool_timeout_sec = 120\n')
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    text = out.getvalue()
+    assert text.rstrip().endswith("Codex runtime ready") and "missing launcher" in text
+    assert "http://127.0.0.1:8767/mcp" in cfg.read_text() and "nonexistent" not in cfg.read_text()
+    assert list(cfg.parent.glob("config.toml.bak-*"))
+
+
+def test_codex_enrollment_leaves_live_foreign_example_retrieval_repo_entry_and_reports(runtime_box):
+    root, _ = runtime_box
+    original = '[mcp_servers."project-rag"]\nurl = "http://elsewhere:1/mcp"\n'
+    cfg = _codex_config(root.parent, original)
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(root, consent=True, out=out) == 0
+    text = out.getvalue()
+    assert text.rstrip().endswith("Codex runtime enrolled; example-retrieval-repo MCP entry unverified") and "not overwritten" in text
+    assert "Codex runtime ready" not in text
+    assert original in cfg.read_text() and not list(cfg.parent.glob("config.toml.bak-*"))
+
+
+def test_install_upgrades_a_prior_shipped_installer_copy_at_both_paths_and_check_writes_nothing(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    source = _engine_bin(tmp_path) / ui.INSTALLER_NAME
+    prior = b"# installer v1\r\n"
+    copies = [dest / ui.INSTALLER_NAME, vibe_home / "coordinator" / ui.INSTALLER_NAME]
+    for copy in copies:
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(prior)
+    rc, out = _run(["--install", "--hosts", "mistral", "--check"], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and all(copy.read_bytes() == prior for copy in copies)
+    assert {line.split(": ")[1] for line in _stale_lines(out)} == {str(c) for c in copies}, out
+    assert not any("matches no shipped revision" in line for line in _stale_lines(out)), out
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and "REFUSE" not in out, out
+    assert all(copy.read_bytes() == source.read_bytes() for copy in copies)
+
+
+
+def test_install_refuses_a_locally_edited_installer_copy_and_leaves_its_bytes(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    edited = vibe_home / "coordinator" / ui.INSTALLER_NAME
+    edited.parent.mkdir(parents=True, exist_ok=True)
+    edited.write_text("# installer v1\n# local edit\n", encoding="utf-8")
+    before = edited.read_bytes()
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    refused = [line for line in out.splitlines() if line.startswith(f"REFUSE: {edited}:")]
+    assert rc == 4 and len(refused) == 1 and "edited locally" in refused[0], out
+    assert edited.read_bytes() == before
+
+
+
+def test_engine_holds_blob_knows_a_committed_revision_and_not_an_edit(tmp_path):
+    import subprocess
+    repo = tmp_path / "shipped-engine"
+    (repo / "coordinator" / "bin").mkdir(parents=True)
+    shipped = repo / "coordinator" / "bin" / ui.INSTALLER_NAME
+    shipped.write_bytes(b"# installer v1\n")
+    try:
+        for argv in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "v1"]):
+            subprocess.run(["git", "-C", str(repo), *argv], check=True, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        pytest.skip("git unavailable")
+    shipped.write_bytes(b"# installer v2\n")
+    src_dir = shipped.parent
+    assert ui._engine_holds_blob(src_dir, b"# installer v1\n")
+    assert ui._engine_holds_blob(src_dir, b"# installer v1\r\n")
+    assert not ui._engine_holds_blob(src_dir, b"# installer v1\n# local edit\n")
+    assert not ui._engine_holds_blob(tmp_path / "not-a-repo", b"# installer v1\n")
+
+
+def test_install_does_not_create_an_installer_copy_where_none_exists(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    copy = vibe_home / "coordinator" / ui.INSTALLER_NAME
+    assert not copy.exists()
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    assert rc == 0 and not copy.exists(), out
+
+
+
+def test_a_failed_installer_copy_upgrade_warns_and_the_recheck_still_refuses_it(monkeypatch, tmp_path):
+    dest, user_hooks, vibe_home = _fresh_box(monkeypatch, tmp_path)
+    stale = _age_the_install(tmp_path, dest, user_hooks, vibe_home)
+    stale_bytes = stale["installer"].read_bytes()
+
+    def locked(*args, **kwargs):
+        raise OSError("file in use")
+
+    monkeypatch.setattr(ui, "upgrade_installer_copies", locked)
+    rc, out = _run(["--install", "--hosts", "mistral"], None, dest, tmp_path / "agy.json")
+    assert "WARN: installer copy not upgraded: file in use" in out, out
+    assert stale["installer"].read_bytes() == stale_bytes
+    assert rc == 4 and f"REFUSE: {stale['installer']}:" in out, out
+

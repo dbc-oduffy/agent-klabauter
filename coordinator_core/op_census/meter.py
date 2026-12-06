@@ -72,7 +72,7 @@ NEGATIVE-SPEC
   - Adjudicates nothing. This module supplies numbers; deciding an op's fate is
     `requirement-first-adjudication-06` and `ceremony-step-review-08`. No
     threshold comparison, no verdict, no roster, no suspension.
-  - Not a general query surface. Claude-klabauter owns no general cockpit read surface
+  - Not a general query surface. Agent-klabauter owns no general cockpit read surface
     (CLAUDE.md § What this repo is). Two questions, both named on the baton:
     what does an op cost, and over what population.
   - Never extends `op_budget_breaches.py`. That module says of itself that it is
@@ -82,7 +82,7 @@ NEGATIVE-SPEC
   - Spawn counts are a FLOOR, not a total, and the floor MOVED — but NOT on a
     date, which is how an earlier revision of this paragraph got it wrong. It
     moves per ENGINE TREE. `telemetry.spawn_counter` gained a `sys.addaudithook`
-    seam in claude-klabauter at `4dc8e6633`, counting every `subprocess.Popen`/`os.system`
+    seam in agent-klabauter at `4dc8e6633`, counting every `subprocess.Popen`/`os.system`
     the process raised; before it the counter saw the git chokepoint only, so a
     private `subprocess.run` was invisible. A row carries the new meaning only if
     the engine that WROTE it had that commit — but NO FIELD on any sink row
@@ -361,7 +361,7 @@ def render(
         "spawn_count_caveat": (
             "Spawn counts are a FLOOR for two reasons, both of which understate. "
             "(a) the seam MOVED, but NOT on a date -- it moves per ENGINE TREE. "
-            "telemetry.spawn_counter gained a sys.addaudithook seam in claude-klabauter at "
+            "telemetry.spawn_counter gained a sys.addaudithook seam in agent-klabauter at "
             "4dc8e6633, counting every subprocess.Popen/os.system the process "
             "raised; before it the counter saw the git chokepoint "
             "(coordinator_core.git.run.run_git) only, so a private subprocess.run "

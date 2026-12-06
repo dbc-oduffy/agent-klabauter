@@ -6,11 +6,28 @@ A tripwire, not a judge. Limits, stated so a caller never over-reads a pass:
     paragraph (blank-line separated) is matched against each accepted ruling's scope tokens
     (word-boundary, case-insensitive; glob tokens via fnmatch) and its id. A deferral phrased
     outside the family is not seen.
+  - Follow-up exit: a scope-hit paragraph naming a follow-up ask/baton/plan/run, a separate ask or
+    a later/future ask defers that ruling with or without a `?`, scope-out line or not. Only a
+    `plan-tasks` row whose `traces_to_brief` or `body` cites the ruling id (or a `pm_turn:` line)
+    clears it. A refuse reply carries `pm_verbatims` {ruling id: Ruling.text}.
   - A defer phrase inside double quotes or backticks is a mention, not a deferral, and is skipped.
   - Unnamed deferral: a defer phrase whose paragraph holds no `?`. It is refused whether or not
     a ruling matches; a named question is the only legitimate shape for surfacing to the PM.
-  - Contradiction: a line citing a ruling id (word-boundary) or quoting its full text, beside a
-    negation or withdrawal marker, or an explicit `contradicts: <id>`.
+  - Negated hand-off: a defer or follow-up phrase preceded, inside its own clause, by an odd number
+    of negation words ("never ask the PM to approve", "nothing is deferred to the PM", "do not
+    wait for the PM") is not a deferral. Clauses break at `; : , . ? !`, a dash, a line end, "and"
+    and a contrast word ("but", "then", "however"), so "Do not change it; awaiting the PM" and
+    "not built, needs a PM ruling" still defer. An even count ("not without the PM to decide") is
+    not cleared. A negation word inside a hyphen/underscore/slash-joined identifier is a name.
+  - Contradiction: a line citing a ruling id (word-boundary) or quoting its full text, with a
+    negation or withdrawal marker in the same clause (clauses break at `; : . ? !`, a dash, a line
+    end and a comma before "per", "under", "as", "because" and the like; not at "and" or "but",
+    so "out of scope, but we override it" still contradicts), or an explicit `contradicts: <id>`. A citation in a trailing parenthetical of a
+    negative sentence ("Never X after Y (<id>).") cites the rule behind that text and is no
+    contradiction, unless the sentence rejects the rule ("We will not follow this ruling (<id>).").
+  - Locations: a refuse reply carries `locations`, one entry per unnamed phrase and per deferred
+    or contradicted ruling: the matched phrase or citation, its 1-based line number counted from
+    the first line of the text (frontmatter included) and that line's text.
   - target_mismatch: a sentence naming a ruling target's quantity and stating a number that fails
     the target's comparator after unit normalisation (length, time, bytes). A number led by
     "not", "than", "from", "was", "previously" or "formerly" is a mention of the old value.
@@ -34,6 +51,7 @@ Pure: one `Path.exists` per citation, no subprocess, no git.
 """
 from __future__ import annotations
 
+import bisect
 import fnmatch
 import math
 import re
@@ -54,6 +72,11 @@ DEFER_RE = re.compile(
     r"|\bTBD\b|\bopen\s+questions?\b",
     re.IGNORECASE,
 )
+FOLLOW_UP_RE = re.compile(
+    r"\bfollow[\s-]?ups?\s+(?:ask|baton|plan|run)s?\b|\bseparate\s+asks?\b|\b(?:later|future)\s+asks?\b",
+    re.IGNORECASE,
+)
+_PLAN_TASKS_FENCE_RE = re.compile(r"^[ \t]*```[^\n]*plan-tasks[^\n]*\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL)
 NEGATION_RE = re.compile(
     r"\b(?:not|no\s+longer|never|without|withdraw\w*|overrid\w+|supersed\w+|revok\w+|rescind\w*"
     r"|reject\w*|ignor\w+|waiv\w+|drop(?:s|ped)?|revers\w+|contrary\s+to|instead\s+of|despite)\b"
@@ -161,6 +184,115 @@ def _scoped_out_ids(paragraph: str, rulings: list[Ruling]) -> set[str]:
     return {r.id for r in rulings if any(_cites_id(ln, r.id) for ln in lines)}
 
 
+_CLAUSE_BREAK_RE = re.compile(
+    r"[;—–\n]|[:.?!](?=\s|$)"
+    r"|,(?=\s*(?:per|under|appl\w+|as|because|since|citing|see|following|via|which|where|so)\b)",
+    re.IGNORECASE,
+)
+_HANDOFF_BREAK_RE = re.compile(
+    _CLAUSE_BREAK_RE.pattern + r"|,(?=\s|$)|\b(?:and|but|however|yet|whereas|although|though|while|then)\b",
+    re.IGNORECASE,
+)
+_HANDOFF_NEGATION_RE = re.compile(
+    NEGATION_RE.pattern + r"|n’t\b|\b(?:no|nothing|none|nobody|nor)\b", re.IGNORECASE
+)
+
+
+def _blank_idents(s: str) -> str:
+    return _IDENT_RE.sub(lambda m: " " * len(m.group(0)), s)
+
+
+def _clause_of(s: str, start: int, end: int, breaks: re.Pattern[str]) -> tuple[int, int]:
+    """Bounds of the clause of `s` holding [start, end): the nearest break before `start` to the
+    nearest break at or after `end`."""
+    cs, ce = 0, len(s)
+    for m in breaks.finditer(s):
+        if m.end() <= start:
+            cs = m.end()
+        elif m.start() >= end:
+            ce = m.start()
+            break
+    return cs, ce
+
+
+def _handoff_negated(ident: str, start: int, end: int) -> bool:
+    """The phrase at [start, end) of `ident` (identifiers blanked) is under an odd number of
+    negation words from the start of its clause."""
+    cs, _ = _clause_of(ident, start, end, _HANDOFF_BREAK_RE)
+    return len(_HANDOFF_NEGATION_RE.findall(ident[cs:end])) % 2 == 1
+
+
+_REJECT_VERB = (
+    r"(?:withdraw|overrid|supersed|revok|rescind|reject|ignor|waiv|drop|revers"
+    r"|follow|honou?r|obey|apply|appli|comply|respect|accept|adopt|observe|abide|heed|uphold|enforce"
+    r"|implement|keep|use|satisf)\w*"
+)
+_RULE_OBJECT = (
+    r"(?:with\s+|by\s+)?(?:(?:this|that|the|these|those|our|its|any|a|an)\s+)?(?:[\w'-]+\s+){0,2}?"
+    r"(?:rulings?|rules?|decisions?|polic(?:y|ies)|directives?|instructions?|constraints?|DRs?)\b"
+)
+_REJECT_RULE_RE = re.compile(
+    rf"\b{_REJECT_VERB}(?:\s+{_RULE_OBJECT}|\s+(?:it|this|that|them|these|those)\s*$|\s*$)", re.IGNORECASE
+)
+
+
+def _rejects_rule(lead: str) -> bool:
+    """`lead` (the text ahead of a parenthetical citation) turns down the cited rule itself: a
+    reject or obedience verb whose object is a rule, or that ends the lead."""
+    return _REJECT_RULE_RE.search(lead) is not None
+
+
+def _trailing_paren_open(line: str, start: int, end: int) -> int | None:
+    """Index of the bracket opening the parenthetical that holds [start, end) of `line` when that
+    parenthetical closes at the end of its sentence, else None."""
+    before, after = line[:start], line[end:]
+    ob = max(before.rfind("("), before.rfind("["))
+    if ob < 0 or re.search(r"[)\]]", before[ob:]):
+        return None
+    close = re.search(r"[)\]]", after)
+    if close is None or re.search(r"[(\[]", after[: close.start()]):
+        return None
+    if re.match(r"\s*(?:[.!?;]+(?:\s|$)|$)", after[close.end() :]):
+        return ob
+    return None
+
+
+def _citation_spans(line: str, rid: str) -> list[tuple[int, int]]:
+    return [
+        m.span()
+        for m in re.finditer(rf"(?<![A-Za-z0-9._-]){re.escape(rid)}(?![A-Za-z0-9_-])", line)
+    ]
+
+
+def _negated_citation(line: str, nline: str, ruling: Ruling) -> str | None:
+    """The citation of `ruling` on `line` (its id, else its quoted text) whose own clause holds a
+    negation, or None. A trailing parenthetical id behind a negative sentence is exempt unless that
+    sentence rejects the rule."""
+    ident = _blank_idents(line)
+    for start, end in _citation_spans(line, ruling.id):
+        masked = ident[:start] + " " * (end - start) + ident[end:]
+        cs, ce = _clause_of(masked, start, end, _CLAUSE_BREAK_RE)
+        if not NEGATION_RE.search(masked[cs:ce]):
+            continue
+        ob = _trailing_paren_open(line, start, end)
+        if (
+            ob is not None
+            and cs < ob
+            and not NEGATION_RE.search(masked[ob:ce])
+            and not _rejects_rule(masked[cs:ob])
+        ):
+            continue
+        return ruling.id
+    text = _norm(ruling.text)
+    pos = nline.find(text) if text else -1
+    if pos >= 0:
+        nident = _blank_idents(nline)
+        cs, ce = _clause_of(nident, pos, pos + len(text), _CLAUSE_BREAK_RE)
+        if NEGATION_RE.search(nident[cs:ce]):
+            return text
+    return None
+
+
 def _scope_hit(paragraph: str, ruling: Ruling) -> bool:
     if _cites_id(paragraph, ruling.id):
         return True
@@ -194,12 +326,33 @@ def _blank_headings(paragraph: str) -> str:
     return _HEADING_RE.sub(lambda m: " " * len(m.group(0)), paragraph)
 
 
+_PARAGRAPH_SPLIT_RE = re.compile(r"\n\s*\n")
+
+
+def _spans(text: str, sep: re.Pattern[str]) -> list[tuple[int, str]]:
+    out: list[tuple[int, str]] = []
+    pos = 0
+    for m in sep.finditer(text):
+        out.append((pos, text[pos : m.start()]))
+        pos = m.end()
+    out.append((pos, text[pos:]))
+    return [(o, s) for o, s in out if s.strip()]
+
+
+def _paragraph_spans(text: str) -> list[tuple[int, str]]:
+    return _spans(text, _PARAGRAPH_SPLIT_RE)
+
+
 def _paragraphs(text: str) -> list[str]:
-    return [p for p in re.split(r"\n\s*\n", text) if p.strip()]
+    return [p for _, p in _paragraph_spans(text)]
+
+
+def _sentence_spans(text: str) -> list[tuple[int, str]]:
+    return _spans(text, _SENTENCE_SPLIT_RE)
 
 
 def _sentences(text: str) -> list[str]:
-    return [s for s in _SENTENCE_SPLIT_RE.split(text) if s.strip()]
+    return [s for _, s in _sentence_spans(text)]
 
 
 def _unit_info(unit: str) -> tuple[str, float]:
@@ -242,18 +395,19 @@ def _satisfies(body: float, target: float, comparator: str) -> bool:
     return body > target and not close
 
 
-def _target_mismatch(sentences: list[str], ruling: Ruling) -> bool:
+def _target_mismatch(sentences: list[str], ruling: Ruling) -> int | None:
+    """Index of the first sentence stating a number that fails a target of `ruling`, else None."""
     for t in ruling.targets:
         dim, factor = _unit_info(t.unit) if t.unit else ("", 1.0)
         want = t.value * factor
         qre = _quantity_re(t.quantity)
-        for s in sentences:
+        for i, s in enumerate(sentences):
             if not qre.search(s):
                 continue
             for val, d in _numbers(s):
                 if d == dim and not _satisfies(val, want, t.comparator):
-                    return True
-    return False
+                    return i
+    return None
 
 
 def _content_words(sentence: str) -> set[str]:
@@ -264,7 +418,7 @@ def _polarity(sentence: str) -> int:
     return len(NEGATION_RE.findall(sentence)) % 2
 
 
-def _silent_value(para_sentences: list[str], ruling: Ruling) -> bool:
+def _silent_value(para_sentences: list[str], ruling: Ruling) -> int | None:
     target_dims = {_unit_info(t.unit)[0] for t in ruling.targets if t.unit}
     scope_words = {w for tok in ruling.scope for w in _CONTENT_WORD_RE.findall(tok.lower())}
     facts = [
@@ -274,7 +428,7 @@ def _silent_value(para_sentences: list[str], ruling: Ruling) -> bool:
         fact_nums = [(v, d) for v, d in fact_nums if d and d not in target_dims]
         if not fact_nums:
             continue
-        for s in para_sentences:
+        for i, s in enumerate(para_sentences):
             if not (fact_words & (_content_words(s) - scope_words)):
                 continue
             body_nums = _numbers(s)
@@ -283,22 +437,104 @@ def _silent_value(para_sentences: list[str], ruling: Ruling) -> bool:
                 if same and not any(
                     math.isclose(v, fv, rel_tol=1e-9) for v in same for fv, fd in fact_nums if fd == dim
                 ):
-                    return True
-    return False
+                    return i
+    return None
 
 
-def _silent_negation(para_sentences: list[str], ruling: Ruling) -> bool:
+def _silent_negation(para_sentences: list[str], ruling: Ruling) -> int | None:
     for rs in _sentences(ruling.text):
         rwords = _content_words(rs)
         if len(rwords) < 3:
             continue
         rpol = _polarity(rs)
-        for s in para_sentences:
+        for i, s in enumerate(para_sentences):
             if _cites_id(s, ruling.id) or _polarity(s) == rpol:
                 continue
             if len(rwords & _content_words(s)) / len(rwords) >= 0.7:
-                return True
-    return False
+                return i
+    return None
+
+
+def _task_cited_ids(text: str, rulings: list[Ruling]) -> set[str]:
+    """Ids of `rulings` cited by `traces_to_brief` or `body` of a `plan-tasks` spine row: the plan
+    doing what the ruling orders. Prose naming the ruling outside such a row never counts."""
+    import yaml
+
+    fields: list[str] = []
+    for block in _PLAN_TASKS_FENCE_RE.findall(text):
+        try:
+            rows = yaml.safe_load(block)
+        except yaml.YAMLError:
+            continue
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict):
+                fields.extend(row[k] for k in ("traces_to_brief", "body") if isinstance(row.get(k), str))
+    return {r.id for r in rulings if any(_cites_id(f, r.id) for f in fields)}
+
+
+def _followup_deferred(
+    text: str, accepted: list[Ruling], skip: set[str], where: "_Where"
+) -> list[tuple[str, dict]]:
+    """(ruling id, location) of accepted rulings whose scope-hit paragraph leaves them to a
+    follow-up ask. A scope-out line is no exemption and a `?` is no escape: the ruling already
+    answered the question; a negated mention ("no follow-up ask") is no hand-off."""
+    out: list[tuple[str, dict]] = []
+    for base, para in _paragraph_spans(text):
+        blanked = _blank_headings(_blank_quoted(para))
+        ident = _blank_idents(blanked)
+        phrases = [
+            m for m in FOLLOW_UP_RE.finditer(blanked) if not _handoff_negated(ident, m.start(), m.end())
+        ]
+        if not phrases:
+            continue
+        lines = para.split("\n")
+        near_idx = {
+            j
+            for m in phrases
+            for j in range(para.count("\n", 0, m.start()) - 1, para.count("\n", 0, m.start()) + 2)
+        }
+        near = "\n".join(ln for j, ln in enumerate(lines) if j in near_idx)
+        for r in accepted:
+            if any(r.id == rid for rid, _ in out) or r.id in skip:
+                continue
+            if _cites_id(para, r.id) or _scope_hit(near, r):
+                m = phrases[0]
+                out.append((r.id, where.loc("deferred", m.group(0), base + m.start(), ruling=r.id)))
+    return out
+
+
+class _Where:
+    """Maps character offsets of the gated text to 1-based line numbers and builds locations."""
+
+    def __init__(self, text: str) -> None:
+        self.lines = text.split("\n")
+        self.starts = [0]
+        for ln in self.lines[:-1]:
+            self.starts.append(self.starts[-1] + len(ln) + 1)
+
+    def line_no(self, offset: int) -> int:
+        return bisect.bisect_right(self.starts, offset)
+
+    def loc(
+        self, kind: str, phrase: str, offset: int | None = None, *, line_no: int | None = None,
+        ruling: str | None = None, reason: str | None = None,
+    ) -> dict:
+        n = line_no if line_no is not None else self.line_no(offset or 0)
+        out: dict = {
+            "kind": kind,
+            "phrase": " ".join(phrase.split())[:_LOC_PHRASE_MAX],
+            "line": n,
+            "text": self.lines[n - 1].strip()[:_LOC_TEXT_MAX],
+        }
+        if ruling is not None:
+            out["ruling"] = ruling
+        if reason is not None:
+            out["reason"] = reason
+        return out
+
+
+_LOC_PHRASE_MAX = 120
+_LOC_TEXT_MAX = 240
 
 
 def cleared_ids(text: str, rulings: Iterable[Ruling], root: Path) -> set[str]:
@@ -330,78 +566,114 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
     """
     accepted = [r for r in rulings if r.status == STATUS_ACCEPTED]
     cleared = cleared_ids(text, accepted, root)
+    where = _Where(text)
     deferred: list[str] = []
     unnamed: list[str] = []
-    for para in _paragraphs(text):
+    unnamed_locs: list[dict] = []
+    deferred_locs: dict[str, dict] = {}
+    for base, para in _paragraph_spans(text):
         scoped_out = _scoped_out_ids(para, accepted)
         rest = "\n".join(ln for ln in para.splitlines() if not (scoped_out and _scope_out(ln)))
+        blanked = _blank_headings(_blank_quoted(para))
+        ident = _blank_idents(blanked)
         phrases = [
             m
-            for m in DEFER_RE.finditer(_blank_headings(_blank_quoted(para)))
+            for m in DEFER_RE.finditer(blanked)
             if not (scoped_out and _scope_out(_line_of(para, m.start())))
+            and not _handoff_negated(ident, m.start(), m.end())
         ]
         if not phrases:
             continue
         if "?" not in para:
             unnamed.extend(_line_of(para, m.start()) for m in phrases)
+            unnamed_locs.extend(where.loc("unnamed", m.group(0), base + m.start()) for m in phrases)
         lines = para.split("\n")
-        near_idx = {
-            j
-            for m in phrases
-            for j in range(para.count("\n", 0, m.start()) - 1, para.count("\n", 0, m.start()) + 2)
-        }
-        near = "\n".join(ln for j, ln in enumerate(lines) if j in near_idx)
-        near_rest = "\n".join(ln for j, ln in enumerate(lines) if j in near_idx and not (scoped_out and _scope_out(ln)))
+
+        def _near(ms: list[re.Match[str]], skip_scope_out: bool) -> str:
+            idx = {
+                j
+                for m in ms
+                for j in range(para.count("\n", 0, m.start()) - 1, para.count("\n", 0, m.start()) + 2)
+            }
+            return "\n".join(
+                ln for j, ln in enumerate(lines) if j in idx and not (skip_scope_out and _scope_out(ln))
+            )
+
+        near, near_rest = _near(phrases, False), _near(phrases, bool(scoped_out))
         for r in accepted:
             if r.id in deferred or r.id in cleared:
                 continue
             whole, local = (rest, near_rest) if r.id in scoped_out else (para, near)
             if _cites_id(whole, r.id) or _scope_hit(local, r):
                 deferred.append(r.id)
+                hit = next(
+                    (m for m in phrases if _scope_hit(_near([m], r.id in scoped_out), r)), phrases[0]
+                )
+                deferred_locs[r.id] = where.loc("deferred", hit.group(0), base + hit.start(), ruling=r.id)
+
+    followed_up = _followup_deferred(
+        text, accepted, cleared | set(deferred) | _task_cited_ids(text, accepted), where
+    )
+    deferred.extend(rid for rid, _ in followed_up)
+    deferred_locs.update(followed_up)
 
     contradicted: list[str] = []
     reasons: dict[str, list[str]] = {}
+    contradicted_locs: list[dict] = []
 
-    def _flag(rid: str, reason: str) -> None:
+    def _flag(rid: str, reason: str, loc: dict) -> None:
         if rid not in contradicted:
             contradicted.append(rid)
         if reason not in reasons.setdefault(rid, []):
             reasons[rid].append(reason)
+            contradicted_locs.append({**loc, "ruling": rid, "reason": reason})
 
-    for line in text.splitlines():
+    kept: list[int] = []
+    for n, raw in enumerate(text.split("\n"), 1):
+        line = raw.rstrip("\r")
         if _PM_TURN_RE.match(line):
             continue
         explicit = _CONTRADICTS_RE.match(line)
+        if not explicit:
+            kept.append(n)
         nline = _norm(line)
         for r in accepted:
             if r.id in contradicted or r.id in cleared:
                 continue
             if explicit and explicit.group(1).strip().rstrip(".,;") == r.id:
-                _flag(r.id, "explicit_contradicts")
-            elif _prose_negation(line) and not _scope_out(line) and not _applied_citation(line, r.id) and (
-                _cites_id(line, r.id) or (_norm(r.text) and _norm(r.text) in nline)
-            ):
-                _flag(r.id, "cited_with_negation")
+                _flag(r.id, "explicit_contradicts", where.loc("contradicted", line.strip(), line_no=n))
+            elif _prose_negation(line) and not _scope_out(line) and not _applied_citation(line, r.id):
+                cited = _negated_citation(line, nline, r)
+                if cited:
+                    _flag(r.id, "cited_with_negation", where.loc("contradicted", cited, line_no=n))
 
-    body_lines = [
-        ln for ln in text.splitlines() if not _PM_TURN_RE.match(ln) and not _CONTRADICTS_RE.match(ln)
-    ]
-    body = _blank_quoted("\n".join(body_lines))
-    body_sentences = _sentences(body)
+    body_rows = text.split("\n")
+    body = _blank_quoted("\n".join(body_rows[n - 1].rstrip("\r") for n in kept))
+    body_where = _Where(body)
+
+    def _sentence_loc(offset: int, sentence: str) -> dict:
+        return where.loc("contradicted", sentence.strip(), line_no=kept[body_where.line_no(offset) - 1])
+
+    body_spans = _sentence_spans(body)
+    body_sentences = [s for _, s in body_spans]
     for r in accepted:
         if r.id in cleared:
             continue
-        if r.targets and _target_mismatch(body_sentences, r):
-            _flag(r.id, "target_mismatch")
-    for para in _paragraphs(body):
-        para_sentences = _sentences(para)
+        i = _target_mismatch(body_sentences, r) if r.targets else None
+        if i is not None:
+            _flag(r.id, "target_mismatch", _sentence_loc(*body_spans[i]))
+    for pbase, para in _paragraph_spans(body):
+        para_spans = _sentence_spans(para)
+        para_sentences = [s for _, s in para_spans]
         for r in accepted:
             if r.id in cleared or not _scope_hit(para, r):
                 continue
-            if _silent_value(para_sentences, r):
-                _flag(r.id, "silent_override_value")
-            if _silent_negation(para_sentences, r):
-                _flag(r.id, "silent_override_negation")
+            i = _silent_value(para_sentences, r)
+            if i is not None:
+                _flag(r.id, "silent_override_value", _sentence_loc(pbase + para_spans[i][0], para_spans[i][1]))
+            i = _silent_negation(para_sentences, r)
+            if i is not None:
+                _flag(r.id, "silent_override_negation", _sentence_loc(pbase + para_spans[i][0], para_spans[i][1]))
 
     unnamed = list(dict.fromkeys(unnamed))
     if not (deferred or contradicted or unnamed):
@@ -420,6 +692,11 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
         parts.append(f"contradicts accepted ruling {', '.join(contradicted)} ({why})")
     if unnamed:
         parts.append(f"defers to the PM with no named question ({len(unnamed)})")
+    if followed_up:
+        parts.append(
+            f"leaves accepted ruling {', '.join(rid for rid, _ in followed_up)} to a follow-up ask (no exit: "
+            "a plan-tasks row whose traces_to_brief or body cites the ruling id does what it orders)"
+        )
     out: dict = {
         "verdict": "refuse",
         "deferred": deferred,
@@ -433,6 +710,13 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path) -> dict:
     }
     if reasons:
         out["reasons"] = reasons
+    locations = [*unnamed_locs, *(deferred_locs[rid] for rid in deferred), *contradicted_locs]
+    if locations:
+        out["locations"] = locations
+    by_id = {r.id: r.text for r in accepted}
+    verbatims = {rid: by_id[rid] for rid in dict.fromkeys([*deferred, *contradicted]) if rid in by_id}
+    if verbatims:
+        out["pm_verbatims"] = verbatims
     return out
 
 

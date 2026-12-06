@@ -47,17 +47,20 @@ def build(source, settings, directory, config, *, host_submit=False):
     if hashlib.sha256(release_lock).hexdigest() != RESOLVED_LOCK:
         raise SystemExit("resolved dependencies differ from the qualified release lock")
     lock.write_bytes(release_lock)
-    subprocess.run([*cargo, "build", "--offline", "--locked", "-p", "codex-cli", "--bin", "codex", "-j2"],
-                   cwd=workspace, env=env, check=True)
+    subprocess.run(
+        [*cargo, "build", "--offline", "--locked", "-j2",
+         "-p", "codex-cli", "--bin", "codex", "-p", "codex-code-mode-host", "--bin", "codex-code-mode-host"],
+        cwd=workspace, env=env, check=True,
+    )
     target = Path(env.get("CARGO_TARGET_DIR", "target"))
-    binary = workspace / target / "debug/codex"
-    # Publish the executable and its matching compiled socket path as one generation.
+    binaries = workspace / target / "debug"
     root = settings / ("native-host-submit-v1" if host_submit else "native-diagnostics")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
         raise SystemExit("diagnostic installation directory must be private and host-owned")
     generation = Path(tempfile.mkdtemp(dir=root, prefix="build-"))
-    shutil.copy2(binary, generation / "codex")
+    for executable in ("codex", "codex-code-mode-host"):
+        shutil.copy2(binaries / executable, generation / executable)
     if host_submit:
         door = Path(__file__).resolve().parents[1] / "coordinator_core/warm/door"
         subprocess.run(["cc", "-O2", "-std=c11", f'-DPYTHON_BIN="{sys.executable}"', "-o", str(generation / "coordinator-invoke"),

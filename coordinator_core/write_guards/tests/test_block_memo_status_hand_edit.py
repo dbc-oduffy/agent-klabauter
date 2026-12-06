@@ -14,7 +14,7 @@ _OVERRIDE_ENV = "COORDINATOR_OVERRIDE_MEMO_STATUS_HAND_EDIT"
 _INBOX_MEMO_OPEN = """---
 title: "Indirection guard rejects prose in a memo title"
 from: "example-cockpit-repo-em"
-to: "claude-klabauter-em"
+to: "agent-klabauter-em"
 created: 2026-07-26
 status: open
 delivery_mode: receiver-repo
@@ -26,8 +26,8 @@ Two findings from completing cockpit's shell-script migration today.
 """
 
 _OUTBOX_DRAFT_OPEN = """---
-title: "Central-owned bugs in claude-klabauter backlog"
-from: "claude-klabauter-em"
+title: "Central-owned bugs in agent-klabauter backlog"
+from: "agent-klabauter-em"
 to: "claude-central-em"
 created: 2026-07-25
 status: open
@@ -208,7 +208,7 @@ class TestLiveClaimGate:
 _INBOX_MEMO_WITH_STATUS_LOOKING_BODY_LINE = """---
 title: "Body prose that echoes a frontmatter field name"
 from: "example-cockpit-repo-em"
-to: "claude-klabauter-em"
+to: "agent-klabauter-em"
 created: 2026-07-26
 status: open
 delivery_mode: receiver-repo
@@ -334,7 +334,7 @@ class TestDenyOffersOp:
 class TestPassThrough:
     def test_outbox_draft_status_edit_passes(self, tmp_path, monkeypatch):
         repo_root = tmp_path
-        memo_name = "central-owned-bugs-in-claude-klabauter-backlog.md"
+        memo_name = "central-owned-bugs-in-agent-klabauter-backlog.md"
         _write_memo(tmp_path, "state/memo-outbox", memo_name, _OUTBOX_DRAFT_OPEN)
         monkeypatch.setattr(guard, "_resolve_git_root", _resolve_root_for(repo_root))
 

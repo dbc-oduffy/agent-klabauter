@@ -3,9 +3,9 @@
 
 Finish-strangler restoration (BIG_PORT Wave, 2026-07-24): the retired
 `coordinator/bin/query-records.js` had zero surviving Python entrypoint after
-Claude-klabauter's c79e66cd deletion, breaking DoE fleet callers (the fleet-scope
+Agent-klabauter's c79e66cd deletion, breaking DoE fleet callers (the fleet-scope
 regression this plan's C1/D1 gate exists to prevent — see
-`docs/plans/2026-07-24-python-ize-claude-klabauter-bin-oracles-doe-forwards-to.md` § A2).
+`docs/plans/2026-07-24-python-ize-agent-klabauter-bin-oracles-doe-forwards-to.md` § A2).
 This trampoline services the DoE-used flag subset only — `--type --where
 --since --older-than --format --status --root --list-schemas
 --include-archived --include-body --limit` — over the
@@ -46,7 +46,7 @@ does not expose:
 
 Unported .js flags (`--validate-all`, `--fleet`, `--key`,
 `--include-unparseable`, `--show-toplevel`) fail loud with a nonzero exit and
-an explicit "not ported — claude-klabauter BIG_PORT" message — NEVER a silent no-op.
+an explicit "not ported — agent-klabauter BIG_PORT" message — NEVER a silent no-op.
 (`--all-repos` is `render-handoff-tracker`'s flag, not this oracle's — not
 serviced or fail-louded here; confirmed via grep it never appears on a
 query-records fence.) Any OTHER flag not in this file's supported set (e.g.
@@ -58,14 +58,14 @@ handling needed for flags outside both named lists.
 `--limit` was named in that unsupported list until 2026-08-20 while the parser
 below has accepted and forwarded it since 2026-08-14 (`632ce6533`). A reader
 who trusted this docstring over the code got the wrong answer, and one did:
-Claude-klabauter-em told example-cockpit-repo-em on 2026-08-19 that the flag "is not exposed
+Agent-klabauter-em told example-cockpit-repo-em on 2026-08-19 that the flag "is not exposed
 on our trampoline" and "caps at the op's default 50", filed it, and offered to
 build it. Measured through this CLI, `--limit 0` returns 258 lesson rows,
 `--limit 7` returns 7, and omitting it returns 50 — the flag was never broken.
 A docstring that contradicts the parser twelve lines below it is worse than no
 docstring, because it reads as the authority.
 
-Spec backlink: pln-python-ize-claude-klabauter-bin-oracles--218413 § A2
+Spec backlink: pln-python-ize-agent-klabauter-bin-oracles--218413 § A2
 Prior node implementation: coordinator/bin/query-records.js (kept on disk
 pending D1's fleet-scope-gated delete pass — not retired by this port).
 """
@@ -92,7 +92,7 @@ def _reject_unported_flags(argv: list[str]) -> None:
 
     Scanned ahead of argparse (rather than added as argparse options that
     raise inside a callback) so the error message is the exact
-    "<flag>: not ported — claude-klabauter BIG_PORT" contract text, not argparse's own
+    "<flag>: not ported — agent-klabauter BIG_PORT" contract text, not argparse's own
     generic phrasing — and so a bare `--fleet=1` form is caught too (split on
     the first `=`).
 
@@ -104,7 +104,7 @@ def _reject_unported_flags(argv: list[str]) -> None:
     for tok in argv:
         flag = tok.split("=", 1)[0]
         if flag in _UNPORTED_FLAGS:
-            print(f"{flag}: not ported — claude-klabauter BIG_PORT", file=sys.stderr)
+            print(f"{flag}: not ported — agent-klabauter BIG_PORT", file=sys.stderr)
             sys.exit(2)
 
 
@@ -112,9 +112,9 @@ def _list_schemas() -> int:
     from cc_invoke import require_dispatch_engine_on_path
 
     try:
-        claude_klabauter_root = require_dispatch_engine_on_path()
+        agent_klabauter_root = require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        print(f"query-records: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"query-records: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 3
     try:
         from coordinator_core.ops.records_query import _TYPE_TO_GLOB
@@ -193,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         require_dispatch_engine_on_path()
     except RuntimeError as exc:
-        print(f"query-records: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"query-records: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 3
     # LOAD-BEARING, NOT DEAD. Do not delete on an unused-import sweep: this line is
     # what BINDS coordinator_core, and binding it HERE is the whole fix.

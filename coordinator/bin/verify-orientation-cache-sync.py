@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """verify-orientation-cache-sync.py — Schema verifier for state/orientation_cache.md.
 
-Trampoline over claude-klabauter coordinator_core.ops.verify_orientation_cache_sync
-(DR-047: DoE owns contract/generator, claude-klabauter owns engine). Resolves
+Trampoline over agent-klabauter coordinator_core.ops.verify_orientation_cache_sync
+(DR-047: DoE owns contract/generator, agent-klabauter owns engine). Resolves
 REPO_ROOT/STATE_ROOT/CACHE_FILE and owns the `--list` / no-cache-file no-op;
 the schema-check logic (frontmatter, heading allowlist, per-section shape
-regexes, UE-detector-regression guard) lives in the claude-klabauter op module. No
+regexes, UE-detector-regression guard) lives in the agent-klabauter op module. No
 --fix mode — violations are structural, fixed by regenerating via
 bin/regenerate-orientation-cache.
 """
 # verify-orientation-cache-sync.py — Schema verifier for state/orientation_cache.md.
 #
-# Trampoline over claude-klabauter coordinator_core.ops.verify_orientation_cache_sync
-# (DR-047: DoE owns contract/generator, claude-klabauter owns engine).
+# Trampoline over agent-klabauter coordinator_core.ops.verify_orientation_cache_sync
+# (DR-047: DoE owns contract/generator, agent-klabauter owns engine).
 #
 # Spec backlink: docs/plans/2026-05-18-orientation-cache-authoring-discipline.md
 # Schema:       plugins/coordinator-claude/coordinator/pipelines/workday-start-internals.md § 5.5
@@ -39,9 +39,9 @@ bin/regenerate-orientation-cache.
 # Exit codes:
 #   0 — OK: no violations found, OR --list, OR no cache file present (nothing to verify)
 #   1 — one or more schema violations found (violation list on stderr)
-#   2 — transport failure: REPO_ROOT/STATE_ROOT resolution or the claude-klabauter
+#   2 — transport failure: REPO_ROOT/STATE_ROOT resolution or the agent-klabauter
 #       import failed (dedicated code — never collides with the 0/1 business
-#       outcomes above; this is a fail-loud validator, so a claude-klabauter-link outage
+#       outcomes above; this is a fail-loud validator, so a agent-klabauter-link outage
 #       must not be misread as "cache is schema-clean").
 #
 # No --fix mode by design. Violations are structural — fix by regenerating via
@@ -106,7 +106,7 @@ def _resolve_state_root() -> str:
     """
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     try:
         from coordinator_core.state_root import coordinator_state_root as _native_state_root
     except ImportError as exc:
@@ -120,7 +120,7 @@ def _resolve_state_root() -> str:
 def _import_op_main():
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.verify_orientation_cache_sync import main as _op_main
 
     return _op_main

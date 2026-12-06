@@ -1,6 +1,7 @@
 """account_targets: every parsed node maps to a row, a declined row, or a named drop."""
 
 from coordinator_core.bug_blitz.accounting import (
+    CARRIED_REASON,
     NOT_ADMITTED_REASON,
     NOT_SELECTED_REASON,
     account_targets,
@@ -70,10 +71,16 @@ def test_unselected_id_is_dropped() -> None:
     assert out[0].disposition == "dropped" and out[0].reason == NOT_SELECTED_REASON
 
 
-def test_not_admitted_id_is_dropped() -> None:
-    out = account_targets((_t("a.py", "t1"),), ["r"], ["r"], [], ["r"])
-    assert out[0].disposition == "dropped" and out[0].reason == NOT_ADMITTED_REASON
+def test_not_admitted_id_is_carried() -> None:
+    out = account_targets((_t("a.py", "t1"),), ["r"], [], [], ["r"], carried=["r"])
+    assert out[0].disposition == "carried" and out[0].reason == CARRIED_REASON
     assert out[0].row_id == "r"
+
+
+def test_not_admitted_id_carry_refused_stays_dropped_naming_the_cap() -> None:
+    out = account_targets((_t("a.py", "t1"), _t("a.py", "t2")), ["r1", "r2"], [], [], ["r1", "r2"], carried=["r2"])
+    assert [a.disposition for a in out] == ["dropped", "carried"]
+    assert out[0].reason == NOT_ADMITTED_REASON and "cap" in NOT_ADMITTED_REASON
 
 
 def test_row_disposition_for_selected_id() -> None:

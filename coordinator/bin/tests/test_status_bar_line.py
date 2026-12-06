@@ -1,0 +1,249 @@
+"""line_for_pid finds a host's registry row through its process tree and never raises."""
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+BIN_DIR = Path(__file__).resolve().parents[1]
+if str(BIN_DIR) not in sys.path:
+    sys.path.insert(0, str(BIN_DIR))
+
+from _unimatrix import status_bar_line as sbl  # noqa: E402
+
+pytest.importorskip("psutil")
+
+
+class FakeRegistry:
+    def __init__(self, rows):
+        self.rows = {r["session_id"]: r for r in rows}
+        self.snapshots = 0
+        self.lookups = 0
+
+    def snapshot(self):
+        self.snapshots += 1
+        return dict(self.rows)
+
+    def lookup(self, sid):
+        self.lookups += 1
+        return self.rows.get(sid)
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _row(sid, pid, provider="grok", name=None, at=1.0):
+    return {"session_id": sid, "provider": provider, "pid": pid, "name": name or f"{provider}-{sid}", "observed_at": at}
+
+
+@pytest.fixture
+def env(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(sbl, "_clock", clock)
+    monkeypatch.setattr(sbl, "_lines", {})
+    monkeypatch.setattr(sbl, "_matched", {})
+    monkeypatch.setattr(sbl, "_workflow_token", lambda sid: None)
+    monkeypatch.setattr(sbl, "_local_box", lambda: "testbox")
+    box = {"registry": FakeRegistry([])}
+    monkeypatch.setattr(sbl, "_registry", lambda: box["registry"])
+    box["clock"] = clock
+    return box
+
+
+@pytest.fixture
+def child():
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    yield proc
+    proc.kill()
+    proc.wait()
+
+
+def test_before_registration_shows_vendor_starting_never_a_name(env):
+    assert sbl.line_for_pid("grok", os.getpid()) == "grok · starting"
+
+
+def test_vibe_label_for_mistral_provider_before_registration(env):
+    assert sbl.line_for_pid("mistral", os.getpid()) == "vibe · starting"
+
+
+def test_row_whose_pid_is_a_descendant_of_the_host_pid_matches(env, child):
+    env["registry"] = FakeRegistry([_row("s1", child.pid, name="grok-alpha")])
+    assert sbl.line_for_pid("grok", os.getpid()) == "grok-alpha @testbox"
+
+
+def test_a_registered_vibe_pid_shows_its_route_name_and_an_estimated_cost_through_the_companion(env, child, tmp_path):
+    import importlib.util
+    import json
+    from coordinator_core.tui_status.session_status import SessionOwner
+
+    spec = importlib.util.spec_from_file_location("vibe_status_companion", BIN_DIR / "vibe-status-companion.py")
+    companion = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(companion)
+    companion._unstamped_root = lambda: None
+    sid = "947d8f79-0000-0000-0000-0000000000b1"
+    session = tmp_path / "logs" / "session" / "unified" / sid
+    (session / "journal").mkdir(parents=True)
+    (session / "meta.json").write_text(json.dumps({"config": {"active_model": "mistral-large-4-0"}}))
+    done = {"type": "completion_succeeded", "action_id": "a", "result": {"usage": {
+        "cache_write_tokens": 0, "cached_input_tokens": 0, "input_tokens": 1_000_000, "output_tokens": 0}}}
+    (session / "journal" / "0000000000000001.jsonl").write_text(json.dumps({"payload": {"result": done}}) + "\n")
+    env["registry"] = FakeRegistry([_row(sid, child.pid, provider="mistral", name="proj-mistral-box-7")])
+
+    def render(s):
+        return companion.status_line(s, tmp_path, resolve_owner=lambda x: SessionOwner(x, "g", "proj-mistral-box-7", None, None))
+
+    line = sbl.line_for_pid("mistral", os.getpid(), render=render)
+    assert line.split(" · ")[0] == "proj-mistral-box-7 @testbox"
+    assert line.split(" · ")[-1] == "~$0.50"
+
+
+def test_row_outside_the_tree_and_other_vendor_rows_are_ignored(env, child):
+    env["registry"] = FakeRegistry([_row("s1", child.pid, provider="agy"), _row("s2", 1, name="grok-elsewhere")])
+    assert sbl.line_for_pid("grok", os.getpid()) == "grok · starting"
+
+
+def test_newest_registration_wins(env):
+    me = os.getpid()
+    env["registry"] = FakeRegistry([_row("old", me, name="grok-old", at=1), _row("new", me, name="grok-new", at=9)])
+    assert sbl.line_for_pid("grok", me) == "grok-new @testbox"
+
+
+def test_render_supplies_the_host_text_and_failure_falls_back_to_the_name(env):
+    me = os.getpid()
+    env["registry"] = FakeRegistry([_row("s1", me, name="grok-alpha")])
+    assert sbl.line_for_pid("grok", me, render=lambda sid: f"text for {sid}") == "text for s1 @testbox"
+
+    def boom(sid):
+        raise RuntimeError(sid)
+
+    assert sbl.line_for_pid("grok", me, render=boom) == "grok-alpha @testbox"
+
+
+def test_workflow_token_follows_the_name_when_published(env, monkeypatch):
+    me = os.getpid()
+    env["registry"] = FakeRegistry([_row("s1", me, name="grok-alpha")])
+    monkeypatch.setattr(sbl, "_workflow_token", lambda sid: "wf abcd1234 running")
+    assert sbl.line_for_pid("grok", me) == "grok-alpha @testbox · wf abcd1234 running"
+
+
+def test_the_workflow_token_carries_the_whole_run_id(monkeypatch):
+    from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+    from coordinator_core.tui_status import session_status
+
+    run_id = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d"
+    status = type("S", (), {"run": SessionRun(run_id, "running")})()
+    monkeypatch.setattr(session_status.SessionStatusStore, "read", lambda self, sid: status)
+    assert sbl._workflow_token("s1") == f"wf {run_id} running"
+
+
+def test_registered_row_without_a_name_is_not_given_a_guessed_one(env):
+    me = os.getpid()
+    row = _row("s1", me)
+    del row["name"]
+    env["registry"] = FakeRegistry([row])
+    assert sbl.line_for_pid("grok", me) == "grok @testbox · unnamed"
+
+
+def test_result_is_cached_for_one_second_then_refreshed(env):
+    me = os.getpid()
+    reg = env["registry"] = FakeRegistry([])
+    assert sbl.line_for_pid("grok", me) == "grok · starting"
+    reg.rows["s1"] = _row("s1", me, name="grok-alpha")
+    env["clock"].now += 0.5
+    assert sbl.line_for_pid("grok", me) == "grok · starting"
+    env["clock"].now += 0.6
+    assert sbl.line_for_pid("grok", me) == "grok-alpha @testbox"
+
+
+def test_matched_row_is_read_by_lookup_and_snapshot_returns_only_when_gone_or_after_ten_seconds(env):
+    me = os.getpid()
+    reg = env["registry"] = FakeRegistry([_row("s1", me, name="grok-alpha")])
+    clock = env["clock"]
+    sbl.line_for_pid("grok", me)
+    assert (reg.snapshots, reg.lookups) == (1, 0)
+    clock.now += 2
+    sbl.line_for_pid("grok", me)
+    clock.now += 2
+    sbl.line_for_pid("grok", me)
+    assert (reg.snapshots, reg.lookups) == (1, 2)
+    del reg.rows["s1"]
+    clock.now += 2
+    assert sbl.line_for_pid("grok", me) == "grok · starting"
+    assert reg.snapshots == 2
+    reg.rows["s2"] = _row("s2", me, name="grok-resumed")
+    clock.now += 2
+    assert sbl.line_for_pid("grok", me) == "grok-resumed @testbox"
+    reg.rows["s3"] = _row("s3", me, name="grok-newer", at=99)
+    clock.now += 2
+    assert sbl.line_for_pid("grok", me) == "grok-resumed @testbox"
+    clock.now += 11
+    assert sbl.line_for_pid("grok", me) == "grok-newer @testbox"
+
+
+def test_registry_failure_never_raises(env, monkeypatch):
+    def broken():
+        raise OSError("registry unreadable")
+
+    monkeypatch.setattr(sbl, "_registry", broken)
+    assert sbl.line_for_pid("codex", os.getpid()) == "codex · starting"
+
+
+def test_real_registry_resolves_a_live_row_end_to_end(tmp_path, monkeypatch):
+    """The production resolver, unfaked: an empty real registry gives the starting line without starting a process."""
+    monkeypatch.setattr(sbl, "_lines", {})
+    monkeypatch.setattr(sbl, "_matched", {})
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    started = time.monotonic()
+    assert sbl.line_for_pid("grok", os.getpid()) == "grok · starting"
+    assert time.monotonic() - started < 5
+
+
+def test_a_renderer_that_cannot_resolve_the_route_still_shows_the_registered_name(env):
+    env["registry"] = FakeRegistry([_row("s1", os.getpid(), provider="mistral", name="proj-mistral-box-7")])
+    line = sbl.line_for_pid("mistral", os.getpid(), render=lambda sid: "unknown · m1 · idle · unknown · ~$0.50")
+    assert line == "proj-mistral-box-7 @testbox · m1 · idle · unknown · ~$0.50"
+
+
+def test_a_renderer_that_names_its_own_route_is_shown_unchanged(env):
+    env["registry"] = FakeRegistry([_row("s1", os.getpid(), provider="mistral", name="proj-mistral-box-7")])
+    assert sbl.line_for_pid("mistral", os.getpid(), render=lambda sid: "other-name · ~$0.50") == "other-name @testbox · ~$0.50"
+
+
+def test_a_row_carrying_its_own_box_shows_that_box_not_this_one(env):
+    row = _row("s1", os.getpid(), name="grok-alpha")
+    row["box"] = "other-box"
+    env["registry"] = FakeRegistry([row])
+    assert sbl.line_for_pid("grok", os.getpid()) == "grok-alpha @other-box"
+
+
+def test_an_unresolvable_box_leaves_the_registered_line_unchanged(env, monkeypatch):
+    monkeypatch.setattr(sbl, "_local_box", lambda: None)
+    env["registry"] = FakeRegistry([_row("s1", os.getpid(), name="grok-alpha")])
+    assert sbl.line_for_pid("grok", os.getpid()) == "grok-alpha"
+
+
+def test_real_registry_registered_row_line_carries_the_local_box(tmp_path, monkeypatch):
+    """The production resolver and box lookup, unfaked: a real registry row gives a line with the local box id."""
+    import json
+    import psutil
+    from _unimatrix.paths import local_box
+
+    monkeypatch.setattr(sbl, "_lines", {})
+    monkeypatch.setattr(sbl, "_matched", {})
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    folder = tmp_path / "host-sessions" / "grok"
+    folder.mkdir(parents=True)
+    sid = "947d8f79-0000-0000-0000-0000000000c1"
+    row = {"schema_version": 1, "provider": "grok", "session_id": sid, "pid": os.getpid(), "name": "grok-realrow",
+           "cwd": str(tmp_path), "start_epoch": psutil.Process().create_time(), "observed_at": time.time()}
+    (folder / f"{sid}.json").write_text(json.dumps(row), encoding="utf-8")
+    assert local_box()
+    assert sbl.line_for_pid("grok", os.getpid()) == f"grok-realrow @{local_box()}"

@@ -41,30 +41,30 @@ _mod = _load_module()
 # ---------------------------------------------------------------------------
 
 _GROUPS = {
-    "C:/claude-klabauter": [
-        "claude-klabauter-publish-repo-toplevel",
-        "claude-klabauter-bin",
-        "claude-klabauter",
+    "C:/agent-klabauter": [
+        "agent-klabauter-publish-repo-toplevel",
+        "agent-klabauter-bin",
+        "agent-klabauter",
     ],
     "C:/other-mirror": ["other-thing"],
 }
 
 
 def test_selector_accepts_worktree_root_verbatim():
-    assert _mod._select_mirror("C:/claude-klabauter", _GROUPS) == "C:/claude-klabauter"
+    assert _mod._select_mirror("C:/agent-klabauter", _GROUPS) == "C:/agent-klabauter"
 
 
 def test_selector_accepts_bare_mirror_name():
-    assert _mod._select_mirror("claude-klabauter", _GROUPS) == "C:/claude-klabauter"
+    assert _mod._select_mirror("agent-klabauter", _GROUPS) == "C:/agent-klabauter"
 
 
 def test_selector_accepts_underscore_separator_form():
-    assert _mod._select_mirror("claude_klabauter", _GROUPS) == "C:/claude-klabauter"
+    assert _mod._select_mirror("agent_klabauter", _GROUPS) == "C:/agent-klabauter"
 
 
 def test_selector_accepts_any_member_target_name():
     """A caller who knows only a row name must not have to learn the path."""
-    assert _mod._select_mirror("claude-klabauter-bin", _GROUPS) == "C:/claude-klabauter"
+    assert _mod._select_mirror("agent-klabauter-bin", _GROUPS) == "C:/agent-klabauter"
 
 
 def test_selector_unknown_returns_none():
@@ -74,11 +74,11 @@ def test_selector_unknown_returns_none():
 def test_selector_resolves_whole_row_set_not_just_the_named_row():
     """The bug this entry point exists to remove: naming one row must select
     every row landing in that mirror, so they publish in one invocation."""
-    root = _mod._select_mirror("claude-klabauter-bin", _GROUPS)
+    root = _mod._select_mirror("agent-klabauter-bin", _GROUPS)
     assert _GROUPS[root] == [
-        "claude-klabauter-publish-repo-toplevel",
-        "claude-klabauter-bin",
-        "claude-klabauter",
+        "agent-klabauter-publish-repo-toplevel",
+        "agent-klabauter-bin",
+        "agent-klabauter",
     ]
 
 
@@ -101,14 +101,14 @@ class _RecordingLockCtx:
 
 
 _ROW_DESTS = {
-    "claude-klabauter-publish-repo-toplevel": "C:/claude-klabauter",
-    "claude-klabauter-bin": "C:/claude-klabauter/bin",
-    "claude-klabauter": "C:/claude-klabauter/coordinator",
+    "agent-klabauter-publish-repo-toplevel": "C:/agent-klabauter",
+    "agent-klabauter-bin": "C:/agent-klabauter/bin",
+    "agent-klabauter": "C:/agent-klabauter/coordinator",
 }
 _ROW_FILES = {
-    "claude-klabauter-publish-repo-toplevel": "README.md",
-    "claude-klabauter-bin": "bin/.percolate-ignore",
-    "claude-klabauter": "coordinator/agents/apm.md",
+    "agent-klabauter-publish-repo-toplevel": "README.md",
+    "agent-klabauter-bin": "bin/.percolate-ignore",
+    "agent-klabauter": "coordinator/agents/apm.md",
 }
 
 scanned: dict = {}
@@ -125,15 +125,15 @@ def _scan_payload(medium_gating=0):
 
 def _wire(monkeypatch, order, *, dirty=False, scan_rc=0, drift_anchor="marker", drift_real=False):
     targets = [
-        "claude-klabauter-publish-repo-toplevel",
-        "claude-klabauter-bin",
-        "claude-klabauter",
+        "agent-klabauter-publish-repo-toplevel",
+        "agent-klabauter-bin",
+        "agent-klabauter",
     ]
     monkeypatch.setattr(
-        _mod, "_mirror_groups", lambda root, target_filter="": {"C:/claude-klabauter": targets}
+        _mod, "_mirror_groups", lambda root, target_filter="": {"C:/agent-klabauter": targets}
     )
-    monkeypatch.setattr(_mod._round, "_resolve_dest", lambda t, r: "C:/claude-klabauter")
-    monkeypatch.setattr(_mod._round, "_resolve_repo_root", lambda d: "C:/claude-klabauter")
+    monkeypatch.setattr(_mod._round, "_resolve_dest", lambda t, r: "C:/agent-klabauter")
+    monkeypatch.setattr(_mod._round, "_resolve_repo_root", lambda d: "C:/agent-klabauter")
     monkeypatch.setattr(
         _mod._round,
         "_round_held_lock",
@@ -302,7 +302,7 @@ def test_deletions_in_the_pathspec_are_forwarded_as_deleted_paths(tmp_path, monk
     monkeypatch.setattr(commit_mod, "commit_paths", _fake_commit_paths)
 
     rc = _mod.main(
-        ["claude-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
+        ["agent-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
     )
 
     assert rc == _mod._round._EXIT_OK
@@ -356,7 +356,7 @@ def test_commit_subject_names_the_removal_when_deletion_paths_is_non_empty(
     monkeypatch.setattr(commit_mod, "commit_paths", _fake_commit_paths)
 
     rc = _mod.main(
-        ["claude-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
+        ["agent-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
     )
 
     assert rc == _mod._round._EXIT_OK
@@ -373,7 +373,7 @@ def test_all_rows_go_through_a_single_publish_invocation(tmp_path, monkeypatch):
     targets, publish_calls = _wire(monkeypatch, order)
 
     rc = _mod.main(
-        ["claude-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
+        ["agent-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
     )
 
     assert rc == _mod._round._EXIT_OK
@@ -386,7 +386,7 @@ def test_lock_spans_publish_and_commit(tmp_path, monkeypatch):
     _wire(monkeypatch, order)
 
     _mod.main(
-        ["claude-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
+        ["agent-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
     )
 
     # scan/drift run once per row (both gates are target-scoped), so assert the
@@ -410,7 +410,7 @@ def test_high_tier_leak_aborts_before_commit(tmp_path, monkeypatch):
     _wire(monkeypatch, order, scan_rc=2)
 
     rc = _mod.main(
-        ["claude-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
+        ["agent-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
     )
 
     assert rc == _mod._round._EXIT_FAIL
@@ -425,7 +425,7 @@ def test_gate_legs_run_for_every_row_not_just_the_first(tmp_path, monkeypatch):
     targets, _ = _wire(monkeypatch, order)
 
     _mod.main(
-        ["claude-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
+        ["agent-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
     )
 
     assert order.count("scan") == len(targets), order
@@ -443,7 +443,7 @@ def test_no_publish_commits_but_does_not_push(tmp_path, monkeypatch):
 
     rc = _mod.main(
         [
-            "claude-klabauter",
+            "agent-klabauter",
             "--percolate-root",
             str(tmp_path),
             "--invocation-authorized",
@@ -461,7 +461,7 @@ def test_non_tty_without_authorization_refuses_before_commit(tmp_path, monkeypat
     _wire(monkeypatch, order)
     monkeypatch.setattr(_mod.sys.stdin, "isatty", lambda: False)
 
-    rc = _mod.main(["claude-klabauter", "--percolate-root", str(tmp_path)])
+    rc = _mod.main(["agent-klabauter", "--percolate-root", str(tmp_path)])
 
     assert rc == _mod._round._EXIT_CONFIRM_REQUIRED
     assert "commit" not in order
@@ -471,12 +471,12 @@ def test_list_prints_row_set_and_publishes_nothing(tmp_path, monkeypatch, capsys
     order: List[str] = []
     _wire(monkeypatch, order)
 
-    rc = _mod.main(["claude-klabauter", "--percolate-root", str(tmp_path), "--list"])
+    rc = _mod.main(["agent-klabauter", "--percolate-root", str(tmp_path), "--list"])
 
     assert rc == _mod._round._EXIT_OK
     assert order == []
     out = capsys.readouterr().out
-    assert "claude-klabauter-bin" in out
+    assert "agent-klabauter-bin" in out
 
 
 # ---------------------------------------------------------------------------
@@ -494,7 +494,7 @@ class _TimeoutLockCtx:
 
     def __enter__(self):
         raise _mod._round._RoundLockTimeout(
-            "Could not acquire lock for C:/claude-klabauter within 0.0s "
+            "Could not acquire lock for C:/agent-klabauter within 0.0s "
             "(held by: pid=4242 holder='peer:percolate-round' "
             "acquired_at=2026-08-30T00:00:00+00:00)"
         )
@@ -512,15 +512,15 @@ def test_percolate_mirror_denies_fast_on_contended_repo_root(tmp_path, monkeypat
     round refuses in well under a second and names that row's destination
     plus the holder — never a 180s sleep."""
     targets = [
-        "claude-klabauter-publish-repo-toplevel",
-        "claude-klabauter-bin",
-        "claude-klabauter",
+        "agent-klabauter-publish-repo-toplevel",
+        "agent-klabauter-bin",
+        "agent-klabauter",
     ]
     monkeypatch.setattr(
-        _mod, "_mirror_groups", lambda root, target_filter="": {"C:/claude-klabauter": targets}
+        _mod, "_mirror_groups", lambda root, target_filter="": {"C:/agent-klabauter": targets}
     )
-    monkeypatch.setattr(_mod._round, "_resolve_dest", lambda t, r: "C:/claude-klabauter")
-    monkeypatch.setattr(_mod._round, "_resolve_repo_root", lambda d: "C:/claude-klabauter")
+    monkeypatch.setattr(_mod._round, "_resolve_dest", lambda t, r: "C:/agent-klabauter")
+    monkeypatch.setattr(_mod._round, "_resolve_repo_root", lambda d: "C:/agent-klabauter")
     monkeypatch.setattr(
         _mod._round,
         "_round_held_lock",
@@ -531,7 +531,7 @@ def test_percolate_mirror_denies_fast_on_contended_repo_root(tmp_path, monkeypat
 
     start = time.monotonic()
     rc = _mod.main(
-        ["claude-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
+        ["agent-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
     )
     elapsed = time.monotonic() - start
 
@@ -544,7 +544,7 @@ def test_percolate_mirror_denies_fast_on_contended_repo_root(tmp_path, monkeypat
     assert rc == _mod._round._EXIT_LOCK_BUSY
     assert elapsed < 1.0
     err = capsys.readouterr().err
-    assert "C:/claude-klabauter" in err
+    assert "C:/agent-klabauter" in err
     assert "pid=4242" in err
 
 
@@ -608,7 +608,7 @@ def test_a_resolution_abort_is_not_reported_as_an_empty_target_set(monkeypatch, 
     monkeypatch.setattr(_mod, "_mirror_groups", lambda root, target_filter="": None)
     monkeypatch.setattr(_mod._round, "_resolve_percolate_root", lambda override: "/p")
 
-    rc = _mod.main(["claude-klabauter", "--list"])
+    rc = _mod.main(["agent-klabauter", "--list"])
 
     captured = capsys.readouterr()
     assert rc == _mod._round._EXIT_USAGE
@@ -627,8 +627,8 @@ def test_each_row_scans_the_dest_copies_of_its_own_manifest_files(tmp_path, monk
     scanned.clear()
 
     _mod.main(
-        ["claude-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
+        ["agent-klabauter", "--percolate-root", str(tmp_path), "--invocation-authorized"]
     )
 
-    root = Path(os.path.realpath("C:/claude-klabauter"))
+    root = Path(os.path.realpath("C:/agent-klabauter"))
     assert scanned == {t: [str(root / _ROW_FILES[t])] for t in targets}, scanned

@@ -34,6 +34,20 @@ def test_task_repo_denies_an_outside_read_and_renders_it(tmp_path):
     assert match(_event(tmp_path, "grep", {"path": str(outside.parent), "pattern": "WORKER"}, repo))["permissionDecision"] == "deny"
 
 
+def test_a_repo_with_only_agents_md_is_a_fleet_source_like_one_with_only_claude_md(tmp_path):
+    outside = tmp_path / "skills" / "SKILL.md"
+    outside.parent.mkdir()
+    outside.write_text("doctrine\n", encoding="utf-8")
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        repo = tmp_path / name.split(".")[0]
+        (repo / ".git").mkdir(parents=True)
+        (repo / name).write_text("# fleet\n", encoding="utf-8")
+        assert match(_event(tmp_path, "read_file", {"target_file": str(outside)}, repo)) is None
+    plain = tmp_path / "plain"
+    (plain / ".git").mkdir(parents=True)
+    assert match(_event(tmp_path, "read_file", {"target_file": str(outside)}, plain))["permissionDecision"] == "deny"
+
+
 def test_unresolved_tmp_cwd_allows_an_in_repo_read(monkeypatch) -> None:
     """The grok hook entry allows `pkg/a.py` when cwd is unresolved `/tmp/<repo>`."""
     from coordinator_core.host_hooks import shim

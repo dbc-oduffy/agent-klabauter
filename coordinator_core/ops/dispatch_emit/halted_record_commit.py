@@ -39,13 +39,13 @@ from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.session import landing_hold
 from coordinator_core.ops.dispatch_emit import halt_product_gates, process_artifact_policy, review_edits, run_artifacts
 from coordinator_core.ops.warp_run_deliverable import record_sizing_rel
-from coordinator_core.ops.dispatch_emit import halted_run, stage_dirt_snapshot
+from coordinator_core.ops.dispatch_emit import halted_run, row_returns, stage_dirt_snapshot
 from coordinator_core.ops.dispatch_emit.halt_review_passed import review_passed_chunks
 from coordinator_core.ops.dispatch_emit.worktree_snapshot import record_dir_changes
 from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
+from coordinator_core.ops.state_commit_policy import is_cross_box_record
 from coordinator_core.ops.dispatch_emit.row_returns import CONSUMED_RETURNS_PARAM
 from coordinator_core.ops.dispatch_emit.ask_contract import (
-    HALT_DEPENDENTS_UNSTARTED,
     HALT_NO_CAUSE_REFUSAL,
     HALT_PLAN_FIELD,
     HALTED_RECORD_PARAM,
@@ -56,7 +56,13 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     halted_record_message,
 )
 from coordinator_core.ops.dispatch_emit.land_run_halt import (
-    _peer_only_after_checkpoint, _settle_ledger_pointer, held_rows_for, marker_kind, unexecuted_withholds,
+    CODE_WRITES_KEY,
+    _peer_only_after_checkpoint,
+    _settle_ledger_pointer,
+    held_rows_for,
+    marker_kind,
+    not_landed_reply,
+    unexecuted_withholds,
 )
 from coordinator_core.ops.dispatch_emit.halted_record_request import (  # noqa: F401 -- re-exported
     _coded_rows,
@@ -267,6 +273,7 @@ def _commit_halted_record(worktree_root: Path, repo_root: Path, params: dict) ->
 
     land_intent.record(worktree_root, {}, kind=land_intent.KIND_HALTED_RECORD_COMMIT)
     reply = _land(worktree_root, repo_root, params, run_id, record_dir_rel, halted)
+    writes = reply.pop(CODE_WRITES_KEY, None)
     if reply.get("committed") and isinstance(reply.get("sha"), str):
         land_intent.mark(land_intent.PHASE_COMMITTED, reply["sha"])
     if token is not None:
@@ -277,7 +284,7 @@ def _commit_halted_record(worktree_root: Path, repo_root: Path, params: dict) ->
         from coordinator_core.ops.dispatch_emit import run_push
 
         reply["push"] = run_push.nudge_push(worktree_root, repo_root, command_when_queued=True)
-    return reply
+    return not_landed_reply(worktree_root, reply, writes)
 
 
 def _spent_landing(worktree_root: Path, run_id: str, token: object, script_path: object) -> Optional[dict]:
@@ -505,16 +512,76 @@ def _reland_late_writes(
     return fresh, still, relanded
 
 
+#: Seconds waited before each re-attempt of a halt commit that failed transiently; its length bounds the retries.
+TRANSIENT_COMMIT_BACKOFF_SECS = (0.5, 1.5, 4.0)
+#: Error text of a commit that did not land for a reason a later attempt can clear: a dispatch the door could
+#: not settle (-32004), a deadline, or a lock a peer holds.
+_TRANSIENT_COMMIT_MARKERS = ("-32004", "indeterminate", "timed out", "index.lock", "lock held", "resource busy")
+#: Reply key counting the transient re-attempts a halt commit took.
+COMMIT_RETRIES_KEY = "commit_retries"
+
+
+def _pause(seconds: float) -> None:
+    import time
+
+    time.sleep(seconds)
+
+
+def _transient_commit_text(text: object) -> bool:
+    lowered = str(text).lower()
+    return any(marker in lowered for marker in _TRANSIENT_COMMIT_MARKERS)
+
+
+def _transient_commit_failure(reply: object) -> bool:
+    """True for an uncommitted reply whose error is transient and carries no named refusal: a refusal
+    (`blob-drift`, `ref-moved-overlap`, ...) is a verdict on the paths, never retried."""
+    return (
+        isinstance(reply, dict)
+        and not reply.get("committed")
+        and not reply.get("refused")
+        and (reply.get("code") == -32004 or _transient_commit_text(reply.get("error")))
+    )
+
+
+def _commit_v2_retrying_transient(attempt: Any) -> object:
+    """`attempt()` re-called (bounded by `TRANSIENT_COMMIT_BACKOFF_SECS`) while it fails transiently, whether by
+    reply or by raising; the last reply carries `COMMIT_RETRIES_KEY` once any retry ran, and an exhausted
+    raise propagates. `OpUnavailableError` is never retried."""
+    from coordinator_core.warm.entry_seam import OpUnavailableError
+
+    retries = 0
+    for wait in (*TRANSIENT_COMMIT_BACKOFF_SECS, None):
+        try:
+            reply = attempt()
+        except OpUnavailableError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- re-raised unless transient and a retry remains
+            if wait is None or not _transient_commit_text(f"{type(exc).__name__} {exc}"):
+                raise
+            reply = None
+        if reply is not None and (wait is None or not _transient_commit_failure(reply)):
+            if retries and isinstance(reply, dict):
+                reply[COMMIT_RETRIES_KEY] = retries
+            return reply
+        _pause(wait)
+        retries += 1
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def _commit_v2_retrying_ref_cas(worktree_root: Path, repo_root: Path, commit_params: dict) -> object:
     """``ceremony.commit_v2`` over ``commit_params``, re-called on the new HEAD when a peer commit wins
-    the ref CAS (``git.ref_cas_retry.retry_ref_moved``, bounded). A peer commit that touched one of the
+    the ref CAS (``git.ref_cas_retry.retry_ref_moved``, bounded) and, bounded, when the commit fails
+    transiently (`_commit_v2_retrying_transient`). A peer commit that touched one of the
     named paths ends the loop with ``refused: ref-moved-overlap``. Raises ``OpUnavailableError``.
     Trap: every call rebuilds from the then-current HEAD and the named paths; never reuse a prior tree."""
     from coordinator_core.git import ref_cas_retry
     from coordinator_core.warm.entry_seam import reentrant_dispatch
 
-    def _attempt() -> object:
+    def _once() -> object:
         return reentrant_dispatch("ceremony.commit_v2", commit_params, repo_root=repo_root)
+
+    def _attempt() -> object:
+        return _commit_v2_retrying_transient(_once)
 
     def _cas_lost(reply: object) -> bool:
         return (
@@ -642,9 +709,11 @@ TERMINAL_CLAIM_WINDOW_SECONDS = 7 * 24 * 3600
 def claimant_runs(worktree_root: Path, own_run_id: str, paths) -> dict:
     """`{path: {run_id: stage}}` for each of `paths` that another run's manifest declares (exact path or
     directory prefix), over the record dirs minted inside `TERMINAL_CLAIM_WINDOW_SECONDS`. `stage` is the
-    run's `run-stage.json` stage, `""` when absent. In-process reads only; never raises."""
+    run's `run-stage.json` stage, `""` when absent, or `"halted"` when its `halted.json` marker reads
+    halted, resumed (a successor owns the work), landed, superseded or closed. In-process reads only; never raises."""
     import time
 
+    from coordinator_core import warp_live
     from coordinator_core.ops.dispatch_emit import halted_hold_release
     from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
     from coordinator_core.ops.warp_run_deliverable import _manifest_declared
@@ -671,7 +740,11 @@ def claimant_runs(worktree_root: Path, own_run_id: str, paths) -> dict:
         ]
         if not hit:
             continue
-        stage = (read_run_stage(worktree_root, run_id) or {}).get("stage")
+        try:
+            over = warp_live.run_is_over(worktree_root, run_id)
+        except Exception:  # noqa: BLE001 -- an unreadable marker leaves the run's stage to decide
+            over = False
+        stage = "halted" if over else (read_run_stage(worktree_root, run_id) or {}).get("stage")
         for orig in hit:
             found.setdefault(orig, {})[run_id] = stage if isinstance(stage, str) else ""
     return found
@@ -872,6 +945,45 @@ def _peer_hunks_excluded(worktree_root: Path, run_id: str, paths: list, supplied
     return refused, reply
 
 
+#: invariant: the prefix ``checkpoint_hunks._withheld_reason`` gives a path whose hunks no baseline attributes.
+_NO_BASELINE_REASON = "hunk no run baseline attributes to this run"
+
+
+def _record_set_owed(
+    worktree_root: Path, run_id: str, plan: object, taken: Iterable[str], withheld: Mapping[str, str],
+) -> tuple[list, dict, dict]:
+    """`(paths, blobs, reply)`: the run's untracked record files (``run_record_set.untracked``, landed
+    whole) and dirty tracked record writes (landed as the run's own hunks through
+    ``checkpoint_own_blobs``; `blobs` carries a split path's blob), minus `taken` and `withheld` paths.
+    A tracked path holding a peer hunk it cannot split off is named in ``reply["record_withheld"]``
+    and not landed. Product never enters. Never raises: a failure is ``reply["record_set_error"]``."""
+    from coordinator_core.git.checkpoint_hunks import checkpoint_own_blobs
+    from coordinator_core.ops.dispatch_emit.run_record_set import run_record_set
+
+    try:
+        owed = run_record_set(worktree_root, run_id)
+        skip = set(taken) | set(withheld)
+        fresh = [p for p in owed.untracked if p not in skip and not halt_product_gates.is_scratch(p)]
+        dirty = [p for p in owed.dirty_tracked if p not in skip and not halt_product_gates.is_scratch(p)]
+        reasons: dict = {}
+        message = f"Checkpoint-Plan: {plan}" if isinstance(plan, str) and plan else ""
+        blobs, held = checkpoint_own_blobs(worktree_root, run_id, dirty, message, reasons) if dirty else ({}, [])
+        unbaselined = [p for p in held if reasons.get(p, "").startswith(_NO_BASELINE_REASON)]
+        if unbaselined:
+            refused, split_reply = _peer_hunks_excluded(worktree_root, run_id, unbaselined, blobs)
+            held = [p for p in held if p not in unbaselined or p in refused]
+            failed = split_reply.get("own_split_read_failed", {})
+            reasons.update({p: failed.get(p, "hunk a peer run recorded") for p in refused})
+    except Exception as exc:  # noqa: BLE001 -- the record set never fails the halt commit
+        return [], {}, {"record_set_error": f"{type(exc).__name__}: {exc}"}
+    reply: dict = {}
+    if held:
+        reply["record_withheld"] = {p: reasons.get(p, "peer hunk") for p in held}
+    if owed.incomplete:
+        reply["record_set_incomplete"] = True
+    return [*fresh, *(p for p in dirty if p not in set(held))], blobs, reply
+
+
 def _land(
     worktree_root: Path, repo_root: Path, params: dict, run_id: str, record_dir_rel: str, halted: dict
 ) -> dict:
@@ -891,10 +1003,7 @@ def _land(
     from coordinator_core.ops.dispatch_emit import landing_targeted_tests
 
     base = {"record_dir": record_dir_rel, "halted": halted["halted"]}
-    halt_reason = _held_reason(halted) if halted["halted"] == HALT_DEPENDENTS_UNSTARTED else None
-    # A failed fire's named cause (stage id, next action) lives only in `reason`; the marker rewrite below would drop it.
-    if halt_reason is None and halted["halted"] in ("stage_pending_unresolved", "run_failed") and isinstance(halted.get("reason"), str):
-        halt_reason = halted["reason"]
+    halt_reason = _held_reason(halted)
     run_base = landing_integrity.run_base_for(worktree_root, run_id, params)
     session_id: Optional[str] = params.get("session_id")
     if not (isinstance(session_id, str) and _UUID_RE.fullmatch(session_id)):
@@ -907,6 +1016,8 @@ def _land(
     )
     declared: dict = {}  # path -> owning chunk id, first declarer wins
     report_cache: dict = {}
+    inband = row_returns.inband_reports(params)
+    row_returns.seed_report_cache(worktree_root, finished, inband, report_cache)
     for chunk in finished:
         if chunk.id == KEPT_REVIEW_CHUNK_ID:
             continue
@@ -915,6 +1026,7 @@ def _land(
     owner = declared
     home, _siblings = split_sibling_paths(list(owner), worktree_root)
     declared = [p for p in home if not p.startswith(record_dir_rel + "/")]
+    chunk_writes = tuple(declared)
     land_only: set = set()
     if not params.get("script_path"):
         # Land-only ask: no script names the product, so the marker's withheld paths are it. Not put
@@ -930,7 +1042,10 @@ def _land(
         # Only the run's own product held for the halt; a peer-held marker path stays unowned.
         land_only = {p for p in recorded if recorded_reasons.get(p) == kept_work.HALT_RECORD_ONLY}
         declared += [p for p in recorded if p not in declared and not p.startswith(record_dir_rel + "/")]
-    sizing_rel = record_sizing_rel(worktree_root, run_id)
+    code_writes = {
+        CODE_WRITES_KEY: sorted(p for p in {*chunk_writes, *land_only} if not halt_product_gates.is_scratch(p))
+    }
+    sizing_rel = record_sizing_rel(worktree_root, run_id) or halted_run.bound_sizing_rel(worktree_root, run_id)
     sizing_missing: Optional[str] = None
     if (
         sizing_rel
@@ -1038,6 +1153,9 @@ def _land(
     for rel in sorted(snapshot.changed):
         if rel.startswith(nested_prefix) and "/" in rel[len(nested_prefix):]:
             (paths if (worktree_root / rel).is_file() else deleted).append(rel)
+    record_not_landed = [p for p in (*paths, *deleted) if p.startswith(nested_prefix) and not is_cross_box_record(p)]
+    paths = [p for p in paths if not p.startswith(nested_prefix) or is_cross_box_record(p)]
+    deleted = [p for p in deleted if not p.startswith(nested_prefix) or is_cross_box_record(p)]
     if process_withheld:
         process_withheld.update({p: process_artifact_policy.WITHHELD_REASON for p in (*paths, *deleted)})
         paths, deleted = [], []
@@ -1083,6 +1201,8 @@ def _land(
         worktree_root, extra_set, snapshot.changed, probed_ignored, session_id=session_id,
     )
     ignored_excluded = [*extra_artifacts.ignored_excluded, *(p for p in sorted(own_record) if p in probed_ignored)]
+    if record_ignored:
+        ignored_excluded.extend(p for p in record_not_landed if p not in ignored_excluded)
     withheld.update(extra_artifacts.withheld)
     art_paths = [p for p in extra_artifacts.present if not halt_product_gates.is_scratch(p)]
     art_deleted = [p for p in extra_artifacts.deleted if not halt_product_gates.is_scratch(p)]
@@ -1192,7 +1312,7 @@ def _land(
     finding_details: dict = {}
     finished_ids = [c.id for c in finished]
     passed = review_passed_chunks(halted, tcheck, finished_ids)
-    unexecuted = unexecuted_withholds(worktree_root, params.get("script_path"), halted, record_dir_rel)
+    unexecuted = unexecuted_withholds(worktree_root, params.get("script_path"), halted, record_dir_rel, inband)
     # A chunk lands whole: one of its declared paths already withheld keeps the rest record-only.
     split = {owner[p] for p in owner if p in withheld}
     matched: set = set()
@@ -1269,6 +1389,10 @@ def _land(
     paths, state_paths = _split_run_state(paths, record_dir_rel, record_ignored)
     deleted, state_gone = _split_run_state(deleted, record_dir_rel, record_ignored)
     ignored_excluded.extend(state_paths + state_gone)
+    record_paths, record_blobs, record_reply = _record_set_owed(
+        worktree_root, run_id, halt_plan, [*paths, *deleted], withheld,
+    )
+    own_blobs.update(record_blobs)
     landed_classes: dict = {}
     for p in art_paths + art_deleted:
         cls = artifacts.class_of(p)
@@ -1344,7 +1468,7 @@ def _land(
             outcome_snap = _worktree_snapshot(worktree_root, [outcome_path], [], [])
             outcome_changed = outcome_snap is not None and outcome_path in outcome_snap.changed
 
-    if not paths and not deleted and not outcome_changed:
+    if not paths and not deleted and not outcome_changed and not record_paths:
         _stamp_ignored_excluded(worktree_root / record_dir_rel, ignored_excluded)
         if (worktree_root / record_dir_rel).is_dir():
             halted_run.record_withheld(worktree_root / record_dir_rel, withheld)
@@ -1369,11 +1493,11 @@ def _land(
             **({"withheld": withheld} if withheld else {}),
             **({"withheld_causes": {p: c for p, c in withheld_causes.items() if p in withheld}}
                if any(p in withheld for p in withheld_causes) else {}),
-            **peer_held_by,
+            **peer_held_by, **code_writes,
             **({"run_artifacts": {"landed": [], "withheld": withheld, "ignored_excluded": sorted(set(ignored_excluded))}}
                if ignored_excluded else {}),
             **({"targeted_tests": targeted} if targeted is not None else {}), **review_reply,
-            **baton_reply, **coded_reply, **ownerless_reply, **foreign_hunks_reply,
+            **baton_reply, **coded_reply, **ownerless_reply, **foreign_hunks_reply, **record_reply,
             **_baton_cascade(worktree_root, repo_root, run_id), **base,
         }
 
@@ -1381,7 +1505,6 @@ def _land(
     if (worktree_root / record_dir_rel).is_dir():
         halted_run.record_withheld(worktree_root / record_dir_rel, withheld)
         _stamp_ignored_excluded(worktree_root / record_dir_rel, ignored_excluded)
-        _record_withheld_prints(worktree_root, record_dir_rel, withheld, paths)
     kept_reply = _record_kept(
         worktree_root, record_dir_rel, owner, eviction.kept_view(withheld) if eviction else withheld,
         halted, paths, params.get(CONSUMED_RETURNS_PARAM),
@@ -1389,12 +1512,15 @@ def _land(
         common_dir=resolve_git_common_dir(worktree_root), manifest_doc=manifest_doc,
     )
     if (worktree_root / record_dir_rel).is_dir():
+        _record_withheld_prints(worktree_root, record_dir_rel, withheld, paths)
         _record_withheld_own_delta(
             worktree_root, record_dir_rel, withheld, paths, run_id,
             kept=_kept_paths(worktree_root, record_dir_rel),
         )
     paths[:], kept_state = _split_run_state(paths, record_dir_rel, record_ignored)
     ignored_excluded.extend(kept_state)
+    paths.extend(p for p in record_paths if p not in paths)
+    paths[:] = [p for p in paths if not p.startswith(nested_prefix) or is_cross_box_record(p)]
     if outcome_path and outcome_path not in paths:
         paths.append(outcome_path)
     message = halted_record_message(run_id, halted)
@@ -1511,7 +1637,7 @@ def _land(
                 return _error(f"unexpected commit_v2 reply: {reply!r}", **base)
     extra: dict = {
         **review_reply, **peer_held_by, **baton_reply, **coded_reply, **kept_reply, **extra_evicted,
-        **ownerless_reply, **foreign_hunks_reply,
+        **ownerless_reply, **foreign_hunks_reply, **record_reply,
     }
     if not reply.get("error"):
         _settle_ledger_pointer(repo_root, run_id, halted, sizing_rel, outcome_rel)
@@ -1547,7 +1673,7 @@ def _land(
         extra["targeted_tests"] = targeted
     if tfind:
         extra["advisory"] = landing_targeted_tests.advisory_entries(tfind)
-    return {**reply, "paths": paths + deleted, **extra, **base}  # paths: everything the commit names
+    return {**reply, "paths": paths + deleted, **extra, **code_writes, **base}  # paths: everything the commit names
 
 
 def _own_delta_image(root: Path, common_dir: Path, head, path: str, pre_sha: Optional[str]) -> Optional[bytes]:

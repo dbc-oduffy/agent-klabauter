@@ -9,25 +9,25 @@ import pytest
 
 
 class TestResolveCentralStateRootNative:
-    def test_resolves_to_claude_klabauter_root_slash_state(self, tmp_path: Path) -> None:
-        claude_klabauter_root = tmp_path / "claude-klabauter"
+    def test_resolves_to_agent_klabauter_root_slash_state(self, tmp_path: Path) -> None:
+        agent_klabauter_root = tmp_path / "agent-klabauter"
         with patch(
             "coordinator_core.engine_root.coordinator_engine_root",
-            return_value=str(claude_klabauter_root),
+            return_value=str(agent_klabauter_root),
         ):
             result = _resolve_central_state_root(tmp_path / "coordinator", tmp_path)
-        assert result == claude_klabauter_root / "state"
+        assert result == agent_klabauter_root / "state"
 
     def test_falls_back_to_claude_home_state_on_runtime_error(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Unresolvable claude-klabauter root (RuntimeError, the resolver's documented failure mode)
+        """Unresolvable agent-klabauter root (RuntimeError, the resolver's documented failure mode)
         falls back to CLAUDE_HOME/.claude/state — the same fallback the old bridge's
         except-clause used on a bash/subprocess failure."""
         monkeypatch.setenv("CLAUDE_HOME", str(tmp_path))
         with patch(
             "coordinator_core.engine_root.coordinator_engine_root",
-            side_effect=RuntimeError("repos.claude_klabauter not set"),
+            side_effect=RuntimeError("repos.agent_klabauter not set"),
         ):
             result = _resolve_central_state_root(tmp_path / "coordinator", tmp_path)
         assert result == tmp_path / ".claude" / "state"
@@ -44,10 +44,10 @@ class TestResolveCentralStateRootNative:
         assert result == tmp_path / ".claude" / "state"
 
     def test_no_bash_subprocess_spawned(self, tmp_path: Path) -> None:
-        claude_klabauter_root = tmp_path / "claude-klabauter"
+        agent_klabauter_root = tmp_path / "agent-klabauter"
         with patch(
             "coordinator_core.engine_root.coordinator_engine_root",
-            return_value=str(claude_klabauter_root),
+            return_value=str(agent_klabauter_root),
         ), patch("subprocess.run") as mock_run:
             _resolve_central_state_root(tmp_path / "coordinator", tmp_path)
         mock_run.assert_not_called()

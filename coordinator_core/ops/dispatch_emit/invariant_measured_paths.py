@@ -22,7 +22,7 @@ from typing import Iterable, Mapping, Optional, Sequence
 DECLARATION_FILE = "invariant-measured-paths.json"
 
 SEED_MAP: dict[str, tuple[str, ...]] = {
-    "coordinator_core/session/tests/test_machinery_paths.py::test_every_tracked_state_first_segment_is_on_the_allowlist": (
+    "coordinator_core/session/tests/test_machinery_paths_spawns.py::test_every_tracked_state_first_segment_is_on_the_allowlist": (
         "state/*",
         "docs/reference/state-corpus-allowlist.txt",
         "coordinator_core/session/machinery_paths.py",

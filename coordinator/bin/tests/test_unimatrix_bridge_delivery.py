@@ -473,15 +473,20 @@ def test_a_named_refusal_is_recorded_for_the_sender_and_only_a_mismatch_marks_th
         assert marker.read_bytes() == b""
 
 
-def test_the_bridge_marker_is_the_one_the_roster_reads(bridge, tmp_path, monkeypatch):
+@pytest.mark.parametrize("config_dir", [False, True])
+def test_the_bridge_marker_is_the_one_the_roster_reads(bridge, tmp_path, monkeypatch, config_dir):
     home = tmp_path / "home"
-    sessions = home / ".claude" / "sessions"
+    sessions = tmp_path / "config" / "sessions" if config_dir else home / ".claude" / "sessions"
     sessions.mkdir(parents=True)
     me = os.getpid()
     (sessions / f"{me}.json").write_text(json.dumps({"pid": me, "name": "far-session", "sessionId": FAR_SID}))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setattr(bridge, "SESSIONS", "~/.claude/sessions")
+    if config_dir:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    else:
+        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(bridge, "SESSIONS", "")
     bridge._mark_misroute()
     roster = bridge._roster()
     row = {"entry": {"name": "far-session", "sessionId": FAR_SID}}
@@ -607,12 +612,12 @@ def test_relay_send_batch_replies_per_line_and_continues_past_a_fault(monkeypatc
 
     monkeypatch.setattr(relay, "_session_path", lambda pid, expected_digest=None, expected_name_digest=None, expected_session_id=None: "/p")
     monkeypatch.setattr(relay, "_write_line", write)
-    monkeypatch.setattr(relay.sys, "stdin", types.SimpleNamespace(buffer=io.BytesIO(b"a\nbad\n\nc\n")))
+    monkeypatch.setattr(relay.sys, "stdin", types.SimpleNamespace(buffer=io.BytesIO(b'{"message": {"text": "a"}}\n{"message": {"text": "bad"}}\n\n{"message": {"text": "c"}}\n')))
     relay.send_batch(1)
     out = [json.loads(l) for l in capsys.readouterr().out.splitlines()]
     assert [o["ok"] for o in out] == [True, False, False, True] and "ConnectionRefusedError" in out[1]["error"]
     assert "empty message line" in out[2]["error"]
-    assert seen == [b"a\n", b"c\n"]
+    assert seen == [b'{"message": {"text": "a"}}\n', b'{"message": {"text": "c"}}\n']
 
 
 def test_ssh_timeout_is_a_failed_delivery_with_a_notice(bridge, monkeypatch):

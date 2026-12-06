@@ -34,7 +34,7 @@ class TestResolveGateLiveness:
               change_kind: code-edit
               surface: s
               external_gate:
-                - owner_repo: claude-klabauter
+                - owner_repo: agent-klabauter
                   condition: something must land
             """
         )
@@ -53,7 +53,7 @@ class TestResolveGateLiveness:
               change_kind: code-edit
               surface: s
               external_gate:
-                - owner_repo: claude-klabauter
+                - owner_repo: agent-klabauter
                   condition: something must land
                   closure_key:
                     kind: deliverable
@@ -73,7 +73,7 @@ class TestResolveGateLiveness:
               change_kind: code-edit
               surface: s
               external_gate:
-                - owner_repo: claude-klabauter
+                - owner_repo: agent-klabauter
                   condition: something must land
                   closure_key:
                     kind: deliverable
@@ -83,12 +83,12 @@ class TestResolveGateLiveness:
         plan = _write_plan(tmp_path, "plan.md", rows)
         memo_dir = tmp_path / "cross-repo" / "inbox"
         memo_dir.mkdir(parents=True)
-        memo_path = memo_dir / "2026-08-21-claude-klabauter-em-discharge.md"
+        memo_path = memo_dir / "2026-08-21-agent-klabauter-em-discharge.md"
         memo_path.write_text(
             textwrap.dedent(
                 """\
                 ---
-                from: claude-klabauter-em
+                from: agent-klabauter-em
                 to: receiver-em
                 topic: t
                 kind: fyi
@@ -121,7 +121,7 @@ class TestResolveGateLiveness:
               change_kind: code-edit
               surface: s
               external_gate:
-                - owner_repo: claude-klabauter
+                - owner_repo: agent-klabauter
                   condition: c
                   closure_key:
                     kind: memo-thread
@@ -131,12 +131,12 @@ class TestResolveGateLiveness:
         plan = _write_plan(tmp_path, "plan.md", rows)
         archive_dir = tmp_path / "cross-repo" / "archive" / "2026-08"
         archive_dir.mkdir(parents=True)
-        memo_path = archive_dir / "2026-08-21-claude-klabauter-em-discharge.md"
+        memo_path = archive_dir / "2026-08-21-agent-klabauter-em-discharge.md"
         memo_path.write_text(
             textwrap.dedent(
                 """\
                 ---
-                from: claude-klabauter-em
+                from: agent-klabauter-em
                 to: receiver-em
                 topic: t
                 kind: fyi
@@ -165,7 +165,7 @@ class TestResolveGateLiveness:
               change_kind: code-edit
               surface: s
               external_gate:
-                - owner_repo: claude-klabauter
+                - owner_repo: agent-klabauter
                   condition: c
                   closure_key:
                     kind: deliverable
@@ -175,11 +175,11 @@ class TestResolveGateLiveness:
         plan = _write_plan(tmp_path, "plan.md", rows)
         memo_dir = tmp_path / "cross-repo" / "inbox"
         memo_dir.mkdir(parents=True)
-        (memo_dir / "2026-08-21-claude-klabauter-em-discharge.md").write_text(
+        (memo_dir / "2026-08-21-agent-klabauter-em-discharge.md").write_text(
             textwrap.dedent(
                 """\
                 ---
-                from: claude-klabauter-em
+                from: agent-klabauter-em
                 to: receiver-em
                 topic: t
                 kind: fyi
@@ -209,7 +209,7 @@ class TestResolveGateLiveness:
               change_kind: code-edit
               surface: s
               external_gate:
-                - owner_repo: claude-klabauter
+                - owner_repo: agent-klabauter
                   condition: c
                   closure_key:
                     kind: deliverable
@@ -253,7 +253,7 @@ class TestResolveGateLiveness:
               change_kind: code-edit
               surface: s
               external_gate:
-                - owner_repo: claude-klabauter
+                - owner_repo: agent-klabauter
                   condition: c
                   closure_key:
                     kind: deliverable
@@ -263,11 +263,11 @@ class TestResolveGateLiveness:
         plan = _write_plan(tmp_path, "plan.md", rows)
         memo_dir = tmp_path / "cross-repo" / "inbox"
         memo_dir.mkdir(parents=True)
-        (memo_dir / "2026-08-21-claude-klabauter-em-status-only.md").write_text(
+        (memo_dir / "2026-08-21-agent-klabauter-em-status-only.md").write_text(
             textwrap.dedent(
                 """\
                 ---
-                from: claude-klabauter-em
+                from: agent-klabauter-em
                 to: receiver-em
                 topic: t
                 kind: consult
@@ -294,14 +294,14 @@ class TestResolveGateLiveness:
               change_kind: code-edit
               surface: s
               external_gate:
-                - owner_repo: claude-klabauter
+                - owner_repo: agent-klabauter
                   condition: c
             - id: C2
               title: t2
               change_kind: code-edit
               surface: s
               external_gate:
-                - owner_repo: claude-klabauter
+                - owner_repo: agent-klabauter
                   condition: c2
                   closure_key:
                     kind: deliverable
@@ -338,7 +338,7 @@ class TestHandler:
               change_kind: code-edit
               surface: s
               external_gate:
-                - owner_repo: claude-klabauter
+                - owner_repo: agent-klabauter
                   condition: c
             """
         )

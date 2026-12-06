@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 workday-start-inbox-blitz-assemble.py -- /workday-start Step 1.45's
-count-and-age escalation: a read-only consumer of claude-klabauter's registered
+count-and-age escalation: a read-only consumer of agent-klabauter's registered
 "memo.blitz_buckets" op that renders EITHER a one-line inventory note (below
 both trigger legs) OR a full blitz dispatch plan (above either leg).
 
@@ -32,7 +32,7 @@ paraphrasing under context pressure.
 Output: JSON on stdout (one object), for the ceremony to render. Always exit 0
 -- this is advisory orientation, never a gate.
 
-  {"state": "skipped"}         -- claude-klabauter/op unavailable; ceremony renders nothing extra.
+  {"state": "skipped"}         -- agent-klabauter/op unavailable; ceremony renders nothing extra.
   {"state": "inventory", "trigger": {...}, "summary": {...},
    "dispatches": [{"stage": "triage", "id": "triage-all", "report_path", "bucket": "all",
    "label", "count", "memos": [...], "memo_bytes", "brief": "<text>"}],
@@ -62,7 +62,7 @@ Negative-spec:
     /pickup's memo branch.
   - Does NOT confirm a supersession. Candidates are surfaced as candidates,
     with their basis, for the EM to confirm. Loose matching drops live asks.
-  - Does NOT nag when claude-klabauter is absent or the op is unregistered -- matches
+  - Does NOT nag when agent-klabauter is absent or the op is unregistered -- matches
     check-deferral-orphan-memo.py's never-nag/never-error posture (structured
     `{"state": "skipped"}` here instead of fully silent, since this script's
     output is a JSON contract the ceremony parses, not free text).
@@ -85,9 +85,9 @@ import sys
 def _no_console_kw() -> dict:
     try:
         import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
-        from cc_invoke import _resolve_claude_klabauter_root, require_dispatch_engine_on_path
+        from cc_invoke import _resolve_agent_klabauter_root, require_dispatch_engine_on_path
 
-        claude_klabauter_root = require_dispatch_engine_on_path()
+        agent_klabauter_root = require_dispatch_engine_on_path()
         from coordinator_core.win_portability import no_console_creationflags
 
         return no_console_creationflags()
@@ -303,13 +303,13 @@ def _fetch_result(repo_root: str) -> dict:
         return result if isinstance(result, dict) else {}
 
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
-    from cc_invoke import _resolve_claude_klabauter_root, cc_invoke  # noqa: E402
+    from cc_invoke import _resolve_agent_klabauter_root, cc_invoke  # noqa: E402
 
     try:
-        claude_klabauter_root = _resolve_claude_klabauter_root()
+        agent_klabauter_root = _resolve_agent_klabauter_root()
     except RuntimeError:
         return {}
-    if not claude_klabauter_root:
+    if not agent_klabauter_root:
         return {}
 
     try:
@@ -524,12 +524,12 @@ def _resolve_repo_root() -> str:
     re-run, a test harness, a future non-Claude-Code caller), and a wrong
     root here degrades `memo.blitz_buckets` (common_dir-scoped) to reading
     the wrong repo's inbox -- which renders as `{"state": "skipped"}`,
-    indistinguishable from the legitimate claude-klabauter-absent skip. This ladder
+    indistinguishable from the legitimate agent-klabauter-absent skip. This ladder
     narrows but does not eliminate that ambiguity: a `_fetch_result` failure
     still collapses to the same bare `{}` regardless of cause, and adding a
     cause tag to the skip payload would require plumbing failure reasons
     through `_fetch_result`'s three independent failure paths (seam
-    malformed, claude-klabauter unresolvable, op RuntimeError) for a distinction only
+    malformed, agent-klabauter unresolvable, op RuntimeError) for a distinction only
     useful during manual debugging -- left alone rather than done cheaply.
     """
     env = os.environ.get("CLAUDE_PROJECT_DIR")

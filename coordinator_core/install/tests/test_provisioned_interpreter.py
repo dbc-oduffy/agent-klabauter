@@ -28,7 +28,7 @@ def test_resolves_pin_returned_by_reader(tmp_path: Path) -> None:
 def test_reader_gets_consumer_root(tmp_path: Path) -> None:
     from coordinator_core.install import provisioned_interpreter as pi
 
-    root = _fake_rag(tmp_path, f"def read_pin(root):\n    assert root == {str(pi._CLAUDE_KLABAUTER_ROOT)!r}\n    return {sys.executable!r}\n")
+    root = _fake_rag(tmp_path, f"def read_pin(root):\n    assert root == {str(pi._AGENT_KLABAUTER_ROOT)!r}\n    return {sys.executable!r}\n")
     assert resolve_provisioned_interpreter(root).path == sys.executable
 
 

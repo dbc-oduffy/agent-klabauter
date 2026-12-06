@@ -60,7 +60,7 @@ Negative-spec:
     repeatedly without side-effects, mirroring the bash original's
     safe-to-source-multiple-times contract).
 
-Spec backlink: pln-stop-the-rot-claude-klabauter-state-home-placement-4cc787 § C2 / AC2
+Spec backlink: pln-stop-the-rot-agent-klabauter-state-home-placement-4cc787 § C2 / AC2
 Port of: coordinator-is-meta-repo.sh (DoE 6fb5fb37, 2026-07-22, bash sourced-lib oracle)
 Reused seam: coordinator/lib/claude-home/_claude_home.py::claude_home_dir()
 """

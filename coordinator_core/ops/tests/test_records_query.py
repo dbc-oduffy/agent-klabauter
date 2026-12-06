@@ -14,8 +14,8 @@ Coverage:
   (a) registry-completeness — registry is non-empty after coordinator_core.ops import
   (b) op-registered         — "records.query" is in the registry
   (c) query_quoted_roadmap_id — equality filter matches quoted YAML values
-      (AC2, anti-read_fm_field regression: ``roadmap_id: "claude-klabauter-strangler-2026-07-04"``
-      must match the clause ``roadmap_id=claude-klabauter-strangler-2026-07-04``)
+      (AC2, anti-read_fm_field regression: ``roadmap_id: "agent-klabauter-strangler-2026-07-04"``
+      must match the clause ``roadmap_id=agent-klabauter-strangler-2026-07-04``)
   (d) unknown_type_caller_facing — unknown type → CallerFacingValidationError,
       which ipc renders as -32602 INVALID_PARAMS with the message (bad type +
       valid set) intact. Still fail-loud; what changed 2026-08-20 is that the
@@ -110,7 +110,7 @@ def _make_git_repo(root: Path) -> Path:
         **no_console_creationflags(),
     )
     subprocess.run(
-        ["git", "config", "user.email", "records-query-test@claude-klabauter.test"],
+        ["git", "config", "user.email", "records-query-test@agent-klabauter.test"],
         cwd=str(root),
         capture_output=True,
         check=True,
@@ -158,8 +158,8 @@ def tmp_repo(tmp_path: Path):
 
     Tree:
       state/handoffs/
-        hoff-match-1.md   — kind=spinoff-roadmap, roadmap_id="claude-klabauter-strangler-2026-07-04"
-        hoff-match-2.md   — kind=spinoff-roadmap, roadmap_id="claude-klabauter-strangler-2026-07-04"
+        hoff-match-1.md   — kind=spinoff-roadmap, roadmap_id="agent-klabauter-strangler-2026-07-04"
+        hoff-match-2.md   — kind=spinoff-roadmap, roadmap_id="agent-klabauter-strangler-2026-07-04"
         hoff-no-match.md  — kind=spinoff-roadmap, roadmap_id="other-roadmap-xyz"
 
     Returns (repo_root_git_dir, worktree_root).
@@ -171,12 +171,12 @@ def tmp_repo(tmp_path: Path):
     _write_handoff(
         handoffs_dir,
         "hoff-match-1.md",
-        roadmap_id="claude-klabauter-strangler-2026-07-04",
+        roadmap_id="agent-klabauter-strangler-2026-07-04",
     )
     _write_handoff(
         handoffs_dir,
         "hoff-match-2.md",
-        roadmap_id="claude-klabauter-strangler-2026-07-04",
+        roadmap_id="agent-klabauter-strangler-2026-07-04",
         deployment_state="ready_to_fire",
     )
     _write_handoff(
@@ -203,7 +203,7 @@ class TestQueryQuotedRoadmapId:
             _handler(
                 params={
                     "type": "handoff",
-                    "where": "kind=spinoff-roadmap AND roadmap_id=claude-klabauter-strangler-2026-07-04",
+                    "where": "kind=spinoff-roadmap AND roadmap_id=agent-klabauter-strangler-2026-07-04",
                     "format": "paths",
                 },
                 repo_root=git_dir,
@@ -239,7 +239,7 @@ class TestQueryQuotedRoadmapId:
             _handler(
                 params={
                     "type": "handoff",
-                    "where": "kind=spinoff-roadmap AND roadmap_id=claude-klabauter-strangler-2026-07-04",
+                    "where": "kind=spinoff-roadmap AND roadmap_id=agent-klabauter-strangler-2026-07-04",
                     "format": "json",
                 },
                 repo_root=git_dir,
@@ -252,7 +252,7 @@ class TestQueryQuotedRoadmapId:
             assert "path" in rec
             assert "frontmatter" in rec
             fm = rec["frontmatter"]
-            assert fm.get("roadmap_id") == "claude-klabauter-strangler-2026-07-04"
+            assert fm.get("roadmap_id") == "agent-klabauter-strangler-2026-07-04"
             assert fm.get("kind") == "spinoff-roadmap"
 
 
@@ -1340,7 +1340,7 @@ class TestTypeToGlobDerivedGate:
         "prior-art-check":         "record-shaped (docs/plans/*.prior-art-check.md) — not yet wired, out of scope for this fix",
         "problem-set":             "record-shaped (docs/problems/*.md) — not yet wired, out of scope for this fix",
         "review-findings":         "record-shaped (state/review-trail/findings/*.md) — not yet wired, out of scope for this fix",
-        "review-residue-manifest": "record-shaped, yaml-frontmatter glob (**/skills/review/residue/*.md); every instance lives in coordinator-content-repo's coordinator/skills/review/residue/ tree, outside this repo's own worktree (0 on-disk in claude-klabauter) — same shape as the 'skill' exclusion below, not query-servable from this repo",
+        "review-residue-manifest": "record-shaped, yaml-frontmatter glob (**/skills/review/residue/*.md); every instance lives in coordinator-content-repo's coordinator/skills/review/residue/ tree, outside this repo's own worktree (0 on-disk in agent-klabauter) — same shape as the 'skill' exclusion below, not query-servable from this repo",
         "review-sidecar":          "record-shaped (docs/plans/*.review.md) — not yet wired, out of scope for this fix",
         "run-report":              "record-shaped, wildcard-dir glob (state/subagent-share/*/*.md) — not yet wired, out of scope for this fix",
         "skill":                   "record-shaped, wildcard-dir glob (plugins/coordinator-claude/coordinator/skills/*/SKILL.md); also lives outside this repo's own worktree (~/.claude plugin tree) — not yet wired, out of scope for this fix",
@@ -1459,14 +1459,14 @@ class TestEachNewTypeCollectsAndParses:
         assert [f.name for f in files] == ["fifa-decisions.md"]
 
     def test_roadmap_wildcard_dir(self, tmp_path: Path):
-        for name in ("claude-klabauter-roadmap", "rag-roadmap"):
+        for name in ("agent-klabauter-roadmap", "rag-roadmap"):
             d = tmp_path / "state" / "roadmap" / name
             d.mkdir(parents=True)
             (d / "OVERVIEW.md").write_text(
                 "---\nstatus: active\n---\nBody.\n", encoding="utf-8",
             )
         files = _collect_files(tmp_path, "roadmap")
-        assert [f.parent.name for f in files] == ["claude-klabauter-roadmap", "rag-roadmap"]
+        assert [f.parent.name for f in files] == ["agent-klabauter-roadmap", "rag-roadmap"]
 
     def test_completion_wildcard_dir(self, tmp_path: Path):
         for month in ("2026-06", "2026-07"):
@@ -1818,7 +1818,7 @@ class TestRoadmapStatusNormalization:
         assert "status" not in fm
 
     def test_applied_before_liveness_via_load_record(self, tmp_path: Path):
-        d = tmp_path / "state" / "roadmap" / "claude-klabauter-roadmap"
+        d = tmp_path / "state" / "roadmap" / "agent-klabauter-roadmap"
         d.mkdir(parents=True)
         f = d / "OVERVIEW.md"
         f.write_text("---\nstatus: final-approved\n---\nBody.\n", encoding="utf-8")
@@ -2582,7 +2582,7 @@ def _write_memo(
     filename: str,
     *,
     from_repo: str = "example-cockpit-repo",
-    to_repo: str = "claude-klabauter",
+    to_repo: str = "agent-klabauter",
     title: str = "example memo",
     body: str = "Memo body content.",
 ) -> Path:

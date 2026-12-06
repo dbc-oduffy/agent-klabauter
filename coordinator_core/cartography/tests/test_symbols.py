@@ -39,13 +39,13 @@ def test_module_docstring_extracted(tmp_path: Path) -> None:
 def test_module_constant_literal_value_captured(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     root.mkdir()
-    _write(root, "mod.py", "MAX_RETRIES = 3\nNAME = 'claude-klabauter'\n")
+    _write(root, "mod.py", "MAX_RETRIES = 3\nNAME = 'agent-klabauter'\n")
 
     result = symbol_table_for_file(root, "mod.py")
 
     by_name = {c["name"]: c for c in result["constants"]}
     assert by_name["MAX_RETRIES"]["value"] == 3
-    assert by_name["NAME"]["value"] == "claude-klabauter"
+    assert by_name["NAME"]["value"] == "agent-klabauter"
 
 
 def test_module_constant_non_literal_rhs_is_none(tmp_path: Path) -> None:

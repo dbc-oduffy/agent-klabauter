@@ -2095,7 +2095,7 @@ class TestGrantLeg:
         assert "Wait for the in-flight suite run" not in reason
 
 
-_CLAUDE_KLABAUTER_FAST_TEST_CMD = (
+_AGENT_KLABAUTER_FAST_TEST_CMD = (
     "python3 -m pytest -m 'not cadence and not complete and not pending_fix and not designed_red' -n auto"
 )
 
@@ -2104,19 +2104,19 @@ class TestR6DeclaredUnscopedFastTier:
     def test_declared_unscoped_fast_tier_verbatim_allowed_no_grant(
         self, grant_repo, free_mutex, monkeypatch
     ):
-        """The live repro: claude-klabauter's own configured fast_test_cmd, invoked
+        """The live repro: agent-klabauter's own configured fast_test_cmd, invoked
         VERBATIM by the top-level EM with the declaration present and no
         Tier-U grant on disk, is allowed."""
         monkeypatch.setattr(
             guard, "_configured_test_cmds",
-            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _CLAUDE_KLABAUTER_FAST_TEST_CMD, 0)],
+            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _AGENT_KLABAUTER_FAST_TEST_CMD, 0)],
         )
         monkeypatch.setattr(
             guard, "_fast_tier_unscoped_declaration",
             lambda root: "marker-based fast/full split; no path subset is meaningful",
         )
         assert _enveloped(guard.check)(
-            _payload("with-suite-mutex -- " + _CLAUDE_KLABAUTER_FAST_TEST_CMD, grant_repo)
+            _payload("with-suite-mutex -- " + _AGENT_KLABAUTER_FAST_TEST_CMD, grant_repo)
         ) is None
 
     def test_declared_unscoped_fast_tier_double_quoted_marker_expr_allowed(
@@ -2128,7 +2128,7 @@ class TestR6DeclaredUnscopedFastTier:
         comparison."""
         monkeypatch.setattr(
             guard, "_configured_test_cmds",
-            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _CLAUDE_KLABAUTER_FAST_TEST_CMD, 0)],
+            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _AGENT_KLABAUTER_FAST_TEST_CMD, 0)],
         )
         monkeypatch.setattr(
             guard, "_fast_tier_unscoped_declaration",
@@ -2151,7 +2151,7 @@ class TestR6DeclaredUnscopedFastTier:
         tuple equality even after the quoting-style fix."""
         monkeypatch.setattr(
             guard, "_configured_test_cmds",
-            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _CLAUDE_KLABAUTER_FAST_TEST_CMD, 0)],
+            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _AGENT_KLABAUTER_FAST_TEST_CMD, 0)],
         )
         monkeypatch.setattr(
             guard, "_fast_tier_unscoped_declaration",
@@ -2172,10 +2172,10 @@ class TestR6DeclaredUnscopedFastTier:
         check, not the shape match alone."""
         monkeypatch.setattr(
             guard, "_configured_test_cmds",
-            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _CLAUDE_KLABAUTER_FAST_TEST_CMD, 0)],
+            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _AGENT_KLABAUTER_FAST_TEST_CMD, 0)],
         )
         monkeypatch.setattr(guard, "_fast_tier_unscoped_declaration", lambda root: "")
-        out = _enveloped(guard.check)(_payload(_CLAUDE_KLABAUTER_FAST_TEST_CMD, grant_repo))
+        out = _enveloped(guard.check)(_payload(_AGENT_KLABAUTER_FAST_TEST_CMD, grant_repo))
         reason = _reason(out)
         assert "Tier-U" in reason
         assert "authorization grant" in reason
@@ -2188,7 +2188,7 @@ class TestR6DeclaredUnscopedFastTier:
         (never matching the configured command at all) must still deny."""
         monkeypatch.setattr(
             guard, "_configured_test_cmds",
-            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _CLAUDE_KLABAUTER_FAST_TEST_CMD, 0)],
+            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _AGENT_KLABAUTER_FAST_TEST_CMD, 0)],
         )
         monkeypatch.setattr(
             guard, "_fast_tier_unscoped_declaration",
@@ -2208,7 +2208,7 @@ class TestR6DeclaredUnscopedFastTier:
         any invocation of the runner."""
         monkeypatch.setattr(
             guard, "_configured_test_cmds",
-            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _CLAUDE_KLABAUTER_FAST_TEST_CMD, 0)],
+            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _AGENT_KLABAUTER_FAST_TEST_CMD, 0)],
         )
         monkeypatch.setattr(
             guard, "_fast_tier_unscoped_declaration",
@@ -2229,13 +2229,13 @@ class TestR6DeclaredUnscopedFastTier:
         argv tuple and the containment check no longer finds it."""
         monkeypatch.setattr(
             guard, "_configured_test_cmds",
-            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _CLAUDE_KLABAUTER_FAST_TEST_CMD, 0)],
+            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _AGENT_KLABAUTER_FAST_TEST_CMD, 0)],
         )
         monkeypatch.setattr(
             guard, "_fast_tier_unscoped_declaration",
             lambda root: "marker-based fast/full split; no path subset is meaningful",
         )
-        superset = _CLAUDE_KLABAUTER_FAST_TEST_CMD + " --extra-unscoped-thing"
+        superset = _AGENT_KLABAUTER_FAST_TEST_CMD + " --extra-unscoped-thing"
         out = _enveloped(guard.check)(_payload(superset, grant_repo))
         reason = _reason(out)
         assert "Tier-U" in reason
@@ -2248,14 +2248,14 @@ class TestR6DeclaredUnscopedFastTier:
         it must not bypass the mutex (resource) leg."""
         monkeypatch.setattr(
             guard, "_configured_test_cmds",
-            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _CLAUDE_KLABAUTER_FAST_TEST_CMD, 0)],
+            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _AGENT_KLABAUTER_FAST_TEST_CMD, 0)],
         )
         monkeypatch.setattr(
             guard, "_fast_tier_unscoped_declaration",
             lambda root: "marker-based fast/full split; no path subset is meaningful",
         )
         out = _enveloped(guard.check)(
-            _payload("with-suite-mutex -- " + _CLAUDE_KLABAUTER_FAST_TEST_CMD, grant_repo)
+            _payload("with-suite-mutex -- " + _AGENT_KLABAUTER_FAST_TEST_CMD, grant_repo)
         )
         reason = _reason(out)
         assert "Wait for the in-flight suite run" in reason
@@ -2268,13 +2268,13 @@ class TestR6DeclaredUnscopedFastTier:
         identity leg runs first and denies every subagent outright)."""
         monkeypatch.setattr(
             guard, "_configured_test_cmds",
-            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _CLAUDE_KLABAUTER_FAST_TEST_CMD, 0)],
+            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _AGENT_KLABAUTER_FAST_TEST_CMD, 0)],
         )
         monkeypatch.setattr(
             guard, "_fast_tier_unscoped_declaration",
             lambda root: "marker-based fast/full split; no path subset is meaningful",
         )
-        out = _enveloped(guard.check)(_payload(_CLAUDE_KLABAUTER_FAST_TEST_CMD, grant_repo, agent_id=_AGENT_ID))
+        out = _enveloped(guard.check)(_payload(_AGENT_KLABAUTER_FAST_TEST_CMD, grant_repo, agent_id=_AGENT_ID))
         reason = _reason(out)
         assert reason.startswith("Full-suite subagent runs are denied")
 
@@ -2287,13 +2287,13 @@ class TestR6DeclaredUnscopedFastTier:
         to the `fast_test_cmd` tier before testing containment."""
         monkeypatch.setattr(
             guard, "_configured_test_cmds",
-            lambda root: [guard.ConfiguredCmd("full_test_cmd", _CLAUDE_KLABAUTER_FAST_TEST_CMD, 0)],
+            lambda root: [guard.ConfiguredCmd("full_test_cmd", _AGENT_KLABAUTER_FAST_TEST_CMD, 0)],
         )
         monkeypatch.setattr(
             guard, "_fast_tier_unscoped_declaration",
             lambda root: "marker-based fast/full split; no path subset is meaningful",
         )
-        out = _enveloped(guard.check)(_payload(_CLAUDE_KLABAUTER_FAST_TEST_CMD, grant_repo))
+        out = _enveloped(guard.check)(_payload(_AGENT_KLABAUTER_FAST_TEST_CMD, grant_repo))
         reason = _reason(out)
         assert "Tier-U" in reason
         assert "authorization grant" in reason
@@ -2393,13 +2393,13 @@ class TestR6DeclaredUnscopedFastTier:
         Tier-F second segment -- was allowed with zero grant on disk."""
         monkeypatch.setattr(
             guard, "_configured_test_cmds",
-            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _CLAUDE_KLABAUTER_FAST_TEST_CMD, 0)],
+            lambda root: [guard.ConfiguredCmd("fast_test_cmd", _AGENT_KLABAUTER_FAST_TEST_CMD, 0)],
         )
         monkeypatch.setattr(
             guard, "_fast_tier_unscoped_declaration",
             lambda root: "marker-based fast/full split; no path subset is meaningful",
         )
-        chained = _CLAUDE_KLABAUTER_FAST_TEST_CMD + " && " + _CLAUDE_KLABAUTER_FAST_TEST_CMD + " tests/test_x.py"
+        chained = _AGENT_KLABAUTER_FAST_TEST_CMD + " && " + _AGENT_KLABAUTER_FAST_TEST_CMD + " tests/test_x.py"
         out = _enveloped(guard.check)(_payload(chained, grant_repo))
         reason = _reason(out)
         assert out is not None
@@ -2416,7 +2416,7 @@ class TestConfiguredCmdReachability:
     grant required of the EM) purely because it names a directory:
 
       1. the resolver was loaded only from ``<repo_root>/coordinator/bin/``,
-         which exists in claude-klabauter alone -- every other repo silently
+         which exists in agent-klabauter alone -- every other repo silently
          got no configured commands at all;
       2. the head token was compared by basename, so a repo DECLARING
          ``python -m pytest …`` (which the resolver normalizes to
@@ -3673,3 +3673,14 @@ class TestWaitFlagDeferral:
     ])
     def test_still_denied_without_the_wait_flag(self, grant_repo, held_mutex, command):
         assert _enveloped(guard.check)(_payload(command, grant_repo)) is not None
+
+
+def test_script_flag_value_drops_value_word_but_keeps_existing_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "tests").mkdir()
+    value_cfg = ["python", "run.py", "--tier", "fast"]
+    assert guard._is_script_flag_value(value_cfg, "fast") is True
+    assert guard._runner_positionals(value_cfg) == []
+    dir_cfg = ["python", "run.py", "--verbose", "tests"]
+    assert guard._is_script_flag_value(dir_cfg, "tests") is False
+    assert guard._runner_positionals(dir_cfg) == ["tests"]

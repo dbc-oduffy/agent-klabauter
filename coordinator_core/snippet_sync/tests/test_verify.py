@@ -1262,3 +1262,89 @@ def test_v3_shaped_row_at_v4_verifies_unchanged(tmp_path):
     result = run("foo", "verify", plugin_root=plugin_root)
     assert result.exit_code == 0
     assert result.lines == [f"OK           {plugin_root / 'agents/enrolled.md'}"]
+
+
+# ---------------------------------------------------------------------------
+# CLI: --consumer-root
+# ---------------------------------------------------------------------------
+
+
+def _load_cli(monkeypatch):
+    import importlib.util
+
+    bin_dir = Path(__file__).resolve().parents[3] / "coordinator" / "bin"
+    monkeypatch.syspath_prepend(str(bin_dir))
+    cli_path = bin_dir / "verify-snippet-sync.py"
+    spec = importlib.util.spec_from_file_location("verify_snippet_sync_cli", cli_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _consumer_root_fixture(tmp_path: Path, monkeypatch):
+    plugin_root = _make_plugin_root(tmp_path)
+    _write_registry(
+        plugin_root,
+        """
+        schema_version = 2
+        [snippet.foo]
+        sentinel_begin = "<!-- BEGIN foo (synced from snippets/foo.md) -->"
+        sentinel_end   = "<!-- END foo -->"
+        header_style   = "fixed-2-line"
+        consumers      = ["agents/consumer.md"]
+        """,
+    )
+    (plugin_root / "snippets" / "foo.md").write_text(
+        "<!-- comment -->\n\nCorrect body.\n", encoding="utf-8"
+    )
+    repo = tmp_path / "repo"
+    (repo / "agents").mkdir(parents=True)
+    consumer = repo / "agents" / "consumer.md"
+    consumer.write_text(
+        "<!-- BEGIN foo (synced from snippets/foo.md) -->\nWRONG body.\n<!-- END foo -->\n",
+        encoding="utf-8",
+    )
+    orphan = repo / "agents" / "orphan.md"
+    orphan.write_text("<!-- BEGIN foo -->\nstale copy\n<!-- END foo -->\n", encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin_root))
+    monkeypatch.delenv("COORDINATOR_CONTENT_ROOT", raising=False)
+    return repo, consumer, orphan
+
+
+def test_cli_fix_with_consumer_root_fixes_drift_and_leaves_orphan_untouched(tmp_path, monkeypatch):
+    repo, consumer, orphan = _consumer_root_fixture(tmp_path, monkeypatch)
+    orphan_before = orphan.read_bytes()
+    cli = _load_cli(monkeypatch)
+
+    cli.main(["foo", "--fix", "--consumer-root", str(repo)])
+
+    assert "Correct body." in consumer.read_text(encoding="utf-8")
+    assert "WRONG body." not in consumer.read_text(encoding="utf-8")
+    assert orphan.read_bytes() == orphan_before
+
+
+def test_cli_consumer_root_equals_form_is_accepted(tmp_path, monkeypatch):
+    repo, consumer, _orphan = _consumer_root_fixture(tmp_path, monkeypatch)
+    cli = _load_cli(monkeypatch)
+
+    cli.main(["foo", "--fix", f"--consumer-root={repo}"])
+
+    assert "Correct body." in consumer.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("bad", ["missing-dir", "a-file"])
+def test_cli_consumer_root_absent_or_non_directory_exits_2(tmp_path, monkeypatch, bad):
+    _consumer_root_fixture(tmp_path, monkeypatch)
+    target = tmp_path / bad
+    if bad == "a-file":
+        target.write_text("x", encoding="utf-8")
+    cli = _load_cli(monkeypatch)
+
+    assert cli.main(["foo", "--fix", "--consumer-root", str(target)]) == 2
+
+
+def test_cli_consumer_root_without_value_exits_2(tmp_path, monkeypatch):
+    _consumer_root_fixture(tmp_path, monkeypatch)
+    cli = _load_cli(monkeypatch)
+
+    assert cli.main(["foo", "--fix", "--consumer-root"]) == 2

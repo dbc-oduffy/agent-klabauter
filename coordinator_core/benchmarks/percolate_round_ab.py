@@ -59,7 +59,7 @@ then makes a bare local clone (the disposable "origin") and a working clone
 of THAT bare clone -- two hops, so nothing this harness runs ever has the
 live mirror as a git remote at all, not even one it merely doesn't push to.
 A generated `MACHINE_LOCAL_BIN` shim (`_write_machine_local_shim`) redirects
-exactly the registry key (`repos.claude_klabauter`) that resolves the
+exactly the registry key (`repos.agent_klabauter`) that resolves the
 destination to the disposable working clone; every other key passes through
 the real `machine-local dump` unchanged. `_assert_dest_is_scratch` re-resolves
 the destination through that same shim BEFORE the round runs and raises if it
@@ -67,7 +67,7 @@ is not under the scratch clone -- unconditionally, no flag disables it. The
 round itself runs with `--no-publish` (stops before `git push`) on top of
 that belt: even if something forced a push, it could only reach the
 disposable bare "origin" clone, never the live mirror `machine-local`
-resolves `repos.claude_klabauter` to. The clone tree is deleted in a
+resolves `repos.agent_klabauter` to. The clone tree is deleted in a
 `finally` block regardless of outcome.
 """
 
@@ -104,7 +104,7 @@ NOT `timer.SUBPROCESS_TIMEOUT_S` (60s): a round dry-run alone measures
 time-census.md), already over that package-wide default."""
 _PUBLISH_PY = _REPO_ROOT / "coordinator" / "bin" / "publish.py"
 
-_DEFAULT_TARGET = "claude-klabauter-bin"
+_DEFAULT_TARGET = "agent-klabauter-bin"
 """Matches the invocation state/audits/2026-08-23-percolate-round-process-
 time-census.md already used and confirmed drives a full 9-row round
 (procs_per_call: 120.0 measured there) -- reused rather than re-derived."""
@@ -195,7 +195,7 @@ _REAL_ROUND_TIMEOUT_S = 1800
 just the dry-run subset. Generous but bounded: a hang must fail loud, not
 wedge the harness or the box indefinitely."""
 
-_MACHINE_LOCAL_KEYS_TO_REDIRECT = ("repos.claude_klabauter",)
+_MACHINE_LOCAL_KEYS_TO_REDIRECT = ("repos.agent_klabauter",)
 """The `machine-local dump` key that resolves the klabauter engine
 destination. Every other key the shim sees passes through unmodified."""
 
@@ -228,10 +228,10 @@ def _real_machine_local_dump() -> dict:
 
 def resolve_live_mirror_path() -> Path:
     dump = _real_machine_local_dump()
-    raw = dump.get("repos.claude_klabauter")
+    raw = dump.get("repos.agent_klabauter")
     if not raw:
         raise RuntimeError(
-            "percolate_round_ab: machine-local key 'repos.claude_klabauter' is unset."
+            "percolate_round_ab: machine-local key 'repos.agent_klabauter' is unset."
         )
     return Path(raw)
 

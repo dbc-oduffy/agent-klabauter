@@ -3,7 +3,7 @@
 
 import pytest
 
-from coordinator_core._claude_klabauter_root import clear_machine_local_cache
+from coordinator_core._agent_klabauter_root import clear_machine_local_cache
 from coordinator_core.benchmarks import backlog_first_pass_tokens as bench
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]

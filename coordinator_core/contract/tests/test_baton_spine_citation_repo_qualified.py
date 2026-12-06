@@ -40,7 +40,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _TEST_REL_PATH = Path(__file__).resolve().relative_to(_REPO_ROOT).as_posix()
 _PLAN_PATH = "docs/plans/2026-08-01-baton-spine-information-integrity.md"
-_QUALIFIER = "coordinator-content-repo"
+_QUALIFIER = "DoE-claude"
 _QUALIFIER_WINDOW = 20
 
 

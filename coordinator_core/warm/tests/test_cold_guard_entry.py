@@ -188,7 +188,7 @@ class TestColdItselfFailingStillLetsTheActProceed:
 
         assert "permissionDecision" not in body.get("hookSpecificOutput", {})
         assert "did not run" in body.get("systemMessage", "")
-        assert "chain exploded" in body.get("systemMessage", "")
+        assert "chain exploded" in body["hookSpecificOutput"]["additionalContext"]
 
     def test_a_chain_failure_is_durably_recorded_as_its_own_kind(self, monkeypatch):
         calls = []

@@ -36,7 +36,7 @@ from coordinator_core.ops.fleet.tests.test_memo_send_duplicate_reply_warning imp
     _seed_prior_reply_row,
 )
 
-_QUALIFIERS = frozenset({"coordinator-content-repo", "project-rag", "claude-klabauter", "receiver-repo"})
+_QUALIFIERS = frozenset({"coordinator-content-repo", "project-rag", "agent-klabauter", "receiver-repo"})
 
 
 # ---------------------------------------------------------------------------
@@ -75,7 +75,7 @@ class TestUnqualifiedPathCitations:
         assert hits == []
 
     def test_repo_name_backticked_path_not_flagged(self) -> None:
-        body = "claude-klabauter `coordinator/bin/x` is the file."
+        body = "agent-klabauter `coordinator/bin/x` is the file."
         hits = _unqualified_path_citations(body, _QUALIFIERS)
         assert hits == []
 
@@ -123,7 +123,7 @@ class TestQualifyUnqualifiedCitations:
         assert out == "See example-retrieval-repo:docs/x.md for detail."
 
     def test_already_qualified_path_untouched(self) -> None:
-        body = "See claude-klabauter coordinator/bin/x for detail."
+        body = "See agent-klabauter coordinator/bin/x for detail."
         out = _qualify_unqualified_citations(body, _QUALIFIERS, "project-rag")
         assert out == body
 
@@ -197,7 +197,7 @@ class TestCitationOwnerDecisionTable:
         acted, delivered = _send_and_read(
             sender_repo, receiver_repo, "owner-sender", "See docs/s.md here.\n",
         )
-        assert "claude-klabauter-engine:docs/s.md" in delivered
+        assert "agent-klabauter-engine:docs/s.md" in delivered
         assert "citations_unresolved" not in acted
 
     def test_receiver_only_no_sender_ancestor_qualified_as_receiver(self, sender_and_receiver) -> None:
@@ -207,7 +207,7 @@ class TestCitationOwnerDecisionTable:
             sender_repo, receiver_repo, "owner-receiver", "See docs/r.md here.\n",
         )
         assert f"{receiver_repo.name.lower()}:docs/r.md" in delivered
-        assert "claude-klabauter-engine:docs/r.md" not in delivered
+        assert "agent-klabauter-engine:docs/r.md" not in delivered
         assert "citations_unresolved" not in acted
 
     def test_receiver_only_with_sender_ancestor_qualified_as_receiver(self, sender_and_receiver) -> None:
@@ -219,7 +219,7 @@ class TestCitationOwnerDecisionTable:
             "Missing: state/queue-grind/bug/runs/r.json never written.\n",
         )
         assert f"{receiver_repo.name.lower()}:state/queue-grind/bug/runs/r.json" in delivered
-        assert "claude-klabauter-engine:state" not in delivered
+        assert "agent-klabauter-engine:state" not in delivered
         assert "citations_unresolved" not in acted
 
     def test_explicit_peer_qualifier_untouched(self, sender_and_receiver) -> None:
@@ -229,7 +229,7 @@ class TestCitationOwnerDecisionTable:
             sender_repo, receiver_repo, "owner-explicit", "See example-retrieval-repo:docs/q.md here.\n",
         )
         assert "See example-retrieval-repo:docs/q.md here." in delivered
-        assert "claude-klabauter-engine:" not in delivered
+        assert "agent-klabauter-engine:" not in delivered
 
     def test_both_left_bare_and_reported(self, sender_and_receiver) -> None:
         sender_repo, receiver_repo = sender_and_receiver
@@ -256,7 +256,7 @@ class TestCitationOwnerDecisionTable:
         acted, delivered = _send_and_read(
             sender_repo, receiver_repo, "owner-one", "See docs/one.md here.\n",
         )
-        assert "claude-klabauter-engine:docs/one.md" in delivered
+        assert "agent-klabauter-engine:docs/one.md" in delivered
         assert "citations_unresolved" not in acted
         assert "citations_ambiguous" not in acted
 
@@ -271,7 +271,7 @@ class TestCitationOwnerDecisionTable:
                 "See state/queue-grind/bug/runs/z.json here.\n",
             )
         assert "See state/queue-grind/bug/runs/z.json here." in delivered
-        assert "claude-klabauter-engine:state" not in delivered
+        assert "agent-klabauter-engine:state" not in delivered
         assert acted["citations_unresolved"] == ["state/queue-grind/bug/runs/z.json"]
         assert "held by neither repo" in caplog.text
 
@@ -310,7 +310,7 @@ class TestCitationLintQualifiesInsteadOfHolding:
         ]
         assert len(inbox) == 1
         delivered = inbox[0].read_text(encoding="utf-8")
-        assert "claude-klabauter-engine:docs/x.md" in delivered
+        assert "agent-klabauter-engine:docs/x.md" in delivered
 
     def test_qualified_path_delivers_first_call(self, sender_and_receiver) -> None:
         sender_repo, receiver_repo = sender_and_receiver
@@ -378,4 +378,4 @@ class TestCitationLintQualifiesInsteadOfHolding:
         ]
         assert len(inbox) == 1
         delivered = inbox[0].read_text(encoding="utf-8")
-        assert "claude-klabauter-engine:docs/x.md" in delivered
+        assert "agent-klabauter-engine:docs/x.md" in delivered

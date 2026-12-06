@@ -115,7 +115,8 @@ def test_an_ignored_run_record_is_named_in_the_reply_and_the_halt_marker_and_nev
     assert out["committed"] is True
     assert _landed(repo, out, "--name-only") == [run_artifacts.outcome_rel(RUN)]
     named = out["run_artifacts"]["ignored_excluded"]
-    assert prompt in named and f"state/warp/{RUN}/run.json" in named
+    assert prompt in named
+    assert f"state/warp/{RUN}/run.json" not in _landed(repo, out, "--name-only")
     marker = json.loads((rec / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
     assert prompt in marker[halted_run.HALT_RUN_ARTIFACTS_FIELD]["ignored_excluded"]
     assert _git(["rev-parse", "HEAD"], repo).strip() != head
@@ -323,3 +324,58 @@ def test_malformed_halted_by_is_a_typed_refusal_not_a_raise(tmp_path, bad):
 
     reply = commit_halted_record(tmp_path, tmp_path, {"halted_by": bad, "run_id": "warp-x"})
     assert reply["refused"] == "halted-by-malformed-json"
+
+
+def _flaky_commit(monkeypatch, failures: list) -> list:
+    """`ceremony.commit_v2` fails with each of `failures` in turn (a dict reply or an exception), then runs for real."""
+    from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
+    from coordinator_core.warm import entry_seam
+
+    real = entry_seam.reentrant_dispatch
+    calls: list = []
+    monkeypatch.setattr(hrc, "_pause", lambda seconds: None)
+
+    def dispatch(op, params, **kw):
+        if op == "ceremony.commit_v2":
+            calls.append(op)
+            if len(calls) <= len(failures):
+                failure = failures[len(calls) - 1]
+                if isinstance(failure, BaseException):
+                    raise failure
+                return failure
+        return real(op, params, **kw)
+
+    monkeypatch.setattr(entry_seam, "reentrant_dispatch", dispatch)
+    return calls
+
+
+def test_a_halt_commit_refused_32004_retries_and_lands_the_finished_row(repo, monkeypatch):
+    _write_record(repo, RUN)
+    head = _git(["rev-parse", "HEAD"], repo).strip()
+    calls = _flaky_commit(monkeypatch, [
+        {"error": "warm dispatch indeterminate", "code": -32004},
+        TimeoutError("commit timed out"),
+    ])
+
+    out = _call(repo)
+
+    assert not out.get("error") and not out.get("refused"), out
+    assert out["committed"] is True and out["commit_retries"] == 2 and len(calls) == 3
+    assert _git(["rev-parse", "HEAD"], repo).strip() != head
+    assert _git(["status", "--porcelain", "--", f"state/warp/{RUN}/halted.json"], repo).strip() == ""
+
+
+def test_a_named_refusal_and_an_exhausted_retry_are_not_retried_past_their_bound(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
+
+    always = [{"error": "-32004 indeterminate"}] * (len(hrc.TRANSIENT_COMMIT_BACKOFF_SECS) + 1)
+    calls = _flaky_commit(monkeypatch, always)
+    _write_record(repo, RUN)
+
+    out = _call(repo)
+
+    assert out.get("error") and len(calls) == len(hrc.TRANSIENT_COMMIT_BACKOFF_SECS) + 1
+    assert out[hrc.COMMIT_RETRIES_KEY] == len(hrc.TRANSIENT_COMMIT_BACKOFF_SECS)
+    assert hrc._transient_commit_failure({"error": "-32004", "refused": "blob-drift"}) is False
+    assert hrc._transient_commit_failure({"error": "-32004", "committed": True}) is False
+    assert hrc._transient_commit_failure({"error": "pathspec did not match"}) is False

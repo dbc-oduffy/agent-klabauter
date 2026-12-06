@@ -115,7 +115,7 @@ def test_a_queued_request_is_withdrawn_not_indeterminate_and_never_runs(rig, mon
     key = _admit()
     out = ctx._pool_dispatch(_msg(tmp_path, "queued"), dispatch_key=key)
 
-    assert out["error"]["code"] == server.INTERNAL_ERROR
+    assert out["error"]["code"] == server.POOL_NOT_STARTED_ERROR
     assert out["error"]["data"]["diagnosis"]["phase"] == "queued"
     assert server._ack_store.status(key) == {
         "state": dispatch_ack.STATE_NOT_RECEIVED,

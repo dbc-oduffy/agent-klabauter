@@ -27,7 +27,10 @@ mode — that is a separate, PM-gated decision (anti-scope, matches bash).
 from __future__ import annotations
 
 import argparse
+import importlib
+import inspect
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -38,8 +41,8 @@ from typing import Callable, List, Optional, Sequence
 
 from dataclasses import dataclass, field
 
-from coordinator_core._settings_home import doubled_claude_home_parent
-from coordinator_core.content_root import CONTENT_ROOT_KEY, POINTER_NAME, _LEGACY_KEY, _LEGACY_POINTER
+from coordinator_core._settings_home import stale_legacy_override, default_settings_home, doubled_claude_home_parent
+from coordinator_core.content_root import CONTENT_ROOT_KEY, POINTER_NAME, _LEGACY_POINTER
 from coordinator_core.win_portability import leaf_spawn_creationflags
 from coordinator_core.ops import configure_git
 from coordinator_core.install import junction
@@ -79,7 +82,7 @@ from coordinator_core.hooks import platform_localize
 # resolves its targets from CLAUDE_HOME/COORDINATOR_SETTINGS_HOME env
 # overrides per this module's own docstring ("Every leg resolves its
 # filesystem/registry targets from environment overrides...NEVER a
-# hardcoded real-user path") -- the operator's home tree, not claude-klabauter's own.
+# hardcoded real-user path") -- the operator's home tree, not agent-klabauter's own.
 GENERATES = []
 
 
@@ -551,6 +554,41 @@ def _load_install_receipt() -> "InstallReceipt | None":
     return load_receipt()
 
 
+_SHARED_TRUST_FILE = "trusted_folders.toml"
+
+
+def _shared_trust_manual_command(path: str) -> str:
+    return (
+        f"Open the host's {_SHARED_TRUST_FILE} (the path named by {path!r}) and delete only the "
+        "coordinator checkout entries ([folders.'<checkout>'] tables, or the repo roots in the "
+        "`trusted` array); the file also carries the operator's own trust decisions"
+    )
+
+
+def _classify_dry_run_entry(entry: WriteSurfaceEntry) -> DispositionRecord:
+    """Classify one receipt entry for the dry-run preview."""
+    path = getattr(entry, "path", None) or ""
+    if _SHARED_TRUST_FILE in path and ".lock" not in path:
+        return classify_entry_disposition(
+            entry,
+            attempted_ok=False,
+            reason=(
+                "shared host trust file, not coordinator's alone — a real run reports it and "
+                "leaves it untouched"
+            ),
+            manual_command=_shared_trust_manual_command(path),
+        )
+    return classify_entry_disposition(
+        entry,
+        attempted_ok=True,
+        reason=(
+            "dry-run preview — a real run would reverse this entry; "
+            "--dry-run does not execute any leg, so this reflects what "
+            "WOULD happen, not what did happen"
+        ),
+    )
+
+
 def render_uninstall_dry_run_report(receipt: "InstallReceipt | None") -> str:
     """Render the ``--dry-run`` preview text for ``receipt`` (or the honest
     "no receipt" message if ``receipt`` is ``None`` or empty).
@@ -576,7 +614,7 @@ def render_uninstall_dry_run_report(receipt: "InstallReceipt | None") -> str:
     # every entry a real run WOULD reverse was mislabeled identically to an
     # entry coordinator has permanently decided never to touch (e.g.
     # ``<DoE>/coordinator`` source), contradicting
-    # ``docs/wiki/uninstall-agentic-judgment.md``'s "Dry-run is standard,
+    # ``coordinator/docs/wiki/install-playbook-rationale/uninstall-agentic-judgment.md``'s "Dry-run is standard,
     # not optional" promise that "the only difference is that `reversed`
     # becomes 'would reverse'." Landing every ordinary entry in the
     # ``reversed`` bucket (via ``attempted_ok=True``) with reason text
@@ -604,18 +642,7 @@ def render_uninstall_dry_run_report(receipt: "InstallReceipt | None") -> str:
     if receipt is None or not (receipt.entries or receipt.unreported_writer_ids):
         return _NO_RECEIPT_MESSAGE
 
-    records = [
-        classify_entry_disposition(
-            entry,
-            attempted_ok=True,
-            reason=(
-                "dry-run preview — a real run would reverse this entry; "
-                "--dry-run does not execute any leg, so this reflects what "
-                "WOULD happen, not what did happen"
-            ),
-        )
-        for entry in receipt.entries
-    ]
+    records = [_classify_dry_run_entry(entry) for entry in receipt.entries]
 
     for writer_id in sorted(receipt.unreported_writer_ids):
         placeholder = WriteSurfaceEntry(
@@ -656,8 +683,8 @@ def _settings_home_from(resolved_home: str) -> str:
     each leg's `require_home()` call is the single point where a home is
     validated (present, absolute), and a helper that re-read `CLAUDE_HOME`/`HOME`
     would reintroduce exactly the bug this replaced — two legs derived
-    `${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings` inline, which on native
-    Windows (no HOME) built a drive-relative `/.coordinator-claude-settings` and
+    `${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings` inline, which on native
+    Windows (no HOME) built a drive-relative `/.agent-coordinator-settings` and
     pointed the registry-clearing and rmtree targets at the wrong tree.
 
     COORDINATOR_SETTINGS_HOME still wins, and is validated absolute here for the
@@ -674,8 +701,9 @@ def _settings_home_from(resolved_home: str) -> str:
                 "refusing to derive destructive targets from a cwd-relative settings home. "
                 "(On Windows, a drive letter alone is insufficient — use 'C:\\...' form.)"
             )
-        return override
-    return os.path.join(resolved_home, ".coordinator-claude-settings")
+        mapped = stale_legacy_override(override)
+        return str(mapped) if mapped else override
+    return str(default_settings_home(Path(resolved_home)))
 
 
 def _atomic_write_text(target: Path, content: str) -> None:
@@ -884,15 +912,15 @@ def uninstall_remove_shim() -> bool:
             # fails closed either way: false negative re-strips a hand-edited block,
             # false positive refuses and prints manual-removal instructions.
             # foreign-identity: NOT-REACHABLE — basis: DELIBERATE INVOCATION, not true
-            # unreachability. Uninstall CLI (the operator runs the claude-klabauter uninstaller
+            # unreachability. Uninstall CLI (the operator runs the agent-klabauter uninstaller
             # deliberately to strip the shim); a third-repo session cannot hit this
             # ambiently, but an operator CAN reach it by running the uninstall command
             # (audit row 7, uninstall_legs.py:882-883).
             expected_claude_bin = f"{home}/X/coordinator-content-repo/coordinator/bin/claude-author"
             expected_repo = f"{home}/X/coordinator-content-repo"
-            expected_line = (
-                f'claude() {{ REPO_DOE_CLAUDE="{expected_repo}" command bash '
-                f'"{expected_claude_bin}" "$@"; }}'
+            expected_line_re = re.compile(
+                r'claude\(\) \{ REPO_[A-Z_]+="' + re.escape(expected_repo)
+                + r'" command bash "' + re.escape(expected_claude_bin) + r'" "\$@"; \}'
             )
 
             body_lines: List[str] = []
@@ -916,11 +944,12 @@ def uninstall_remove_shim() -> bool:
             # " ") to preserve line structure, matching awk's default
             # {print} action on each surviving line.
             body_trimmed = "\n".join(l for l in body_lines if l.strip() != "")
-            expected_trimmed = "\n".join(
-                l for l in expected_line.split("\n") if l.strip() != ""
+            expected_trimmed = (
+                f'claude() {{ REPO_<root-var>="{expected_repo}" command bash '
+                f'"{expected_claude_bin}" "$@"; }}'
             )
 
-            if body_trimmed != expected_trimmed:
+            if not expected_line_re.fullmatch(body_trimmed):
                 print(
                     f"uninstall_remove_shim: legacy block in {legacy_bashrc} has been "
                     "hand-modified — refusing to clobber.",
@@ -958,7 +987,7 @@ def uninstall_remove_shim() -> bool:
 
     # ---- (e) F2 (docs/plans/2026-07-25-posix-bareword-path-provisioning.md
     # C1): strip every rc-guard block coordinator_core.install.shell_rc_guard
-    # may have written -- CLAUDE_KLABAUTER_CLONE (single file, same resolver the
+    # may have written -- AGENT_KLABAUTER_CLONE (single file, same resolver the
     # writer uses), and the claude-CLI / settings-home-bin PATH blocks
     # (every applicable login-profile + interactive-rc file). Uses the SAME
     # sentinel-marker derivation and file-list helpers the writer uses
@@ -973,12 +1002,12 @@ def uninstall_remove_shim() -> bool:
     # SAME home substrate.py's writer resolves as `install_base` for the
     # CLAUDE_CLI_PATH / SETTINGS_HOME_BIN legs -- must match here or this
     # leg strips the wrong user's dotfiles under a CLAUDE_HOME override
-    # (e.g. test isolation). CLAUDE_KLABAUTER_CLONE's `_resolve_rc_path()` stays
+    # (e.g. test isolation). AGENT_KLABAUTER_CLONE's `_resolve_rc_path()` stays
     # keyed on literal `$HOME` only, matching the writer's own legacy
     # single-file resolver (never CLAUDE_HOME-aware, by the writer's own
     # design -- see shell_rc_guard.py's module docstring).
     for sentinel_id, candidate_files in (
-        # CLAUDE_KLABAUTER_CLONE deliberately
+        # AGENT_KLABAUTER_CLONE deliberately
         # stays keyed on literal `$HOME` (`_resolve_rc_path()`, never
         # `CLAUDE_HOME`-aware) here, matching the writer's own legacy
         # single-file resolver, while the other two legs below resolve
@@ -997,7 +1026,7 @@ def uninstall_remove_shim() -> bool:
         # future change to `_resolve_rc_path()` that returns something
         # real-but-wrong on native Windows would have no platform check here
         # to catch it before the strip runs.
-        ("CLAUDE_KLABAUTER_CLONE", [_resolve_rc_path()]),
+        ("AGENT_KLABAUTER_CLONE", [_resolve_rc_path()]),
         ("CLAUDE_CLI_PATH", applicable_rc_files(Path(claude_home))),
         ("SETTINGS_HOME_BIN", applicable_rc_files(Path(claude_home))),
     ):
@@ -1380,6 +1409,60 @@ def _uninstall_remove_setup_overwrite_backups(claude_home: str, errors: List[str
     _rmtree_target(backups_dir, "setup-overwrite-backups", errors)
 
 
+def _host_home(claude_home: str, env_name: str, default_dir: str) -> Path:
+    override = os.environ.get(env_name)
+    return Path(override) if override else Path(claude_home) / default_dir
+
+
+def _uninstall_remove_receipt_surfaces(claude_home: str, sh: str, errors: List[str]) -> None:
+    """Full-remove reversal of the receipt surfaces the dry run lists: settings-home
+    ``engine-site/`` (and its staging/retired siblings) and ``unimatrix/``, the coordinator-managed
+    block in ``<vibe home>/config.toml``, and a report for the shared host trust files. Each target
+    prints one ``removed`` / ``absent`` / ``cannot-reverse-safely`` line."""
+    sh_path = Path(sh)
+    for name in ("engine-site", "unimatrix"):
+        targets = [sh_path / name]
+        if name == "engine-site":
+            targets += sorted(sh_path.glob("engine-site.*")) if sh_path.is_dir() else []
+        for target in targets:
+            existed = target.exists() or target.is_symlink()
+            _rmtree_target(target, target.name, errors)
+            print(
+                f"uninstall_remove_substrate: {target.name}: "
+                f"{'removed' if existed and not target.exists() else 'absent' if not existed else 'FAILED'}"
+            )
+
+    vibe_home = _host_home(claude_home, "VIBE_HOME", ".vibe")
+    config_toml = vibe_home / "config.toml"
+    if config_toml.is_file():
+        from coordinator_core.install.host_install_mistral import BLOCK_BEGIN, BLOCK_END
+
+        try:
+            had_block = BLOCK_BEGIN in config_toml.read_text(encoding="utf-8")
+            if had_block:
+                _strip_sentinel_block(config_toml, BLOCK_BEGIN, BLOCK_END)
+            print(
+                f"uninstall_remove_substrate: {config_toml} managed block: "
+                f"{'removed' if had_block else 'absent'}"
+            )
+        except OSError as exc:
+            errors.append(f"failed to strip managed block from {config_toml}: {exc}")
+    else:
+        print(f"uninstall_remove_substrate: {config_toml} managed block: absent")
+
+    for trust_path in (
+        _host_home(claude_home, "GROK_HOME", ".grok") / _SHARED_TRUST_FILE,
+        vibe_home / _SHARED_TRUST_FILE,
+    ):
+        if trust_path.is_file():
+            print(
+                f"uninstall_remove_substrate: {trust_path}: cannot-reverse-safely: "
+                f"manual command: {_shared_trust_manual_command(str(trust_path))}"
+            )
+        else:
+            print(f"uninstall_remove_substrate: {trust_path}: absent")
+
+
 def uninstall_remove_substrate(
     mode: str = "full-remove",
     *,
@@ -1423,7 +1506,6 @@ def uninstall_remove_substrate(
             "coordinator.python",
             "coordinator.whoami_src",
             CONTENT_ROOT_KEY,
-            _LEGACY_KEY,
         ):
             if not ml_set(key, "", plugin_root=plugin_root, registry_dir=ml_dir):
                 errors.append(f"failed to clear registry key {key}")
@@ -1471,7 +1553,18 @@ def uninstall_remove_substrate(
     # way regardless of full-remove vs revert-to-marketplace, so this leg is
     # not mode-gated -- see _uninstall_remove_setup_dir's own docstring for
     # the per-residual delete/report contract.
+    percolate_dir = _claude_dir(claude_home) / "setup" / "percolate-hooks"
+    percolate_existed = percolate_dir.exists()
     _uninstall_remove_setup_dir(claude_home, errors)
+    if not percolate_existed:
+        print("uninstall_remove_substrate: setup/percolate-hooks: absent")
+    elif percolate_dir.exists():
+        print(
+            f"uninstall_remove_substrate: setup/percolate-hooks: cannot-reverse-safely: "
+            f"manual command: rm -rf {percolate_dir}"
+        )
+    else:
+        print("uninstall_remove_substrate: setup/percolate-hooks: removed")
 
     if mode == "full-remove":
         # ---- #7: ~/.claude/bin/ coordinator-owned forwarders (individual rm, NEVER rm -rf) ----
@@ -1505,11 +1598,11 @@ def uninstall_remove_substrate(
             "coordinator-settings-home.cmd", "coordinator-settings-home.ps1",
             "claude_machine_local.py", "claude-machine-local.sh", "claude-machine-local.ps1",
             "resolve-coordinator-clone.cmd",
-            # _resolve_claude_klabauter.py: the shared resolve-claude-klabauter-bin ladder module
+            # _resolve_agent_klabauter.py: the shared resolve-agent-klabauter-bin ladder module
             # installed once alongside every agent-helper forwarder (see
             # coordinator_core.install.substrate._install_bin_resolvers'
             # rm_family) — must be swept the same as the forwarders it backs.
-            "_resolve_claude_klabauter.py",
+            "_resolve_agent_klabauter.py",
             # hook-sitepackages.txt: the site-packages pointer
             # ensure_coordinator_venv publishes for a sibling repo's hook
             # bootstrap (2026-08-10-interpreter-surface-four-asks.md chunk
@@ -1524,14 +1617,14 @@ def uninstall_remove_substrate(
         # (_derive_agent_helper_names), rather than a second hardcoded
         # literal list, so the two can't drift apart again the way the
         # machine-local/claude-home family did (see module-header regression
-        # note above this leg's test). Best-effort: a claude-klabauter checkout that
+        # note above this leg's test). Best-effort: a agent-klabauter checkout that
         # is already gone/broken must not abort the rest of uninstall — an
         # empty derived set just means this sub-leg is a no-op.
         try:
-            _claude_klabauter_root_str, _resolution_class = coordinator_engine_root_with_class()
-            if not _claude_klabauter_root_str:
+            _agent_klabauter_root_str, _resolution_class = coordinator_engine_root_with_class()
+            if not _agent_klabauter_root_str:
                 raise RuntimeError("unresolved engine root")
-            agent_bin = Path(_claude_klabauter_root_str) / "coordinator" / "bin"
+            agent_bin = Path(_agent_klabauter_root_str) / "coordinator" / "bin"
             derived_names = _derive_agent_helper_names(agent_bin)
         except RuntimeError:
             derived_names = ()
@@ -1545,6 +1638,8 @@ def uninstall_remove_substrate(
                 coord_bin_name,
                 errors,
             )
+
+        _uninstall_remove_receipt_surfaces(claude_home, sh, errors)
 
         # ---- #8: coordinator-authored artifacts under settings-home (full-remove only) ----
         sh_path = Path(sh)
@@ -1929,6 +2024,161 @@ def uninstall_set_plugin_endstate(
     return not errors
 
 
+_SELF_MODULE = "coordinator_core.install.uninstall_legs"
+_ALL_MODES: tuple[str, ...] = ("full-remove", "revert-to-marketplace")
+
+
+@dataclass(frozen=True)
+class LegSpec:
+    """One uninstall leg. ``callable_path`` is ``"module:function"``, imported lazily.
+
+    A leg function takes keyword-only any subset of ``mode``, ``purge_operator_config``,
+    ``force`` and ``plugin_root`` and returns a truthy value on success. ``modes`` names the
+    modes it runs in; ``plan_line`` may carry ``{mode}``."""
+
+    name: str
+    plan_line: str
+    callable_path: str
+    modes: tuple[str, ...] = _ALL_MODES
+    surface: str = ""
+    remediation: str = ""
+
+
+FULL_REMOVE_LEGS: tuple[LegSpec, ...] = (
+    LegSpec(
+        "strip-settings-hooks",
+        "strip settings.json generated hooks (resolves coordinator-root)",
+        f"{_SELF_MODULE}:uninstall_strip_settings_hooks",
+        surface="settings.json generated hooks (surface #2)",
+        remediation=(
+            "Resolve coordinator root explicitly (COORDINATOR_ROOT env, machine-local "
+            "repos.content_root, REPO_CONTENT_ROOT env, or the content-root pointer "
+            "under ${CLAUDE_HOME:-$HOME}/.claude) and re-run."
+        ),
+    ),
+    LegSpec(
+        "remove-shim",
+        "remove shell shim + wrapper (#4a/#4b/#4c/#10)",
+        f"{_SELF_MODULE}:uninstall_remove_shim",
+        surface="shell shim / wrapper (surfaces #4a/#4b/#4c/#10)",
+        remediation=(
+            "Check stderr above for a hand-modified legacy ~/.bashrc block or a removal "
+            "failure; resolve manually then re-run (this leg is idempotent — re-running "
+            "after a manual fix is safe)."
+        ),
+    ),
+    LegSpec(
+        "strip-cmd-autorun",
+        "strip cmd.exe AutoRun guard (HKCU Command Processor\\AutoRun)",
+        f"{_SELF_MODULE}:uninstall_strip_cmd_autorun",
+        surface="cmd.exe AutoRun guard (HKCU Command Processor\\AutoRun)",
+        remediation=(
+            "Check stderr above for the specific registry error; this leg is idempotent "
+            "(re-running after a manual fix is safe), and non-Windows/foreign-AutoRun "
+            "content are always clean no-ops, never a failure source."
+        ),
+    ),
+    LegSpec(
+        "strip-host-sampler-task",
+        "remove host-sampler scheduler registration (scheduled task / LaunchAgent / systemd units)",
+        f"{_SELF_MODULE}:uninstall_strip_host_sampler_task",
+        surface="host-sampler scheduler registration",
+        remediation=(
+            "Check stderr above for the specific scheduler error; this leg is "
+            "idempotent (re-running after a manual fix is safe), and an "
+            "already-absent registration is always a clean no-op, never a failure source."
+        ),
+    ),
+    LegSpec(
+        "unregister-pruner-task",
+        "remove the periodic pruner job (launchd bootout + plist / schtasks / systemd units)",
+        "coordinator_core.install.pruner_scheduler:unregister_pruner_task",
+        modes=("full-remove",),
+        surface="pruner scheduler registration",
+        remediation="Check stderr above for the launchctl bootout command to run by hand, then re-run (idempotent).",
+    ),
+    LegSpec(
+        "remove-engine-install",
+        "remove editable coordinator_core/coordinator_whoami installs from every interpreter that holds one",
+        "coordinator_core.install.uninstall_engine_install:remove_editable_installs",
+        modes=("full-remove",),
+        surface="editable engine install",
+        remediation="Check stderr above for the interpreter whose site-packages entry could not be removed, then re-run (idempotent).",
+    ),
+    LegSpec(
+        "strip-status-line",
+        "remove a statusLine.command that points into the settings home",
+        "coordinator_core.install.uninstall_statusline:strip_status_line",
+        modes=("full-remove",),
+        surface="settings.json statusLine",
+        remediation="Check stderr above for the settings.json that could not be rewritten, then re-run (idempotent).",
+    ),
+    LegSpec(
+        "unwire-hosts",
+        "unwire the coordinator from every installed host (agy, grok, vibe, codex, muse) and boot out launchd jobs",
+        "coordinator_core.install.uninstall_hosts:unwire_hosts",
+        modes=("full-remove",),
+        surface="host wiring",
+        remediation="Check stderr above for the host that could not be unwired, then re-run (idempotent).",
+    ),
+    LegSpec(
+        "remove-substrate",
+        "remove substrate (registry keys, whoami/venv, content-root pointer, "
+        "~/.claude/bin forwarders, settings-home tree)",
+        f"{_SELF_MODULE}:uninstall_remove_substrate",
+        surface=(
+            "substrate (registry keys / whoami / venv / content-root pointer / ~/.claude/bin "
+            "forwarders / settings-home tree, surfaces #3/#5/#6/#7/#8/#9)"
+        ),
+        remediation=(
+            "Check stderr above for the specific removal/registry-clear failure. If it "
+            "names a hand-edited operator-config file, re-run with "
+            "--purge-operator-config --force to override, or omit "
+            "--purge-operator-config to preserve it."
+        ),
+    ),
+    LegSpec(
+        "set-plugin-endstate",
+        "set plugin end-state ({mode})",
+        f"{_SELF_MODULE}:uninstall_set_plugin_endstate",
+        surface="plugin end-state (surface #1)",
+        remediation=(
+            "Check stderr above — likely an unresolvable coordinator root (for "
+            "revert-to-marketplace re-registration) or a platform-localize.sh failure "
+            "(CHECK 5 tri-file agreement not guaranteed). Resolve and re-run "
+            "(idempotent)."
+        ),
+    ),
+)
+
+
+def _resolve_leg(spec: LegSpec) -> Optional[Callable[..., object]]:
+    """The leg's function, or None when its module or function is not built yet."""
+    module_name, _, func_name = spec.callable_path.partition(":")
+    if module_name == _SELF_MODULE and __name__ in (_SELF_MODULE, "__main__"):
+        module = sys.modules[__name__]
+    else:
+        try:
+            module = importlib.import_module(module_name)
+        except ModuleNotFoundError as exc:
+            missing = exc.name or ""
+            if missing == module_name or module_name.startswith(missing + "."):
+                return None
+            raise
+    return getattr(module, func_name, None)
+
+
+def _invoke_leg(fn: Callable[..., object], context: dict) -> object:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(**context)
+    named = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    return fn(**{k: v for k, v in context.items() if k in params and params[k].kind in named})
+
+
 _ORCHESTRATE_USAGE = """\
 Usage: coordinator-uninstall.sh [OPTIONS]
 
@@ -2033,18 +2283,15 @@ def orchestrate_uninstall(argv: Optional[List[str]] = None) -> int:
         f"{1 if purge_operator_config else 0} force={1 if force else 0} "
         f"dry-run={1 if dry_run else 0}"
     )
+    legs = [(spec, _resolve_leg(spec)) for spec in FULL_REMOVE_LEGS if mode in spec.modes]
     print("coordinator-uninstall: ordered plan:")
-    print("  1. strip settings.json generated hooks (resolves coordinator-root)")
-    print("  2. remove shell shim + wrapper (#4a/#4b/#4c/#10)")
-    print("  3. strip cmd.exe AutoRun guard (HKCU Command Processor\\AutoRun)")
-    print("  4. remove host-sampler scheduler registration (scheduled task / LaunchAgent / systemd units)")
-    print(
-        "  5. remove substrate (registry keys, whoami/venv, content-root pointer, "
-        "~/.claude/bin forwarders, settings-home tree)"
-    )
-    if purge_operator_config:
-        print(f"     (+ purge operator config, force={1 if force else 0})")
-    print(f"  6. set plugin end-state ({mode})")
+    for number, (spec, fn) in enumerate(legs, start=1):
+        print(
+            f"  {number}. {spec.plan_line.replace('{mode}', mode)}"
+            f"{'' if fn is not None else ' [not built]'}"
+        )
+        if spec.name == "remove-substrate" and purge_operator_config:
+            print(f"     (+ purge operator config, force={1 if force else 0})")
 
     if dry_run:
         print(
@@ -2071,61 +2318,19 @@ def orchestrate_uninstall(argv: Optional[List[str]] = None) -> int:
         )
         return 1
 
-    if not uninstall_strip_settings_hooks():
-        return fail_loud(
-            "settings.json generated hooks (surface #2)",
-            "Resolve coordinator root explicitly (COORDINATOR_ROOT env, machine-local "
-            "repos.content_root, REPO_DOE_CLAUDE env, or the content-root pointer "
-            "under ${CLAUDE_HOME:-$HOME}/.claude) and re-run.",
-        )
-
-    if not uninstall_remove_shim():
-        return fail_loud(
-            "shell shim / wrapper (surfaces #4a/#4b/#4c/#10)",
-            "Check stderr above for a hand-modified legacy ~/.bashrc block or a removal "
-            "failure; resolve manually then re-run (this leg is idempotent — re-running "
-            "after a manual fix is safe).",
-        )
-
-    if not uninstall_strip_cmd_autorun():
-        return fail_loud(
-            "cmd.exe AutoRun guard (HKCU Command Processor\\AutoRun)",
-            "Check stderr above for the specific registry error; this leg is idempotent "
-            "(re-running after a manual fix is safe), and non-Windows/foreign-AutoRun "
-            "content are always clean no-ops, never a failure source.",
-        )
-
-    if not uninstall_strip_host_sampler_task():
-        return fail_loud(
-            "host-sampler scheduler registration",
-            "Check stderr above for the specific scheduler error; this leg is "
-            "idempotent (re-running after a manual fix is safe), and an "
-            "already-absent registration is always a clean no-op, never a failure source.",
-        )
-
-    if not uninstall_remove_substrate(
-        mode,
-        purge_operator_config=purge_operator_config,
-        force=force,
-        plugin_root=plugin_root,
-    ):
-        return fail_loud(
-            "substrate (registry keys / whoami / venv / content-root pointer / ~/.claude/bin "
-            "forwarders / settings-home tree, surfaces #3/#5/#6/#7/#8/#9)",
-            "Check stderr above for the specific removal/registry-clear failure. If it "
-            "names a hand-edited operator-config file, re-run with "
-            "--purge-operator-config --force to override, or omit "
-            "--purge-operator-config to preserve it.",
-        )
-
-    if not uninstall_set_plugin_endstate(mode, plugin_root=plugin_root):
-        return fail_loud(
-            "plugin end-state (surface #1)",
-            "Check stderr above — likely an unresolvable coordinator root (for "
-            "revert-to-marketplace re-registration) or a platform-localize.sh failure "
-            "(CHECK 5 tri-file agreement not guaranteed). Resolve and re-run "
-            "(idempotent).",
-        )
+    context = {
+        "mode": mode,
+        "purge_operator_config": purge_operator_config,
+        "force": force,
+        "plugin_root": plugin_root,
+    }
+    for spec, fn in legs:
+        if fn is None:
+            print(f"coordinator-uninstall: leg {spec.name}: not built — skipped")
+            continue
+        if not _invoke_leg(fn, context):
+            return fail_loud(spec.surface or spec.name, spec.remediation or "Check stderr above and re-run (idempotent).")
+        print(f"coordinator-uninstall: leg {spec.name}: ok")
 
     print(f"coordinator-uninstall: complete (mode={mode}).")
     return 0
@@ -2160,7 +2365,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # invoked directly, bypassing the coordinator-uninstall.sh wrapper that
     # normally exports it) must not silently degrade ml_set/resolve_machine_local_cli
     # to PATH-only resolution. resolve_coordinator_root() carries the same
-    # self-locating fallback chain (content root -> REPO_DOE_CLAUDE
+    # self-locating fallback chain (content root -> REPO_CONTENT_ROOT
     # env) already used elsewhere in this module for the
     # analogous CLAUDE.local.md render seam.
     plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT")
@@ -2244,12 +2449,12 @@ this dispatch's own framing).
 
 `_uninstall_remove_navi_role`'s target (`<claude-home>/.claude/agents/
 navi.md`) is deliberately NOT declared here either, and the reason is worth
-stating because it inverts what a reader expects: claude-klabauter removes that file
+stating because it inverts what a reader expects: agent-klabauter removes that file
 but never writes it — DoE's install step renders it. This manifest describes
-what INSTALL puts on a machine, and no claude-klabauter writer puts that one there, so
+what INSTALL puts on a machine, and no agent-klabauter writer puts that one there, so
 there is nothing for this repo to declare. It cannot reach the install
 receipt for the same reason (`receipt.py` derives entries from
-`WriteSurfaceDeclaration`s discovered under claude-klabauter's own scan roots), so no
+`WriteSurfaceDeclaration`s discovered under agent-klabauter's own scan roots), so no
 `--dry-run` disposition names it; the live leg reports in prose instead. A
 declaration for it belongs to whoever writes it, or to nobody.
 

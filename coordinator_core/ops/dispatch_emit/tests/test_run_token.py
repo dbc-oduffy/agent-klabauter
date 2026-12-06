@@ -643,10 +643,19 @@ def test_command_params_parse_inline_and_heredoc() -> None:
 
 
 def test_redeem_claim_returns_the_identity_to_exactly_one_caller(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import staged_twin_rel
+
     repo = _repo(tmp_path)
     token = run_token.mint(repo, "ask-1", "a.mjs")
+    staged = repo / staged_twin_rel("ask-1", "a" * 64)
+    staged.parent.mkdir(parents=True)
+    staged.write_text(token, encoding="utf-8")
+
     assert run_token.redeem_claim(repo, "ask-1", "f" * 32, "a.mjs") is None
+    assert staged.read_text(encoding="utf-8") == token
+
     identity = run_token.redeem_claim(repo, "ask-1", token, "a.mjs")
+    assert not staged.exists()
     assert set(identity) == {"claimed_at", "pid", "thread"}
     assert identity["pid"] == os.getpid() and identity["thread"] == threading.get_ident()
     assert run_token.redeem_claim(repo, "ask-1", token, "a.mjs") is None
@@ -759,6 +768,23 @@ def test_admits_compares_the_script_canonically_but_never_loosely(tmp_path: Path
     assert not run_token.admits(repo, "ask-1", token, "scratch/other.workflow.mjs")
     assert not run_token.admits(repo, "ask-1", token, "s.workflow.mjs")
     assert not run_token.admits(repo, "ask-1", token, 5)
+
+
+def test_remint_carries_only_holders_of_the_same_script(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    script = "scratch/with space/root.workflow.mjs"
+    prior = run_token.mint(repo, "ask-1", script)
+    latest = run_token.mint(repo, "ask-1", script, carry_prior=True)
+    assert run_token.admits(repo, "ask-1", prior, str(repo / script))
+    assert run_token.admits(repo, "ask-1", latest, str(repo / script))
+    assert not run_token.admits(repo, "ask-2", latest, str(repo / script))
+
+    replacement = "scratch/replacement/root.workflow.mjs"
+    rebound = run_token.mint(repo, "ask-1", replacement, carry_prior=True)
+    assert run_token.admits(repo, "ask-1", rebound, str(repo / replacement))
+    assert not run_token.admits(repo, "ask-1", prior, str(repo / replacement))
+    assert not run_token.admits(repo, "ask-1", latest, str(repo / replacement))
+    assert not run_token.admits(repo, "ask-1", rebound, str(repo / script))
 
 
 def _stall_receipt_write(monkeypatch) -> threading.Event:

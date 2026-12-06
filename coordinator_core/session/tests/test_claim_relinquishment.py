@@ -268,6 +268,7 @@ class TestReleaseOrRelinquishArtifact:
         cdir = _make_claim_dir(repo, "plan", "my-plan", _SID_STALE)
         monkeypatch.setenv("COORDINATOR_SESSION_ID", _SID_A)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
         result = claims.release_or_relinquish_artifact(

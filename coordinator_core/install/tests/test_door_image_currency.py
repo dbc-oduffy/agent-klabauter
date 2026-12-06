@@ -24,7 +24,7 @@ mode-gated stdin read. Every invocation of `cross-repo-memo` hung. Two
 independent defects produced that, and this file pins both:
 
   1. `substrate._install_bin_resolvers` fed the native door leg
-     `claude_klabauter_root_resolved`, the live claude-klabauter checkout, which carries no
+     `agent_klabauter_root_resolved`, the live agent-klabauter checkout, which carries no
      engine stamp and never will. `_write_native_door_forwarder` rejected
      it for every name and fell through to the Python forwarder, so no
      `.exe` was ever written or refreshed. See `_door_engine_root`.
@@ -188,7 +188,7 @@ def test_report_goes_red_only_when_an_image_diverges(tmp_path, prebuilt_bytes, m
     )
 
 
-def test_door_leg_never_installs_from_the_live_claude_klabauter_checkout(monkeypatch):
+def test_door_leg_never_installs_from_the_live_agent_klabauter_checkout(monkeypatch):
     from coordinator_core.install import engine_root_for_install
 
     published = Path("/published/engine")
@@ -292,6 +292,68 @@ def test_a_current_posix_door_is_not_rebuilt(tmp_path, monkeypatch):
     assert builds == []
 
 
+def _posix_bin_with_door_built_from(tmp_path, monkeypatch, *, door_core_sha: "str | None"):
+    """A bin whose door sidecar records the current sources, `door_core.c`
+    replaced by `door_core_sha` when given."""
+    from coordinator_core.warm.door import build as door_build
+
+    bin_dst = tmp_path / "bin"
+    bin_dst.mkdir()
+    sources = door_install._current_source_fingerprint()
+    if door_core_sha is not None:
+        sources["door_core.c"] = door_core_sha
+    _plant_door(bin_dst, door_install.NATIVE_IMAGE_MAGIC[0] + b"posix door image" * 4, sources=sources)
+    (bin_dst / door_build.SIDECAR_FILENAME).write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(door_install, "is_engine_root", lambda _root: True)
+    monkeypatch.setattr(door_install, "_sweep_displaced_images", lambda _bin: None, raising=False)
+    return bin_dst
+
+
+def test_posix_check_only_reports_a_door_built_from_older_door_core_stale(tmp_path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip("the POSIX source-fingerprint leg is not reached on Windows")
+    bin_dst = _posix_bin_with_door_built_from(tmp_path, monkeypatch, door_core_sha="0" * 64)
+
+    with pytest.raises(door_install.DoorInstallError, match="STALE.*door_core.c"):
+        door_install.install_door(bin_dst, tmp_path / "engine", check_only=True)
+
+
+def test_posix_check_only_passes_a_door_built_from_current_sources(tmp_path, monkeypatch, capsys):
+    if os.name == "nt":
+        pytest.skip("the POSIX source-fingerprint leg is not reached on Windows")
+    bin_dst = _posix_bin_with_door_built_from(tmp_path, monkeypatch, door_core_sha=None)
+
+    door_install.install_door(bin_dst, tmp_path / "engine", check_only=True)
+
+    assert "present (no-op)" in capsys.readouterr().out
+
+
+def test_posix_install_rebuilds_a_door_built_from_older_door_core(tmp_path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip("the POSIX build branch is not reached on Windows")
+    bin_dst = _posix_bin_with_door_built_from(tmp_path, monkeypatch, door_core_sha="0" * 64)
+    monkeypatch.setattr(door_install, "_refuse_live_bin_under_test", lambda _bin: None)
+    monkeypatch.setattr(door_install, "is_scratch_engine_root", lambda _root: False)
+    import coordinator_core.warm.door.sidecar_guard as sidecar_guard
+    import coordinator_core.install.door_install_posix_build as posix_build
+    from coordinator_core.warm.door import build as door_build
+
+    monkeypatch.setattr(sidecar_guard, "check_box_sidecar_write", lambda *_a, **_kw: None)
+    monkeypatch.setattr(door_build, "write_sidecar", lambda *_a, **_kw: None)
+    monkeypatch.setattr(door_build, "write_python_sidecar", lambda *_a, **_kw: None)
+    builds: list[Path] = []
+
+    def _fake_build(_engine_root, *, output):
+        builds.append(Path(output))
+        return posix_build.PosixDoorBuildResult(True, Path(output), None)
+
+    monkeypatch.setattr(posix_build, "build_or_advise", _fake_build)
+
+    door_install.install_door(bin_dst, tmp_path / "engine")
+
+    assert builds == [bin_dst / door_install.DOOR_INSTALLED_NAME]
+
+
 def _win32_compile_fresh_install(tmp_path, monkeypatch, *, built_sources):
     """Runs `install_door` on the win32 drift path with the compiler stubbed;
     `built_sources` is the source fingerprint the fresh build's sidecar records."""
@@ -344,3 +406,67 @@ def test_win32_image_behind_the_checkout_sources_is_still_stale(tmp_path, monkey
     bin_dst = _win32_compile_fresh_install(tmp_path, monkeypatch, built_sources=behind)
     verdict = door_install.verify_installed_provenance(bin_dst)
     assert verdict.status == "stale", verdict
+
+
+def _run_install_warm_door(monkeypatch, tmp_path, *, verdict_status, rebuild_exc=None):
+    """Drives `scripts/setup.py :: install_warm_door` with the door seams stubbed;
+    returns (install_door calls, stderr-visible ADVISORY lines via capsys by caller)."""
+    import importlib.util
+    import sys
+
+    import coordinator_core._settings_home as settings_home_mod
+    import coordinator_core.install.door_route_signal as route_mod
+    import coordinator_core.install.engine_root_for_install as eri
+    import coordinator_core.warm.election as election_mod
+    import coordinator_core.warm.skew as skew_mod
+
+    path = Path(__file__).resolve().parents[3] / "scripts" / "setup.py"
+    spec = importlib.util.spec_from_file_location("_setup_under_door_currency_test", path)
+    setup_mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = setup_mod
+    try:
+        spec.loader.exec_module(setup_mod)
+    finally:
+        sys.modules.pop(spec.name, None)
+
+    published = tmp_path / "published"
+    published.mkdir()
+    resolved = type("R", (), {"kind": "published", "root": published, "remediation": ""})()
+    monkeypatch.setattr(eri, "resolve_engine_root_for_install", lambda: resolved)
+    monkeypatch.setattr(settings_home_mod, "settings_home", lambda: tmp_path / "home")
+    monkeypatch.setattr(skew_mod, "compute_client_token", lambda _r: "deadbeef")
+    monkeypatch.setattr(election_mod, "socket_path", lambda *_a, **_k: tmp_path / "s.sock")
+    monkeypatch.setattr(door_install, "is_door_installed", lambda _b: True)
+    monkeypatch.setattr(door_install, "claim_bare_name", lambda _b: [])
+    monkeypatch.setattr(
+        door_install, "verify_installed_provenance",
+        lambda _b: door_install.ProvenanceVerdict(verdict_status, "door image is STALE"),
+    )
+    calls: list[bool] = []
+
+    def _install(_bin, _root, *, check_only=False):
+        calls.append(check_only)
+        if rebuild_exc is not None:
+            raise rebuild_exc
+
+    monkeypatch.setattr(door_install, "install_door", _install)
+    fake = type("Route", (), {"route": route_mod.WARM_SERVER, "entry": None, "detail": None})()
+    monkeypatch.setattr(route_mod, "read_door_route", lambda *_a, **_k: fake)
+    setup_mod.install_warm_door(tmp_path, tmp_path, setup_mod.Args())
+    return calls
+
+
+def test_install_warm_door_rebuilds_a_stale_installed_door(tmp_path, monkeypatch):
+    assert _run_install_warm_door(monkeypatch, tmp_path, verdict_status="stale") == [False]
+
+
+def test_install_warm_door_leaves_a_current_door_unbuilt(tmp_path, monkeypatch):
+    assert _run_install_warm_door(monkeypatch, tmp_path, verdict_status="ok") == []
+
+
+def test_install_warm_door_failed_stale_rebuild_is_an_advisory_not_a_crash(tmp_path, monkeypatch, capsys):
+    calls = _run_install_warm_door(
+        monkeypatch, tmp_path, verdict_status="stale", rebuild_exc=SystemExit(1)
+    )
+    assert calls == [False]
+    assert "stale door rebuild failed" in capsys.readouterr().err

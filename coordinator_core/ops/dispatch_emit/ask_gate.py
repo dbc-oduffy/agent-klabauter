@@ -30,7 +30,6 @@ from coordinator_core.ops.dispatch_emit import design_route
 from coordinator_core.ops.dispatch_emit import stage_family as _stage_family
 from coordinator_core.ops.dispatch_emit.ask_exclusions import excluded_paths
 
-RESUME_EXCLUDE_FIELD = "exclude"
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ALL_LANDED_HALT_KIND,
     HALT_MISALIGNED,
@@ -58,6 +57,8 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     RESUME_LEDGER_REMAINING_FIELD,
     RESUME_LEDGER_REVISED_FIELD,
     RESUME_LEDGER_LANDED_MET_BY_FIELD,
+    RESUME_LEDGER_LANDED_MET_BY_WIRED_FIELD,
+    PARKED_REPLY_KEY as _PARKED_REPLY_KEY,
     RESUME_LEDGER_SINCE_HALT_SHAS_FIELD,
     RESUME_LEDGER_SINCE_SHA_FIELD,
     RESUME_LEDGER_UNCLAIMED_FIELD,
@@ -83,7 +84,10 @@ from coordinator_core.ops.sizing_acceptance import (
 )
 from coordinator_core.ops.dispatch_emit.ask_stage import (
     PLAN_EXECUTING_STAMP_KEY,
+    STAGE_WAIT_PARKED,
     AskStageError,
+    StageWaiting,
+    release_remedy,
     stage,
     stamp_plan_executing,
 )
@@ -109,6 +113,9 @@ from coordinator_core.ops.dispatch_emit.sizing_fire import (
     set_fleet_mode_provider,
 )
 from coordinator_core.session.mode_resolution import resolve_mode
+
+RESUME_EXCLUDE_FIELD = "exclude"
+CHAIN_KEPT_DIFFERS_KEY = "chain_kept_differs_from_head"
 
 
 def resolve_fleet_interaction_mode() -> Optional[str]:
@@ -157,6 +164,25 @@ def handback_line(sizing: dict) -> str:
         f"Job unclear: {topic}. Needs a PM conversation (coordinator:shape room); "
         "re-run --ask once the JTBD is stated."
     )
+
+
+def unresolved_writes(root: Path, writes: Sequence[str]) -> list[str]:
+    """The relative `writes` entries that name neither an existing path nor a new file under an existing directory.
+
+    One stat pair per entry; globs and absolute paths are left to their own checks. A bare
+    subproject-relative path (its subproject prefix missing) is the case this catches.
+    """
+    missing: list[str] = []
+    for entry in writes:
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        rel = entry.strip().replace("\\", "/")
+        if any(ch in rel for ch in "*?[") or rel.startswith("/") or re.match(r"^[A-Za-z]:", rel):
+            continue
+        target = Path(root) / rel.rstrip("/")
+        if not (target.exists() or target.parent.is_dir()):
+            missing.append(entry)
+    return missing
 
 
 def _halt(kind: str, reason: str, **extra: object) -> GateVerdict:
@@ -919,13 +945,66 @@ def _plan_preference_declines_research(repo_root: Path, run_id: Optional[str], s
     return "route_preference plan honoured: the sizing's research block names no missing fact"
 
 
+_EXIT_SECTION_RE = re.compile(r"^##[ \t]+Exit criteria\b[^\n]*\n(.*?)(?=^##[ \t]|\Z)", re.MULTILINE | re.DOTALL)
+
+
+def _plan_exit_statement(plan_text: str) -> Optional[str]:
+    """The plan's `prime_exit_criterion.statement`, else its `## Exit criteria` section body, else None."""
+    parts = plan_text.split("---", 2) if plan_text.startswith("---") else []
+    body = plan_text
+    if len(parts) == 3:
+        body = parts[2]
+        try:
+            fm = _yaml_safe_load(parts[1]) or {}
+        except Exception:  # noqa: BLE001 - an unparseable frontmatter falls through to the section
+            fm = {}
+        prime = fm.get("prime_exit_criterion") if isinstance(fm, dict) else None
+        stated = prime.get("statement") if isinstance(prime, dict) else None
+        if isinstance(stated, str) and stated.strip():
+            return " ".join(stated.split())
+    section = _EXIT_SECTION_RE.search(body)
+    text = " ".join(section.group(1).split()) if section else ""
+    return text or None
+
+
+def _derive_plan_criterion(repo_root: Path, sizing: dict, sizing_rel: str, tshirt: object) -> "Optional[bool] | GateVerdict":
+    """Record the bound plan's exit criterion on a sizing that lacks one.
+
+    True when recorded; None when no plan is bound or the sizing's route asks a human to accept the
+    criterion (the accept touchpoint stays); a refusal verdict when the plan carries no criterion or the writer refuses.
+    """
+    from coordinator_core.ops.sizing_accept_exit_criterion import _handler as writer
+
+    if not sizing_acceptance_skipped(sizing.get("route"), tshirt):
+        return None
+    plan_rel = str(sizing.get("plan") or "").strip() or _accepted_plan_hit(repo_root, sizing, sizing_rel)
+    if not plan_rel:
+        return None
+    try:
+        plan_text = (repo_root / plan_rel).read_text(encoding="utf-8")
+    except OSError as exc:
+        return _refuse(f"sizing {sizing_rel} names plan {plan_rel} but it cannot be read to derive the exit criterion: {exc}")
+    statement = _plan_exit_statement(plan_text)
+    if statement is None:
+        return _refuse(
+            f"{plan_rel} carries no exit criterion to derive: author `prime_exit_criterion.statement` "
+            "in its frontmatter or an `## Exit criteria` section"
+        )
+    reply = writer({"sizing": sizing_rel, "statement": statement}, repo_root)
+    if reply.get("exit_code") != 0:
+        return _refuse(f"recording the exit criterion derived from {plan_rel} was refused: {reply.get('error')}")
+    return True
+
+
 def _arm_verdict(
     repo_root: Path, sizing_rel: str, *, writes: Sequence[str] = (), baton: Optional[str] = None,
     landed_sink: Optional[list] = None, run_id: Optional[str] = None, kept_sink: Optional[list] = None,
     phase_sink: Optional[list] = None, held_sink: Optional[list] = None, reasons_sink: Optional[list] = None,
-    em_size: Optional[str] = None, declined_sink: Optional[list] = None,
+    em_size: Optional[str] = None, declined_sink: Optional[list] = None, _derived: bool = False,
 ) -> GateVerdict:
     """The arm-or-halt verdict, before the design-registry leg.
+
+    `_derived` marks the one re-entry after the bound plan's exit criterion was recorded on the sizing.
 
     `declined_sink`, when given, receives the reason a plan route preference declined the research split.
 
@@ -968,7 +1047,9 @@ def _arm_verdict(
     if sizing.get("xl_exit") == "split":
         return _halt(
             HALT_SPLIT,
-            "xl_exit recorded as split: the bundle resolves to sibling runs, not one",
+            "xl_exit recorded as split: the bundle resolves to sibling runs, not one; "
+            "fire the next unfired sibling with coordinator-invoke dispatch.fire_next_sibling "
+            '{"parent_id": "<parent id>"} (or {"run_id": "<sibling id>"})',
         )
     route = effective_route(sizing)
     if route == "shape":  # DR-450 exemption: only the PM can state the JTBD, so no workflow fronts shape
@@ -1034,6 +1115,15 @@ def _arm_verdict(
         others = [r for r in refusals if not r.startswith((STATEMENT_ABSENT_PREFIX, _ACCEPTED_NULL_PREFIX))]
         if others:
             return _refuse("; ".join(others))
+        derived = None if _derived else _derive_plan_criterion(repo_root, sizing, sizing_rel, tshirt)
+        if isinstance(derived, GateVerdict):
+            return derived
+        if derived is not None:
+            return _arm_verdict(
+                repo_root, sizing_rel, writes=writes, baton=baton, landed_sink=landed_sink, run_id=run_id,
+                kept_sink=kept_sink, phase_sink=phase_sink, held_sink=held_sink, reasons_sink=reasons_sink,
+                em_size=em_size, declined_sink=declined_sink, _derived=True,
+            )
         return _halt(
             HALT_TOUCHPOINT,
             "no exit criterion on record",
@@ -1500,6 +1590,28 @@ def _landed_met_by(repo_root: Path, run_id: str) -> dict[str, str]:
     return {str(k): v for k, v in raw.items() if isinstance(v, str) and v}
 
 
+def _landed_met_by_wired(repo_root: Path, run_id: str) -> dict[str, dict[str, str]]:
+    """`{row_id: {command, output}}` the run's marker carries as `met_by_wired`; entries without both non-empty strings
+    are dropped, and `{}` when the marker is absent or unreadable. One marker read, no spawn."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        marker = halted_run._read(record_dir(Path(repo_root), run_id))
+    except (ValueError, OSError):
+        return {}
+    raw = (marker or {}).get("met_by_wired")
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for row, proof in raw.items():
+        command = proof.get("command") if isinstance(proof, dict) else None
+        output = proof.get("output") if isinstance(proof, dict) else None
+        if isinstance(command, str) and command.strip() and isinstance(output, str) and output.strip():
+            out[str(row)] = {"command": command, "output": output}
+    return out
+
+
 def _halt_is_pivot(repo_root: Path, run_id: str) -> bool:
     """True when the halting run's `halted.json` marks a PIVOT verdict (`halt_carries_pivot`); False when
     the file is absent, unreadable or the run id is unsafe. One bounded file read, no spawn."""
@@ -1531,6 +1643,13 @@ def _unserved_revise_rows(revised: Sequence[str], remaining: Mapping, unclaimed:
             return []
         out.append(item)
     return out
+
+
+def _chain_kept_differs(repo_root: Path, run_id: str) -> bool:
+    """True when a kept or evicted blob of the halted run's chain is not at HEAD (``land_run.chain_blobs_off_head``)."""
+    from coordinator_core.ops.dispatch_emit.land_run import chain_blobs_off_head
+
+    return bool(chain_blobs_off_head(repo_root, run_id))
 
 
 def _resume_ledger(
@@ -1612,10 +1731,14 @@ def _resume_ledger(
         RESUME_LEDGER_UNLANDED_FIELD: list(halt.unlanded),
         RESUME_LEDGER_NOTES_FIELD: notes,
         RESUME_EXCLUDE_FIELD: list(excluded_paths(sizing)),
+        CHAIN_KEPT_DIFFERS_KEY: _chain_kept_differs(Path(repo_root), halt.run_id),
     }
     landed_met_by = {} if halt.run_id == ALL_LANDED_NO_RUN else _landed_met_by(Path(repo_root), halt.run_id)
     if landed_met_by:
         verdict[RESUME_LEDGER_LANDED_MET_BY_FIELD] = landed_met_by
+        landed_wired = _landed_met_by_wired(Path(repo_root), halt.run_id)
+        if landed_wired:
+            verdict[RESUME_LEDGER_LANDED_MET_BY_WIRED_FIELD] = landed_wired
     if halt.run_id != ALL_LANDED_NO_RUN and _halt_is_pivot(Path(repo_root), halt.run_id):
         verdict[RESUME_LEDGER_PIVOT_FIELD] = True
     if credited:
@@ -1736,6 +1859,44 @@ def _write_record(repo_root: Path, sizing_rel: str, record: dict) -> dict:
     return {"ok": False, "error": str(reply.get("error") or reply.get("message") or "record refused")}
 
 
+def _gate_worktree(repo_root: Path, params: dict) -> Path:
+    """The checkout a chained run's record lives in: a linked worktree owning `run_id`'s `run.json`, else `repo_root` unchanged.
+
+    `repo_root` is the git common dir. Raises ValueError when `run_id` is unsafe or more than one checkout owns the record.
+    """
+    from coordinator_core.git.git_dir import resolve_git_common_dir, resolve_git_dir
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import read_run
+
+    run_id = params["run_id"]
+    if not safe_id(run_id):
+        raise ValueError(f"run_id {run_id!r} is not a single safe path segment")
+    common = Path(repo_root).resolve()
+    try:
+        admins = list((common / "worktrees").iterdir())
+    except OSError:
+        return repo_root
+    main = main_worktree_root(Path(repo_root))
+    candidates = [main]
+    for admin in admins:
+        try:
+            dot_git = (admin / (admin / "gitdir").read_text(encoding="utf-8").strip()).resolve()
+            checkout = dot_git.parent
+            if (dot_git.name == ".git" and dot_git.is_file()
+                    and resolve_git_dir(checkout).resolve() == admin.resolve()
+                    and resolve_git_common_dir(checkout).resolve() == common
+                    and checkout not in candidates):
+                candidates.append(checkout)
+        except (OSError, RuntimeError, UnicodeError):
+            continue
+    owners = [c for c in candidates if read_run(record_dir(c, run_id)) is not None]
+    if len(owners) > 1:
+        raise ValueError(f"run {run_id!r} has records in multiple worktrees")
+    if owners and owners[0] != main:
+        return owners[0]
+    return repo_root
+
+
 @register_op("dispatch.ask_gate")
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "dispatch.ask_gate": see `_gate_body`. A pack read that stalled past its one retry
@@ -1745,9 +1906,29 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     from coordinator_core.ops.dispatch_emit.sizing_fire import sizing_memo
 
+    if not isinstance(params, dict):
+        refusal = validate_params("dispatch.ask_gate", params, _PARAMS)
+        if refusal is not None:
+            return refusal
     try:
         with sizing_memo():
-            return _close_gate_leg(params, _gate_body(params, repo_root), repo_root)
+            root = repo_root
+            if repo_root is not None and params.get("chain_emit") and params.get("run_id"):
+                refusal = validate_params("dispatch.ask_gate", params, _PARAMS)
+                if refusal is not None:
+                    return refusal
+                try:
+                    root = _gate_worktree(Path(repo_root), params)
+                except ValueError as exc:
+                    return _refuse(str(exc)).to_json()
+            if root is not None:
+                held = _peer_merge_held_reply(params, Path(root))
+                if held is not None:
+                    return held
+                drained = _drain_one_deferred_halt(Path(root), Path(repo_root))
+            else:
+                drained = {}
+            return {**_close_gate_leg(params, _gate_body(params, root), root), **drained}
     except PackReadStalled as stall:
         sizing_rel = params.get("sizing_path")
         reason = f"{stall} (read retried once)"
@@ -1764,6 +1945,72 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             attempts=1,
         )
         return verdict.to_json()
+
+
+def _peer_merge_held_reply(params: dict, root: Path) -> Optional[dict]:
+    """The `held` reply when a merge this run does not own is open at `root`, else None.
+
+    Reads files only: no spawn, no lock. Names the MERGE_HEAD path and its age so an abandoned merge can be
+    resolved by the EM; the engine never touches it.
+    """
+    from coordinator_core.git.git_dir import resolve_git_dir
+    from coordinator_core.ops.dispatch_emit import peer_merge_hold as pmh
+
+    run_id = params.get("run_id")
+    owner = pmh.peer_merge_open(root, run_id if isinstance(run_id, str) else "")
+    if owner is None:
+        return None
+    merge_head = resolve_git_dir(root) / "MERGE_HEAD"
+    try:
+        age_s: Optional[int] = max(0, int(time.time() - merge_head.stat().st_mtime))
+    except OSError:
+        age_s = None
+    return {
+        "held": pmh.PEER_MERGE_HELD,
+        "held_by": owner,
+        "merge_head": str(merge_head),
+        "merge_head_age_s": age_s,
+        "retry_after_s": pmh.PEER_MERGE_RETRY_AFTER_S,
+        "next_action": f"retry this gate after {pmh.PEER_MERGE_RETRY_AFTER_S}s; the peer merge owned by {owner} is open",
+    }
+
+
+def _drain_one_deferred_halt(root: Path, repo_root: Path) -> dict:
+    """Land at most one deferred halt commit; the reply keys to attach to the gate reply (empty when none).
+
+    The deferral record stays on disk until the land commits a sha or finds nothing to commit, so a kill
+    mid-land loses nothing; the halt commit excludes the record itself. A failure is reported under
+    `deferred_halt_error`, never raised.
+    """
+    from coordinator_core.ops.dispatch_emit import land_run_halt
+    from coordinator_core.ops.dispatch_emit import peer_merge_hold as pmh
+
+    pending = pmh.pending_deferrals(root)
+    if not pending:
+        return {}
+    run_id, stored = pending[0]
+    out: dict = {}
+    if len(pending) > 1:
+        out["deferred_halts_pending"] = [rid for rid, _ in pending[1:]]
+    try:
+        landed = land_run_halt.land(root, repo_root, stored)
+    except Exception as exc:  # noqa: BLE001 -- a drain failure is reported, never blocks the gate
+        landed = {"error": f"{type(exc).__name__}: {exc}"}
+    sha = landed.get("sha") if isinstance(landed, dict) else None
+    done = isinstance(landed, dict) and (
+        (landed.get("committed") and isinstance(sha, str)) or landed.get("nothing_to_commit")
+    )
+    if not done:
+        out["deferred_halt_error"] = {
+            "run_id": run_id,
+            "error": landed.get("error") or landed.get("refused") or "land committed no sha",
+        }
+        return out
+    if not pmh.clear_deferral(root, run_id):
+        out["deferred_halt_error"] = {"run_id": run_id, "error": "landed but the deferral record could not be removed"}
+    if isinstance(sha, str):
+        out["deferred_halts_landed"] = [{"run_id": run_id, "sha": sha}]
+    return out
 
 
 def _close_gate_leg(params: dict, out: dict, repo_root: Optional[Path]) -> dict:
@@ -1796,6 +2043,8 @@ def _close_gate_leg(params: dict, out: dict, repo_root: Optional[Path]) -> dict:
     if params.get("stage_act"):
         if "manifest_handle" in out:
             out["stage_reply"] = {k: out[k] for k in ("manifest_handle", "twin_path", "twin_sha256") if k in out}
+        elif out.get(_PARKED_REPLY_KEY) == STAGE_WAIT_PARKED:
+            out["stage_reply"] = {k: out[k] for k in (_PARKED_REPLY_KEY, "waiting", "remedy") if k in out}
         elif isinstance(out.get("manifest"), dict) and "error" in out["manifest"]:
             out["stage_reply"] = {"error": out["manifest"]["error"]}
         elif out["arm"] == ARM_XS or (out["arm"] == ARM_S and out.get("resume_plan")):
@@ -1836,6 +2085,24 @@ def _close_gate_leg(params: dict, out: dict, repo_root: Optional[Path]) -> dict:
             else {k: reply[k] for k in ("path", "run_id") if k in reply}
         )
     return out
+
+
+_INDEX_REFRESH_OPT_OUT_ENV = "COORDINATOR_INDEX_REFRESH_ON_COMMIT"
+
+
+def _queue_index_refresh(root: Path) -> None:
+    """Queue example-retrieval-repo's refresh for a stale index at run start; detached, never waits, never raises.
+
+    Off under pytest and `COORDINATOR_INDEX_REFRESH_ON_COMMIT=0`, as `terminal_commit._fire_index_refresh`.
+    """
+    if os.environ.get(_INDEX_REFRESH_OPT_OUT_ENV) == "0" or "PYTEST_CURRENT_TEST" in os.environ:
+        return
+    try:
+        from coordinator_core.ops import rag_freshness
+
+        rag_freshness.freshness_precondition(str(root))
+    except Exception:  # noqa: BLE001 -- advisory, fail open
+        pass
 
 
 def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
@@ -1896,6 +2163,15 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
         if behind.refusal is not None:
             return _refuse(behind.refusal).to_json()
     declared = [w for w in params.get("declared_writes") or [] if isinstance(w, str) and w.strip()]
+    unresolved = [
+        w for w in unresolved_writes(root, [*writes, *declared])
+        if w in unresolved_writes(Path(repo_root), [w])
+    ]
+    if unresolved:
+        return _refuse(
+            "writes entries that do not resolve in the target repo (a new file needs an existing parent "
+            "directory; a subproject-relative path needs its subproject prefix): " + ", ".join(unresolved)
+        ).to_json()
     if declared:
         writes = list(dict.fromkeys([*writes, *declared]))
         if params.get("run_id"):
@@ -1947,6 +2223,7 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
         if refused is not None:
             return _refuse(refused).to_json()
         stamp_plan_phase(root, params["run_id"])
+        _queue_index_refresh(root)
         try:
             touch_run_activity(record_dir(root, params["run_id"]))
         except (ValueError, OSError):
@@ -2000,8 +2277,18 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
 
         out["sizing_path"] = run_token.normalize_sizing_rel(root, sizing_rel)
     if params.get("run_id") and verdict.halt is None:
+        from coordinator_core.ops.dispatch_emit.halted_run import halted_ask_run_for
+        from coordinator_core.ops.dispatch_emit.refire_noop import unchanged_holder_reason
+
+        held_run = halted_ask_run_for(root, sizing_rel)
+        held_reason = (
+            unchanged_holder_reason(root, held_run, verdict.resume_plan) if held_run and held_run != params["run_id"] else None
+        )
+        if held_reason is not None:
+            out["halt"] = {"kind": HALT_REFUSAL, "reason": held_reason}
+            return out
         if verdict.resume_ledger is not None:
-            unlanded = list(verdict.resume_ledger.get(RESUME_LEDGER_UNLANDED_FIELD) or [])
+            unlanded =list(verdict.resume_ledger.get(RESUME_LEDGER_UNLANDED_FIELD) or [])
             plan_rel, ledger_resume, only_rows = verdict.resume_ledger["plan"], True, unlanded
             out["resume_ledger"][RESUME_LEDGER_ARM_FIELD] = verdict.arm
         elif (
@@ -2071,6 +2358,7 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
                 from coordinator_core.ops.dispatch_emit.ledger_remaining_paths import serving_rows
                 from coordinator_core.ops.dispatch_emit.refire_noop import (
                     identical_rehalt_reason,
+                    same_reason_rehalt,
                     unserved_blocking_reason,
                 )
 
@@ -2080,7 +2368,17 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
                 # An all-landed resume is the register's first judgment of landed work, not a repeat
                 # of a halt, so it never meets the identical-rehalt refusal.
                 rehalt = None
+                same_of = None
                 if resume_out.get(RESUME_LEDGER_KIND_FIELD) != ALL_LANDED_HALT_KIND:
+                    same_of = same_reason_rehalt(root, str(resume_out.get("run_id") or ""), resume_out)
+                if same_of is not None:
+                    _record_same_reason_of(root, str(resume_out.get("run_id")), same_of)
+                    rehalt = _arm_same_reason_route(root, plan_rel, resume_out, leg)
+                if (
+                    resume_out.get(RESUME_LEDGER_KIND_FIELD) != ALL_LANDED_HALT_KIND
+                    and rehalt is None
+                    and leg.get("action") != LEG_FIXER
+                ):
                     rehalt = identical_rehalt_reason(
                         resume_out, manifest.rows, manifest.owed, manifest.gated,
                         derived if verdict.arm in (ARM_XS, ARM_S) else [],
@@ -2118,13 +2416,155 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
                     footprint,
                     (json.dumps(resume_out[RESUME_LEDGER_LEG_FIELD], indent=2) + "\n").encode("utf-8"),
                 )
+        except StageWaiting as exc:
+            wait = exc.wait
+            out.pop("manifest", None)
+            out[_PARKED_REPLY_KEY] = STAGE_WAIT_PARKED
+            out["waiting"] = {
+                "blockers": wait["blockers"],
+                "deadline": wait["deadline"],
+                "last_activity": wait.get("last_activity") or {},
+            }
+            out["remedy"] = f"A blocker with old last activity known dead: {release_remedy(wait['blockers'])}."
         except (AskStageError, SizingFireRefused, reply_sidecar.ReplySidecarError) as exc:
             out["manifest"] = {"error": str(exc)}
             if ledger_resume:
                 out["resume_ledger"][RESUME_LEDGER_LEG_FIELD] = {
                     "action": LEG_REFUSE, "writes": [], "unwritable": [], "reason": str(exc),
                 }
+                if "approve_cross_repo_write" in str(exc):
+                    halt = _same_reason_owner_halt(root, plan_rel, out["resume_ledger"], str(exc))
+                    if halt is not None:
+                        out["halt"] = halt
     return out
+
+
+LEG_FIXER = "fixer"
+SAME_REASON_OF_FIELD = "same_reason_of"
+OWNER_ROUTE_FIELD = "owner_route"
+
+
+def _record_same_reason_of(root: Path, halted_run_id: str, earlier_run_id: str) -> None:
+    """Stamp `same_reason_of: <earlier run>` on the still-`halted` marker of `halted_run_id`, through the
+    one halt writer; any other marker state, or an unreadable marker, is left untouched."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    rd = record_dir(root, halted_run_id)
+    try:
+        payload = json.loads((rd / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if (
+        not isinstance(payload, dict)
+        or payload.get("status") != halted_run.STATUS_HALTED
+        or payload.get(SAME_REASON_OF_FIELD) == earlier_run_id
+    ):
+        return
+    halted_run._write(rd, {**payload, SAME_REASON_OF_FIELD: earlier_run_id})
+
+
+def _arm_same_reason_route(root: Path, plan_rel: str, resume_out: dict, leg: dict) -> Optional[str]:
+    """Turn a same-reason refire into a fixer leg or an owner route instead of a refire.
+
+    Spine rows serving the blocking ids whose writes stay in the repo arm `leg` as `fixer`
+    (`remaining` carries their ids' lines, their writes join the footprint); rows with a write outside
+    the repo are listed in `resume_out["owner_route"]` as `{row, owner, writes}`, the owner being the
+    foreign checkout's `owning_repo_default`. Returns a halt reason only when every serving row is
+    foreign (nothing in-repo to fix: the owner route is the outcome); None otherwise, leaving `leg`
+    untouched when no spine row serves the blocking ids."""
+    from coordinator_core.backlog_grind_assemble.legacy_row_normalize import owning_repo_default
+    from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import (
+        paths_outside_repo_root,
+        sibling_write,
+    )
+    from coordinator_core.ops.dispatch_emit.ledger_remaining_paths import PlanRowsUnreadable, serving_rows
+
+    blocking = list(resume_out.get("blocking") or [])
+    try:
+        serving = serving_rows(root / plan_rel, blocking)
+    except PlanRowsUnreadable:
+        return None
+    if not serving:
+        return None
+    local_rows: list[dict] = []
+    routes: list[dict] = []
+    foreign_ids: set[str] = set()
+    local_ids: set[str] = set()
+    for row in serving:
+        declared = row.get("writes") or []
+        writes = [w for w in ([declared] if isinstance(declared, str) else declared) if isinstance(w, str)]
+        foreign = paths_outside_repo_root(writes, root)
+        ids = {str(r) for r in row.get("register_rows") or ()}
+        if foreign and len(foreign) == len(writes):
+            owners = []
+            for w in foreign:
+                hit = sibling_write(w, root)
+                owner = owning_repo_default(hit[0], hit[1]) if hit else ""
+                if owner not in owners:
+                    owners.append(owner)
+            routes.append({"row": str(row.get("id")), "owner": ", ".join(o for o in owners if o), "writes": foreign})
+            foreign_ids |= ids
+        else:
+            local_rows.append(row)
+            local_ids |= ids
+    if routes:
+        resume_out[OWNER_ROUTE_FIELD] = routes
+    if not local_rows:
+        owners = ", ".join(sorted({r["owner"] for r in routes if r["owner"]})) or "its owning repo"
+        return (
+            "same reason as an earlier halt and every row serving "
+            + ", ".join(str(b) for b in blocking)
+            + f" writes outside this repo: route to {owners} "
+            + "(" + ", ".join(r["row"] for r in routes) + "), not a refire."
+        )
+    remaining = resume_out.get(RESUME_LEDGER_REMAINING_FIELD) or {}
+    fixer_remaining = {
+        b: list((remaining.get(b) or {}).get("remaining") or [])
+        for b in blocking
+        if b not in foreign_ids or b in local_ids
+    }
+    leaving = set(paths_outside_repo_root(list(leg.get("writes") or []), root))
+    writes = [w for w in leg.get("writes") or [] if w not in leaving]
+    for row in local_rows:
+        declared = row.get("writes") or []
+        declared = [w for w in ([declared] if isinstance(declared, str) else declared) if isinstance(w, str)]
+        leaving.update(paths_outside_repo_root(declared, root))
+        for w in declared:
+            if w not in writes and w not in leaving:
+                writes.append(w)
+    leg.update(
+        {
+            "action": LEG_FIXER,
+            "writes": writes,
+            "remaining": fixer_remaining,
+            "rows": [str(r.get("id")) for r in local_rows],
+            "reason": "same reason as an earlier halt: a fixer leg lands the remaining work, not a refire",
+        }
+    )
+    return None
+
+
+def _same_reason_owner_halt(root: Path, plan_rel: str, resume_out: dict, stage_error: str) -> Optional[dict]:
+    """The owner-route halt for a same-reason refire whose staging refused an unapproved sibling-repo write,
+    else None; records `same_reason_of` and `owner_route` as a side effect."""
+    from coordinator_core.ops.dispatch_emit.refire_noop import same_reason_rehalt
+
+    if resume_out.get(RESUME_LEDGER_KIND_FIELD) == ALL_LANDED_HALT_KIND:
+        return None
+    same_of = same_reason_rehalt(root, str(resume_out.get("run_id") or ""), resume_out)
+    if same_of is None:
+        return None
+    _record_same_reason_of(root, str(resume_out.get("run_id")), same_of)
+    reason = _arm_same_reason_route(root, plan_rel, resume_out, {})
+    routes = resume_out.get(OWNER_ROUTE_FIELD) or []
+    if not routes:
+        return None
+    owners = ", ".join(sorted({r["owner"] for r in routes if r["owner"]})) or "its owning repo"
+    return {
+        "kind": HALT_REFUSAL,
+        "reason": reason
+        or f"same reason as an earlier halt; route {', '.join(r['row'] for r in routes)} to {owners}, not a refire: {stage_error}",
+    }
 
 
 def _stale_write_rows(root: Path, plan_rel: str, manifest: dict, open_rows: Sequence[str]) -> list[str]:
@@ -2437,23 +2877,36 @@ def _staged_without_token(root: Path, run_id: str) -> bool:
     return isinstance(stage, dict) and stage.get("stage") == "staged"
 
 
+#: Upper bound on `retire_token_spent_halt` passes over one sizing's halted runs; each pass retires at least one or stops.
+_RETIRE_SPENT_HALT_MAX_PASSES = 32
+
+
 def retire_token_spent_halt(root: Path, sizing_rel: str) -> Optional[str]:
     """Mark `resumed` the halted run of `sizing_rel` whose run token is spent (`token_retired`), so
     the next emit takes a fresh run id and script. Returns the retired run id, else None.
 
     Without this a refire re-emits the same id, the gate refuses the same way, and the refusal's own
-    remedy loops.
+    remedy loops. Every halted candidate is checked, not only the newest: an older spent halt would
+    otherwise surface on the next refire. A halted run whose token is unspent keeps its id.
     """
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-    from coordinator_core.ops.dispatch_emit.halted_run import halted_ask_run_for, halted_run_for, mark_resumed
+    from coordinator_core.ops.dispatch_emit.halted_run import _halted_asks, halted_run_for, mark_resumed
 
-    for run_id in (halted_run_for(root, sizing_rel), halted_ask_run_for(root, sizing_rel)):
-        if not run_id:
-            continue
-        rd = record_dir(root, run_id)
-        if token_retired(root, run_id) and mark_resumed(rd):
-            return run_id
-    return None
+    first: Optional[str] = None
+    seen: set = set()
+    for _ in range(_RETIRE_SPENT_HALT_MAX_PASSES):
+        warp = halted_run_for(root, sizing_rel)
+        progressed = False
+        for run_id in ([warp] if warp else []) + list(_halted_asks(root, sizing_rel)):
+            if run_id in seen:
+                continue
+            seen.add(run_id)
+            if token_retired(root, run_id) and mark_resumed(record_dir(root, run_id)):
+                first = first or run_id
+                progressed = True
+        if not progressed:
+            break
+    return first
 
 
 def _clear_resume_snapshot(root: Path, run_id: str) -> None:

@@ -309,7 +309,7 @@ def _neutral_scratch_parent() -> str:
        the two sites that mint their own `CLAUDE_CODE_SESSION_ID`, and, worse,
        silently under the REAL session's id for the ten that leave it ambient,
        where it suppresses the operator's footer paragraph for the rest of their
-       session with nothing to see. Measured 2026-08-26 (claude-klabauter-e6): eight
+       session with nothing to see. Measured 2026-08-26 (agent-klabauter-e6): eight
        phantom dirs, and `test_liveness.py::TestLiveSessionIdsCorpus` red for as
        long as they sit there. With the parent outside every repo the upward walk
        finds no root at all, so `_latch_path` returns None and the write never
@@ -3428,7 +3428,7 @@ def _wg_outbox_draft_frontmatter_shape_fire(
     content = (
         "---\n"
         "title: \"a memo\"\n"
-        "from: \"claude-klabauter-em\"\n"
+        "from: \"agent-klabauter-em\"\n"
         "to: \"some-em\"\n"
         "created: 2026-08-07\n"
         "status: open\n"
@@ -3569,13 +3569,13 @@ def _wg_session_display_name_as_identifier_fire(
 ) -> Dict[str, Any]:
     """Fires `nudge_session_display_name_as_identifier.check`: an
     attribution-verb construction ("ESTABLISHED AND FIXED BY
-    claude-klabauter-49", the live incident's own shape) inside a body
+    agent-klabauter-49", the live incident's own shape) inside a body
     write to an in-scope record class (`state/lessons/`)."""
     return {
         "tool_name": "Write",
         "tool_input": {
             "file_path": "state/lessons/2026-08-30-a-thing.md",
-            "content": "ESTABLISHED AND FIXED BY claude-klabauter-49.\n",
+            "content": "ESTABLISHED AND FIXED BY agent-klabauter-49.\n",
         },
     }
 
@@ -4340,7 +4340,7 @@ def _fire_rewrite_sendmessage_peer_name(to: str) -> Optional[Dict[str, Any]]:
 
     from coordinator_core.hooks import rewrite_sendmessage_peer_name as hook
 
-    peers = [SimpleNamespace(name="claude-klabauter-c8", address="claude-klabauter-c8@corpus")]
+    peers = [SimpleNamespace(name="agent-klabauter-c8", address="agent-klabauter-c8@corpus")]
     with unittest.mock.patch(
         "coordinator_core.session.harness_registry.snapshot", lambda: []
     ), unittest.mock.patch(
@@ -4352,11 +4352,11 @@ def _fire_rewrite_sendmessage_peer_name(to: str) -> Optional[Dict[str, Any]]:
 
 
 def _fire_rewrite_sendmessage_peer_name_near_miss() -> Optional[Dict[str, Any]]:
-    return _fire_rewrite_sendmessage_peer_name("claude-klabauter-c8")
+    return _fire_rewrite_sendmessage_peer_name("agent-klabauter-c8")
 
 
 def _fire_rewrite_sendmessage_peer_name_control() -> Optional[Dict[str, Any]]:
-    return _fire_rewrite_sendmessage_peer_name("claude-klabauter-c8")
+    return _fire_rewrite_sendmessage_peer_name("agent-klabauter-c8")
 
 
 # --- AC10 coverage-gap closers, 2026-08-31. Three hooks modules landed
@@ -5049,12 +5049,12 @@ _ROUTE_TABLE_UE = {
             "match": {"keywords": ["unreal"]},
             "agent_type": "example-game-repo-control:ue-editor",
             "triage_agent_type": "example-game-repo-control:ue-triage",
-            "required_tools": ["mcp__example_game_repo-control__"],
+            "required_tools": ["mcp__holodeck-control__"],
             "on_mismatch": "refuse",
         }
     ],
     "agent_tool_ranges": {
-        "example-game-repo-control:ue-editor": ["mcp__example_game_repo-control__execute_python_code"],
+        "example-game-repo-control:ue-editor": ["mcp__holodeck-control__execute_python_code"],
         "example-game-repo-control:ue-triage": ["Read"],
         "coordinator:executor": ["Read", "Edit", "Write", "Bash"],
     },
@@ -5097,7 +5097,7 @@ def _fire_guard_brief_prescribed_method_with(prompt: str) -> Optional[Dict[str, 
     table["brief_lint"] = {"prescribed_method_patterns": [r"ue_\w+_job\.py"], "level": "warn"}
 
     def _fire(scratch: str) -> Optional[Dict[str, Any]]:
-        payload = {"tool_name": "Agent", "tool_input": {"prompt": prompt}, "cwd": scratch}
+        payload = {"tool_name": "Agent", "tool_input": {"prompt": prompt, "subagent_type": "Explore"}, "cwd": scratch}
         return _hook_guard_brief_prescribed_method.evaluate(payload)
 
     return _fire_in_route_table_repo(table, _fire)
@@ -5116,7 +5116,7 @@ def _fire_guard_editor_python_direct_with(tool_name: str) -> Optional[Dict[str, 
     table["editor_python"] = {
         "preferred_agent_type": "example-game-repo-control:ue-python",
         "level": "warn",
-        "tool_names": ["mcp__example_game_repo-control__execute_python_code"],
+        "tool_names": ["mcp__holodeck-control__execute_python_code"],
     }
 
     def _fire(scratch: str) -> Optional[Dict[str, Any]]:
@@ -5127,7 +5127,7 @@ def _fire_guard_editor_python_direct_with(tool_name: str) -> Optional[Dict[str, 
 
 
 def _fire_guard_editor_python_direct() -> Optional[Dict[str, Any]]:
-    return _fire_guard_editor_python_direct_with("mcp__example_game_repo-control__execute_python_code")
+    return _fire_guard_editor_python_direct_with("mcp__holodeck-control__execute_python_code")
 
 
 def _fire_guard_editor_python_direct_control() -> Optional[Dict[str, Any]]:
@@ -5488,17 +5488,17 @@ _ROUTE_ADMISSION_TABLE = {
             "id": "ue-editor",
             "match": {"keywords": ["unreal"]},
             "agent_type": "example-game-repo-control:ue-editor",
-            "required_tools": ["mcp__example_game_repo-control__"],
+            "required_tools": ["mcp__holodeck-control__"],
             "on_mismatch": "refuse",
         }
     ],
     "agent_tool_ranges": {
-        "example-game-repo-control:ue-editor": ["mcp__example_game_repo-control__execute_python_code"],
+        "example-game-repo-control:ue-editor": ["mcp__holodeck-control__execute_python_code"],
         "coordinator:executor": ["Read", "Edit", "Write", "Bash"],
     },
     "brief_lint": {"prescribed_method_patterns": [r"\bue_\w+_job\.py\b"], "level": "warn"},
     "editor_python": {
-        "tool_names": ["mcp__example_game_repo-control__execute_python_code"],
+        "tool_names": ["mcp__holodeck-control__execute_python_code"],
         "preferred_agent_type": "example-game-repo-control:ue-python",
         "level": "warn",
     },
@@ -5584,7 +5584,7 @@ def _fire_guard_brief_prescribed_method() -> Optional[Dict[str, Any]]:
         _hook_guard_brief_prescribed_method,
         lambda cwd: {
             "tool_name": "Agent",
-            "tool_input": {"prompt": "run ue_build_job.py to import the meshes"},
+            "tool_input": {"prompt": "run ue_build_job.py to import the meshes", "subagent_type": "Explore"},
             "cwd": cwd,
         },
         _ROUTE_ADMISSION_TABLE,
@@ -5594,6 +5594,19 @@ def _fire_guard_brief_prescribed_method() -> Optional[Dict[str, Any]]:
 def _fire_guard_brief_prescribed_method_control() -> Optional[Dict[str, Any]]:
     return _route_table_hook(
         "guard-message-corpus-gbpm-ctrl-",
+        _hook_guard_brief_prescribed_method,
+        lambda cwd: {
+            "tool_name": "Agent",
+            "tool_input": {"prompt": "import the meshes into the level", "subagent_type": "Explore"},
+            "cwd": cwd,
+        },
+        _ROUTE_ADMISSION_TABLE,
+    )
+
+
+def _fire_guard_brief_all_tools_type() -> Optional[Dict[str, Any]]:
+    return _route_table_hook(
+        "guard-message-corpus-gbpm-type-",
         _hook_guard_brief_prescribed_method,
         lambda cwd: {
             "tool_name": "Agent",
@@ -5609,7 +5622,7 @@ def _fire_guard_editor_python_direct() -> Optional[Dict[str, Any]]:
         "guard-message-corpus-gepd-",
         _hook_guard_editor_python_direct,
         lambda cwd: {
-            "tool_name": "mcp__example_game_repo-control__execute_python_code",
+            "tool_name": "mcp__holodeck-control__execute_python_code",
             "tool_input": {},
             "cwd": cwd,
         },
@@ -5622,7 +5635,7 @@ def _fire_guard_editor_python_direct_control() -> Optional[Dict[str, Any]]:
         "guard-message-corpus-gepd-ctrl-",
         _hook_guard_editor_python_direct,
         lambda cwd: {
-            "tool_name": "mcp__example_game_repo-control__execute_python_code",
+            "tool_name": "mcp__holodeck-control__execute_python_code",
             "tool_input": {},
             "cwd": cwd,
             "agent_id": "sub-1",
@@ -6683,7 +6696,7 @@ def _fire_guard_config_change_hookstack_selfdefence_control() -> Optional[Dict[s
 def _fire_nudge_cross_repo_cwd_boundary() -> Optional[Dict[str, Any]]:
     with pytest.MonkeyPatch.context() as mp:
         with tempfile.TemporaryDirectory(prefix="guard-message-corpus-ncrcb-", dir=_neutral_scratch_parent()) as scratch:
-            sibling = Path(scratch) / "claude-klabauter"
+            sibling = Path(scratch) / "agent-klabauter"
             sibling.mkdir()
             # COORDINATOR_ENGINE_ROOT answers only for a stamped engine root
             # (engine_root.coordinator_engine_root_with_class); unstamped, the hook is a no-op.
@@ -7089,6 +7102,7 @@ HOOK_ROWS: List[HookRow] = [
     HookRow("guard_agent_route_admission", "control-covering-subagent-type", False, _fire_guard_agent_route_admission_control),
     HookRow("guard_brief_prescribed_method", "fire-prescribed-method", True, _fire_guard_brief_prescribed_method),
     HookRow("guard_brief_prescribed_method", "control-outcome-brief", False, _fire_guard_brief_prescribed_method_control),
+    HookRow("guard_brief_prescribed_method", "fire-all-tools-type", True, _fire_guard_brief_all_tools_type),
     HookRow("guard_editor_python_direct", "fire-em-editor-python-call", True, _fire_guard_editor_python_direct),
     HookRow("guard_editor_python_direct", "control-non-editor-tool", False, _fire_guard_editor_python_direct_control),
     HookRow("preuse_search_dispatch", "fire-first-grep", True, _fire_preuse_search_dispatch),
@@ -7196,6 +7210,7 @@ HOOK_ROWS: List[HookRow] = [
         _fire_guard_agent_route_admission_control,
     ),
     HookRow("guard_brief_prescribed_method", "fire-prescribed-script", True, _fire_guard_brief_prescribed_method),
+    HookRow("guard_brief_prescribed_method", "fire-all-tools-type", True, _fire_guard_brief_all_tools_type),
     HookRow(
         "guard_brief_prescribed_method",
         "control-outcome-brief",
@@ -7546,7 +7561,7 @@ def fire_hook_row(row: HookRow) -> HookCapture:
 # DoE's shim inventory lives in their tree (out of reach this session, per
 # the plan's own review sidecar: "could not verify DoE-side claims (the 19
 # shims...) -- cross-repo, out of tree"). This module's 21-module inventory
-# is therefore the claude-klabauter-side upper bound on the shim-relayed surface, not
+# is therefore the agent-klabauter-side upper bound on the shim-relayed surface, not
 # a claim of an exact 19-to-21 name-for-name mapping.
 # ---------------------------------------------------------------------------
 
@@ -7674,7 +7689,7 @@ def test_scratch_parent_is_outside_the_repo_and_is_exempt_here():
     and every drive-lettered Windows path unconditionally. On POSIX that
     leaves root-owned `/opt`-style roots, unwritable by default; on Windows
     every absolute path carries a drive letter, and `tempfile.gettempdir()`
-    itself sits under the user home. A checkout at `~/X/claude-klabauter` --
+    itself sits under the user home. A checkout at `~/X/agent-klabauter` --
     the fleet-normal shape -- fails the retired leg for a reason no code in
     this repo can fix. A pin whose only remedy is "move your checkout" pins
     the operator, not the constraint.

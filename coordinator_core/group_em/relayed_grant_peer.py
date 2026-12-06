@@ -38,7 +38,7 @@ def _member_box(box_id: object, home: Path) -> tuple[Optional[str], Optional[str
         return None, f"membership_unverified:{str(exc)[:120]}"
     if not members:
         return None, "membership_unverified:no_snapshot"
-    found = next((m["box"] for m in members if box_registry.same_box(m.get("box"), box_id)), None)
+    found = member_box.member_name_for_issuer(members, box_id)
     return (found, None) if found else (None, "not_member")
 
 
@@ -52,16 +52,17 @@ def receive_key_pin(box_id: object, key_b64: object, peer: object, home: Optiona
     try:
         if not isinstance(peer, str) or not peer:
             return _refuse("no_peer")
-        if not box_registry.same_box(box_id, peer):
-            return _refuse("issuer_not_peer")
-        if not box_registry._valid_id(box_id):
-            return _refuse("bad_box")
-        if not isinstance(key_b64, str) or box_key._decode_key(key_b64) is None:
-            return _refuse("bad_key")
         home_path = Path(home) if home is not None else box_registry.settings_home()
+        named_peer = box_registry.same_box(box_id, peer)
+        if not box_registry._valid_id(box_id):
+            return _refuse("bad_box" if named_peer else "issuer_not_peer")
+        if not isinstance(key_b64, str) or box_key._decode_key(key_b64) is None:
+            return _refuse("bad_key" if named_peer else "issuer_not_peer")
         member, why = _member_box(box_id, home_path)
         if member is None:
-            return _refuse(why or "not_member")
+            return _refuse(why or "not_member") if named_peer else _refuse("issuer_not_peer")
+        if not box_registry.same_box(member, peer):
+            return _refuse("issuer_not_peer")
         if not box_registry._valid_id(member):
             return _refuse("bad_box")
         if box_key.pinned_fingerprint(member, home_path) is not None:
@@ -76,7 +77,7 @@ def _revoke_checks(envelope: dict, home: Path) -> Optional[str]:
     issuer_box = envelope.get("issuer_box_id")
     if not box_registry._valid_id(issuer_box):
         return "bad_issuer_box"
-    why = box_key.diagnose(envelope, issuer_box, home)
+    why = box_key.diagnose(envelope, member_box.issuer_pin_name(issuer_box, home), home)
     if why is not None:
         return suite_grant._bad_signature_reason(why)
     if (

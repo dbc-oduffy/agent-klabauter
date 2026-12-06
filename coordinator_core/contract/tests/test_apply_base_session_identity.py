@@ -185,10 +185,70 @@ def test_cold_resolution_walks_the_ladder_in_precedence_order(monkeypatch: pytes
     assert apply_base.resolve_explicit_session_id(None) == expected
 
 
-def test_cold_resolution_returns_none_with_no_identity_anywhere(monkeypatch: pytest.MonkeyPatch) -> None:
-    for var in apply_base.SESSION_ENV_READ_ORDER:
+def _clear_all_identity_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.session.core import NATIVE_SESSION_ENV_PRECEDENCE
+
+    for var in (*apply_base.SESSION_ENV_READ_ORDER, *NATIVE_SESSION_ENV_PRECEDENCE):
         monkeypatch.delenv(var, raising=False)
+
+
+def test_cold_resolution_returns_none_with_no_identity_anywhere(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_all_identity_env(monkeypatch)
     assert apply_base.resolve_explicit_session_id(None) is None
+
+
+def test_cold_resolution_falls_back_to_the_native_agent_session_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_all_identity_env(monkeypatch)
+    monkeypatch.setenv("COORDINATOR_AGENT_SESSION", _CALLING_SESSION_SID)
+    assert apply_base.resolve_explicit_session_id(None) == _CALLING_SESSION_SID
+
+
+def test_cold_native_slot_with_an_opaque_id_is_canonicalized(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.session.core import canonical_session_env_value
+
+    _clear_all_identity_env(monkeypatch)
+    monkeypatch.setenv("COORDINATOR_AGENT_SESSION", "opaque-vibe-id")
+    monkeypatch.setenv("COORDINATOR_AGENT_VENDOR", "vibe")
+    resolved = apply_base.resolve_explicit_session_id(None)
+    assert resolved == canonical_session_env_value("COORDINATOR_AGENT_SESSION", "opaque-vibe-id")
+    assert resolved != "opaque-vibe-id"
+
+
+def test_cold_claude_slot_outranks_the_native_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_all_identity_env(monkeypatch)
+    monkeypatch.setenv("COORDINATOR_AGENT_SESSION", _SERVER_OWNER_SID)
+    monkeypatch.setenv("CLAUDE_SESSION_ID", _CALLING_SESSION_SID)
+    assert apply_base.resolve_explicit_session_id(None) == _CALLING_SESSION_SID
+
+
+def test_warm_with_nothing_carried_refuses_even_with_the_native_slot_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_all_identity_env(monkeypatch)
+    monkeypatch.setenv("COORDINATOR_AGENT_SESSION", _SERVER_OWNER_SID)
+    with warm_served_request(True):
+        assert apply_base.resolve_explicit_session_id(None) is None
+
+
+_SIX_APPLY_MODULES = (
+    "backlog_grind_assemble",
+    "baton_assemble",
+    "consolidate_assemble",
+    "execute_plan_assemble",
+    "merge_assemble",
+    "pickup_assemble",
+)
+
+
+@pytest.mark.parametrize("module_name", _SIX_APPLY_MODULES)
+def test_each_apply_module_resolves_with_only_the_native_agent_session(
+    module_name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+
+    mod = importlib.import_module(f"coordinator_core.{module_name}.apply")
+    resolver = getattr(mod, "_resolve_explicit_session_id", None) or apply_base.resolve_explicit_session_id
+    _clear_all_identity_env(monkeypatch)
+    monkeypatch.setenv("COORDINATOR_AGENT_SESSION", _CALLING_SESSION_SID)
+    assert resolver(None) == _CALLING_SESSION_SID
 
 
 def test_record_ledger_entry_gates_on_unresolvable_committer(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path) -> None:

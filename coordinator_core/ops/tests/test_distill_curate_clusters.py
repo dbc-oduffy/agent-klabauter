@@ -39,10 +39,10 @@ def test_kebab_slug_already_canonical_keeps() -> None:
 
 
 def test_dotted_namespace_normalizes() -> None:
-    result = curate_clusters({"claude-klabauter.ops.fleet-archival": 4})
+    result = curate_clusters({"agent-klabauter.ops.fleet-archival": 4})
     v = result["verdicts"][0]
     assert v["verdict"] == "normalize"
-    assert v["canonical_slug"] == "claude-klabauter-ops-fleet-archival"
+    assert v["canonical_slug"] == "agent-klabauter-ops-fleet-archival"
 
 
 def test_title_case_prose_normalizes() -> None:
@@ -171,7 +171,7 @@ def test_determinism_same_input_twice_identical_output() -> None:
         "performance-analysis": 2,
         "N/A": 2,
         "meta": 1,
-        "claude-klabauter.ops.fleet-archival": 4,
+        "agent-klabauter.ops.fleet-archival": 4,
         "Hook contract model": 3,
         "distillation-log-schema": 1,
     }

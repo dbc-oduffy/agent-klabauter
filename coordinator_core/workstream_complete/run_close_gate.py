@@ -147,6 +147,7 @@ def compute_run_close_gate(
         )
 
     plan_cache: dict[str, dict[str, Any]] = {}
+    delivered_cache: dict[str, set[str]] = {}
     ship_directives = [d for d in directives if str(d.get("id") or "").startswith(_SHIP_PREFIX)]
 
     def _paid(leg: str, close: Any) -> bool:
@@ -154,7 +155,14 @@ def compute_run_close_gate(
         return result is not None and result.status in run_close.DISCHARGING_STATUSES
 
     def _ship_eligible(directive: dict[str, Any], close: Any) -> bool:
-        return _suffix(directive, _SHIP_PREFIX) in {posixpath.basename(b) for b in close.claimed_batons}
+        from coordinator_core.ops.dispatch_emit.run_close_baton_ship import split_delivered
+
+        if close.run_id not in delivered_cache:
+            delivered_cache[close.run_id] = {
+                posixpath.basename(b)
+                for b in split_delivered(Path(root), close.run_id, close.plan_rel, close.claimed_batons)[0]
+            }
+        return _suffix(directive, _SHIP_PREFIX) in delivered_cache[close.run_id]
 
     def _ship_left_undischarged() -> bool:
         return any(

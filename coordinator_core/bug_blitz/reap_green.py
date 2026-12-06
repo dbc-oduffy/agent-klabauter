@@ -116,9 +116,18 @@ def _run_chunk(
 
 def _no_head_reason(repo_root: Path, files: list[str]) -> str:
     """Why no pytest head was admitted: the unresolved pin's defect when the repo declares one."""
-    from coordinator_core.ops.dispatch_emit.interpreter_pin import resolve_targeted_test_python
+    from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect, is_foreign, resolve_targeted_test_python
 
-    defect = resolve_targeted_test_python(repo_root).defect if all(targeted_run._is_py(f) for f in files) else None
+    if not all(targeted_run._is_py(f) for f in files):
+        return "no pytest head admitted"
+    defect = resolve_targeted_test_python(repo_root).defect
+    if defect is None and is_foreign(repo_root):
+        from coordinator_core.pyresolve import pytest_python
+
+        try:
+            pytest_python(repo_root)
+        except InterpreterPinDefect as exc:
+            defect = str(exc)
     return f"pinned interpreter unresolved: {defect}" if defect else "no pytest head admitted"
 
 

@@ -35,7 +35,7 @@ _ROOT_EXPR = "\x01_repoRoot\x01"
 
 
 def test_the_executor_prompt_anchors_to_the_runtime_root_never_a_literal() -> None:
-    prompt = _row_prompt(_row(), "docs/plans/p.md", _context("/home/user/claude-klabauter"))
+    prompt = _row_prompt(_row(), "docs/plans/p.md", _context("/home/user/agent-klabauter"))
     assert f"Repo root: {_ROOT_EXPR}" in prompt
     assert "NOT necessarily the directory you start in" in prompt
     assert f"run `cd {_ROOT_EXPR}` as its own standalone Bash call" in prompt

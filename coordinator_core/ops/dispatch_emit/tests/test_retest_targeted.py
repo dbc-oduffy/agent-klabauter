@@ -242,6 +242,7 @@ def test_covered_excludes_plan_evidence_sidecar_tracked_or_new(repo) -> None:
 
 
 def _declare(repo: Path, **keys: str) -> None:
+    keys = {"targeted_test_python": f'"{Path(sys.executable).as_posix()}"', **keys}
     body = "".join(f"{k}: {v}\n" for k, v in keys.items())
     (repo / "coordinator.local.md").write_text(f"---\n{body}---\n", encoding="utf-8")
 
@@ -869,6 +870,71 @@ def test_launch_plan_fast_cmd_keep_tier_changes_base_only(repo, monkeypatch: pyt
     assert len(dropped[1]) == (3 if conflicting else 1)
 
 
+def _distinct_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    from coordinator_core.ops.dispatch_emit import interpreter_pin as ti
+
+    fake = tmp_path / "pinbin" / "py"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setattr(ti, "_imports_pytest", lambda cmd: True)
+    return fake.as_posix()
+
+
+def test_launch_plan_foreign_unresolved_or_absent_pin_returns_the_defect_never_the_engine_interpreter(repo, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import interpreter_pin
+
+    monkeypatch.setattr(interpreter_pin, "_path_python", lambda name: None)
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "run.py").write_text("", encoding="utf-8")
+    for keys in ({"targeted_test_python": '"machine-local:no.such.key.c2"'}, {}):
+        _declare(repo, targeted_test_launcher="scripts/run.py -q", **keys)
+        if not keys:
+            (repo / "coordinator.local.md").write_text("---\ntargeted_test_launcher: scripts/run.py -q\n---\n", encoding="utf-8")
+        plan = retest_targeted._launch_plan(repo, ["test_a.py"])
+        assert isinstance(plan, str) and "interpreter-pin-defect" in plan and "targeted_test_python" in plan
+
+
+def test_launch_plan_foreign_launcher_arm_runs_under_the_distinct_pin(repo, tmp_path, monkeypatch) -> None:
+    pin = _distinct_pin(tmp_path, monkeypatch)
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "run.py").write_text("", encoding="utf-8")
+    _declare(repo, targeted_test_launcher="scripts/run.py -q", targeted_test_python=f'"{pin}"')
+    base, _groups = retest_targeted._launch_plan(repo, ["test_a.py"])
+    assert base[0] == pin != sys.executable
+
+
+def test_launch_plan_foreign_fast_cmd_bare_python_becomes_the_pin_or_the_defect(repo, tmp_path, monkeypatch) -> None:
+    pin = _distinct_pin(tmp_path, monkeypatch)
+    monkeypatch.delenv("COORDINATOR_FAST_TEST_CMD")
+    _declare(repo, fast_test_cmd='"python -m pytest -q"', targeted_test_python=f'"{pin}"')
+    base, _groups = retest_targeted._launch_plan(repo, ["test_a.py"])
+    assert base[:3] == [pin, "-m", "pytest"]
+    _declare(repo, fast_test_cmd='"python -m pytest -q"', targeted_test_python='"machine-local:no.such.key.c2"')
+    plan = retest_targeted._launch_plan(repo, ["test_a.py"])
+    assert isinstance(plan, str) and "interpreter-pin-defect" in plan
+    (repo / "coordinator.local.md").write_text('---\nfast_test_cmd: "python -m pytest -q"\n---\n', encoding="utf-8")
+    from coordinator_core.ops.dispatch_emit import interpreter_pin
+
+    monkeypatch.setattr(interpreter_pin, "_path_python", lambda name: f"/path/{name}")
+    monkeypatch.setattr(interpreter_pin, "_imports_pytest", lambda cmd: True)
+    base, _groups = retest_targeted._launch_plan(repo, ["test_a.py"])
+    assert base[:3] == ["/path/python", "-m", "pytest"]
+
+
+def test_launch_plan_of_an_isolated_export_resolves_pin_and_foreignness_from_the_config_root(repo, tmp_path, monkeypatch) -> None:
+    export = repo / "scratch" / "warp" / "run1" / "export"
+    (export / "scripts").mkdir(parents=True)
+    (export / "scripts" / "run.py").write_text("", encoding="utf-8")
+    (repo / "coordinator_core").mkdir()
+    _declare(repo, targeted_test_launcher="scripts/run.py -q", targeted_test_python='"machine-local:no.such.key.c2"')
+    base, _groups = retest_targeted._launch_plan(export, ["test_a.py"])
+    assert base[0] == sys.executable
+    (repo / "coordinator_core").rmdir()
+    plan = retest_targeted._launch_plan(export, ["test_a.py"])
+    assert isinstance(plan, str) and "interpreter-pin-defect" in plan
+
+
 def test_launch_plan_unresolved_declared_launcher_returns_reason(repo) -> None:
     _declare(repo, targeted_test_launcher="scripts/missing.py")
     assert isinstance(retest_targeted._launch_plan(repo, ["test_a.py"]), str)
@@ -1071,7 +1137,7 @@ def test_covered_is_the_run_manifest_writes_not_foreign_dirt(repo, tmp_path: Pat
     assert set(record["covered"]) == {"test_a.py", "mine.py"}
 
 
-_STATE_INVARIANT = "coordinator_core/session/tests/test_machinery_paths.py"
+_STATE_INVARIANT = "coordinator_core/session/tests/test_machinery_paths_spawns.py"
 _STATE_NODE = _STATE_INVARIANT + "::test_every_tracked_state_first_segment_is_on_the_allowlist"
 
 

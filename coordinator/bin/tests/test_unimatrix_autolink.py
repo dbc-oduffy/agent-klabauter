@@ -3093,21 +3093,21 @@ def test_restart_box_with_no_matching_supervisor_says_none_found_and_spawns_noth
 class _FakeInstall:
     """Stands in for unimatrix-install: records calls and clears markers through the real marker shape."""
 
-    def __init__(self, sdir, trust=(True, "trusted 1 hook(s)"), agy_rc=0):
-        self.sdir, self.trust, self.agy_rc = sdir, trust, agy_rc
-        self.trust_calls, self.agy_calls = [], []
+    def __init__(self, sdir, rc_by_host=None, raises=None):
+        self.sdir, self.rc_by_host, self.raises = sdir, rc_by_host or {}, raises or {}
+        self.calls = []
 
-    def codex_hooks_path(self):
-        return self.sdir / "codex-hooks.json"
+    def main(self, argv, dest_dir=None, out=None):
+        self.calls.append((list(argv), dest_dir))
+        host = argv[argv.index("--hosts") + 1]
+        if host in self.raises:
+            raise self.raises[host]
+        rc = self.rc_by_host.get(host, 0)
+        print(f"{host} runtime ready" if not rc else f"{host} runtime: refused", file=out)
+        return rc
 
-    def trust_codex_hook(self, hp, timeout=30, *, dest_dir=None):
-        self.trust_calls.append((hp, dest_dir))
-        return self.trust
-
-    def enroll_agy_runtime(self, root, *, consent=False, check=False, dest_dir=None, out=None):
-        self.agy_calls.append((root, consent, dest_dir))
-        print("Agy runtime ready" if not self.agy_rc else "Agy runtime: refused", file=out)
-        return self.agy_rc
+    def hosts_called(self):
+        return [argv[argv.index("--hosts") + 1] for argv, _ in self.calls]
 
     def record_deferred_hosts(self, dest, deferred, cleared=()):
         data = json.loads((Path(dest) / "deferred-hosts.json").read_text(encoding="utf-8"))
@@ -3125,86 +3125,141 @@ def _marked_hosts(env):
     return json.loads((env.sdir / "deferred-hosts.json").read_text(encoding="utf-8"))["hosts"]
 
 
-def _replay(env, fake, present, clone_bin=None, say=None):
+def _which(present, augmented=()):
+    """A `which` finding `present` binaries on the bare PATH and `augmented` ones only on an explicit `path`."""
+    def which(name, path=None):
+        if name in present or (path is not None and name in augmented):
+            return f"/bin/{name}"
+        return None
+    return which
+
+
+def _replay(env, fake, present, augmented=(), say=None, clock=None):
     env.al._REPLAY_TRIED.clear()
     loads = []
+    kw = {"clock": clock} if clock else {}
     cleared = env.al.replay_deferred_hosts(
-        env.roster, which=lambda n: f"/bin/{n}" if n in present else None,
-        load_install=lambda: loads.append(1) or fake,
-        clone_bin=clone_bin or (lambda home: Path("/clone/coordinator/bin")), say=say or (lambda s: None))
+        env.roster, which=_which(present, augmented), load_install=lambda: loads.append(1) or fake,
+        say=say or (lambda s: None), **kw)
     return cleared, loads
 
 
-def test_replay_with_codex_arrived_trusts_once_leaves_agy_deferred_and_clears_codex(env):
-    _marker(env, {"codex": {"actions": ["codex-hook-trust"]}, "agy": {"actions": ["agy-plugin-install"]}})
+def _foreign_cases(env):
+    return [(s.id, s.binaries[0]) for s in env.al._host_registry().REGISTRY if s.foreign]
+
+
+def test_replay_covers_every_foreign_host_in_the_registry(env):
+    assert {h for h, _ in _foreign_cases(env)} == {"codex", "agy", "grok", "mistral", "muse"}
+
+
+@pytest.mark.parametrize("host", ["codex", "agy", "grok", "mistral", "muse"])
+def test_replay_enrols_a_staged_host_once_its_cli_appears_and_clears_the_marker(env, host):
+    binary = dict(_foreign_cases(env))[host]
+    _marker(env, {host: {"actions": ["runtime-enroll"]}, "other": {"actions": ["runtime-enroll"]}})
     fake = _FakeInstall(env.sdir)
-    cleared, loads = _replay(env, fake, {"codex"})
-    assert cleared == ["codex"] and len(fake.trust_calls) == 1 and fake.agy_calls == []
-    assert fake.trust_calls[0][1] == env.sdir
-    assert list(_marked_hosts(env)) == ["agy"]
+    cleared, loads = _replay(env, fake, set())
+    assert cleared == [] and loads == [] and host in _marked_hosts(env)
+    out = []
+    cleared, loads = _replay(env, fake, {binary}, say=out.append)
+    assert cleared == [host] and len(loads) == 1
+    assert fake.calls == [(["--enroll-runtime", "--hosts", host], env.sdir)]
+    assert list(_marked_hosts(env)) == ["other"]
+    assert any(f"{host} CLI arrived" in line for line in out)
+
+
+@pytest.mark.parametrize("host,action", [("codex", "codex-hook-trust"), ("agy", "agy-plugin-install")])
+def test_replay_takes_a_legacy_action_through_the_same_contract(env, host, action):
+    _marker(env, {host: {"actions": [action]}})
+    fake = _FakeInstall(env.sdir)
+    cleared, _ = _replay(env, fake, {host})
+    assert cleared == [host] and fake.hosts_called() == [host] and _marked_hosts(env) == {}
+
+
+def test_replay_ignores_a_legacy_action_on_the_wrong_host_and_a_non_foreign_host(env):
+    _marker(env, {"muse": {"actions": ["codex-hook-trust"]}, "claude": {"actions": ["runtime-enroll"]}, "grok": {"actions": []}})
+    fake = _FakeInstall(env.sdir)
+    cleared, loads = _replay(env, fake, {"muse", "claude", "grok"})
+    assert cleared == [] and loads == [] and fake.calls == []
+
+
+def test_replay_finds_a_cli_only_on_the_dirs_a_login_agent_path_omits(env):
+    _marker(env, {"mistral": {"actions": ["runtime-enroll"]}})
+    fake = _FakeInstall(env.sdir)
+    cleared, _ = _replay(env, fake, set(), augmented={"vibe"})
+    assert cleared == ["mistral"] and fake.hosts_called() == ["mistral"]
+
+
+def test_replay_search_path_names_the_user_local_and_system_bin_dirs(env):
+    path = env.al._cli_search_path(Path("/h")).split(os.pathsep)
+    assert str(Path("/h") / ".local/bin") in path
+    if sys.platform != "win32":
+        assert "/opt/homebrew/bin" in path
+
+
+def test_replay_honours_a_recorded_skip_without_loading_install(env):
+    _marker(env, {"muse": {"actions": ["runtime-enroll"]}, "grok": {"actions": ["runtime-enroll"]}})
+    (env.sdir / "skipped-hosts.json").write_text(json.dumps({"hosts": ["muse"]}), encoding="utf-8")
+    fake = _FakeInstall(env.sdir)
+    cleared, _ = _replay(env, fake, {"muse", "grok"})
+    assert cleared == ["grok"] and fake.hosts_called() == ["grok"] and list(_marked_hosts(env)) == ["muse"]
+    only_skipped = _FakeInstall(env.sdir)
+    _marker(env, {"muse": {"actions": ["runtime-enroll"]}})
+    cleared, loads = _replay(env, only_skipped, {"muse"})
+    assert cleared == [] and loads == [] and only_skipped.calls == []
 
 
 def test_replay_with_no_marker_imports_and_spawns_nothing(env, monkeypatch):
     monkeypatch.setattr(env.al.subprocess, "Popen", lambda *a, **k: pytest.fail("spawned"))
     fake = _FakeInstall(env.sdir)
     cleared, loads = _replay(env, fake, {"codex", "agy"})
-    assert cleared == [] and loads == [] and fake.trust_calls == []
+    assert cleared == [] and loads == [] and fake.calls == []
 
 
-def test_replay_with_marker_but_no_arrived_cli_never_loads_install(env):
-    _marker(env, {"codex": {"actions": ["codex-hook-trust"]}})
-    fake = _FakeInstall(env.sdir)
-    cleared, loads = _replay(env, fake, set())
-    assert cleared == [] and loads == [] and "codex" in _marked_hosts(env)
-
-
-def test_replay_agy_enrolls_with_consent_from_the_clone_root_and_clears(env):
-    _marker(env, {"agy": {"actions": ["agy-plugin-install"]}})
-    fake = _FakeInstall(env.sdir)
-    cleared, _ = _replay(env, fake, {"agy"})
-    assert cleared == ["agy"] and _marked_hosts(env) == {}
-    root, consent, dest = fake.agy_calls[0]
-    assert Path(root) == Path("/clone") and consent is True and dest == env.sdir
-
-
-def test_replay_failure_keeps_the_entry_and_prints_one_stderr_line(env, capsys):
-    _marker(env, {"codex": {"actions": ["codex-hook-trust"]}})
-    fake = _FakeInstall(env.sdir, trust=(False, "codex hook trust failed: boom"))
-    cleared, _ = _replay(env, fake, {"codex"})
+def test_replay_failure_keeps_the_entry_prints_one_stderr_line_and_retries_next_pass(env, capsys):
+    _marker(env, {"muse": {"actions": ["runtime-enroll"]}})
+    fake = _FakeInstall(env.sdir, rc_by_host={"muse": 7})
+    now = [1000.0]
+    cleared, _ = _replay(env, fake, {"muse"}, clock=lambda: now[0])
     err = capsys.readouterr().err.strip().splitlines()
-    assert cleared == [] and "codex" in _marked_hosts(env)
-    assert len(err) == 1 and "retried next login" in err[0] and "boom" in err[0]
+    assert cleared == [] and "muse" in _marked_hosts(env)
+    assert len(err) == 1 and "retried next pass" in err[0] and "refused" in err[0]
+    fake.rc_by_host.clear()
+    now[0] += env.al.REPLAY_RETRY_SECONDS + 1
+    cleared = env.al.replay_deferred_hosts(env.roster, which=_which({"muse"}), load_install=lambda: fake,
+                                           say=lambda s: None, clock=lambda: now[0])
+    assert cleared == ["muse"] and _marked_hosts(env) == {} and fake.hosts_called() == ["muse", "muse"]
 
 
-def test_replay_agy_refusal_keeps_the_entry(env, capsys):
-    _marker(env, {"agy": {"actions": ["agy-plugin-install"]}})
-    fake = _FakeInstall(env.sdir, agy_rc=7)
-    cleared, _ = _replay(env, fake, {"agy"})
-    assert cleared == [] and "agy" in _marked_hosts(env)
-    assert len(capsys.readouterr().err.strip().splitlines()) == 1
+def test_replay_one_host_raising_or_exiting_never_stops_the_next(env, capsys):
+    _marker(env, {h: {"actions": ["runtime-enroll"]} for h in ("codex", "agy", "grok")})
+    fake = _FakeInstall(env.sdir, raises={"codex": RuntimeError("boom"), "agy": SystemExit(2)})
+    cleared, _ = _replay(env, fake, {"codex", "agy", "grok"})
+    err = capsys.readouterr().err.strip().splitlines()
+    assert cleared == ["grok"] and len(err) == 2
+    assert sorted(_marked_hosts(env)) == ["agy", "codex"]
 
 
-def test_replay_tries_a_host_once_per_process(env):
-    _marker(env, {"codex": {"actions": ["codex-hook-trust"]}})
-    fake = _FakeInstall(env.sdir, trust=(False, "nope"))
+def test_replay_tries_a_host_once_inside_the_retry_window(env):
+    _marker(env, {"codex": {"actions": ["runtime-enroll"]}})
+    fake = _FakeInstall(env.sdir, rc_by_host={"codex": 7})
     env.al._REPLAY_TRIED.clear()
     for _ in range(3):
-        env.al.replay_deferred_hosts(env.roster, which=lambda n: "/bin/codex", load_install=lambda: fake, say=lambda s: None)
-    assert len(fake.trust_calls) == 1
+        env.al.replay_deferred_hosts(env.roster, which=_which({"codex"}), load_install=lambda: fake, say=lambda s: None)
+    assert len(fake.calls) == 1
 
 
 def test_link_pass_replays_before_linking_through_the_production_entry(env, monkeypatch):
-    _marker(env, {"codex": {"actions": ["codex-hook-trust"]}})
+    _marker(env, {"muse": {"actions": ["runtime-enroll"]}})
     fake = _FakeInstall(env.sdir)
     env.al._REPLAY_TRIED.clear()
     import shutil
-    monkeypatch.setattr(shutil, "which", lambda n: "/bin/codex" if n == "codex" else None)
+    monkeypatch.setattr(shutil, "which", _which({"muse"}))
     monkeypatch.setattr(env.al, "_load_install", lambda: fake)
     monkeypatch.setattr(env.al, "refresh_installed_copies", lambda *a, **k: [])
     out = []
     env.al.link_pass(out=out.append, roster=env.roster, boxes=["machine-a"], spawn=Spawner(), probe_fn=ok)
-    assert len(fake.trust_calls) == 1 and _marked_hosts(env) == {}
-    assert any("codex CLI arrived" in line for line in out)
+    assert fake.hosts_called() == ["muse"] and _marked_hosts(env) == {}
+    assert any("muse CLI arrived" in line for line in out)
 
 
 def test_agy_replay_over_staged_hooks_leaves_exactly_one_sessionstart_registration(env, tmp_path):
@@ -3215,9 +3270,9 @@ def test_agy_replay_over_staged_hooks_leaves_exactly_one_sessionstart_registrati
     assert inst.seed_agy_hook(hp, env.sdir, str(root)) == "created"  # the pre-stage leg
 
     class _Enrolling(_FakeInstall):
-        def enroll_agy_runtime(self, root, *, consent=False, check=False, dest_dir=None, out=None):
-            inst.seed_agy_hook(hp, dest_dir, str(root))  # the replay's real hook step
-            return super().enroll_agy_runtime(root, consent=consent, dest_dir=dest_dir, out=out)
+        def main(self, argv, dest_dir=None, out=None):
+            inst.seed_agy_hook(hp, dest_dir, str(root))
+            return super().main(argv, dest_dir=dest_dir, out=out)
 
     _marker(env, {"agy": {"actions": ["agy-plugin-install"]}})
     cleared, _ = _replay(env, _Enrolling(env.sdir), {"agy"})
@@ -3253,10 +3308,11 @@ def _agy_enroll_rig(inst, tmp_path, monkeypatch, mcp_bytes):
     monkeypatch.setattr(inst, "_write_agy_plugin_tree", lambda ns, out, dest: True)
     monkeypatch.setattr(inst, "agy_sidecars_dir", lambda: tmp_path / "agy" / "sidecars")
     monkeypatch.setattr(inst, "agy_rules_path", lambda: tmp_path / "agy" / "GEMINI.md")
-    monkeypatch.setattr(inst, "render_peer_doctrine", lambda dest: "")
+    monkeypatch.setattr(inst, "render_peer_doctrine", lambda *a, **k: "")
     monkeypatch.setattr(inst, "_seed_standing_doctrine", lambda *a, **k: [])
     for name in _AGY_SEED_STUBS:
         monkeypatch.setattr(inst, name, lambda *a, **k: "created")
+    monkeypatch.setattr(inst, "register_agy_plugin", lambda *a, **k: types.SimpleNamespace(status="current", ok=True))
     return cfg
 
 
@@ -3306,4 +3362,4 @@ def test_enroll_agy_runtime_never_reports_ready_over_an_empty_mcp_config(tmp_pat
 def test_replay_marker_name_and_actions_mirror_the_installers(env):
     inst = load("unimatrix-install")
     assert env.al.DEFERRED_HOSTS_FILE == inst.DEFERRED_HOSTS_FILE
-    assert set(env.al.HOST_REPLAYS) == {"codex-hook-trust", "agy-plugin-install"}
+    assert all(env.al.HOST_REPLAYS[a] == h for h, acts in inst.DEFERRED_ACTIONS.items() for a in acts if a in env.al.HOST_REPLAYS)

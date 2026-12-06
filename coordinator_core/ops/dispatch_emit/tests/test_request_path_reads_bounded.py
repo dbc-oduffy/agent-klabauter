@@ -1,10 +1,9 @@
-"""Request-path reads in the halted-withheld index and the UE marker walk stop at the read deadline."""
+"""Request-path reads in the halted-withheld index stop at the read deadline."""
 from __future__ import annotations
 
 import json
 
 from coordinator_core.ops.dispatch_emit import halted_withheld_index as idx
-from coordinator_core.ops.dispatch_emit import ue_route_source as ue
 from pathlib import Path
 import pytest
 
@@ -54,45 +53,3 @@ def test_run_ids_stop_at_the_deadline(tmp_path: Path, monkeypatch: pytest.Monkey
     _seed_index(tmp_path)
     monkeypatch.setattr(idx, "_clock", _Clock(idx.READ_DEADLINE_SECS * 10))
     assert idx.run_ids(tmp_path) == []
-
-
-def _tree(tmp_path) -> None:
-    (tmp_path / "a").mkdir()
-    (tmp_path / "b").mkdir()
-    (tmp_path / "b" / "G.uproject").write_text("{}", encoding="utf-8")
-
-
-def test_marker_found_when_healthy(tmp_path: Path) -> None:
-    _tree(tmp_path)
-    assert ue._has_ue_marker(str(tmp_path), 0) is True
-
-
-def test_marker_walk_returns_false_past_the_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _tree(tmp_path)
-    monkeypatch.setattr(ue, "_clock", _Clock(ue.READ_DEADLINE_SECS * 10))
-    assert ue._has_ue_marker(str(tmp_path), 0) is False
-
-
-def test_marker_walk_neither_reads_past_nor_descends_an_oversized_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ue, "_MAX_DIR_ENTRIES", 4)
-    data = tmp_path / "raw_sources"
-    data.mkdir()
-    for i in range(5):
-        (data / f"p{i}.jpg").write_text("")
-    (data / "deep").mkdir()
-    (data / "deep" / "Game.uproject").write_text("")
-    assert ue._has_ue_marker(str(tmp_path), 0) is False
-
-
-def test_marker_walk_stops_at_the_total_entry_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ue, "_MAX_TOTAL_ENTRIES", 3)
-    for name in ("a", "b", "c"):
-        (tmp_path / name).mkdir()
-    (tmp_path / "c" / "Game.uproject").write_text("")
-    assert ue._has_ue_marker(str(tmp_path), 0) is False
-
-
-def test_marker_in_a_small_tree_still_found(tmp_path: Path) -> None:
-    (tmp_path / "Plugins" / "P").mkdir(parents=True)
-    (tmp_path / "Plugins" / "P" / "P.uplugin").write_text("")
-    assert ue._has_ue_marker(str(tmp_path), 0) is True

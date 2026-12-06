@@ -385,7 +385,7 @@ def discover_guard_names() -> Tuple[List[str], List[str]]:
     `write_guards/tests/test_guard_registry_manifest.py`, the CI-visible half
     (a manifest mismatch fails a test instead of vanishing quietly) — that test
     only catches import failures reproducible in CI; an environment-dependent
-    one (unresolvable claude-klabauter root, missing dependency, a Windows-only import
+    one (unresolvable agent-klabauter root, missing dependency, a Windows-only import
     quirk on one operator's machine) is exactly what this runtime signal is for.
     """
     guards, import_failed = _discover_guards_full()

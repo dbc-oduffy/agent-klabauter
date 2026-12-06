@@ -34,7 +34,7 @@ KEEP_PUBLISH_CLONE = "publish-clone"
 #: publish clone of each registered mirror. `keep_paths` resolves each name to concrete paths.
 KEEP_SET = (KEEP_PUBLISH_ENGINE, KEEP_CLEAN_MIRROR, KEEP_PUBLISH_CLONE)
 
-_PUBLISH_ENGINE_DIRNAME = "claude-klabauter-publish-engine"
+_PUBLISH_ENGINE_DIRNAME = "agent-klabauter-publish-engine"
 _PUBLISH_MIRRORS_PREFIX = "publish.mirrors."
 _PUBLISH_MIRROR_PATH_SUFFIX = ".path"
 _REPOS_PREFIX = "repos."

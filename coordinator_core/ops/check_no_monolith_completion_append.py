@@ -31,7 +31,7 @@ Six allowed exceptions (excluded from firing), evaluated per matched line:
      `/hooks/scripts/tests/` (that dir stayed DoE-resident post-2026-07-22
      executable-surface migration and no longer holds this tripwire's own
      Python/JS self-tests, which now live at `coordinator/tests/` and
-     `coordinator/bin/tests/` under claude-klabauter) to the general `/tests/` segment
+     `coordinator/bin/tests/` under agent-klabauter) to the general `/tests/` segment
      so it still matches both post-migration locations without hardcoding
      either one by name. This is deliberately a broad, path-only check —
      evaluated against the file's own path, never the matched line's content
@@ -71,15 +71,15 @@ Negative-spec:
     - Directory scan is the bash oracle's original five discovery-surface
       subdirs (`skills`, `commands`, `agents`, `pipelines`, `hooks`) PLUS the
       four executable-surface subdirs the 2026-07-22 executable-surface
-      migration actually populated under a claude-klabauter-side `--root`
+      migration actually populated under a agent-klabauter-side `--root`
       (`bin`, `lib`, `scripts`, `tests`) — each only included if it exists,
       mirroring the bash SEARCH_DIRS population loop. The discovery-surface
       five stayed DoE-resident (coordinator-claude) post-migration and so
-      never exist under claude-klabauter's own `coordinator/`; the four
+      never exist under agent-klabauter's own `coordinator/`; the four
       executable-surface dirs are where a monolith-append write would
       actually land on THIS side of the split. Both sets are named so a
       caller pointing `--root` at either a DoE-resident (co-located, pre-
-      split) tree or a claude-klabauter-resident (post-split) tree gets a live scan
+      split) tree or a agent-klabauter-resident (post-split) tree gets a live scan
       either way — this is additive, not a replacement of the original list.
     - Exit code 2 fires on: unknown/malformed CLI arg, `--root` given no
       value, or a resolved root that isn't a directory. Exit 2 ALSO fires
@@ -223,7 +223,7 @@ def main(argv: List[str]) -> int:
     if root is None:
         print(
             "Error: --root is required (no script-relative default in the "
-            "claude-klabauter-side port)",
+            "agent-klabauter-side port)",
             file=sys.stderr,
         )
         return 2

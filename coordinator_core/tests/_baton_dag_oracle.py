@@ -22,7 +22,7 @@ via a different code path (tiered filesystem resolution vs. this module's pure
 string/dict normalization).
 
 DR-242 (`docs/decisions/DR-242-successor-named-child-is-not-evidence-of-succ.md`,
-Claude-klabauter) added `claimed_or_shipped` / `claimed_or_shipped_at_path`: a
+Agent-klabauter) added `claimed_or_shipped` / `claimed_or_shipped_at_path`: a
 succession sweep may not treat a successor-named child's existence, alone, as
 evidence the named parent was superseded — it must independently verify the
 parent was, at some point, claimed or reached a terminal `deployment_state`.
@@ -54,9 +54,9 @@ were wrong, and checked at the point of use they fall over immediately:
   - `claimed_or_shipped` is defined NOWHERE in the coordinator-content-repo clone; the only
     matches there are a `state/cockpit-emission.json` blob and two archived
     memos that merely mention the name. No code consumes this module outside
-    claude-klabauter.
-  - `f2fefa23` is a claude-klabauter commit ("C6: one pointer-normalization seam
-    for the six on-disk encodings"), not a DoE one. The header credited claude-klabauter's
+    agent-klabauter.
+  - `f2fefa23` is a agent-klabauter commit ("C6: one pointer-normalization seam
+    for the six on-disk encodings"), not a DoE one. The header credited agent-klabauter's
     own commit to DoE and asserted a relocation that never happened.
 
 The cost was real, not theoretical: a 2026-07-29 fix to `_frontmatter` was

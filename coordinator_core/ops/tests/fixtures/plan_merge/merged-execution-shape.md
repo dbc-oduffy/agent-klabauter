@@ -18,7 +18,7 @@ supersedes_execution_of:
   - docs/plans/2026-07-29-duty-of-care-the-liveness-gate-and-the-l.md
 predecessor_handoff: state/handoffs/2026-07-29_184517_confinement-band-split-ready-to-execute.md
 scope:
-  - <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/
+  - <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/
   - state/audits/ (coordinator-content-repo, measurement rows only)
 agent_sessions:
   - "23662891-fb27-4e41-af3f-7c6ed6721fec|working|2026-07-29T19:37:37Z"
@@ -66,7 +66,7 @@ Deferred, not cancelled, and must not be reported as covered.
 
 Verified against disk and git at authoring time, not carried from either handoff.
 
-- **The claude-klabauter working tree is clean across `coordinator_core/bash_guards/`.** Both
+- **The agent-klabauter working tree is clean across `coordinator_core/bash_guards/`.** Both
   handoffs park scope around a peer's uncommitted work in `dispatch_checks.py`,
   `guard_multiprobe_banner.py`, and `_alternative_liveness.py`. That work has landed. The
   "parked pending transfer" reason is spent.
@@ -119,7 +119,7 @@ converts a serialization into a fan-out at zero extra cost.
 **F3 — `DoC-C5`'s revert already happened, and the merged shape must schedule the *restore*, not
 the handover.** DoC-C5 captured finished, tested promotions to the two confinement modules as a
 diff and then reverted them (`git checkout --` on four paths) so a peer would inherit a clean
-tree. The audit says plainly: *"None of it is in claude-klabauter's working tree anymore. This
+tree. The audit says plainly: *"None of it is in agent-klabauter's working tree anymore. This
 document is the only surviving record."* Under one execution shape there is no peer and no tree to
 keep clean — that revert was pure waste, and leaving the row as written strands working code in a
 markdown fence. **The merged shape re-applies the captured diff** (row M9, folded into M8). Cheap:
@@ -172,7 +172,7 @@ declined, M7 collapses back into M5 and the plan runs one wave longer.
 
 ## The wave shape
 
-All code lands in one shared claude-klabauter working tree. No worktrees. Parallelism is bounded
+All code lands in one shared agent-klabauter working tree. No worktrees. Parallelism is bounded
 by **file-scope disjointness**, and every wave below is a set of lanes with pairwise-disjoint
 file scopes. Agents edit only; the EM commits per lane with a path-limited commit.
 
@@ -187,7 +187,7 @@ from.
 | α | **M1** — three-band chain split + two guard extractions | `dispatch.py`, `dispatch_checks.py` *(extraction only)*, new `guard_offer_git_c.py`, new `guard_head_tail_rewrite.py`, delete `tests/test_hard_denies_precede_rewrites.py` | CBS-C1 + DoC-C9 + F9 widening |
 | β | **M2** — tokenizer: resolve-once entry point, `find_git_segment`, classified wrapper table | `_command_tokenizer.py` | CBS-C2 *(tokenizer half)* + CBS-C5 *(API half)* + CBS-C3 *(table half)* |
 | γ | **M3** — drop the head/tail fork without recognizing the upstream generator | `guard_plumbing_and_loops.py` | DoC-C11 |
-| δ | **M4** — re-derive the grep guard's target class over the 69,329-command corpus; return verdict (a) rewrite here / (b) belongs in the peer's answerer / (c) row dies | coordinator-content-repo `state/audits/` only — **read-only on claude-klabauter** | DoC-C10 |
+| δ | **M4** — re-derive the grep guard's target class over the 69,329-command corpus; return verdict (a) rewrite here / (b) belongs in the peer's answerer / (c) row dies | coordinator-content-repo `state/audits/` only — **read-only on agent-klabauter** | DoC-C10 |
 
 M1 is the longest lane and sets the wave. M4 is in a different repo and cannot collide with
 anything.
@@ -260,7 +260,7 @@ costume. The escalation route is mandatory.
   satisfy it (§ Reconcile ask 1). A band assignment that cannot satisfy the gate is a finding, not
   a reason to weaken the gate.
 - **The override-unreachability boundary holds**, pinned by
-  `tests/test_override_unreachability_boundary.py` (claude-klabauter) and
+  `tests/test_override_unreachability_boundary.py` (agent-klabauter) and
   `coordinator/tests/test_bash_guard_hook_stays_per_event.py` (coordinator-content-repo). CBS AC-9.
 - **Before trusting any run of the liveness gate**, run `git status --porcelain` scoped to
   `_alternative_liveness.py` and its test file. That module has previously produced four different
@@ -303,7 +303,7 @@ crossed by an executor working from this document alone:
 - id: M1
   title: Split the chain into three bands and extract check_offer_git_c and check_head_tail_plumbing_rewrite into their own modules
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/dispatch.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/dispatch.py
   queue_scope: project
   deferred: false
   body: |
@@ -335,7 +335,7 @@ crossed by an executor working from this document alone:
 - id: M2
   title: Extend _command_tokenizer.py with the resolve-once entry point, find_git_segment, and the classified wrapper table
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/_command_tokenizer.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/_command_tokenizer.py
   queue_scope: project
   deferred: false
   body: |
@@ -366,7 +366,7 @@ crossed by an executor working from this document alone:
 - id: M3
   title: Drop the head/tail fork without needing to recognize the upstream generator
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_plumbing_and_loops.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_plumbing_and_loops.py
   queue_scope: project
   deferred: false
   body: |
@@ -382,7 +382,7 @@ crossed by an executor working from this document alone:
     Wave 1, lane delta. DoC-C10's measurement precondition, run as its own row
     because its outcome decides whether M10 carries a grep row at all.
 
-    Read-only on claude-klabauter. Re-derive (grep-shaped traffic) MINUS (what
+    Read-only on agent-klabauter. Re-derive (grep-shaped traffic) MINUS (what
     search.answer already answers). The numbers exist: the answerer's docstring
     states 14.65% coverage against the rewrite's 1.068%. Return one of:
     (a) the residue is worth a rewrite in this guard;
@@ -393,7 +393,7 @@ crossed by an executor working from this document alone:
 - id: M5
   title: Thread resolve-once through evaluate_payload_json and migrate cohort A's seven legacy guards
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/dispatch_checks.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/dispatch_checks.py
   queue_scope: project
   deferred: false
   body: |
@@ -421,7 +421,7 @@ crossed by an executor working from this document alone:
 - id: M6
   title: Consume find_git_segment so prefix1 and git_prefix derive from one walk
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_offer_git_c.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_offer_git_c.py
   queue_scope: project
   deferred: false
   body: |
@@ -437,7 +437,7 @@ crossed by an executor working from this document alone:
 - id: M7
   title: Short-circuit the head slice, bound the tail slice, and stop eating shell redirections as path operands
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_head_tail_rewrite.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_head_tail_rewrite.py
   queue_scope: project
   deferred: false
   body: |
@@ -459,7 +459,7 @@ crossed by an executor working from this document alone:
 - id: M8
   title: Delete the five hand-maintained wrapper-walk copies, and restore the reverted ladder-tail promotions
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/
   queue_scope: project
   deferred: false
   body: |
@@ -481,7 +481,7 @@ crossed by an executor working from this document alone:
 - id: M10
   title: Execute the ladder promotions on the three advisory guard modules
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_grep_via_bash.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/guard_grep_via_bash.py
   queue_scope: project
   deferred: false
   pm_approved: true
@@ -495,7 +495,7 @@ crossed by an executor working from this document alone:
     (1959a8266, 232be2ee1) -- this executes cold from it.
 
     The stale "there is no harness-native zero-fork search" claim in the grep
-    guard's own message was already corrected (claude-klabauter 6f3ae246), so the
+    guard's own message was already corrected (agent-klabauter 6f3ae246), so the
     blocking reason this row originally carried is discharged.
 
     Consumes M4's verdict, WHICH IS IN: **(c) -- the row dies.** M4 landed
@@ -547,7 +547,7 @@ crossed by an executor working from this document alone:
 - id: M11
   title: Address the override line to the EM only — a subagent gets an escalation route, never a switch to flip
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/
   queue_scope: project
   deferred: true
   pm_approved: true
@@ -587,7 +587,7 @@ crossed by an executor working from this document alone:
 - id: M12
   title: Build the rung ratchet — regression prevention only; it does NOT discharge the ladder
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/
   queue_scope: project
   deferred: true
   pm_approved: false
@@ -623,7 +623,7 @@ crossed by an executor working from this document alone:
 - id: M14
   title: Extend M1's extraction to the rest of dispatch_checks.py's advisory tail
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/dispatch_checks.py
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/dispatch_checks.py
   queue_scope: project
   deferred: false
   pm_approved: false
@@ -660,7 +660,7 @@ crossed by an executor working from this document alone:
 - id: M15
   title: Convert this session's guard modules' message construction to the AlternativeRecord type
   change_kind: code-edit
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/
   queue_scope: project
   deferred: true
   pm_approved: false
@@ -719,7 +719,7 @@ crossed by an executor working from this document alone:
 - id: M13
   title: code-reviewer pass over the combined merged diff
   change_kind: verification
-  surface: <CLAUDE_KLABAUTER_ROOT>/coordinator_core/bash_guards/
+  surface: <AGENT_KLABAUTER_ROOT>/coordinator_core/bash_guards/
   queue_scope: project
   deferred: false
   body: |

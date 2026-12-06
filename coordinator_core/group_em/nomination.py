@@ -20,9 +20,9 @@ shape and repo-key derivation are mirrored from the reference script above, not 
 
 NEGATIVE SPEC -- what this deliberately does NOT do:
 
-  - It NEVER refuses. Group EM standing is taken, not requested (DoE doctrine): a live or
-    unregistered incumbent is displaced and reported in `displaced_holder*`; a positively dead
-    one (`live_reason: "pid_not_running"`) is also reported in `replaced_holder`.
+  - Either verified entry mode (home boot or explicit entry; DR-499, DR-804) displaces the network
+    holder, live or unregistered, on this box or another. Pending evidence preserves the incumbent.
+    A positively dead holder is also reported in `replaced_holder`.
 
   - Liveness is NEVER read off a pid recorded in the nomination record itself. See
     `state/lessons/2026-08-29-a-claim-records-pid-is-not-a-liveness-signal.yaml`: a pid captured
@@ -325,6 +325,8 @@ def box_holder(directory: Optional[Path] = None, now: Optional[float] = None) ->
 
 _GEM_SESSION_NAME = re.compile(r"^group-em-[0-9a-z]+$", re.IGNORECASE)
 _ENDED_STATUSES = frozenset({"ended", "dead", "exited", "stopped"})
+# trap: a teammate's registry name also matches `_GEM_SESSION_NAME`; it is never a holder.
+_TEAMMATE_NAMES = frozenset({"group-em-assistant"})
 
 
 def fleet_holder(
@@ -346,6 +348,14 @@ def fleet_holder(
     local = box_holder(directory, now)
     if local is not None and local["live"]:
         return {**local, "box_id": box_registry.local_box_id(), "remote": False}
+    return _remote_fleet_holder(local, directory, now, local_id)
+
+
+def _remote_fleet_holder(
+    local: Optional[dict], directory: Optional[Path], now: Optional[float],
+    local_id: Optional[str],
+) -> Optional[dict]:
+    """The remote-roster Group EM, from snapshot files only (never a spawn or ssh), else None."""
     base = directory if directory is not None else settings_home() / "state" / "group-em"
     try:
         snapshots = remote_roster.read_snapshot(base, now=now, local_id=local_id)
@@ -360,7 +370,11 @@ def fleet_holder(
             sid, name = session.get("session_id"), session.get("name")
             if not (isinstance(sid, str) and sid and isinstance(name, str)):
                 continue
-            if not _GEM_SESSION_NAME.match(name) or session.get("status") in _ENDED_STATUSES:
+            if (
+                not _GEM_SESSION_NAME.match(name)
+                or name.lower() in _TEAMMATE_NAMES
+                or session.get("status") in _ENDED_STATUSES
+            ):
                 continue
             hits.append((sid != local_sid, box_id, name, session))
     if not hits:
@@ -496,36 +510,35 @@ def claim(
     entry_kind: Optional[str] = None,
     now: Optional[float] = None,
 ) -> dict:
-    """Read the nomination record for `repo_root_str` and return a verdict -- never a unilateral
-    supersede of a LIVE holder, or one merely UNACCOUNTED FOR.
+    """Claim network standing after home-start or human-prompt authentication (DR-499, DR-804).
 
-    The one refusal: a claim with neither a `prompt_id` nor ``entry_kind="home-start"`` (or a
-    non-token session id) raises ``NotHumanEnteredError`` before any write. A `prompt_id` claim
+    A claim with neither a `prompt_id` nor ``entry_kind="home-start"`` (or a non-token
+    session id) raises ``NotHumanEnteredError`` before any write. A `prompt_id` claim
     stores `entry_evidence` `{status: pending, prompt_id, claimed_at}`. A home-start claim (no
     `prompt_id`; any other `entry_kind`, or both together, is refused) first asks
-    ``human_entry.home_start_refusal`` and stores `{kind: home-start, claimed_at}`. `entry_status`
-    verifies either at read time against the claimant's own transcript. Release paths
-    (stand-down) do not go through here.
+    ``human_entry.home_start_refusal`` and stores `{kind: home-start, claimed_at}`. Evidence that
+    `entry_status` already rejects raises ``NotHumanEnteredError``. With an incumbent, pending
+    proof leaves every standing record intact (``claimed`` False, ``entry_status`` "pending") and
+    the caller retries once the transcript lands. With no incumbent a pending claim is written.
 
-    Otherwise NEVER REFUSES. Group EM standing is taken, not requested: the last claimant holds it. A
-    record naming another session is overwritten whether that holder is live, dead or
-    unaccounted for, and the takeover is reported in ``displaced_holder`` /
-    ``displaced_holder_live`` / ``displaced`` (who was taken from, and whether still running --
-    a live one is owed a message). A holder whose pid is positively dead additionally fills
-    ``replaced_holder``. ``superseded_incumbent`` is retained as a key and is always None.
+    The network incumbent is read from this box's holder record and, on every claim, from the
+    remote-roster snapshot files (never an ssh). Verified evidence overwrites it whether live,
+    dead or unaccounted for, and the takeover is reported in ``displaced_holder`` /
+    ``displaced_holder_live`` / ``displaced``, each mapping carrying ``box_id``, ``session_id``
+    and ``live``. When both a live local holder and a remote one exist, ``displaced`` names the
+    remote and ``displaced_others`` lists the local in the same shape. A live displaced holder is
+    owed a release-watch notice from the caller. A holder whose pid is positively dead
+    additionally fills ``replaced_holder``; it is owed nothing. ``superseded_incumbent`` is
+    retained as a key and is always None.
     Result keys: ``{claimed, holder, already_held, superseded_incumbent, replaced_holder}``,
-    plus the three ``displaced*`` keys when another session was taken from.
+    plus ``displaced_holder``, ``displaced_holder_live``, ``displaced`` and ``displaced_others``
+    when another session was taken from. ``already_held`` means this box's holder record named
+    the claimant, and the claim refreshed it.
 
     `repo_root_str` is normalised (resolved to an absolute path) before use, matching the
     reference's own `_normalised_repo_root`.
 
-    `peer_name` and `nominated_by` are write-side-only fields (Review: overengineering-reviewer,
-    Finding 9, nit): neither is read by any branch of the five-case decision above -- claiming,
-    refusing, and replacing all turn on `session_id` and `is_live`'s verdict alone. They exist
-    here purely for on-disk format parity with `coordinator-content-repo:coordinator/bin/group-em-
-    nomination.py`, the OTHER writer of this same record shape (module docstring, line 1) --
-    dropping them would desync the two writers' record shape even though this reader never
-    consumes them. Do not "clean them up" as unused.
+    The write-side `peer_name` and `nominated_by` fields retain parity with the DoE writer.
     """
     if entry_kind is None:
         entry_evidence = pending_evidence(session_id, prompt_id, now)
@@ -536,60 +549,80 @@ def claim(
             f"session {session_id!r} has no registry row or transcript; nothing written"
         )
     repo_root = str(Path(repo_root_str).resolve())
-    existing = read_record(repo_root, directory)
+    local_id = box_registry.local_box_id()
+    box = box_holder(directory, now)
+    local = box or read_authoritative(repo_root, directory, now)
+    local_row = None
+    if local is not None:
+        liveness = LivenessResult(local["live"], local["live_reason"]) if box else is_live(local)
+        local_row = _displaced_row(local, local_id, liveness)
+    remote = _remote_fleet_holder(box, directory, now, local_id)
+    already_held = local_row is not None and local_row["session_id"] == session_id
+    displaced, others = None, []
+    if remote is not None:
+        displaced = _displaced_row(
+            {"session_id": remote["session_id"], "peer_name": remote["peer_name"]},
+            remote["box_id"], LivenessResult(True, remote["live_reason"]),
+        )
+        if local_row is not None and not already_held and local_row["live"]:
+            others = [local_row]
+    elif local_row is not None and not already_held:
+        displaced = local_row
 
-    if existing is None:
-        record = _build_record(repo_root, session_id, peer_name, nominated_by, note, entry_evidence)
-        _write_claim(repo_root, record, directory)
+    record = _build_record(repo_root, session_id, peer_name, nominated_by, note, entry_evidence)
+    record["box_id"] = local_id
+    verdict = entry_status(record, now, directory)
+    if verdict["status"] == "rejected":
+        reason = verdict.get("reason") or "entry-evidence-rejected"
+        raise NotHumanEnteredError(f"{human_entry.REFUSAL_MESSAGE} ({reason})")
+    incumbent = displaced or local_row
+    if incumbent is not None and verdict["status"] == "pending":
         return {
-            "claimed": True,
-            "holder": session_id,
+            "claimed": False,
+            "holder": incumbent["session_id"],
             "already_held": False,
             "superseded_incumbent": None,
             "replaced_holder": None,
+            "entry_status": "pending",
         }
 
-    incumbent_sid = str(existing.get("session_id") or "")
-    if incumbent_sid == session_id:
-        record = _build_record(repo_root, session_id, peer_name, nominated_by, note, entry_evidence)
-        _write_claim(repo_root, record, directory)
-        return {
-            "claimed": True,
-            "holder": session_id,
-            "already_held": True,
-            "superseded_incumbent": None,
-            "replaced_holder": None,
-        }
-
-    liveness = is_live(existing)
-    displaced = {
-        "session_id": incumbent_sid,
-        "peer_name": existing.get("peer_name"),
-        "nominated_at": existing.get("nominated_at"),
-        "nominated_by": existing.get("nominated_by"),
-        "live": liveness.live,
-        "live_reason": liveness.live_reason,
-    }
-    record = _build_record(repo_root, session_id, peer_name, nominated_by, note, entry_evidence)
-    record["displaced_holder"] = incumbent_sid
-    record["displaced_holder_live"] = liveness.live
-    replaced_holder = None
-    if liveness.live_reason == "pid_not_running":
-        replaced_holder = displaced
-        record["replaced_holder_session_id"] = incumbent_sid
-        record["replaced_holder_name"] = displaced["peer_name"]
-        record["replaced_nominated_at"] = displaced["nominated_at"]
-        record["replaced_live_reason"] = liveness.live_reason
-    _write_claim(repo_root, record, directory)
-    return {
+    result = {
         "claimed": True,
         "holder": session_id,
-        "already_held": False,
+        "already_held": already_held,
         "superseded_incumbent": None,
-        "replaced_holder": replaced_holder,
-        "displaced_holder": incumbent_sid,
-        "displaced_holder_live": liveness.live,
-        "displaced": displaced,
+        "replaced_holder": None,
+    }
+    if displaced is not None:
+        record["displaced_holder"] = displaced["session_id"]
+        record["displaced_holder_box_id"] = displaced["box_id"]
+        record["displaced_holder_live"] = displaced["live"]
+        if displaced["live_reason"] == "pid_not_running":
+            result["replaced_holder"] = displaced
+            record["replaced_holder_session_id"] = displaced["session_id"]
+            record["replaced_holder_name"] = displaced["peer_name"]
+            record["replaced_nominated_at"] = displaced["nominated_at"]
+            record["replaced_live_reason"] = displaced["live_reason"]
+        result.update(
+            displaced_holder=displaced["session_id"],
+            displaced_holder_live=displaced["live"],
+            displaced=displaced,
+            displaced_others=others,
+        )
+    _write_claim(repo_root, record, directory)
+    return result
+
+
+def _displaced_row(record: dict, box_id: str, liveness: LivenessResult) -> dict:
+    """The one shape in which a displaced holder is reported, local or remote."""
+    return {
+        "box_id": box_id,
+        "session_id": str(record.get("session_id") or ""),
+        "peer_name": record.get("peer_name"),
+        "nominated_at": record.get("nominated_at"),
+        "nominated_by": record.get("nominated_by"),
+        "live": liveness.live,
+        "live_reason": liveness.live_reason,
     }
 
 
@@ -613,7 +646,8 @@ _FAR_WHO_OP = "groupem.standing"
 
 
 def _far_holder(box: dict, runner, timeout: float) -> Optional[dict]:
-    """One far box's live Group EM from its ``groupem.standing`` identity, else None."""
+    """One far box's live, verified Group EM from its ``groupem.standing`` identity, else None.
+    ``nominated_at`` is read from the identity, then its holder; an older far engine omits it."""
     from coordinator_core.group_em import box_transport
 
     res = box_transport.invoke_remote(box, _FAR_WHO_OP, {}, runner, timeout=timeout)
@@ -626,10 +660,19 @@ def _far_holder(box: dict, runner, timeout: float) -> Optional[dict]:
     sid = holder.get("session_id") if isinstance(holder, dict) else None
     if not isinstance(sid, str) or not sid:
         return None
+
+    def field(key: str) -> object:
+        value = identity.get(key)
+        return value if value is not None else holder.get(key)
+
+    status = field("entry_status")
+    if status is not None and status != "verified":
+        return None
     return {
         "session_id": sid,
         "peer_name": holder.get("name"),
         "box_id": box["box_id"],
+        "nominated_at": field("nominated_at"),
         "remote": True,
         "live": True,
         "live_reason": "far_box",
@@ -638,16 +681,69 @@ def _far_holder(box: dict, runner, timeout: float) -> Optional[dict]:
     }
 
 
+def _local_fleet_row(repo_root: str, directory: Optional[Path], now: Optional[float]) -> Optional[dict]:
+    """This box's verified holder as a `who_fleet` row: the box record, else the repo's own
+    authoritative record. A pending or rejected record is never a row."""
+    record = box_holder(directory, now)
+    if record is None:
+        record = read_authoritative(repo_root, directory, now)
+        if record is None:
+            return None
+        liveness = is_live(record)
+        record = {**record, "live": liveness.live, "live_reason": liveness.live_reason}
+    return {
+        **record,
+        "box_id": box_registry.local_box_id(),
+        "remote": False,
+        "entry_status": "verified",
+    }
+
+
+def _nominated_epoch(value: object) -> Optional[float]:
+    """Seconds since the epoch for an ISO ``nominated_at``, else None (absent, malformed)."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _fleet_rank(row: dict) -> tuple:
+    """Newest ``nominated_at`` first, an unparseable one after every parseable one, then lowest
+    ``box_id``, then lowest ``session_id``."""
+    epoch = _nominated_epoch(row.get("nominated_at"))
+    return (
+        epoch is None,
+        -(epoch or 0.0),
+        str(row.get("box_id") or ""),
+        str(row.get("session_id") or ""),
+    )
+
+
 def who_fleet(
     repo_root: str,
     directory: Optional[Path] = None,
     runner=None,
     timeout: float = FAR_WHO_TIMEOUT_S,
+    now: Optional[float] = None,
 ) -> Optional[dict]:
-    """`who`, else the lowest-box_id live Group EM a far box reports; the local record always wins."""
-    local = who(repo_root, directory)
+    """The newest verified nomination across this box and every far box, else None.
+
+    Rows carry ``box_id``, ``session_id``, ``nominated_at``, ``remote`` and ``entry_status``
+    (always "verified"). The local leg is `box_holder`, then `read_authoritative`; a far box
+    contributes only a live, verified holder. Ties on ``nominated_at`` go to the lowest
+    ``box_id``, then ``session_id``. A far row whose ``nominated_at`` does not parse never
+    outranks a row whose does. An unreachable far box contributes nothing. Far boxes are asked
+    over ssh, so no tick or request path calls this inline; the held watch resolves it on a
+    rate-gapped daemon thread (`watch.kick_network_holder`), and `claim` reads the roster snapshot."""
+    rows = []
+    local = _local_fleet_row(repo_root, directory, now)
     if local is not None:
-        return local
+        rows.append(local)
     from coordinator_core.group_em import box_transport
 
     me = box_registry.local_box_id()
@@ -655,14 +751,12 @@ def who_fleet(
         b for b in box_registry.read_boxes()
         if b["box_id"] != me and box_transport.ssh_host(b) is not None
     ]
-    if not boxes:
-        return None
-    from concurrent.futures import ThreadPoolExecutor
+    if boxes:
+        from concurrent.futures import ThreadPoolExecutor
 
-    with ThreadPoolExecutor(max_workers=len(boxes)) as pool:
-        found = list(pool.map(lambda b: _far_holder(b, runner, timeout), boxes))
-    hits = sorted((h for h in found if h is not None), key=lambda h: h["box_id"])
-    return hits[0] if hits else None
+        with ThreadPoolExecutor(max_workers=len(boxes)) as pool:
+            rows += [h for h in pool.map(lambda b: _far_holder(b, runner, timeout), boxes) if h]
+    return min(rows, key=_fleet_rank) if rows else None
 
 
 class StandDownResult(NamedTuple):

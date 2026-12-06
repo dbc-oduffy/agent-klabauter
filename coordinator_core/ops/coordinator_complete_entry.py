@@ -47,7 +47,7 @@ did:
     query-records.js --type completion --where chain=<slug>``, a subprocess
     call into DoE's ``coordinator/bin/``) is now an IN-PROCESS call to
     ``coordinator_core.ops.ceremony.records_query.query_records("completion",
-    ..., where=f"chain={chain_slug}")`` (2026-07-22 repoint onto claude-klabauter's
+    ..., where=f"chain={chain_slug}")`` (2026-07-22 repoint onto agent-klabauter's
     native records-query seam). ``_query_records_existing_path`` re-renders
     each match with the same one-line-per-record shape
     ``query-records.js``'s ``TYPE_DISPLAY.completion`` produces
@@ -720,7 +720,7 @@ def _query_records_existing_path(repo_root: str, chain_slug: str) -> Optional[st
 
     Was: a ``node query-records.js --type completion --where chain=<slug>``
     subprocess spawned against coordinator-content-repo's ``coordinator/bin/`` (resolved via
-    ``read_content_root``). Repointed 2026-07-22 onto claude-klabauter's own
+    ``read_content_root``). Repointed 2026-07-22 onto agent-klabauter's own
     ``ceremony.records_query.query_records`` seam — no DoE coupling, no node.
 
     Reproduces the oracle's markdown-list ``completion`` rendering

@@ -1006,7 +1006,7 @@ def test_rung_order_bound_ladder_reused_across_two_returns_passes(tmp_path):
 
 
 def test_rung_order_bound_nested_ladder_reused_across_two_returns_passes(tmp_path):
-    """The `migrate_state_to_claude_klabauter.main` shape: `CLAUDE_HOME or
+    """The `migrate_state_to_agent_klabauter.main` shape: `CLAUDE_HOME or
     join(USERPROFILE or expanduser('~'), '.claude')`, bound once and passed
     to two different call-and-return branches. Must NOT be reported."""
     engine = _engine_for(

@@ -30,7 +30,7 @@ def repo(tmp_path: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "reconcile-receipt-test@claude-claude-klabauter.test")
+    _git("config", "user.email", "reconcile-receipt-test@claude-agent-klabauter.test")
     _git("config", "user.name", "Reconcile Receipt Test")
     _git("config", "commit.gpgsign", "false")
     (root / "README.md").write_text("skeleton\n", encoding="utf-8")

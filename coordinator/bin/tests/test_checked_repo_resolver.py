@@ -769,7 +769,6 @@ class TestBareShowToplevelInventory(unittest.TestCase):
         "coordinator-doc-new.py",
         "coordinator-harvest-deferrals.py",
         "coordinator-lesson-add.py",
-        "cross-repo-memo.py",
         "cruft-sweep.py",
         "discharge-landed.py",
     }

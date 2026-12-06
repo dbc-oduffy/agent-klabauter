@@ -15,16 +15,16 @@ _BIN_DIR = os.path.dirname(os.path.abspath(__file__))
 def _bootstrap_engine() -> str:
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     import cc_invoke
-    from cc_invoke import _resolve_claude_klabauter_root
+    from cc_invoke import _resolve_agent_klabauter_root
 
-    return _resolve_claude_klabauter_root()
+    return _resolve_agent_klabauter_root()
 
 
 def _no_console_kw() -> dict:
-    claude_klabauter_root = _bootstrap_engine()
+    agent_klabauter_root = _bootstrap_engine()
     import cc_invoke
 
-    return cc_invoke._no_console_kw(claude_klabauter_root)
+    return cc_invoke._no_console_kw(agent_klabauter_root)
 
 
 def _no_console_passthrough_kw() -> dict:
@@ -35,10 +35,10 @@ def _no_console_passthrough_kw() -> dict:
     process's, so its output is lost. See
     `cc_invoke._no_console_passthrough_kw` for the mechanism.
     """
-    claude_klabauter_root = _bootstrap_engine()
+    agent_klabauter_root = _bootstrap_engine()
     import cc_invoke
 
-    return cc_invoke._no_console_passthrough_kw(claude_klabauter_root)
+    return cc_invoke._no_console_passthrough_kw(agent_klabauter_root)
 
 
 def _default_cruft_sweep_bin() -> str:

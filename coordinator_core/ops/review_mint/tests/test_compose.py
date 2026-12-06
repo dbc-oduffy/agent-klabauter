@@ -50,3 +50,10 @@ def test_agent_opts_invalid_entry_refuses(entry):
 
 def test_compose_agent_model_grammar_equals_emit_agent_model_grammar():
     assert _COMPOSE_AGENT_MODEL_GRAMMAR == _AGENT_MODEL_GRAMMAR
+
+
+def test_dotted_model_name_matches_the_compose_grammar():
+    import re
+
+    assert re.match(_COMPOSE_AGENT_MODEL_GRAMMAR, "grok-4.5")
+    assert not re.match(_COMPOSE_AGENT_MODEL_GRAMMAR, "grok-4.")

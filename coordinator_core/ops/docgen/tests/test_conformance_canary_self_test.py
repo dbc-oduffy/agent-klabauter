@@ -15,7 +15,7 @@ def _resolver(doe_present: bool):
 
 
 def test_absent_and_unset_skips(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("CLAUDE_KLABAUTER_REQUIRE_DOE_CONFORMANCE", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_REQUIRE_DOE_CONFORMANCE", raising=False)
     monkeypatch.delenv("CI", raising=False)
     with pytest.raises(pytest.skip.Exception):
         canary.test_doe_clone_conformance_lane_ran_or_environment_is_documented_optional(
@@ -23,12 +23,12 @@ def test_absent_and_unset_skips(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
 
-@pytest.mark.parametrize("env_var", ["CLAUDE_KLABAUTER_REQUIRE_DOE_CONFORMANCE", "CI"])
+@pytest.mark.parametrize("env_var", ["AGENT_KLABAUTER_REQUIRE_DOE_CONFORMANCE", "CI"])
 @pytest.mark.parametrize("truthy_value", ["1", "true", "yes", "True", "YES"])
 def test_absent_and_set_fails_loud(
     monkeypatch: pytest.MonkeyPatch, env_var: str, truthy_value: str
 ) -> None:
-    monkeypatch.delenv("CLAUDE_KLABAUTER_REQUIRE_DOE_CONFORMANCE", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_REQUIRE_DOE_CONFORMANCE", raising=False)
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.setenv(env_var, truthy_value)
     with pytest.raises(pytest.fail.Exception):
@@ -38,7 +38,7 @@ def test_absent_and_set_fails_loud(
 
 
 def test_present_and_unset_still_skips(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("CLAUDE_KLABAUTER_REQUIRE_DOE_CONFORMANCE", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_REQUIRE_DOE_CONFORMANCE", raising=False)
     monkeypatch.delenv("CI", raising=False)
     with pytest.raises(pytest.skip.Exception):
         canary.test_doe_clone_conformance_lane_ran_or_environment_is_documented_optional(
@@ -46,9 +46,9 @@ def test_present_and_unset_still_skips(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
 
-@pytest.mark.parametrize("env_var", ["CLAUDE_KLABAUTER_REQUIRE_DOE_CONFORMANCE", "CI"])
+@pytest.mark.parametrize("env_var", ["AGENT_KLABAUTER_REQUIRE_DOE_CONFORMANCE", "CI"])
 def test_present_and_set_passes(monkeypatch: pytest.MonkeyPatch, env_var: str) -> None:
-    monkeypatch.delenv("CLAUDE_KLABAUTER_REQUIRE_DOE_CONFORMANCE", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_REQUIRE_DOE_CONFORMANCE", raising=False)
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.setenv(env_var, "1")
     canary.test_doe_clone_conformance_lane_ran_or_environment_is_documented_optional(
@@ -62,7 +62,7 @@ def test_present_and_set_passes(monkeypatch: pytest.MonkeyPatch, env_var: str) -
 def test_falsy_env_values_do_not_trigger_requirement(
     monkeypatch: pytest.MonkeyPatch, falsy_value: str
 ) -> None:
-    monkeypatch.setenv("CLAUDE_KLABAUTER_REQUIRE_DOE_CONFORMANCE", falsy_value)
+    monkeypatch.setenv("AGENT_KLABAUTER_REQUIRE_DOE_CONFORMANCE", falsy_value)
     monkeypatch.delenv("CI", raising=False)
     assert canary._environment_requires_doe_clone() is False
 

@@ -13,7 +13,7 @@ reconstructing it from literals scattered across a dozen installers.
 Three properties every member holds, and which a candidate must hold to be
 admitted here:
 
-1. **The bounded work is not claude-klabauter's compute.** It is a third-party package
+1. **The bounded work is not agent-klabauter's compute.** It is a third-party package
    manager, a platform toolchain, or a network leg. No rewrite of ours makes
    `uv sync` faster, so the number is not marking a defect of ours.
 2. **Frequency is once per machine**, not once per op. The box-damage product
@@ -30,7 +30,7 @@ admitted here:
 
 Negative spec — what this module is NOT:
 
-- **Not a place to park a slow op of ours.** A bound on claude-klabauter's own code is
+- **Not a place to park a slow op of ours.** A bound on agent-klabauter's own code is
   governed by DR-344's kill bar (>1s deleted and rebuilt; 500ms-1s brought
   under 500ms or killed), and importing a name from here does not convert it
   into provisioning. `install/first_run.py :: provision_stamped_engine`
@@ -51,7 +51,7 @@ members the honest first question is whether the *machine* is the problem,
 since none of them bound code we own.
 
 Related: `docs/decisions/DR-349-one-budget-governs-every-constructed-op.md`,
-`docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md`,
+`docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md`,
 `docs/problems/2026-08-21-the-over-budget-timeout-hitlist.md` § G11.
 """
 

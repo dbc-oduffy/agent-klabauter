@@ -1,5 +1,5 @@
 """coordinator_core.ops.tests.test_verify_coverage_retired_agent_quotes --
-Item 15 (docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md, row R15):
+Item 15 (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md, row R15):
 `coordinator:sid` and `coordinator:hook-doctor` are retired agent ids with no
 live `<plugin>/agents/<name>.md` artifact. Doctrine fixtures still quote them
 by name (post-mortem/history context), and `verify_coverage`'s sweep flagged

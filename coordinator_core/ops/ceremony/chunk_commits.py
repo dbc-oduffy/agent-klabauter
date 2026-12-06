@@ -21,7 +21,7 @@ add-commit `7ff7a493e`):
 The fourth row is this plan's own finding: `^` in `git --grep` anchors to ANY
 line of the commit message, not the subject. `--grep '^Commit-Token:'` matched
 `b8b98de77`, whose SUBJECT is `sizing: chunk-commit liveness becomes a
-nameable claude-klabauter command` — the hit came off a trailer line in the body. An
+nameable agent-klabauter command` — the hit came off a trailer line in the body. An
 implementation that fixes only the range (rows 1-2) still ships row 3's false
 positive.
 

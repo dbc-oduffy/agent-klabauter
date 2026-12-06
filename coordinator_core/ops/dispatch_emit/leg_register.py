@@ -117,6 +117,11 @@ def _review_legs(workflow: str, *, prep: Optional[LegDecl] = None) -> tuple[LegD
     return (
         *((prep,) if prep else ()),
         *(_earns(workflow, label, reason, tier) for label, reason, tier in _REVIEW_ROLES),
+        _floor(
+            workflow, "review:coordinator:op-relay",
+            "arm: a review wave whose only whole-diff entry is an op (low tier) has no judgment agent to carry the "
+            "op's command, so the op relays on its own leg",
+        ),
     )
 
 
@@ -133,7 +138,7 @@ REGISTER: tuple[LegDecl, ...] = (
         _TIER_AUTHORS_PLAN,
     ),
     _earns("ask", "plan-prep-repair", "edits the refused plan in place against the gate's findings", _TIER_AUTHORS_PLAN),
-    _earns("ask", "plan-patch", "applies a pulled plan's mechanical readiness repairs in place when its review did not find it unsaveable; no re-plan, no second blitz"),
+    _earns("ask", "plan-patch", "applies a pulled plan's mechanical readiness repairs in place when its review did not find it unsaveable; no re-plan, no second blitz", _TIER_AUTHORS_PLAN),
     _earns("ask", "work:", "executes one row"),
     _earns("ask", "verify:", "runs a row's or a wave's scoped tests and reports; composed only on the XS arm or with no declared test targets, where no terminal verify-tests leg runs"),
     _earns(
@@ -142,13 +147,24 @@ REGISTER: tuple[LegDecl, ...] = (
         "ledger; absorbed the criterion-judge, docs and ledger-check legs and the reviewer rows' verdict-write",
     ),
     _earns("ask", "verify-tests", "runs the manifest's scoped tests on a haiku test-runner and reports raw evidence; the verify agent rules on it"),
+    _earns(
+        "ask",
+        "verify-tests-sidecar",
+        "reads the pointed sidecar of a pointer-shaped tests-leg reply verbatim at prompt assembly, so the "
+        "verify brief embeds resolved evidence and never a literal null beside the run-nothing instruction",
+    ),
     _earns("ask", "overlay-verify", "runs the clean-overlay verify producer on a haiku test-runner and relays its exit code"),
+    _earns("ask", "live-measure", "waits for the run's G-EM slot, restarts the serve on this tree and runs an owed live-measure row's measure command on a haiku test-runner; relays the stage's reply"),
     _earns("ask", "footprint", "reads the baton for an XS sizing's write footprint when the sizing carries none"),
     _earns("ask", "size-retry", "re-runs the scout when its first pass did not assemble the sizing"),
-    _earns("ask", "apply-rulings", "applies the EM's J<n> rulings to a pulled plan in place; spawned only when the gate's pending_rulings is non-empty"),
-    _earns("ask", "pull-split", "slices a pulled plan into smaller batons when its blocking findings exceed one baton"),
+    _earns("ask", "apply-rulings", "applies the EM's J<n> rulings to a pulled plan in place; spawned only when the gate's pending_rulings is non-empty", _TIER_AUTHORS_PLAN),
+    _earns("ask", "pull-split", "slices a pulled plan into smaller batons when its blocking findings exceed one baton", _TIER_AUTHORS_PLAN),
     _earns("ask", "ledger-replan", "re-plans the rows a resumed ledger still owes", _TIER_AUTHORS_PLAN),
     _earns("ask", "ledger-remaining", "executes the rows a resumed ledger still owes"),
+    _earns(
+        "ask", "ledger-fixer", "closes a same-reason re-halt's remaining ledger lines in-run",
+        "edits code to close the unmet lines a refire alone would only re-halt on, so it runs on the executor tier",
+    ),
     _earns("ask", "ledger-fix:", "fixes one reopened chunk behind a not_met ledger row inside its footprint; the chunks run in parallel"),
     _earns("ask", "ledger-reverify", "re-judges only the reopened rows and re-runs only the reopened chunks' scoped tests"),
     _earns("ask", "halt-fix", "closes the owned failing tests and blocked-slice findings inside the review footprint before the review_blocked halt"),
@@ -156,7 +172,17 @@ REGISTER: tuple[LegDecl, ...] = (
     _earns("ask", "ledger-recovery-record", "writes recovery.json once the loop's final chunk statuses are known; a held-only run has no other agent to fold the write into"),
     _earns("ask", "remnant-complete", "completes the not_met remnant (unattributed or capped ledger rows, a not_met criterion, a delivery FAIL) inside its footprint; the judge stays read-only"),
     _earns("ask", "remnant-reverify", "re-runs the scoped tests and re-rules the ledger, criterion and delivery once after the remnant leg"),
+    _earns("ask", "remnant-rejudge", "re-judges the capped ledger rows the remnant re-verify left not_met against the repaired tree; edits nothing"),
     _earns("ask", "remnant-record", "records the remnant attempt under recovery.json's `remnant` key once the re-verify settled"),
+    _earns(
+        "ask", "writes-replan",
+        "re-plans the rows the staged manifest owes as writes-undeclared-at-dispatch so each declares its writes",
+        _TIER_AUTHORS_PLAN,
+    ),
+    _earns(
+        "ask", "retest-await",
+        "waits out the run's in-flight retest to a terminal verdict off-engine so the commit stage re-invokes the landing",
+    ),
     _earns("ask", "ledger-late", "re-plans the rows a late-rows read found still owed", _TIER_AUTHORS_PLAN),
     _earns("ask", "retest-invariant", "re-runs the invariant's scoped test command and reports its status"),
     _floor(
@@ -170,11 +196,6 @@ REGISTER: tuple[LegDecl, ...] = (
         "ask", "already-delivered-close",
         "arm: a review whose prep found no slices after an executor reported an already-delivered sha; the prep "
         "agent's own reply decides that the close op runs, and the op records the run landed",
-    ),
-    _floor(
-        "ask", "late-rows-read",
-        "arm: the reads after the execute loop and before verify; the execute loop's row agents run in parallel, "
-        "so no single agent is last, and the re-plan judgment is the ledger-late leg",
     ),
     _floor(
         "ask", "chain-emit",
@@ -195,6 +216,14 @@ REGISTER: tuple[LegDecl, ...] = (
         "ask", "frozen-waves",
         "arm: the roadmap arm's refill of lost waves from the frozen gate report; the stage reply it repairs is an "
         "agent relay, so no judgment agent can carry the read",
+    ),
+    _earns(
+        "ask", "gate-held-wait",
+        "waits out a gate reply held on a peer merge, then the gate re-runs; a timed wait, not an op, so it is no op-wrapper",
+    ),
+    _earns(
+        "ask", "scope-admit",
+        "lands the review halt-fix loop's add-task row and reads the refusal's live owners; runs on the gate shell type, not the plan author",
     ),
     _floor(
         "ask", "gate",
@@ -221,11 +250,12 @@ REGISTER: tuple[LegDecl, ...] = (
         "runs the plan's scoped tests, then rules the exit criterion in one agent on the judge's type, "
         "absorbing the serial test:terminal and exit-criterion-judge legs of the judge arm",
     ),
+    _earns("emit", "status-reask:", "asks a row's finished reply for its contract status line"),
+    _earns("ask", "status-reask:", "asks a row's finished reply for its contract status line"),
     _earns("emit", "test:terminal", "runs the plan's scoped tests once, after every wave, and reports"),
     _earns("emit", "review:coordinator:test-runner", "freezes the diff, runs tests and reports"),
     _earns("emit", "review:coordinator:overengineering-reviewer", "reads the diff for overbuild", _TIER_CONTESTED_RULING),
     _earns("emit", "review:coordinator:exit-criterion-judge", "rules whether the plan's exit criterion is met"),
-    _earns("emit", "review:general-purpose", "reviews the diff as a general reviewer"),
     _floor("emit", "commit:wave-", _COMMIT_FLOOR),
     *_review_legs("emit", prep=_earns("emit", "review:coordinator:review-prep", "multi-step review prep")),
     _earns("grind", "size", "scouts a row and judges its size; absorbed the sizing-assemble op that ran after it"),
@@ -241,13 +271,13 @@ REGISTER: tuple[LegDecl, ...] = (
         "arm: the run close, in a `finally` after every stage; rows run in parallel batches so no single row agent "
         "is last, the last agent on a run with post stages is a commit leg the commit guard confines to its own "
         "type, and a throwing or agentless run still needs the sweep; absorbs the run-record op; stays on "
-        "general-purpose because its prompt runs an ordered multi-command chain, not the one command op-relay relays; "
+        "the executor type, not op-relay, because its prompt runs an ordered multi-command chain, not the one command op-relay relays; "
         "skipped when the run did not throw and every committed row was deferred to dispatch.grind_bookkeep",
     ),
     _floor("grind", "commit", _COMMIT_FLOOR + "; skipped when every queued row was deferred to dispatch.grind_bookkeep"),
     _floor("grind", "review-fix-commit", _COMMIT_FLOOR),
     *_review_legs("grind", prep=_earns("grind", "review:coordinator:review-prep", "multi-step review prep")),
-    _earns("reverify", "review:general-purpose", "re-verifies a prior delivery FAIL's unbacked claims at HEAD"),
+    _earns("reverify", "review:coordinator:code-reviewer", "re-verifies a prior delivery FAIL's unbacked claims at HEAD"),
     _earns(
         "reverify", "review:coordinator:exit-criterion-judge",
         "runs the plan's scoped tests, then rules the exit criterion in one agent on the judge's type",
@@ -260,7 +290,6 @@ REGISTER: tuple[LegDecl, ...] = (
     _earns("review", "review:coordinator:overengineering-reviewer", "reads the diff for overbuild", _TIER_CONTESTED_RULING),
     _earns("review", "review:coordinator:staff-eng", "reviews the diff as staff engineer", _TIER_CONTESTED_RULING),
     _earns("review", "review:coordinator:test-runner", "freezes the diff, runs tests and reports"),
-    _earns("review", "review:general-purpose", "reviews the diff as a general reviewer"),
 )
 
 
@@ -464,6 +493,29 @@ def emitted_legs(script: str) -> list[EmittedLeg]:
             )
         )
     return legs
+
+
+_UNFOLDED_OP_RELAY_TYPE = "coordinator:op-relay"
+_UNFOLDED_LABELS = frozenset({"late-rows-read"})
+_UNFOLDED_PREFIXES = ("place-",)
+
+
+def refuse_unfolded_legs(workflow: str, script: str) -> list[str]:
+    """One message per composed leg that must fold into another: a `place-` leg, `late-rows-read`, or an
+    op-relay leg with no floor declaration for `workflow`. Empty means the script is clean; the caller raises."""
+    from coordinator_core.ops.dispatch_emit.prompt_fragments import _DEF_RE
+
+    labels = dict(_DEF_RE.findall(script))
+    refused: list[str] = []
+    for leg in emitted_legs(script):
+        label = _literal_prefix(labels.get(leg.label, "")) or leg.label
+        if label.startswith(_UNFOLDED_PREFIXES) or label in _UNFOLDED_LABELS:
+            refused.append(f"{workflow}: leg {label!r} is a sub-minute model leg and must fold into another leg")
+        elif leg.agent_type == _UNFOLDED_OP_RELAY_TYPE:
+            decl = lookup(workflow, label)
+            if decl is None or not decl.runtime_floor:
+                refused.append(f"{workflow}: op-relay leg {label!r} has no floor declaration and must fold into another leg")
+    return refused
 
 
 def lookup(workflow: str, label: str) -> Optional[LegDecl]:

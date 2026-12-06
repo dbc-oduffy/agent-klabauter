@@ -2,7 +2,7 @@
 
 (a) coordinator-initiative's "central" resolution must resolve from the
 invoking repo's own root (coordinator_state_root(central=False), Rule 5),
-never unconditionally from claude-klabauter's own engine install location
+never unconditionally from agent-klabauter's own engine install location
 (coordinator_state_root(central=True), Rule 4's hardcoded backward-compat
 default).
 
@@ -104,7 +104,7 @@ class TestCentralResolvesFromInvokingRepo(unittest.TestCase):
             calls[0].get("central"),
             False,
             "must resolve via central=False (Rule 5, invoking repo's own git root), "
-            "never central=True (Rule 4, hardcoded to claude-klabauter's engine install location)",
+            "never central=True (Rule 4, hardcoded to agent-klabauter's engine install location)",
         )
 
     def test_env_override_still_bypasses_state_root_entirely(self):

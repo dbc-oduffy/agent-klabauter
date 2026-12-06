@@ -145,3 +145,39 @@ def test_main_prints_json(tmp_path, capsys, monkeypatch):
     assert hsc.main([str(tmp_path / "warp")]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["box"]["population"] == 1 and out["mini"]["unreadable"] == hsc.MINI_WARP_ROOT_KEY
+
+
+def test_silent_halts_lists_missing_reason_and_next_action_and_parked_waits_on(tmp_path):
+    _run(tmp_path, "bare", {"status": "halted", "halted": "commit"})
+    _run(tmp_path, "parked-bare", {"status": "halted", "halted": "parked"})
+    _run(tmp_path, "reason-only", {"status": "halted", "halted": "commit", "reason": "why"})
+    _run(tmp_path, "resolved", {"status": "resumed", "halted": "commit"})
+    _run(tmp_path, "string-na", {"status": "halted", "halted": "commit", "reason": "r", "next_action": "do it by hand"})
+    _run(tmp_path, "stage-only", stage={"stage": "parked"})
+    silent = {s["run_id"]: s for s in hsc.census(tmp_path)["silent_halts"]}
+    assert set(silent) == {"bare", "parked-bare", "reason-only", "string-na"}
+    assert silent["bare"]["missing"] == ["reason", "next_action"]
+    assert silent["parked-bare"]["missing"] == ["reason", "next_action", "waits_on"]
+    assert silent["reason-only"]["missing"] == ["next_action"]
+    assert silent["string-na"]["missing"] == ["next_action"]
+
+
+def test_parked_halt_written_by_write_halt_marker_is_not_silent(tmp_path):
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    root = tmp_path / "warp"
+    d = root / "parked-run"
+    d.mkdir(parents=True)
+    halted_run.write_halt_marker(d, halted="parked", sizing_rel="state/sizings/2026-12/x.yaml",
+                                 waits_on=["warp-blocker-1"], marker_only=True)
+    _run(root, "fc6214-like", {"status": "halted", "halted": "parked", "sizing_rel": "state/sizings/2026-12/x.yaml"})
+    result = hsc.census(root)
+    assert [s["run_id"] for s in result["silent_halts"]] == ["fc6214-like"]
+    assert result["population"] == 2
+
+
+def test_held_run_is_never_silent(tmp_path):
+    d = _run(tmp_path, "held", {"status": "halted", "halted": "commit"})
+    _hold(d)
+    result = hsc.census(tmp_path)
+    assert result["silent_halts"] == [] and result["population"] == 1

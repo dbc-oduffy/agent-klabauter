@@ -74,10 +74,10 @@ run in sprint-scoped mode — the C4 body names only 1/3/5.
 
 DATA_ROOT resolution — ``--root`` flag wins; else derived from the per-repo
 state root (Rule 5, no ``--central``) for the CURRENT working directory's git
-repo: meta-repo (``~/.claude``) routes to claude-klabauter's ``state/``, dirname'd back
-to the claude-klabauter repo root; any other (sibling) repo uses its own repo root.
-Explicitly NO ``$CLAUDE_KLABAUTER_ROOT`` env-var precedence branch here — an
-ambient/leaked ``CLAUDE_KLABAUTER_ROOT`` from an unrelated caller re-rooting this audit
+repo: meta-repo (``~/.claude``) routes to agent-klabauter's ``state/``, dirname'd back
+to the agent-klabauter repo root; any other (sibling) repo uses its own repo root.
+Explicitly NO ``$AGENT_KLABAUTER_ROOT`` env-var precedence branch here — an
+ambient/leaked ``AGENT_KLABAUTER_ROOT`` from an unrelated caller re-rooting this audit
 is the exact dead-gate bug class this script was fixed to avoid (bash
 oracle comment, preserved). Callers that need to force a specific root use
 ``--root <dir>``, which is unambiguous opt-in.
@@ -85,11 +85,11 @@ oracle comment, preserved). Callers that need to force a specific root use
 PMG/RECON path fix (found during golden-diff verification, not in the recipe) —
 the bash oracle computes ``PMG``/``RECON`` via a SEPARATE ``coordinator_state_root()``
 call keyed off the CALLER'S CWD, made *after* ``--root`` is parsed and exported
-to ``CLAUDE_KLABAUTER_ROOT``. Because Rule 5's non-meta-repo branch never reads
-``$CLAUDE_KLABAUTER_ROOT``, this second call silently ignores an explicit ``--root`` flag
+to ``AGENT_KLABAUTER_ROOT``. Because Rule 5's non-meta-repo branch never reads
+``$AGENT_KLABAUTER_ROOT``, this second call silently ignores an explicit ``--root`` flag
 whenever the caller's cwd is a DIFFERENT repo than ``--root`` — e.g.
-``(cwd=claude-klabauter) audit-roadmap.sh <id> --root /path/to/other-repo`` resolves
-``PMG``/``RECON`` under claude-klabauter's own ``state/roadmap/``, not
+``(cwd=agent-klabauter) audit-roadmap.sh <id> --root /path/to/other-repo`` resolves
+``PMG``/``RECON`` under agent-klabauter's own ``state/roadmap/``, not
 ``/path/to/other-repo/state/roadmap/`` — a real, empirically-confirmed
 divergence (verified during this port's golden-diff pass), invisible to every
 existing bash regression test because they all run with cwd == the ``--root``
@@ -103,7 +103,7 @@ the code-review discipline this port applies (break-class bash bugs on
 migration-bound surfaces route to the Python port, fix-in-port).
 
 Facade seam — the bash oracle threads ``DATA_ROOT`` to ``cc_records_query``
-via ``export CLAUDE_KLABAUTER_ROOT="$DATA_ROOT"`` (a subprocess-boundary crossing). This
+via ``export AGENT_KLABAUTER_ROOT="$DATA_ROOT"`` (a subprocess-boundary crossing). This
 port has no such boundary: ``DATA_ROOT`` is passed as an explicit
 ``worktree_root`` argument to
 ``coordinator_core.ops.ceremony.records_query.query_records`` (the in-process
@@ -143,7 +143,7 @@ Negative-spec:
     reimplementation of ``coordinator-state-root.sh``'s Rule 5, duplicated
     from the same small pattern already inlined in
     ``coordinator_core.orientation.regenerate_cache._state_root`` /
-    ``coordinator_core.ops.queue_append._claude_klabauter_root`` (that module carries
+    ``coordinator_core.ops.queue_append._agent_klabauter_root`` (that module carries
     its own "de-dup into a shared module" TODO) rather than importing those
     private names cross-module. A canonical
     ``coordinator_core.state_root.coordinator_state_root()`` seam does not
@@ -160,7 +160,7 @@ import sys
 from pathlib import Path
 from typing import Any, Collection, Dict, List, Optional, Set, Tuple
 
-from coordinator_core._claude_klabauter_root import _machine_local_get
+from coordinator_core._agent_klabauter_root import _machine_local_get
 from coordinator_core.engine_root import coordinator_engine_root_env
 from coordinator_core.frontmatter.baton_class import kind_values_for_canonical
 from coordinator_core.git.repo_root import show_toplevel
@@ -215,11 +215,11 @@ def _claude_home() -> str:
     return os.path.join(os.path.expanduser("~"), ".claude")
 
 
-def _claude_klabauter_root() -> Optional[str]:
+def _agent_klabauter_root() -> Optional[str]:
     override = (coordinator_engine_root_env(__name__) or "").strip()
     if override:
         return override
-    val = _machine_local_get("repos.claude_klabauter")
+    val = _machine_local_get("repos.agent_klabauter")
     return val if val else None
 
 
@@ -236,19 +236,19 @@ def _same_path(a: str, b: str) -> bool:
 def _state_root(repo_root: Path) -> Path:
     """Resolve the per-repo state root (coordinator-state-root.sh Rule 5, no --central).
 
-    meta-repo (~/.claude) -> claude-klabauter/state; sibling repo -> repo_root/state.
-    Fails loud (RuntimeError) when repo_root is the meta-repo and CLAUDE_KLABAUTER_ROOT
+    meta-repo (~/.claude) -> agent-klabauter/state; sibling repo -> repo_root/state.
+    Fails loud (RuntimeError) when repo_root is the meta-repo and AGENT_KLABAUTER_ROOT
     is unresolvable.
     """
     if _same_path(str(repo_root), _claude_home()):
-        claude_klabauter_root = _claude_klabauter_root()
-        if claude_klabauter_root is None:
+        agent_klabauter_root = _agent_klabauter_root()
+        if agent_klabauter_root is None:
             raise RuntimeError(
-                "audit-roadmap: repo_root is the meta-repo but CLAUDE_KLABAUTER_ROOT is "
-                "unresolvable (no CLAUDE_KLABAUTER_ROOT env, no repos.claude_klabauter "
+                "audit-roadmap: repo_root is the meta-repo but AGENT_KLABAUTER_ROOT is "
+                "unresolvable (no AGENT_KLABAUTER_ROOT env, no repos.agent_klabauter "
                 "machine-local entry)"
             )
-        return Path(claude_klabauter_root) / "state"
+        return Path(agent_klabauter_root) / "state"
     return repo_root / "state"
 
 
@@ -803,10 +803,10 @@ def _audit1_stub_coverage(
     merge_count = _count_verdict(text, "MERGE")
     # A MERGE verdict folds its cluster into an existing KEEP cluster and mints
     # NO stub of its own — the reconciliation corpus says so in its own words
-    # (claude-klabauter-strangler-2026-07-04 line 17; op-proportionality
+    # (agent-klabauter-strangler-2026-07-04 line 17; op-proportionality
     # § "Verdict-time MERGE — the four, and why each produces no stub of its
     # own"). Counting MERGE into `expected` inflated the bar by one per merged
-    # cluster and made the pre-2026-08-29 PASS on claude-klabauter-strangler coincidental:
+    # cluster and made the pre-2026-08-29 PASS on agent-klabauter-strangler coincidental:
     # 4 live stubs happened to equal a wrong expected of 4, and neither number
     # was the truth. MERGE stays parsed and reported so a reconciliation file
     # that changes the convention fails loudly rather than silently.
@@ -2042,10 +2042,10 @@ def main(argv: List[str]) -> int:
         return 2
 
     # resolve_data_root/RuntimeError is a
-    # foreseeable USAGE/CONFIG error (no CLAUDE_KLABAUTER_ROOT env, no
-    # repos.claude_klabauter machine-local entry), not this module's own
+    # foreseeable USAGE/CONFIG error (no AGENT_KLABAUTER_ROOT env, no
+    # repos.agent_klabauter machine-local entry), not this module's own
     # documented exit-3 "unexpected internal error (records-query failure)"
-    # contract. The oracle's equivalent (coordinator_claude_klabauter_root rung 3) exits
+    # contract. The oracle's equivalent (coordinator_agent_klabauter_root rung 3) exits
     # 1 under `set -euo pipefail`, no special framing. Catch this rooting
     # failure separately from run_audit's exit-3 "hard error" path below.
     try:

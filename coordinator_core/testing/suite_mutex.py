@@ -20,10 +20,10 @@ process):
   - Lock directory: ``<settings-home>/test-suite-mutex.lock/``, directly at
     the settings-home root rather than under a plane-named subdirectory. The
     lock is machine-wide across every repo AND every engine plane (the
-    source-tree checkout and the published ``claude-klabauter`` mirror), and
+    source-tree checkout and the published ``agent-klabauter`` mirror), and
     a plane-named segment is exactly the kind of literal publish rewrites per
-    plane — the source plane read ``claude-klabauter`` while the mirror plane
-    read ``claude-klabauter``, so the two planes took different "machine-wide"
+    plane — the source plane read ``agent-klabauter`` while the mirror plane
+    read ``agent-klabauter``, so the two planes took different "machine-wide"
     locks and ran concurrently
     (``docs/plans/2026-09-11-boundary-identifiers-survive-publish.md``).
     Follows the ``<settings-home>/.coordinator-venv.lock`` precedent in

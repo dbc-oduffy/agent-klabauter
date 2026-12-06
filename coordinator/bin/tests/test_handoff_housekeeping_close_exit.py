@@ -17,7 +17,7 @@ def _load_module():
 
 
 def _stub(mod, monkeypatch, tmp_path):
-    monkeypatch.setattr(mod, "_ensure_claude_klabauter_on_path", lambda: str(tmp_path))
+    monkeypatch.setattr(mod, "_ensure_agent_klabauter_on_path", lambda: str(tmp_path))
     monkeypatch.setattr(mod, "_stamp_archive_sweeps_liveness", lambda _root: None)
     import coordinator_core.lifecycle as lifecycle
     import coordinator_core.ops.fleet._common as fleet_common

@@ -35,7 +35,7 @@ def _git(root, *a):
 
 
 def _verdict(*closed, status: str = "met"):
-    item = {"id": "R1", "status": status, "wired": True}
+    item = {"id": "R1", "status": status, "wired": True, "evidence": "e"}
     if closed:
         item[GAPS_CLOSED_FIELD] = list(closed)
     return {"items": [item]}

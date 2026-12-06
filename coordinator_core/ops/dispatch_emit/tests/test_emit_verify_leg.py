@@ -290,9 +290,12 @@ def test_the_ask_scoped_tests_run_on_a_haiku_test_runner_leg_awaited_before_the_
 def test_the_verify_agent_gets_the_tests_result_inline_and_returns_no_test_of_its_own():
     script = _ask_verify_script()
     run = _run_verify(script)
-    assert "if (_testWanted) {" in run and "JSON.stringify(_verifyTest ?? null)" in run
-    assert "_testWanted ? ('The scoped tests already ran in a separate test-runner leg" in run
-    assert "_verify.test = _verifyTest" in run and "Return one object: `items`" in run
+    at = script.index("const _vAsk")
+    vask = script[at : script.index("\n", at)]
+    assert "if (_testWanted) {" in run
+    assert "(_verifyEvidence ?? " in vask and "JSON.stringify(_verifyTest ?? null)" not in script
+    assert "_testWanted ? ('The scoped tests already ran in a separate test-runner leg" in vask
+    assert "_verify.test = _verifyTest" in run and "Return one object: " in vask
     assert "`test` (step 1" not in script
 
 
@@ -306,6 +309,7 @@ def test_the_tests_leg_prompt_carries_the_detached_run_and_the_measured_rev_inst
     verify = ask_compose._verify_call(
         head="H", anchor="A", test_js=ask_compose._test_instruction_js("HEAD", "REPO"), docs_parts=(),
         verdict_parts=("v",), judged=False, schema={}, run_id="r1", test_result_var="_verifyTest",
+        test_evidence_var="_verifyEvidence",
     )
     assert "coordinator_core.ops.test_leg_remote" in tests and "dispatch.measured_rev" in tests
     assert "coordinator_core.ops.test_leg_run" not in tests

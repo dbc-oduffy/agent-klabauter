@@ -371,7 +371,7 @@ class TestUnenumeratedTypeNarrowing:
 
 
 class TestInventedKindDenyReachableWithoutSidecar:
-    """C3 (docs/plans/2026-08-18-claude-klabauter-fires-the-workflows-it-emits.md):
+    """C3 (docs/plans/2026-08-18-agent-klabauter-fires-the-workflows-it-emits.md):
     the invented-kind deny leg must be reachable for a genuinely invented
     kind WITHOUT any sidecar declaring a "currently executing plan" --
     prior to C3 this leg was routed through the SAME ``executing_keys``

@@ -369,7 +369,7 @@ def test_init_writes_resolved_name_from_harness_registry_on_create(tmp_path, mon
 
     def fake_self_record():
         return sid, harness_registry.RegistryRecord(
-            pid=os.getpid(), start_epoch=time.time(), name="claude-klabauter-57"
+            pid=os.getpid(), start_epoch=time.time(), name="agent-klabauter-57"
         )
 
     monkeypatch.setattr(harness_registry, "self_record", fake_self_record)
@@ -378,7 +378,7 @@ def test_init_writes_resolved_name_from_harness_registry_on_create(tmp_path, mon
 
     sdir = Path(core.sessions_dir(cwd=str(repo))) / sid
     meta = json.loads((sdir / "meta.json").read_text())
-    assert meta["name"] == "claude-klabauter-57"
+    assert meta["name"] == "agent-klabauter-57"
 
 
 def test_init_leaves_name_empty_when_registry_session_id_mismatches(tmp_path, monkeypatch):
@@ -1022,6 +1022,10 @@ def test_is_confined_findings_agent_false_for_everything_else(t):
 
 
 class TestResolveSessionId:
+    @pytest.fixture(autouse=True)
+    def _clear_muse_session_env(self, monkeypatch):
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
+
     def test_tier1_coordinator_session_id_wins(self, monkeypatch):
         monkeypatch.setenv("COORDINATOR_SESSION_ID", "tier1-sid")
         monkeypatch.setenv("CLAUDE_SESSION_ID", "tier2-sid")
@@ -1113,6 +1117,7 @@ class TestSessionEnvPrecedenceSingleSource:
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
 
     def _guard_is_holder_lookup(self):
         """Reproduce `block_consumed_handoff_edit.check`'s `is_holder`
@@ -2405,8 +2410,8 @@ class TestUpdateMetaFields:
 # sessions_dir() root normalization — the Git-Bash POSIX cwd
 #
 # A session launched from Git Bash hands `sessions_dir()` an MSYS drive-mount
-# cwd (`/x/claude-klabauter`). Before the `_normalize_cwd` fix that resolved to
-# `C:\x\claude-klabauter`, the `.git` walk found nothing, and the hub came back  # abs-path-ok: illustrative example shape
+# cwd (`/x/agent-klabauter`). Before the `_normalize_cwd` fix that resolved to
+# `C:\x\agent-klabauter`, the `.git` walk found nothing, and the hub came back  # abs-path-ok: illustrative example shape
 # as `""` — which every registry lookup layered on it reads as "this repo has
 # no sessions". A PM grant recorded under the real hub was therefore
 # INVISIBLE, not denied, and the failure was directional: always toward "no
@@ -2461,7 +2466,7 @@ def test_normalize_cwd_never_mangles_a_genuine_posix_path_off_windows(monkeypatc
     with monkeypatch.context() as context:
         from types import SimpleNamespace
         context.setattr(core, "os", SimpleNamespace(**{**vars(core.os), "name": "posix"}))
-        for candidate in ("/x/claude-klabauter", "/x", "/usr/local/src/repo", "/tmp/t", None):
+        for candidate in ("/x/agent-klabauter", "/x", "/usr/local/src/repo", "/tmp/t", None):
             assert core._normalize_cwd(candidate) == candidate
 
 
@@ -2492,3 +2497,15 @@ def test_sessions_dir_refuses_an_unresolvable_root_rather_than_answering_empty(t
     core.reset_sessions_dir_cache()
     with pytest.raises(Exception):
         core.sessions_dir(cwd=str(tmp_path))
+
+
+def test_muse_session_id_resolves_to_a_muse_namespaced_uuid5() -> None:
+    import uuid
+
+    assert "MUSE_SESSION_ID" in core.NATIVE_SESSION_ENV_PRECEDENCE
+    assert "MUSE_SESSION_ID" in core.SESSION_ENV_PRECEDENCE
+    got = core.canonical_session_env_value("MUSE_SESSION_ID", "opaque-muse-id")
+    assert got == str(uuid.uuid5(uuid.NAMESPACE_URL, "klabauter:session:muse:opaque-muse-id"))
+    uid = "5a1c0de2-1111-4222-8333-444455556666"
+    assert core.canonical_session_env_value("MUSE_SESSION_ID", uid) == uid
+    assert core.canonical_session_env_value("GROK_SESSION_ID", "opaque-muse-id") != got

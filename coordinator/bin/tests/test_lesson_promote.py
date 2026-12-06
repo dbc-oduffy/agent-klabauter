@@ -62,7 +62,7 @@ _loader.exec_module(_cli_mod)
 @pytest.fixture(autouse=True)
 def _clear_ambient_resolution_env(monkeypatch):
     for var in (
-        "REPO_DOE_CLAUDE",
+        "REPO_CONTENT_ROOT",
         _cli_mod._OUTBOX_ROOT_ENV,
         _cli_mod._WIKI_ROOT_ENV,
     ):
@@ -92,7 +92,7 @@ _FAKE_SCHEMA_OUTPUT = {"enums": {"change_kind": ["doctrine-edit", "wiki-append",
 
 def test_native_out_path_printed():
     """AC4: native path returns out_path → printed to stdout, exit 0."""
-    fake_result = {"out_path": "/fake/claude-klabauter/state/lessons-outbox/2026-07-06T00-00-00Z-test.yaml"}
+    fake_result = {"out_path": "/fake/agent-klabauter/state/lessons-outbox/2026-07-06T00-00-00Z-test.yaml"}
 
     captured_out = io.StringIO()
     with (
@@ -106,7 +106,7 @@ def test_native_out_path_printed():
 
     assert rc == 0, "native path must exit 0"
     assert (
-        "/fake/claude-klabauter/state/lessons-outbox/2026-07-06T00-00-00Z-test.yaml"
+        "/fake/agent-klabauter/state/lessons-outbox/2026-07-06T00-00-00Z-test.yaml"
         in captured_out.getvalue()
     ), "out_path must be printed on native success"
     mock_route.assert_called_once()
@@ -410,7 +410,7 @@ def test_legacy_fn_outbox_schema(tmp_path):
 
 def test_skipped_emits_warn_to_stderr():
     """AC12: skipped:true → WARN message on stderr, non-zero exit (A13)."""
-    skipped_result = {"skipped": True, "reason": "CLAUDE_KLABAUTER_ROOT unresolvable at write time"}
+    skipped_result = {"skipped": True, "reason": "AGENT_KLABAUTER_ROOT unresolvable at write time"}
 
     captured_err = io.StringIO()
     with (
@@ -430,14 +430,14 @@ def test_skipped_emits_warn_to_stderr():
     assert "warn:" in err, "must emit 'warn:' prefix on skipped"
     # Assert the specific reason string is
     # interpolated, not just the always-present template text; proves {reason} is wired.
-    assert "CLAUDE_KLABAUTER_ROOT unresolvable at write time" in err, (
+    assert "AGENT_KLABAUTER_ROOT unresolvable at write time" in err, (
         "reason field must be interpolated into WARN message"
     )
 
 
 def test_skipped_no_path_on_stdout():
     """AC12: skipped:true → no out_path emitted on stdout, non-zero exit (A13)."""
-    skipped_result = {"skipped": True, "reason": "repos.claude_klabauter not configured"}
+    skipped_result = {"skipped": True, "reason": "repos.agent_klabauter not configured"}
 
     captured_out = io.StringIO()
     with (
@@ -511,7 +511,7 @@ def test_doe_unresolvable_inside_legacy_fn():
     """Grep-gate: _DoeUnresolvable handler is inside the legacy_fn body.
 
     C1 (2026-07-06): lesson-promote central writes route to DoE, so legacy_fn
-    catches _DoeUnresolvable (was _ClaudeKlabauterUnresolvable pre-C1).
+    catches _DoeUnresolvable (was _AgentKlabauterUnresolvable pre-C1).
     """
     source = _source()
     fn_start = source.index("def legacy_fn(")

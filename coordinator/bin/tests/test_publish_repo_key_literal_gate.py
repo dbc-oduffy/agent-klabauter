@@ -36,13 +36,13 @@ publish = _load_publish_module()
 _SOURCE = 'KEY = "repos.x"\n'
 
 
-_KROW = "claude-klabauter-row"
+_KROW = "agent-klabauter-row"
 
 
 def _run(tmp_path: Path, section: dict) -> bool:
     (tmp_path / "mod.py").write_text(_SOURCE, encoding="utf-8")
     target = SimpleNamespace(name="row", source_dir=tmp_path)
-    ctx = SimpleNamespace(engine_claude_klabauter=object())
+    ctx = SimpleNamespace(engine_agent_klabauter=object())
     return publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, section)])
 
 
@@ -55,43 +55,43 @@ def test_renaming_row_fails_and_prints_literal(tmp_path: Path, capsys: pytest.Ca
 
 
 def test_declared_rename_passes_gate(tmp_path: Path) -> None:
-    (tmp_path / "mod.py").write_text('KEY = "repos.claude_klabauter"\n', encoding="utf-8")
+    (tmp_path / "mod.py").write_text('KEY = "repos.agent_klabauter"\n', encoding="utf-8")
     section = {
         "hooks": ["substitute"],
-        "substitute": [{"key": "repos.claude_klabauter", "value": "repos.claude_klabauter", "match_mode": "plain"}],
+        "substitute": [{"key": "repos.agent_klabauter", "value": "repos.agent_klabauter", "match_mode": "plain"}],
     }
     target = SimpleNamespace(name="row", source_dir=tmp_path)
-    ctx = SimpleNamespace(engine_claude_klabauter=object())
+    ctx = SimpleNamespace(engine_agent_klabauter=object())
     assert publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, section)]) is True
 
 
 def test_other_dotted_key_rename_still_fails_gate(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    (tmp_path / "mod.py").write_text('KEY = "repos.doe_claude"\n', encoding="utf-8")
+    (tmp_path / "mod.py").write_text('KEY = "repos.fixture_other"\n', encoding="utf-8")
     section = {
         "hooks": ["substitute"],
-        "substitute": [{"key": "repos.doe_claude", "value": "repos.claude_klabauter", "match_mode": "plain"}],
+        "substitute": [{"key": "repos.fixture_other", "value": "repos.agent_klabauter", "match_mode": "plain"}],
     }
     target = SimpleNamespace(name="row", source_dir=tmp_path)
-    ctx = SimpleNamespace(engine_claude_klabauter=object())
+    ctx = SimpleNamespace(engine_agent_klabauter=object())
     assert publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, section)]) is False
-    assert "repos.doe_claude" in capsys.readouterr().err
+    assert "repos.fixture_other" in capsys.readouterr().err
 
 
 def test_bare_quoted_codename_in_export_fails_and_prints_count(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    (tmp_path / "mod.py").write_text('X = "claude_klabauter"\n', encoding="utf-8")
+    (tmp_path / "mod.py").write_text('X = "agent_klabauter"\n', encoding="utf-8")
     target = SimpleNamespace(name=_KROW, source_dir=tmp_path)
-    ctx = SimpleNamespace(engine_claude_klabauter=object())
+    ctx = SimpleNamespace(engine_agent_klabauter=object())
     assert publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, {"hooks": []})]) is False
     captured = capsys.readouterr()
-    assert "codename residuals for claude-klabauter-row: 1 (baseline 0 at 268caaf9c2)" in captured.out
+    assert "codename residuals for agent-klabauter-row: 1 (baseline 0 at 268caaf9c2)" in captured.out
     assert "codename residual gate FAILED" in captured.err
-    assert "mod.py: \"claude_klabauter\"" in captured.err
+    assert "mod.py: \"agent_klabauter\"" in captured.err
 
 
 def test_a_non_klabauter_row_carries_codenames_by_design(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    (tmp_path / "mod.py").write_text('X = "claude-klabauter"\n', encoding="utf-8")
-    target = SimpleNamespace(name="coordinator-claude", source_dir=tmp_path)
-    ctx = SimpleNamespace(engine_claude_klabauter=object())
+    (tmp_path / "mod.py").write_text('X = "agent-klabauter"\n', encoding="utf-8")
+    target = SimpleNamespace(name=publish._PLUGIN_PAYLOAD_ROW,source_dir=tmp_path)
+    ctx = SimpleNamespace(engine_agent_klabauter=object())
     assert publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, {"hooks": []})]) is True
     assert "codename" not in capsys.readouterr().out
 
@@ -99,9 +99,9 @@ def test_a_non_klabauter_row_carries_codenames_by_design(tmp_path: Path, capsys:
 def test_clean_export_reports_zero_residuals_and_passes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / "mod.py").write_text(_SOURCE, encoding="utf-8")
     target = SimpleNamespace(name=_KROW, source_dir=tmp_path)
-    ctx = SimpleNamespace(engine_claude_klabauter=object())
+    ctx = SimpleNamespace(engine_agent_klabauter=object())
     assert publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, {"hooks": []})]) is True
-    assert "codename residuals for claude-klabauter-row: 0 (baseline 0 at 268caaf9c2)" in capsys.readouterr().out
+    assert "codename residuals for agent-klabauter-row: 0 (baseline 0 at 268caaf9c2)" in capsys.readouterr().out
 
 
 def _forbid_transform(monkeypatch) -> None:
@@ -131,10 +131,10 @@ def test_gate_second_run_is_served_from_the_destination_git_dir_and_still_fails_
     src.mkdir()
     (src / "mod.py").write_text(_SOURCE, encoding="utf-8")
     target = SimpleNamespace(name="row", source_dir=src, dest_dir=dest)
-    ctx = SimpleNamespace(engine_claude_klabauter=object())
+    ctx = SimpleNamespace(engine_agent_klabauter=object())
     section = {"hooks": []}
     assert publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, section)]) is True
-    assert list((dest / ".git" / "claude-klabauter-gate-result").glob("gate-result-repo-key-literal-*.json"))
+    assert list((dest / ".git" / "agent-klabauter-gate-result").glob("gate-result-repo-key-literal-*.json"))
 
     _forbid_transform(monkeypatch)
     assert publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, section)]) is True
@@ -167,7 +167,7 @@ def test_commit_module_attr_gate_second_run_is_served_from_the_destination_git_d
     monkeypatch.setattr(publish, "_COMMIT_GATE_RESULTS", {})
     monkeypatch.setattr(publish, "commit_blob_reads", None, raising=False)
     assert publish._commit_module_attr_gate(target, "abc123") is True
-    assert list((dest / ".git" / "claude-klabauter-gate-result").glob("gate-result-commit-module-attr-*.json"))
+    assert list((dest / ".git" / "agent-klabauter-gate-result").glob("gate-result-commit-module-attr-*.json"))
     assert publish._commit_module_attr_gate(target, "abc123") is True
     assert progress_seen == [True]  # a second row of the same round reuses the verdict
     publish._COMMIT_GATE_RESULTS.clear()  # a later round: served from the destination's cache
@@ -238,20 +238,20 @@ def test_waiver_with_other_count_still_fails(tmp_path: Path, monkeypatch: pytest
 
 def _allowlisted_run(tmp_path: Path, allowlist: str) -> bool:
     (tmp_path / "pub.py").write_text("X = 1\n", encoding="utf-8")
-    (tmp_path / "held.py").write_text('X = "claude_klabauter"\n', encoding="utf-8")
+    (tmp_path / "held.py").write_text('X = "agent_klabauter"\n', encoding="utf-8")
     target = SimpleNamespace(name=_KROW, source_dir=tmp_path, allowlist=allowlist)
-    ctx = SimpleNamespace(engine_claude_klabauter=object())
+    ctx = SimpleNamespace(engine_agent_klabauter=object())
     return publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, {"hooks": []})])
 
 
 def test_codename_in_a_file_the_allowlist_withholds_is_not_counted(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert _allowlisted_run(tmp_path, "pub.py") is True
-    assert "codename residuals for claude-klabauter-row: 0" in capsys.readouterr().out
+    assert "codename residuals for agent-klabauter-row: 0" in capsys.readouterr().out
 
 
 def test_codename_in_a_published_file_still_fails_under_an_allowlist(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert _allowlisted_run(tmp_path, "pub.py,held.py") is False
-    assert "codename residuals for claude-klabauter-row: 1" in capsys.readouterr().out
+    assert "codename residuals for agent-klabauter-row: 1" in capsys.readouterr().out
 
 
 def _many_rows(tmp_path: Path, count: int) -> "tuple[list, SimpleNamespace]":
@@ -268,7 +268,7 @@ def _many_rows(tmp_path: Path, count: int) -> "tuple[list, SimpleNamespace]":
         if i == 0:
             section["substitute"].append({"key": "repos.x", "value": "repos.y"})
         rows.append((SimpleNamespace(name=f"row{i}", source_dir=src, dest_dir=dest), section))
-    return rows, SimpleNamespace(engine_claude_klabauter=object())
+    return rows, SimpleNamespace(engine_agent_klabauter=object())
 
 
 def test_a_round_of_many_rows_is_served_from_cache_with_identical_verdicts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

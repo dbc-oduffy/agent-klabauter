@@ -7,7 +7,7 @@
     {
       "id": "1a",
       "title": "Codex/Agy/Grok fire workflows like Claudes",
-      "owners": ["coordinator-content-repo-50", "claude-klabauter-c6"],
+      "owners": ["coordinator-content-repo-50", "agent-klabauter-c6"],
       "distance": {"figure": "0/3 fire engine-ask unaided", "ref": "7ccaeb"},
       "next": "r25 cut, then doe-50 probes; codex 49f9e5 has no fix yet; rag-70 #19 install/doctor/SCIP/LSP parity not started",
       "blocked_on": "r25: 30b759, then 7fffa2, then cut",
@@ -27,7 +27,7 @@
       "title": "Agent-free likeness pipeline, <15 min/head, validated",
       "owners": ["example-game-workbench-repo-19"],
       "distance": "unmeasured",
-      "next": "9 open code rows incl. 745647, dd1ba4, 097ac0, fcd894; re-tally is report-only until claude-klabauter's back-fill op",
+      "next": "9 open code rows incl. 745647, dd1ba4, 097ac0, fcd894; re-tally is report-only until agent-klabauter's back-fill op",
       "blocked_on": "addon-88 lockstep commit for the map",
       "last_updated": "2026-11-11T09:45:00Z"
     },

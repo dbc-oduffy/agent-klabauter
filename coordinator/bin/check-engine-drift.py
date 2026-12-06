@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-check-engine-drift.py -- CLI trampoline: read-only consumer of claude-klabauter's
+check-engine-drift.py -- CLI trampoline: read-only consumer of agent-klabauter's
 registered "engine.drift" op, via coordinator/bin/lib/cc_invoke.py.
 
-Purpose: surface claude-klabauter's registered engine.drift freshness probe during
-fleet /workday-start, mirroring how check-claude-klabauter-doctor-sentinel.sh nudges
+Purpose: surface agent-klabauter's registered engine.drift freshness probe during
+fleet /workday-start, mirroring how check-agent-klabauter-doctor-sentinel.sh nudges
 on the doctor sentinel. This is a READ-CONSUMER only -- the op is owned and
-invoked by claude-klabauter's coordinator_core package; this script never writes
+invoked by agent-klabauter's coordinator_core package; this script never writes
 anything, it only invokes and renders.
 
 Filename note: renamed from `check-engine-drift.sh` to `check-engine-drift.py`
@@ -15,8 +15,8 @@ file previously carried added ~326ms/invocation on Windows for zero bash
 content). Callers were repointed in the same wave; invoke directly or via
 `python check-engine-drift.py`.
 
-No new claude-klabauter module authored for this port: the engine-side probe logic
-already lives entirely in claude-klabauter's registered "engine.drift" op
+No new agent-klabauter module authored for this port: the engine-side probe logic
+already lives entirely in agent-klabauter's registered "engine.drift" op
 (coordinator_core/ops/engine_drift.py, @register_op, async handler) -- this
 script is, and was already (per its own prior header), a pure CLI-rendering
 veneer with no legacy body to strangle (R1 DOE-PORT template Section 4). The port
@@ -47,7 +47,7 @@ Invoke contract (via cc_invoke.cc_invoke("engine.drift", {}, repo_root)):
   silent skip here, matching the original's fail-silent/never-nag posture.
 
 Three-state rendering + error-silent rule (unchanged from the original):
-  - transport failure / RuntimeError (op unregistered / claude-klabauter not ready) -> silent.
+  - transport failure / RuntimeError (op unregistered / agent-klabauter not ready) -> silent.
   - result["state"] == "clean" -> silent (engine fresh, nothing to say).
   - result["state"] == "behind" -> print result["offer"].
   - result["state"] == "indeterminate" -> print result["notice"].
@@ -55,7 +55,7 @@ Three-state rendering + error-silent rule (unchanged from the original):
 
 Output: zero or one line of the form
   [health] engine-drift: <message>
-Exit 0 always (advisory, never gating) -- matches check-claude-klabauter-doctor-sentinel.sh
+Exit 0 always (advisory, never gating) -- matches check-agent-klabauter-doctor-sentinel.sh
 / check-plugin-drift.py convention of "probe never fails the ceremony".
 
 Test seam (test-only): when COORDINATOR_ENGINE_DRIFT_JSON is set and
@@ -63,20 +63,20 @@ non-empty, its value is parsed AS the bare `result` dict payload directly
 (mirrors the pre-port seam's JSON-RPC-envelope contract: a `result` key is
 unwrapped, an `error` key renders silent, and malformed JSON renders silent)
 -- the real cc_invoke() call below is skipped entirely. This lets
-check-engine-drift.test.sh drive the rendering logic without a live claude-klabauter
+check-engine-drift.test.sh drive the rendering logic without a live agent-klabauter
 checkout. The seam is checked BEFORE engine-root resolution so tests do not
-need a real claude-klabauter checkout to exercise it.
+need a real agent-klabauter checkout to exercise it.
 
-Spec backlink: cross-repo/inbox/2026-07-12-claude-klabauter-em-engine-drift-workday-start-cadence.md
+Spec backlink: cross-repo/inbox/2026-07-12-agent-klabauter-em-engine-drift-workday-start-cadence.md
 Port backlink: tasks/2026-07-16-clean-slate-recon/r1-doe-port-template.md
 
 Negative-spec:
-  - Does NOT write anything -- claude-klabauter's engine.drift op owns its own state.
+  - Does NOT write anything -- agent-klabauter's engine.drift op owns its own state.
   - Does NOT hardcode the engine root -- resolves via cc_invoke's
-    _resolve_claude_klabauter_root() (env var -> settings-home pointer -> bash resolver).
-  - Does NOT hard-error or nag when the op is unregistered/claude-klabauter absent --
+    _resolve_agent_klabauter_root() (env var -> settings-home pointer -> bash resolver).
+  - Does NOT hard-error or nag when the op is unregistered/agent-klabauter absent --
     degrades to a fully silent skip (exit 0, no output). DoE is a consumer;
-    it must never nag about claude-klabauter's activation state.
+    it must never nag about agent-klabauter's activation state.
   - Does NOT re-implement the invoke transport -- imports and calls cc_invoke().
 """
 
@@ -108,24 +108,24 @@ def _fetch_result() -> dict:
         return result if isinstance(result, dict) else {}
 
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
-    from cc_invoke import _resolve_claude_klabauter_root, cc_invoke  # noqa: E402
+    from cc_invoke import _resolve_agent_klabauter_root, cc_invoke  # noqa: E402
 
     try:
-        claude_klabauter_root = _resolve_claude_klabauter_root()
+        agent_klabauter_root = _resolve_agent_klabauter_root()
     except RuntimeError:
         return {}
-    if not claude_klabauter_root:
+    if not agent_klabauter_root:
         return {}
 
     try:
-        result = cc_invoke("engine.drift", {}, claude_klabauter_root)
+        result = cc_invoke("engine.drift", {}, agent_klabauter_root)
     except RuntimeError:
         return {}
     return result if isinstance(result, dict) else {}
 
 
 def _door_sidecar_drift_line() -> str:
-    """One line when the box door sidecar names a root other than `repos.claude_klabauter`.
+    """One line when the box door sidecar names a root other than `repos.agent_klabauter`.
 
     File reads only (three small files, no spawn, no coordinator_core import) because this runs
     on the session-start path. Mirrors coordinator_core/warm/door/sidecar_guard.py::sidecar_drift;
@@ -152,7 +152,7 @@ def _door_sidecar_drift_line() -> str:
         except (OSError, ValueError):
             continue
         repos = data.get("repos")
-        value = data.get("repos.claude_klabauter") or (repos.get("claude_klabauter") if isinstance(repos, dict) else "")
+        value = data.get("repos.agent_klabauter") or (repos.get("agent_klabauter") if isinstance(repos, dict) else "")
         if isinstance(value, str) and value.strip():
             registered = value.strip()
             break

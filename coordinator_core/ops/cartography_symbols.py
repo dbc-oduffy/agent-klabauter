@@ -19,7 +19,7 @@ Consumption status: UNCONSUMED — no call site exists today. Coordinator-conten
 frozen contract (`coordinator/docs/contracts/arch-engine-scripts.md`) names this op
 under its `arch-census` lane, but the survey's Workflow script does not call
 it; only `cartography.chunk_table` and `cartography.churn` have call sites
-(docs/plans/2026-08-06-claude-klabauter-ize-the-survey-census.md § "The survey calls
+(docs/plans/2026-08-06-agent-klabauter-ize-the-survey-census.md § "The survey calls
 two of nine cartography op names"). Would be consumed by the
 `arch-census`-lane annotation step this contract describes, if and when that
 lane's Workflow script is wired.
@@ -125,7 +125,7 @@ authoritative affirmation lives at coordinator_core/authz/classification.py's
   anything outside the requested `files` list.
 Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
 
-Spec backlink: pln-claude-klabauter-cartography-substrate-a-26eb2e
+Spec backlink: pln-agent-klabauter-cartography-substrate-a-26eb2e
 § chunk C4 (cartography.symbols); non-Python routing added by
 docs/plans/2026-08-08-cartography-consumes-symbol-extract.md § chunk C3.
 
@@ -263,7 +263,7 @@ def write_symbols_artifact(target_root: Path, run_id: str, artifact: Dict[str, A
 # `dependency_absent` is deliberately EXCLUDED from this set (chunk C4a — PM
 # ruling 2026-08-08: "fails gracefully if the user doesn't have access to
 # example-retrieval-repo"). `symbol_extract` ships from a private repo; a user without
-# access must be able to install and use claude-klabauter without hitting an
+# access must be able to install and use agent-klabauter without hitting an
 # exception. This state is handled separately below: it degrades to a
 # distinct, unmistakably-"not attempted" in-band marker per requested file,
 # plus a top-level coverage note — never raised, never folded into an

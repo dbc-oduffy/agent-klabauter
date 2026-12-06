@@ -10,8 +10,8 @@ two readings are byte-identical to a reader. That collapse has a measured cost:
 `coordinator/bin/claude-author.py` has defaulted `CLAUDE_CODE_HARBOR_KITE` on for
 every session it launches since `c3db5d8b1` (2026-08-15T00:30Z), 45 sessions
 started after it and 0 bound an inbox, and three repos independently measured
-the resulting `messaging_available: false` (claude-klabauter 44/44 2026-08-14,
-Example-cockpit-repo 49/49 and claude-klabauter 50/50 2026-08-15) and all three read it as
+the resulting `messaging_available: false` (agent-klabauter 44/44 2026-08-14,
+Example-cockpit-repo 49/49 and agent-klabauter 50/50 2026-08-15) and all three read it as
 "the remote GrowthBook flag is still off". A peer EM planned two blocked plan
 chunks around a human relay on that reading. Same shape as
 `state/lessons/2026-08-15-a-hook-silent-on-the-happy-path-is-invis-a2013001e71f.yaml`:

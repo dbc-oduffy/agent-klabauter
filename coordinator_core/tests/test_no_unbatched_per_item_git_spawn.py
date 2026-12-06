@@ -480,7 +480,7 @@ _RUNNER_NAME_PREFIXES: tuple[str, ...] = ("run", "git", "spawn")
 #:
 #: 2026-08-19 -- ADVERSARIAL RE-VERIFICATION, and what it cost this register. The PM rejected
 #: wave 4's shape ("I don't like having blanket exemptions, that's how we got into a situation
-#: where we had a windows-poison system in claude-klabauter"). All 75 entries were then re-read AT THE
+#: where we had a windows-poison system in agent-klabauter"). All 75 entries were then re-read AT THE
 #: CALL SITE by eight independent readers instructed to REFUTE each exemption and default to
 #: NOT PROVEN. Result: 53 upheld, 14 REFUTED with a named batch primitive, 8 NOT PROVEN. All 22
 #: were returned to `_KNOWN_SITES` (see its OVERTURNED block for the per-key reason); this
@@ -1966,22 +1966,44 @@ def _load_file_records(files: list[tuple[str, pathlib.Path]]) -> list[_FileRecor
     records: list[_FileRecord] = []
     for relpath, file_path in files:
         try:
-            text = file_path.read_text(encoding="utf-8")
+            raw = file_path.read_bytes()
         except OSError:
             continue
-        try:
-            tree = ast.parse(text, filename=str(file_path))
-        except SyntaxError:
+        digest = hashlib.sha1(raw).hexdigest()
+        cache_key = (relpath, str(file_path))
+        cached = _RECORD_CACHE.get(cache_key)
+        if cached is not None and cached[0] == digest:
+            if cached[1] is not None:
+                records.append(cached[1])
             continue
-        if not _may_hold_spawn_site(text):
-            records.append(_FileRecord(relpath, file_path, text, tree, []))
-            continue
-        try:
-            spawn_sites = sites_in_source(text, relpath, tree)
-        except SpawnParseError:
-            continue
-        records.append(_FileRecord(relpath, file_path, text, tree, spawn_sites))
+        record = _build_file_record(relpath, file_path, raw)
+        _RECORD_CACHE[cache_key] = (digest, record)
+        if record is not None:
+            records.append(record)
     return records
+
+
+#: invariant: keyed on (relpath, path) and validated by a sha1 over the file's raw bytes, so a
+#: rewritten file never reuses a stale parse; a `None` record memoizes a file that fails to
+#: parse or spawn-detect. Cached trees are shared across calls and must never be mutated.
+_RECORD_CACHE: dict[tuple[str, str], tuple[str, "_FileRecord | None"]] = {}
+
+
+def _build_file_record(
+    relpath: str, file_path: pathlib.Path, raw: bytes
+) -> "_FileRecord | None":
+    text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        tree = ast.parse(text, filename=str(file_path))
+    except SyntaxError:
+        return None
+    if not _may_hold_spawn_site(text):
+        return _FileRecord(relpath, file_path, text, tree, [])
+    try:
+        spawn_sites = sites_in_source(text, relpath, tree)
+    except SpawnParseError:
+        return None
+    return _FileRecord(relpath, file_path, text, tree, spawn_sites)
 
 
 #: Bound on a re-export hop chain (`_resolve_reexport_chain`). A re-export chain deeper than
@@ -2304,7 +2326,7 @@ def _summarise(record: _FileRecord) -> _FileSummary:
     # `<module>.<callee>(...)` on a repo module bound by `from pkg import module` resolves for
     # route c only: it is not added to `imported`, so the wide suppressor legs never match a
     # homonym of it and a qualified call is never silenced by an unrelated same-named helper.
-    for node in _walk(tree):
+    for node in _walk(tree) if module_bindings else ():
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
@@ -6038,6 +6060,89 @@ def _format_violation(site: AmpSite) -> str:
         f"to `{site.callee}` inside a qualifying loop reaches a spawn directly. Batch it "
         f"into a single call outside the loop (see this plan's safe-primitive map)."
     )
+
+
+_SHARED_TREE_FIXTURES: dict[str, str] = {
+    "shared_a.py": (
+        "import subprocess\n"
+        "\n"
+        "def _git_add(path):\n"
+        "    subprocess.run(['git', 'add', path], cwd='/repo')\n"
+        "\n"
+        "def check(paths):\n"
+        "    for p in paths:\n"
+        "        _git_add(p)\n"
+        "        subprocess.run(['git', 'status', p], cwd='/repo')\n"
+    ),
+    "shared_b.py": (
+        "import subprocess\n"
+        "\n"
+        "def retry():\n"
+        "    for _ in range(3):\n"
+        "        if subprocess.run(['git', 'status']).returncode == 0:\n"
+        "            break\n"
+        "\n"
+        "def lazy(paths):\n"
+        "    cache = None\n"
+        "    for p in paths:\n"
+        "        if cache is None:\n"
+        "            cache = subprocess.run(['git', 'rev-parse', 'HEAD'])\n"
+    ),
+}
+
+
+def _cached_tree_digests(files: list[tuple[str, Path]]) -> dict[str, str]:
+    # invariant: `ast.dump` walks `_fields` only, so the `_amp_fn_facts` / `_amp_loop_facts` memo
+    # attributes the discriminators attach to cached nodes do not count as mutation.
+    return {
+        record.relpath: hashlib.sha1(
+            ast.dump(record.tree, include_attributes=True).encode("utf-8")
+        ).hexdigest()
+        for record in _load_file_records(files)
+    }
+
+
+def _assert_cached_trees_unmutated(
+    files: list[tuple[str, Path]], before: dict[str, str]
+) -> None:
+    after = _cached_tree_digests(files)
+    changed = sorted(rel for rel in before if after.get(rel) != before[rel])
+    assert not changed, f"a cached `_RECORD_CACHE` tree was mutated in place: {changed}"
+
+
+def _planted_shared_tree_files(tmp_path: Path) -> list[tuple[str, Path]]:
+    for name, source in _SHARED_TREE_FIXTURES.items():
+        (tmp_path / name).write_text(source, encoding="utf-8")
+    return _discover_scope_files((tmp_path,))
+
+
+def test_cached_record_trees_are_not_mutated_by_a_gate_pass(tmp_path: Path) -> None:
+    files = _planted_shared_tree_files(tmp_path)
+    assert len(files) == len(_SHARED_TREE_FIXTURES)
+    records = _load_file_records(files)
+    before = _cached_tree_digests(files)
+
+    violations = find_unbatched_per_item_spawns((tmp_path,))
+
+    assert violations, "fixture must reach the discriminators for the pin to mean anything"
+    assert all(a.tree is b.tree for a, b in zip(records, _load_file_records(files)))
+    _assert_cached_trees_unmutated(files, before)
+
+
+def test_cached_tree_mutation_is_detected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = _planted_shared_tree_files(tmp_path)
+    before = _cached_tree_digests(files)
+    real = _file_verdicts
+
+    def mutating(record, index, spawn_linenos_by_file):
+        record.tree.body.append(ast.Pass())
+        return real(record, index, spawn_linenos_by_file)
+
+    monkeypatch.setitem(globals(), "_file_verdicts", mutating)
+    find_unbatched_per_item_spawns((tmp_path,))
+    monkeypatch.undo()
+    with pytest.raises(AssertionError, match="mutated in place"):
+        _assert_cached_trees_unmutated(files, before)
 
 
 # --------------------------------------------------------------------------

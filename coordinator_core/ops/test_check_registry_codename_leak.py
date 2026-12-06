@@ -80,7 +80,7 @@ def test_keepset_experiments_not_flagged(tmp_path: Path, capsys: pytest.CaptureF
 def test_keepset_fleet_root_not_flagged(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """repos.fleet_root names the fleet's container dir, not a private repo.
 
-    Regression for the claude-klabauter-coordinator-bin post_rsync
+    Regression for the agent-klabauter-coordinator-bin post_rsync
     no-residual-pattern failure on 'fleet_root' in
     lib/git_hook_install.py's _CONTAINER_REGISTRY_KEYS constant.
     """
@@ -406,7 +406,7 @@ def test_os_temp_root_key_derives_no_codename(tmp_path: Path, monkeypatch: pytes
 @pytest.mark.parametrize("slug", ["probe", "demo", "test"])
 def test_common_word_slug_not_flagged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slug) -> None:
     monkeypatch.setattr(_REGISTRY_PATCH, lambda: {f"repos.{slug}": "/srv/real/place"})
-    d = _tree_with(tmp_path, f"claude-klabauter-doctor-{slug}.py\n")
+    d = _tree_with(tmp_path, f"agent-klabauter-doctor-{slug}.py\n")
     assert main([str(d)], env=_no_override_env()) == 0
 
 

@@ -175,7 +175,7 @@ def _section_normalize_and_sort(records: list) -> list:
 # ``build_emit_context`` docstring), so resolution escapes to the real DoE checkout's own
 # ``state/roadmap/*/OVERVIEW.md`` records — verified directly: this machine's current
 # ``collect()`` output surfaces real DoE roadmap slugs (e.g. ``python-core-2026-07-01``,
-# ``claude-klabauter-strangler-2026-07-04``) that do not exist anywhere in ``fixtures/root``.
+# ``agent-klabauter-strangler-2026-07-04``) that do not exist anywhere in ``fixtures/root``.
 # Excluded wholesale below rather than re-snapshotted — a re-snapshot buys days, not
 # weeks, and re-arms the exact drift trap (same anti-goal the golden-drift fix for this
 # whole test module exists to close).

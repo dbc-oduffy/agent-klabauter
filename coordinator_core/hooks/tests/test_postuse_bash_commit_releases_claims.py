@@ -1,4 +1,4 @@
-"""Tests for R03 (docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md):
+"""Tests for R03 (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md):
 a sanctioned bash `git commit -- <paths>` PostToolUse(Bash) event releases the
 committing session's claim on the named paths via
 `_release_claims_on_bash_commit_sync`.

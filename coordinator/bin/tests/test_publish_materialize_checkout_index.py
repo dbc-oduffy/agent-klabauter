@@ -63,7 +63,7 @@ def _init_risky_repo(root: Path) -> str:
     root.mkdir(parents=True, exist_ok=True)
     _git(root, "init", "-b", "main")
     for key, value in (
-        ("user.email", "t@claude-klabauter.test"), ("user.name", "t"), ("commit.gpgsign", "false"),
+        ("user.email", "t@agent-klabauter.test"), ("user.name", "t"), ("commit.gpgsign", "false"),
         ("core.autocrlf", "true"), ("core.eol", "crlf"), ("core.fileMode", "true"),
     ):
         _git(root, "config", key, value)

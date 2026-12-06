@@ -36,9 +36,9 @@ def rows(relay):
 
 
 def test_an_ok_line_appends_a_receipt_with_the_digest_and_no_text(relay, monkeypatch, capsys):
-    line = b'{"from":"uds:/a","message":"secret words"}\n'
+    line = b'{"from":"uds:/a","message":{"text":"secret words"}}\n'
     replies = run_batch(relay, monkeypatch, capsys, [line], lambda p, l: None)
-    assert replies == [{"ok": True, "written": True, "digest": hashlib.sha256(line.rstrip(b"\n")).hexdigest()}]
+    assert replies == [{"ok": True, "written": True, "injected": False, "digest": hashlib.sha256(line.rstrip(b"\n")).hexdigest()}]
     (row,) = rows(relay)
     assert row["session"] == SID
     assert row["digest"] == hashlib.sha256(line.rstrip(b"\n")).hexdigest()
@@ -59,15 +59,15 @@ def test_a_failed_or_blank_line_leaves_no_receipt(relay, monkeypatch, capsys):
         if b"boom" in line:
             raise OSError("down")
 
-    replies = run_batch(relay, monkeypatch, capsys, [b'{"m":"boom"}\n', b"\n", b'{"m":"fine"}\n'], write)
+    replies = run_batch(relay, monkeypatch, capsys, [b'{"message":{"m":"boom"}}\n', b"\n", b'{"message":{"m":"fine"}}\n'], write)
     assert [r["ok"] for r in replies] == [False, False, True]
     (row,) = rows(relay)
-    assert row["digest"] == hashlib.sha256(b'{"m":"fine"}').hexdigest()
+    assert row["digest"] == hashlib.sha256(b'{"message":{"m":"fine"}}').hexdigest()
 
 
 def test_no_session_id_records_nothing(relay, monkeypatch, capsys):
-    replies = run_batch(relay, monkeypatch, capsys, [b'{"m":"x"}\n'], lambda p, l: None, session=None)
-    assert replies == [{"ok": True, "written": True}]
+    replies = run_batch(relay, monkeypatch, capsys, [b'{"message":{"m":"x"}}\n'], lambda p, l: None, session=None)
+    assert replies == [{"ok": True, "written": True, "injected": False}]
     assert not relay.receipts_path().exists()
 
 
@@ -75,7 +75,7 @@ def test_a_receipt_write_fault_fails_the_line(relay, monkeypatch, capsys):
     monkeypatch.setattr(relay, "receipts_path", lambda: relay.settings_home() / "unimatrix" / "receipts.jsonl" / "x")
     (relay.settings_home() / "unimatrix").mkdir(parents=True)
     (relay.settings_home() / "unimatrix" / "receipts.jsonl").write_text("file, not a dir")
-    (reply,) = run_batch(relay, monkeypatch, capsys, [b'{"m":"x"}\n'], lambda p, l: None)
+    (reply,) = run_batch(relay, monkeypatch, capsys, [b'{"message":{"m":"x"}}\n'], lambda p, l: None)
     assert reply["ok"] is False and "digest" not in reply
 
 
@@ -88,7 +88,7 @@ def test_a_permission_error_on_trim_replace_fails_the_line_after_bounded_retries
         raise PermissionError("held open")
 
     monkeypatch.setattr(relay.os, "replace", deny)
-    replies = run_batch(relay, monkeypatch, capsys, [b'{"m":"1"}\n'] * 4, lambda p, l: None)
+    replies = run_batch(relay, monkeypatch, capsys, [b'{"message":{"m":"1"}}\n'] * 4, lambda p, l: None)
     assert [r["ok"] for r in replies[:2]] == [True, True]
     assert replies[-1]["ok"] is False and "PermissionError" in replies[-1]["error"]
     assert len(calls) % 4 == 0 and calls
@@ -163,7 +163,7 @@ def test_a_never_reading_pipe_replies_delivered_unconfirmed_through_send_batch(r
     monkeypatch.setattr(relay, "record_receipt", lambda sid, line: "digest")
 
     class Stdin:
-        buffer = io.BytesIO(b'{"m":"x"}\n')
+        buffer = io.BytesIO(b'{"message":{"m":"x"}}\n')
 
     monkeypatch.setattr(relay.sys, "stdin", Stdin)
     relay.send_batch(7, "d" * 16, "e" * 16, SID)

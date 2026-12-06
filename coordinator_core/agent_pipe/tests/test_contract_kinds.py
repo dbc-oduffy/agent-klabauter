@@ -14,6 +14,12 @@ def test_kinds_include_grok_but_agents_roster_does_not():
     assert "grok" not in contract.AGENTS
 
 
+def test_kinds_include_muse_and_provenance_accepts_it_but_agents_roster_does_not():
+    assert contract.KIND_MUSE == "muse" and "muse" in contract.KINDS
+    assert "muse" not in contract.AGENTS
+    assert contract.provenance_envelope("muse", "src") == {"from_kind": "muse", "vendor": "muse", "source": "src"}
+
+
 def test_classify_exit_login_required_for_not_logged_in_event():
     ev = json.dumps({"type": "error", "message": "Not logged in. Run `grok login`."})
     assert contract.classify_exit(ev) == contract.CAUSE_LOGIN_REQUIRED

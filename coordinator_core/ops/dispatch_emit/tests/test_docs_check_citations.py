@@ -44,7 +44,7 @@ def test_backed_by_exact_final_segment_and_subject() -> None:
 
 
 def test_live_backed_and_nonascii_subject() -> None:
-    calls = [("mcp__example_game_repo-control__inspect", json.dumps({"level": "L_Mäin"}, ensure_ascii=False))]
+    calls = [("mcp__holodeck-control__inspect", json.dumps({"level": "L_Mäin"}, ensure_ascii=False))]
     assert dc.unbacked([dc.Citation("live", "inspect", "L_Mäin")], calls) == []
     assert dc.unbacked([dc.Citation("live", "inspect", "L_Other")], calls) != []
 

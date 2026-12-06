@@ -82,7 +82,7 @@ Negative-spec:
     extension spawns below the audited Python APIs.
 
     (b) **Even a complete Python-keyed count is low against job accounting.**
-    `claude-klabauter-37`'s caller census of the close ceremony's gate path
+    `agent-klabauter-37`'s caller census of the close ceremony's gate path
     (`state/audits/2026-08-25-close-ceremony-gate-path-caller-census.md`,
     `e99ff0b5f`) keyed on `_winapi.CreateProcess` — strictly wider than this
     counter, catching `os.spawn*` and `multiprocessing` too — and still found

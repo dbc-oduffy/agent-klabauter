@@ -74,7 +74,9 @@ def test_the_pool_worker_actually_sets_what_this_reads(monkeypatch):
 def test_inside_the_engine_neither_spawns_nor_dials_the_door(
     _in_engine, _no_spawn_no_door, monkeypatch
 ):
-    from coordinator_core import ipc
+    import importlib
+
+    ipc = importlib.import_module("coordinator_core.ipc")
 
     monkeypatch.setattr(ipc, "_unstamped_dispatch_allowed", True)
 

@@ -11,14 +11,14 @@ All three read GREEN at the instant of the bad edit; that is precisely why the
 defect has recurred, and why this test must not later be "simplified" into one
 of them:
 
-  - `schema_drift_watch.scan_vendored_schema_drift` compares claude-klabauter's copy to
+  - `schema_drift_watch.scan_vendored_schema_drift` compares agent-klabauter's copy to
     DoE's. At the instant of a local shape edit the two files still agree on
     the version, and the shape change has not reached DoE's side either, so
     there is nothing for it to report.
   - `schema_validate.check_schema_drift` is a byte-for-byte TAMPER check
     against a pinned DoE ref. Its own docstring says it is expected to be
     always-green and is explicitly not a staleness check.
-  - `schema_validate`'s consumer-ahead gate asserts claude-klabauter's
+  - `schema_validate`'s consumer-ahead gate asserts agent-klabauter's
     `x-schema-version` is strictly greater than DoE's at `doe_ref`. It
     constrains the relationship between two REPOS, never the relationship
     between a file and its own history.
@@ -83,7 +83,7 @@ PERCOLATE_STORE_REL = f"{SCHEMAS_REL_DIR}/percolate-store.schema.json"
 #: `x-bump-note` and in this plan's prose, but it is a COORDINATOR-CONTENT-REPO sha
 #: (`percolate: label the percolation-only doctrine copies, and stop shipping a
 #: false delivery claim`) authored against DoE's history; it does not resolve
-#: in this repository at all. Claude-klabauter's counterpart -- the commit that made the
+#: in this repository at all. Agent-klabauter's counterpart -- the commit that made the
 #: same `sentinel-strip` transform-kind edit here -- is `8bbe56808`, whose
 #: version bump did not arrive until the separate later commit `914cf8c11`.
 #: The skip-with-reason machinery below stays regardless: a pin that stops

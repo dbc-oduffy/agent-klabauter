@@ -36,10 +36,12 @@ def retract_staged_stall(root: Path, run_id: str, *, dry_run: bool = False, now:
         return {"ok": False, "run_id": run_id, "reason": "not-halted"}
     if marker.get("halted") != staged_stall.HALT_STAGED_STALL:
         return {"ok": False, "run_id": run_id, "reason": "not-staged-stall"}
-    cutoff = (time.time() if now is None else now) - staged_stall.STAGED_STALL_BOUND_SECS
+    moment = time.time() if now is None else now
+    cutoff = moment - staged_stall.STAGED_STALL_BOUND_SECS
+    stage = read_run_stage(root, run_id) or {}
+    attribution = staged_stall.liveness_kwargs(root, run_id, stage, moment)
     driver: Optional[str] = next(
-        (sid for sid in staged_stall._recorded_sessions(read_run_stage(root, run_id) or {})
-         if staged_stall.agent_in_flight(sid, cutoff)),
+        (sid for sid in staged_stall._recorded_sessions(stage) if staged_stall.agent_in_flight(sid, cutoff, **attribution)),
         None,
     )
     if driver is None and not staged_stall.fire_in_flight(root, run_id, cutoff):

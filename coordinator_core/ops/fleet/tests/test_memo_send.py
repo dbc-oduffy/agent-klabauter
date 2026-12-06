@@ -75,8 +75,8 @@ def _make_sender_git_repo(tmp_path: Path) -> Path:
     root = tmp_path / "sender-repo"
     root.mkdir()
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "test@claude-klabauter.test")
-    _git(root, "config", "user.name", "ClaudeKlabauterTest")
+    _git(root, "config", "user.email", "test@agent-klabauter.test")
+    _git(root, "config", "user.name", "AgentKlabauterTest")
     _git(root, "config", "commit.gpgsign", "false")
     (root / ".gitkeep").write_text("", encoding="utf-8")
     _git(root, "add", ".gitkeep")
@@ -88,8 +88,8 @@ def _make_receiver_git_repo(tmp_path: Path, name: str = "receiver-repo") -> Path
     root = tmp_path / name
     root.mkdir()
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "test@claude-klabauter.test")
-    _git(root, "config", "user.name", "ClaudeKlabauterTest")
+    _git(root, "config", "user.email", "test@agent-klabauter.test")
+    _git(root, "config", "user.name", "AgentKlabauterTest")
     _git(root, "config", "commit.gpgsign", "false")
     inbox = root / "cross-repo" / "inbox"
     inbox.mkdir(parents=True)
@@ -111,7 +111,7 @@ def _advance_tracking_past_local(tmp_path: Path, receiver: Path, branch: str) ->
     bare = tmp_path / f"{receiver.name}-origin.git"
     peer = tmp_path / "advance-peer"
     _git(tmp_path, "clone", "-q", "-b", branch, str(bare), str(peer))
-    _git(peer, "config", "user.email", "peer@claude-klabauter.test")
+    _git(peer, "config", "user.email", "peer@agent-klabauter.test")
     _git(peer, "config", "user.name", "Peer")
     (peer / "upstream-only.txt").write_text("upstream\n", encoding="utf-8")
     _git(peer, "add", "-A")
@@ -174,7 +174,7 @@ def _write_draft(
     content = (
         "---\n"
         f'title: "{title}"\n'
-        'from: "claude-klabauter-engine"\n'
+        'from: "agent-klabauter-engine"\n'
         f'to: "{to}"\n'
         "created: 2026-08-25\n"
         "status: draft\n"
@@ -213,7 +213,7 @@ def _write_new_root_draft(
     content = (
         "---\n"
         f'title: "{title}"\n'
-        'from: "claude-klabauter-engine"\n'
+        'from: "agent-klabauter-engine"\n'
         f'to: "{to}"\n'
         "created: 2026-08-25\n"
         "status: draft\n"
@@ -313,7 +313,7 @@ class TestMissingDraft:
         (outbox / "bodyless.md").write_text(
             '---\n'
             'title: "Four items from one incident"\n'
-            'from: "claude-klabauter-em"\n'
+            'from: "agent-klabauter-em"\n'
             'to: "example-retrieval-repo-em"\n'
             'kind: "ask"\n'
             'summary: "Four items, ranked by cost."\n'
@@ -339,8 +339,8 @@ class TestMissingDraft:
         (outbox / "to-self.md").write_text(
             '---\n'
             'title: "Friction I own"\n'
-            'from: "claude-klabauter-em"\n'
-            'to: "Project-Claude-Klabauter-EM"\n'
+            'from: "agent-klabauter-em"\n'
+            'to: "Project-Agent-Klabauter-EM"\n'
             'kind: "friction"\n'
             '---\n\n'
             "A real body.\n",
@@ -461,7 +461,7 @@ class TestEndToEndDelivery:
         tree = _git(receiver_repo, "ls-tree", "--name-only", f"{sha}:cross-repo/inbox")
         names = [n for n in tree.stdout.decode("utf-8").split() if n != ".gitkeep"]
         assert len(names) == 1
-        assert "claude-klabauter-engine" in names[0]
+        assert "agent-klabauter-engine" in names[0]
         assert "happy-topic" in names[0]
         show = _git(receiver_repo, "show", f"{sha}:cross-repo/inbox/{names[0]}")
         assert show.stdout.decode("utf-8") == _delivered_text(receiver_repo)
@@ -571,7 +571,7 @@ class TestEndToEndDelivery:
         (outbox / "no-sentby-topic.md").write_text(
             "---\n"
             'title: "x"\n'
-            'from: "claude-klabauter-engine"\n'
+            'from: "agent-klabauter-engine"\n'
             'to: "example-retrieval-repo-em"\n'
             "created: 2026-08-25\n"
             "status: draft\n"
@@ -1013,7 +1013,7 @@ class TestCollisionRefused:
         # then pre-seed a collision at it.
         from coordinator_core.ops.fleet._memo_compose import _memo_filename
         import datetime as _dt
-        filename = _memo_filename(_dt.date.today().isoformat(), "claude-klabauter-engine", "collision-topic")
+        filename = _memo_filename(_dt.date.today().isoformat(), "agent-klabauter-engine", "collision-topic")
         target = receiver_repo / "cross-repo" / "inbox" / filename
         target.write_text("already here\n", encoding="utf-8")
         _git(receiver_repo, "add", "-A")
@@ -1039,7 +1039,7 @@ class TestCollisionRefused:
         _write_draft(sender_repo, "worktree-only-topic")
         from coordinator_core.ops.fleet._memo_compose import _memo_filename
         import datetime as _dt
-        filename = _memo_filename(_dt.date.today().isoformat(), "claude-klabauter-engine", "worktree-only-topic")
+        filename = _memo_filename(_dt.date.today().isoformat(), "agent-klabauter-engine", "worktree-only-topic")
         target = receiver_repo / "cross-repo" / "inbox" / filename
         target.write_text("local scratch\n", encoding="utf-8")
 
@@ -1059,7 +1059,7 @@ class TestCollisionRefused:
 
         from coordinator_core.ops.fleet._memo_compose import _memo_filename
         import datetime as _dt
-        filename = _memo_filename(_dt.date.today().isoformat(), "claude-klabauter-engine", "race-topic")
+        filename = _memo_filename(_dt.date.today().isoformat(), "agent-klabauter-engine", "race-topic")
         target = receiver_repo / "cross-repo" / "inbox" / filename
         target.write_text("raced in\n", encoding="utf-8")
         _git(receiver_repo, "add", "-A")
@@ -1422,7 +1422,7 @@ class TestReceiverCheckoutIsNeverWritten:
         bare = tmp_path / "receiver-repo-origin.git"
         peer = tmp_path / "peer-clone"
         _git(tmp_path, "clone", "-q", "-b", day, str(bare), str(peer))
-        _git(peer, "config", "user.email", "peer@claude-klabauter.test")
+        _git(peer, "config", "user.email", "peer@agent-klabauter.test")
         _git(peer, "config", "user.name", "Peer")
         (peer / "upstream-only.txt").write_text("upstream\n", encoding="utf-8")
         _git(peer, "add", "-A")

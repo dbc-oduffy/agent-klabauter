@@ -153,7 +153,7 @@ _MAX_RECORD_BYTES = 16 * 1024
 
 # Vendored schema this op validates records against. See module docstring
 # "Schema resolution" below — pin-tracked in test_schema_validate.py's
-# _QUEUE_SCHEMA_PINS, re-vendored only via bin/claude-klabauter-revendor-schema.py.
+# _QUEUE_SCHEMA_PINS, re-vendored only via bin/agent-klabauter-revendor-schema.py.
 _VENDORED_SCHEMA_PATH = (
     Path(__file__).resolve().parent.parent / "frontmatter" / "schemas" / "priority-intent.schema.json"
 )

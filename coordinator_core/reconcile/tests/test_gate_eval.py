@@ -1,7 +1,7 @@
 """
 coordinator_core.reconcile.tests.test_gate_eval — C3 unified gate evaluator fixtures.
 
-Spec backlink: pln-claude-klabauter-auto-reconcile-pass-off-425848 § C3
+Spec backlink: pln-agent-klabauter-auto-reconcile-pass-off-425848 § C3
 
 Covers the plan's required scenario matrix:
   - all blocked_by shipped -> clear
@@ -501,7 +501,7 @@ class TestProseDominanceNeverClearsMutatingPath:
         dependent = _roadmap_handoff(
             "hnd-dominance-000001", blocked_by=["hnd-tc1-dominance-000001"]
         )
-        dependent["gate_dependency"] = "claude-klabauter action layer live; cutover landed"
+        dependent["gate_dependency"] = "agent-klabauter action layer live; cutover landed"
         tc1 = _blocker(
             "hnd-tc1-dominance-000001", "shipped", shipped_in="2" * 40,
             blocks=["hnd-dominance-000001"],
@@ -756,7 +756,7 @@ class TestTriageProseGateDominanceReroutesToReviewDueWhenStructuredAllShipped:
             "id": "hnd-tri-000007",
             "kind": "spinoff-roadmap",
             "deployment_state": "awaiting_gate",
-            "gate_dependency": "claude-klabauter action layer live; cutover landed",
+            "gate_dependency": "agent-klabauter action layer live; cutover landed",
             "blocked_by": ["hnd-b1-000007"],
             "blocks": [],
         }
@@ -2137,7 +2137,7 @@ class TestC3DominanceNoStaleClaimWhenOneMemberUnshipped:
             "hnd-c3-partial-000001",
             blocked_by=["hnd-c3-shipped-000001", "hnd-c3-open-000001"],
         )
-        dependent["gate_dependency"] = "claude-klabauter action layer live; cutover landed"
+        dependent["gate_dependency"] = "agent-klabauter action layer live; cutover landed"
         shipped = _blocker(
             "hnd-c3-shipped-000001", "shipped", shipped_in="7" * 40,
             blocks=["hnd-c3-partial-000001"],
@@ -2223,7 +2223,7 @@ class TestTriageReviewDueRerouteNotFiredWhenOneMemberUnshipped:
             "hnd-tri-c3-partial-000001",
             blocked_by=["hnd-tri-c3-shipped-000001", "hnd-tri-c3-open-000001"],
         )
-        dependent["gate_dependency"] = "claude-klabauter action layer live; cutover landed"
+        dependent["gate_dependency"] = "agent-klabauter action layer live; cutover landed"
         shipped = _blocker(
             "hnd-tri-c3-shipped-000001", "shipped", shipped_in="8" * 40,
             blocks=["hnd-tri-c3-partial-000001"],
@@ -2794,7 +2794,7 @@ class TestDeriveReadinessBlockingNotesNeverReadAtAll:
             "ready_to_fire",
             blocked_by=[],
             blocking_notes=(
-                "pattern proven (strang-01+strang-02 shipped); claude-klabauter action "
+                "pattern proven (strang-01+strang-02 shipped); agent-klabauter action "
                 "layer live — command-type entrypoint present"
             ),
             id="hnd-cross-repo-memo-authoritative--fa7394",
@@ -2862,7 +2862,7 @@ class TestDeriveReadinessScaffoldSentinelNeverConsulted:
 
 
 class TestDeriveReadinessDelegatesNeverReimplementsFreedStrictness:
-    """The claude-klabauter-d3 correction: FREED requires every blocked_by id
+    """The agent-klabauter-d3 correction: FREED requires every blocked_by id
     resolve to shipped SPECIFICALLY — continued/closed are terminal-but-NOT-
     done. Delegation to evaluate_gate_triage inherits this for free."""
 

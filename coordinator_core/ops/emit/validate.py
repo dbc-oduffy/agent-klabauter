@@ -3,8 +3,8 @@ coordinator_core.ops.emit.validate — in-process JSON Schema validation against
 contract pin.
 
 Purpose: port bash ``validate_main_array`` (emit-cockpit-snapshot.sh) — validate an
-entire entity array against the frozen cockpit-contract schema. The claude-klabauter engine validates
-against a VENDORED PIN (DR § DD#3: "claude-klabauter-produce validates against a vendored pin … no
+entire entity array against the frozen cockpit-contract schema. The agent-klabauter engine validates
+against a VENDORED PIN (DR § DD#3: "agent-klabauter-produce validates against a vendored pin … no
 skew-exemption for the adjacent repo"), NEVER the coordinator live head.
 
 Negative-spec — retired node/Zod validator (2026-07-21): this module used to shell out to a
@@ -28,7 +28,7 @@ All resolution is fail-loud with remediation if the pin is absent.
 
 Version guards (plan § D4 / the Staff Engineer F5, reworked 2026-07-21):
     - The content-based version-desync guard now cross-checks the vendored schema bundle
-      ``.version`` against CLAUDE-KLABAUTER'S OWN ``CONTRACT_VERSION``
+      ``.version`` against AGENT-KLABAUTER'S OWN ``CONTRACT_VERSION``
       (``coordinator_core.contract.cockpit_schema.CONTRACT_VERSION``) — the emitter's own
       contract version, not a second vendored copy — and is ALWAYS fail-loud on mismatch,
       never a skip (see ``assert_version_consistency``).
@@ -152,9 +152,9 @@ def assert_pin_integrity() -> None:
         missing.append(_VENDOR_SCHEMA_DIR)
     if missing:
         raise ContractPinError(
-            "claude-klabauter cockpit-contract vendored pin is incomplete — missing: "
+            "agent-klabauter cockpit-contract vendored pin is incomplete — missing: "
             + ", ".join(str(p) for p in missing)
-            + ". Re-run the vendor step (python bin/claude-klabauter-revendor-cockpit-contract.py) "
+            + ". Re-run the vendor step (python bin/agent-klabauter-revendor-cockpit-contract.py) "
             f"to repopulate {_VENDOR_SCHEMA_DIR}."
         )
 
@@ -168,7 +168,7 @@ def read_schema_version() -> str:
     if not VENDOR_SCHEMA_BUNDLE.exists():
         raise ContractPinError(
             f"vendored contract schema bundle not found: {VENDOR_SCHEMA_BUNDLE}. "
-            "Re-run the vendor step (python bin/claude-klabauter-revendor-cockpit-contract.py)."
+            "Re-run the vendor step (python bin/agent-klabauter-revendor-cockpit-contract.py)."
         )
     try:
         bundle = json.loads(VENDOR_SCHEMA_BUNDLE.read_text(encoding="utf-8"))
@@ -194,7 +194,7 @@ def assert_version_consistency() -> str:
     branch would have silently turned this guard into a permanent no-op, hiding the exact
     class of desync it exists to catch (DSR-2026-06-23-4 silent-break guard).
 
-    The guard now cross-checks the vendored schema bundle's ``.version`` against CLAUDE-KLABAUTER'S OWN
+    The guard now cross-checks the vendored schema bundle's ``.version`` against AGENT-KLABAUTER'S OWN
     ``CONTRACT_VERSION`` (``coordinator_core.contract.cockpit_schema.CONTRACT_VERSION``) — the
     question that actually matters: is the emitter's own contract version consistent with the
     schema bundle it validates emitted records against? There is no non-fatal branch — any
@@ -205,17 +205,17 @@ def assert_version_consistency() -> str:
     Returns the resolved schema_version on success.
     """
     schema_version = read_schema_version()
-    from coordinator_core.contract.cockpit_schema import CONTRACT_VERSION as _claude_klabauter_contract_version
+    from coordinator_core.contract.cockpit_schema import CONTRACT_VERSION as _agent_klabauter_contract_version
 
-    if schema_version != _claude_klabauter_contract_version:
+    if schema_version != _agent_klabauter_contract_version:
         raise ContractPinError(
-            "cockpit-contract version desync — claude-klabauter's own CONTRACT_VERSION="
-            f"{_claude_klabauter_contract_version} but the vendored schema bundle .version="
+            "cockpit-contract version desync — agent-klabauter's own CONTRACT_VERSION="
+            f"{_agent_klabauter_contract_version} but the vendored schema bundle .version="
             f"{schema_version}. The emitter's contract version and the schema bundle it "
             "validates emitted records against must match (DSR-2026-06-23-4 silent-break "
             "guard). Diagnose before remediating — WHICH side is stale determines the fix:\n"
             "  (a) DoE's RELEASE TAG is already at CONTRACT_VERSION, only our vendored copy "
-            "lags — re-vendor: python bin/claude-klabauter-revendor-cockpit-contract.py\n"
+            "lags — re-vendor: python bin/agent-klabauter-revendor-cockpit-contract.py\n"
             "  (b) DoE has regenerated at CONTRACT_VERSION and committed it, but the "
             "release tag has NOT been advanced onto that commit — a default re-vendor "
             "resolves the tag and so pulls the SAME stale version, failing identically. "
@@ -362,7 +362,7 @@ def _compiled_entity_validator(entity_name: str):
         raise ContractPinError(
             f"no vendored JSON Schema for entity {entity_name!r} — expected {schema_path}. "
             "Check the entity name, or re-run the vendor step "
-            "(python bin/claude-klabauter-revendor-cockpit-contract.py) if the pin is stale."
+            "(python bin/agent-klabauter-revendor-cockpit-contract.py) if the pin is stale."
         )
     return _compiled_entity_validator_for_path(schema_path)
 

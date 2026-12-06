@@ -12,22 +12,17 @@ import tomllib
 from pathlib import Path
 
 _STATUS_DEFAULT = ["thread-name"]
-_STATUS_PATHS = {"current-dir", "project-root", "project", "project-name"}
 
 
 def _status_profile(current) -> list[str]:
-    if current is None or current == []:
-        return list(_STATUS_DEFAULT)
-    if not isinstance(current, list) or not all(isinstance(item, str) for item in current):
+    """The one Codex footer every box gets, whatever the box held before.
+
+    invariant: `thread-name` carries the canonical status line (the codex_status title hook writes it),
+    so any other native item would repeat a field in a second format.
+    """
+    if current is not None and (not isinstance(current, list) or not all(isinstance(item, str) for item in current)):
         raise ValueError("tui.status_line must be a string array")
-    result = []
-    for item in current:
-        item = "thread-name" if item in _STATUS_PATHS else item
-        if item != "thread-name" or item not in result:
-            result.append(item)
-    if "thread-name" not in result:
-        result.insert(0, "thread-name")
-    return result
+    return list(_STATUS_DEFAULT)
 
 
 def _toml_chunks(text):

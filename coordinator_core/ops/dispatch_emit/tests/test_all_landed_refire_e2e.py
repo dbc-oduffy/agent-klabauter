@@ -152,7 +152,7 @@ def _run_composed(root, verify) -> dict:
     )
     cfg = {
         "token": _TOKEN, "verify": verify, "commit": _LANDED, **readers_cfg(root),
-        "replies": {"gate": gate_reply, "gate-stage": gate_reply},
+        "replies": {"gate": gate_reply, "gate-stage": gate_reply, "late-rows-read": {"late_rows": []}},
     }
     proc = subprocess.run(
         [node, "-"], input=_NODE_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,

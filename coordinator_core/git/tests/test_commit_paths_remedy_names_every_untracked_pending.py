@@ -15,11 +15,11 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 _NOWIN = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 _PORTABLE = (
-    "claude-klabauter-coordinator-bin|mirror|publish-mirror:x|coordinator/bin|"
+    "agent-klabauter-coordinator-bin|mirror|publish-mirror:x|coordinator/bin|"
     "coordinator/bin||existing_cli.py,classified-tool.py\n"
 )
 
-_DECLARATIONS = "rows:\n  claude-klabauter-coordinator-bin:\n    deny: []\n"
+_DECLARATIONS = "rows:\n  agent-klabauter-coordinator-bin:\n    deny: []\n"
 
 
 def _git(repo, *args):

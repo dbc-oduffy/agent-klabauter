@@ -25,9 +25,9 @@ that ~50 sessions share.
 
 The two-root invariant: not every caller's bin directory is this engine's
 own `coordinator/bin` — `workstream_complete._load_bin_module` and
-`baton_assemble/apply.py` read the operator config's `claude_klabauter_bin`,
+`baton_assemble/apply.py` read the operator config's `agent_klabauter_bin`,
 `hooks/assert_em_role.py` reads `CLAUDE_PLUGIN_ROOT`, and `sentinel.
-probe_p22` takes its `claude_klabauter_root` as a parameter. Any of those may name a
+probe_p22` takes its `agent_klabauter_root` as a parameter. Any of those may name a
 different clone. Two clones bound durably in one warm process would thrash:
 binding root B puts B first on `sys.path` and evicts A's `lib`; the next
 bind of A finds A already on the path (behind B), evicts B's `lib`, and the

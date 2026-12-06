@@ -138,9 +138,24 @@ def engine_cpu_for_windows(
     return results
 
 
+def _serving_engine_root() -> Optional[Path]:
+    """The root of the warm engine actually serving this box.
+
+    trap: the default `svc_dir(None)` keys on this module's own clone; a publish run from the authoring
+    checkout then reads a telemetry file only the published mirror's engine writes, so every span read
+    `unavailable:FileNotFoundError`."""
+    try:
+        from coordinator_core.engine_root import published_engine_mirror_path  # noqa: PLC0415
+
+        mirror = published_engine_mirror_path()
+    except Exception:  # noqa: BLE001 - never fails a round
+        return None
+    return Path(mirror) if mirror else None
+
+
 def attach_engine(costs: "List[PhaseCost]", session_id: Optional[str]) -> "List[PhaseCost]":
     """`costs` with each span's `engine_s`/`engine_note` filled from one telemetry read."""
-    got = engine_cpu_for_windows([(c.t_start, c.t_end) for c in costs], session_id)
+    got = engine_cpu_for_windows([(c.t_start, c.t_end) for c in costs], session_id, _serving_engine_root())
     return [c._replace(engine_s=s, engine_note=n) for c, (s, n) in zip(costs, got)]
 
 

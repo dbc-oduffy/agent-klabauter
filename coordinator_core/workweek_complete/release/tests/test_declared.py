@@ -12,10 +12,10 @@ from pathlib import Path
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 
-def _bundle(root, version) -> None:
+def _bundle(root, version, name="agent-coordinator") -> None:
     (root / ".claude-plugin").mkdir(parents=True, exist_ok=True)
     (root / ".claude-plugin" / "marketplace.json").write_text(
-        json.dumps({"name": "coordinator-claude", "metadata": {"version": version}})
+        json.dumps({"name": name, "metadata": {"version": version}})
     )
     (root / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "c", "version": version}))
     (root / "CHANGELOG.md").write_text(f"## [{version}] - 2026-01-01\n")
@@ -65,6 +65,21 @@ def test_treeish_reads_commit_not_worktree_notes(tmp_path: Path) -> None:
 
 def test_neither_returns_none(tmp_path: Path) -> None:
     (tmp_path / "f").write_text("x")
+    _commit(tmp_path)
+    assert declared_version(tmp_path) is None
+    assert declared_version(tmp_path, treeish="HEAD") is None
+
+
+def test_agent_coordinator_bundle_reads_plugin_manifest_worktree_and_treeish(tmp_path: Path) -> None:
+    _bundle(tmp_path, "0.1.0", name="agent-coordinator")
+    _commit(tmp_path)
+    _bundle(tmp_path, "0.2.0", name="agent-coordinator")
+    assert declared_version(tmp_path) == "0.2.0"
+    assert declared_version(tmp_path, treeish="HEAD") == "0.1.0"
+
+
+def test_unlisted_marketplace_name_is_not_a_bundle(tmp_path: Path) -> None:
+    _bundle(tmp_path, "0.1.0", name="project-rag")
     _commit(tmp_path)
     assert declared_version(tmp_path) is None
     assert declared_version(tmp_path, treeish="HEAD") is None

@@ -1026,12 +1026,14 @@ def test_stage_admits_under_its_admitted_drivers_row_when_the_cpu_budget_is_full
     host = _hcc._load_box_memory_host()
     ledger = tmp_path / "admission.jsonl"
     monkeypatch.setattr(host, "admission_file", lambda: ledger)
-    monkeypatch.setattr(host, "default_cpu_budget", lambda: 2)
+    monkeypatch.setattr(host, "default_cpu_budget", lambda: 1)
     monkeypatch.setattr(host, "read_memory_status", lambda: host.MemoryStatus(
         100 * host.GIB, 128 * host.GIB, 0, 200 * host.GIB))
     host.register_command(ledger, "peer", os.getppid(), 0.01)
     host.register_command(ledger, "headless-workflow-worker", os.getpid(), 0.01)  # the admitted driver
-    stage = _hcc.admit_before_spawn("codex-workflow-stage", 0.01, host=host, register_pid=os.getpid())
+    driver = _hcc.admit_before_spawn_in_process("headless-workflow-worker", 0.01)
+    assert driver.admitted, driver.reason
+    stage = _hcc.admit_before_spawn("codex-workflow-0123456789abcdef", 0.01, host=host, register_pid=os.getpid())
     assert stage.admitted, stage.reason
     stranger = _hcc.admit_before_spawn("other", 0.01, host=host)
     assert not stranger.admitted and "cpu:" in stranger.reason

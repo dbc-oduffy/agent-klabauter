@@ -121,7 +121,7 @@ def test_server_redrains_when_entry_spooled_after_last_drain(tmp_path, monkeypat
     monkeypatch.setattr(server, "_spawn_background", lambda fn, *a: fn(*a))
     clock = [100.0]
     monkeypatch.setattr(server.time, "time", lambda: clock[0])
-    state = server._DrainTrigger()
+    state = server._DrainTrigger(clock=lambda: clock[0])
     _pending(tmp_path, "old", 1.0)
     state.maybe_drain(tmp_path)
     state.maybe_drain(tmp_path)
@@ -243,3 +243,25 @@ def test_failed_notice_is_surfaced_not_dropped(tmp_path):
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(json.dumps({"spool_id": "abc", "status": "failed", "attempts": 1, "error": "boom"}) + "\n")
     assert notice.advisory_text(str(tmp_path), "s1") == "Your spooled ask abc could not be minted yet (attempt 1): boom"
+
+
+def test_halt_notice_unread_reads_without_consuming(tmp_path):
+    root = str(tmp_path)
+    assert notice.halt_notice_unread(root, "s1", "ask-1") is False
+    assert notice.append_halt_notice(root, "s1", "ask-1", "x", "boom") is True
+
+    assert notice.halt_notice_unread(root, "s1", "ask-1") is True
+    assert notice.halt_notice_unread(root, "s1", "ask-1") is True
+    assert notice.halt_notice_unread(root, "s1", "ask-2") is False
+    assert notice.halt_notice_unread(root, "s2", "ask-1") is False
+    assert notice.halt_notice_unread(root, "../evil", "ask-1") is False
+    assert [n["run_id"] for n in notice.consume_notices(root, "s1")] == ["ask-1"]
+    assert notice.halt_notice_unread(root, "s1", "ask-1") is False
+
+
+def test_halt_notice_unread_ignores_other_notice_kinds(tmp_path):
+    root = str(tmp_path)
+    notice.append_notice(root, "s1", "abc", "ask-1")
+    notice.append_unstarted_notice(root, "s1", "ask-1")
+
+    assert notice.halt_notice_unread(root, "s1", "ask-1") is False

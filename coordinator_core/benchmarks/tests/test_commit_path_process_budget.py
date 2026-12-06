@@ -40,7 +40,7 @@ of it (AC1's own requirement):
   the full-commit total -- no longer applies: that gate
   (`coordinator_core.ops.detect_staged_rollback`) and its installer are
   deleted, 2026-08-25, "the staged rollback gate dies without blocking a
-  commit"; claude-klabauter ends with no pre-commit hook. This fixture no longer
+  commit"; agent-klabauter ends with no pre-commit hook. This fixture no longer
   installs one, so the full-commit total has nothing left to exclude on that
   axis -- see `docs/research/spike-verdicts/2026-08-21-staged-rollback-
   verdict-within-budget.md` for the now-historical record of why that gate's
@@ -99,7 +99,7 @@ whose failure text is the standing worklist for the remaining gap.
 
 MEASUREMENT CAVEAT, stated rather than buried: the numbers above were taken
 with `COORDINATOR_ENGINE_ROOT` pointed at the published engine mirror,
-because at that moment claude-klabauter's own working tree carried another
+because at that moment agent-klabauter's own working tree carried another
 session's in-flight edit to `coordinator_core/ops/detect_staged_rollback.py`
 (a `NameError` from a partially-applied cut). Engine content there was
 verified equivalent to `HEAD` (publish-time identifier renames only).
@@ -256,7 +256,7 @@ _PREPARE_COMMIT_MSG = _BIN_DIR / "coordinator-prepare-commit-msg.py"
 # pointed at it is dropped, not repointed (D5) -- there is nothing left to
 # repoint it to, and no caller in this file needs the path anymore.
 
-_CLAUDE_KLABAUTER_ROOT = str(Path(__file__).resolve().parents[2].parent)
+_AGENT_KLABAUTER_ROOT = str(Path(__file__).resolve().parents[2].parent)
 
 _NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
@@ -292,12 +292,12 @@ def _env(**overrides) -> dict:
     explicit `COORDINATOR_ENGINE_ROOT` (Rung 1 of `cc_invoke`'s resolution
     ladder), required because this suite's `coordinator_core/conftest.py`
     autouse fixture quarantines HOME/USERPROFILE, so nothing under a
-    spawned child's real machine-local registry or `.claude-klabauter-root`
+    spawned child's real machine-local registry or `.agent-klabauter-root`
     pointer is reachable -- same shape as `test_detect_staged_rollback_spawn_
     budget.py::_env`.
     """
     base = dict(os.environ)
-    base.setdefault("COORDINATOR_ENGINE_ROOT", _CLAUDE_KLABAUTER_ROOT)
+    base.setdefault("COORDINATOR_ENGINE_ROOT", _AGENT_KLABAUTER_ROOT)
     base.update(overrides)
     return base
 
@@ -348,7 +348,7 @@ def _build_fixture_repo(tmp_path: Path, sentinel: Path) -> Path:
     ran, `detect_staged_rollback`, and its installer are deleted, 2026-08-25;
     post-commit is DROPPED here -- its target, `coordinator-auto-push.py`, is
     deleted and the per-commit auto-push mechanism is gravestoned, so there
-    is nothing to repoint post-commit to; claude-klabauter ends with no pre-commit
+    is nothing to repoint post-commit to; agent-klabauter ends with no pre-commit
     hook and this fixture no longer installs a post-commit one either). The
     local bare `origin` and its tracking branch are kept as SCENERY (D5, F6)
     -- inert now that there is no push hook to make them relevant, retained

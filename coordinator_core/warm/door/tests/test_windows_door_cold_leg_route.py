@@ -351,7 +351,7 @@ def test_a_server_error_other_than_minus_32004_forwards_the_server_message(tmp_p
 
 def test_the_posix_door_passes_a_server_minus_32004_through():
     source = read(DOOR_WINDOWS_C.with_name("door_posix.c"))
-    assert "error_code == JSONRPC_WARM_DISPATCH_INDETERMINATE" in source
+    assert "have_error && door_relays_server_error(error_code)" in source
 
 
 def test_dead_engine_non_hook_arm_turns_the_cold_boot_wait_off():

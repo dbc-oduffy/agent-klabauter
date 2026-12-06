@@ -24,7 +24,7 @@ Coverage:
       DR-228 § D6(i)) before any I/O is attempted.
 
 Spec backlink: coordinator_core/ops/memo_fate_partition.py
-Plan: docs/plans/2026-07-23-claude-klabauter-driven-ceremony-redesign.md § C16 / AC6
+Plan: docs/plans/2026-07-23-agent-klabauter-driven-ceremony-redesign.md § C16 / AC6
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ def _memo(
     distill_fate=None,
     in_repo_capture=None,
 ) -> str:
-    lines = ["---", f'title: "{title}"', "from: \"sibling-em\"", "to: \"claude-klabauter-em\""]
+    lines = ["---", f'title: "{title}"', "from: \"sibling-em\"", "to: \"agent-klabauter-em\""]
     if distill_fate is not None:
         lines.append(f"distill_fate: {distill_fate}")
     if in_repo_capture is not None:

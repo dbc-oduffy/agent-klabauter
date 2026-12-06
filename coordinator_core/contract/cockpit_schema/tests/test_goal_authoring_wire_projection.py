@@ -4,7 +4,7 @@ authoring→wire projection (C11's field map) and fleet-keying (C12).
 
 Pytest port of DoE `coordinator/cockpit-contract/test/goal-authoring-wire-projection.test.ts`.
 
-This package does not host the emit engine (DR-047: claude-klabauter's `artifact.emit`
+This package does not host the emit engine (DR-047: agent-klabauter's `artifact.emit`
 is the engine-tier producer — this same package, DR-047 post-boundary-redraw).
 These tests pin the CONTRACT the engine must satisfy: given an authoring-side
 goal artifact shape, the projected wire record must match this exact
@@ -189,7 +189,7 @@ def test_two_distinct_repos_same_machine_produce_distinct_independently_valid_go
     repo_b = {
         **_base_authoring_artifact(),
         "goal_id": "2026-W29-repo-b-goal",
-        "repo": "dbc-oduffy/claude-klabauter",
+        "repo": "dbc-oduffy/agent-klabauter",
         "declared_by_machine": "machine-b",
         "period": "week",
         "period_value": "2026-W29",

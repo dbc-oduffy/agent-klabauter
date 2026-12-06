@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-scan-addon-health.sh — CLI trampoline over claude-klabauter
+scan-addon-health.sh — CLI trampoline over agent-klabauter
 coordinator_core.plugin_health.scan.
 
 Read addon-health sentinel files (`<plugin>/data/doctor-last-run.json`, written
@@ -33,7 +33,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.plugin_health.scan import main as _op_main
 
     return _op_main
@@ -43,7 +43,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"scan-addon-health.sh: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"scan-addon-health.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 0
     except ImportError as exc:
         print(

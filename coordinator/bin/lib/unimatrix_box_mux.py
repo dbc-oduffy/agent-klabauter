@@ -425,10 +425,10 @@ def _is_publish_working_dir(path) -> bool:
 def _engine_root() -> Path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
-        from cc_invoke import _resolve_claude_klabauter_root
+        from cc_invoke import _resolve_agent_klabauter_root
     finally:
         sys.path.pop(0)
-    return Path(_resolve_claude_klabauter_root())
+    return Path(_resolve_agent_klabauter_root())
 
 
 def broker_script() -> Path:

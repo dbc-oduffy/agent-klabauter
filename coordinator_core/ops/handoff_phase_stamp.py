@@ -1,16 +1,16 @@
 """
 coordinator_core.ops.handoff_phase_stamp — JSON-RPC "handoff.stamp_phase" operation.
 
-Purpose: claude-klabauter's generation-stamp mechanism for the DoE-landed ``handoff_phase``
+Purpose: agent-klabauter's generation-stamp mechanism for the DoE-landed ``handoff_phase``
 schema contract (DoE ``coordinator/schemas/handoff.schema.json``, plan
 ``docs/plans/2026-07-17-execution-handoff-phase-doe-contract.md``). Stamps
 ``handoff_phase: {continuation|execution}`` onto a target ``state/handoffs/*.md``
 baton and, when ``phase=execution``, the four-field authorization stamp
 (``execution_authorized_{by,at,sha,note}``) — sourced from the cited PLAN's own
 frontmatter (``plan_path``, the SOLE v1 value-source; see Decision D1,
-``docs/plans/2026-07-17-claude-klabauter-handoff-phase-execution-emit-leg.md``). Per the
-PM's ruling ("claude-klabauter owns the marking, the skill just carries the invocation" —
-DR-210 § Decision 1), this op is claude-klabauter's authoritative write path for the
+``docs/plans/2026-07-17-agent-klabauter-handoff-phase-execution-emit-leg.md``). Per the
+PM's ruling ("agent-klabauter owns the marking, the skill just carries the invocation" —
+DR-210 § Decision 1), this op is agent-klabauter's authoritative write path for the
 execution-baton overlay. Docstring correction (2026-08-31, cross-repo/archive/
 2026-08-20-coordinator-content-repo-em-stamp-phase-execution-value-source-is-unsatisfiable.md):
 the DoE ``/handoff`` SKILL.md does NOT currently invoke this op — zero
@@ -44,7 +44,7 @@ kind-gate (H-CROSS-EXEC-2, ``kind != "session-handoff"``) is checked before,
 and independently of, this convergence check — a kind mismatch always fails
 loud, even on an otherwise-already-converged target.
 
-Spec backlink: pln-claude-klabauter-emit-leg-handoff-phase--e1ccf4 § C4/D1
+Spec backlink: pln-agent-klabauter-emit-leg-handoff-phase--e1ccf4 § C4/D1
 DR-212 compliance: docs/decisions/DR-212-handoff-lifecycle-inplace-frontmatter-mutation-carveout.md § D2
 
 Self-registration: importing this module fires ``@register_op("handoff.stamp_phase",

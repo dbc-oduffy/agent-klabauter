@@ -150,7 +150,7 @@ def test_cross_plane_cut_must_say_so_in_the_status() -> None:
     both_planes = kli.parse_ledger(
         _entry(
             "removed — both planes: coordinator-content-repo deregistered it 2026-08-16 "
-            "(b33a06c6a); claude-klabauter's handler deleted 2026-09-11 (abc1234).",
+            "(b33a06c6a); agent-klabauter's handler deleted 2026-09-11 (abc1234).",
             title="`hooks.example_op`",
         )
     )

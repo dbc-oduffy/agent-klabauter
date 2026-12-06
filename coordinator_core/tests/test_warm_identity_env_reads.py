@@ -125,7 +125,7 @@ COHORT: dict[str, tuple[bool, str]] = {
         "provenance stamp the generator writes -- `author:`, `authoring_session:`, "
         "sidecar `dispatched_by:`, and the `state/subagent-share/<session>/` directory "
         "leaf. Triaged and adopted 2026-08-30 from OBSERVED misattribution, not "
-        "inspection: five wrong stamps across claude-klabauter and example-retrieval-repo in one "
+        "inspection: five wrong stamps across agent-klabauter and example-retrieval-repo in one "
         "day, three of which reached a peer session as a false ownership claim -- one "
         "peer was one step from standing down on a real work item. "
         "state/audits/2026-08-30-author-stamp-resolves-machine-wide.md. "

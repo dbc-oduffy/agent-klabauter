@@ -3,8 +3,8 @@
 Params: ``run_id`` (string, required: the run whose work the EM landed by hand), ``sha`` (full 40-hex commit
 sha, required: the landed work commit, an ancestor of HEAD). Resolves the run's claimed batons as the terminal
 close does (``close_without_script._claimed_batons``: the close-job record's, else the run's own baton), runs
-``run_close_baton_ship.baton_ship_leg`` at ``sha``, and settles the ``baton-ship`` leg on the run's close-job
-record when one exists. Ships batons only: plan status, review stamp and completion entry are not touched.
+``run_close_baton_ship.ship_delivered`` at ``sha`` (only the batons the run delivered), and settles the
+``baton-ship`` leg on the run's close-job record when one exists. Ships batons only: plan status, review stamp and completion entry are not touched.
 A rerun is ``discharged`` and writes nothing. One git spawn (``rev-list``, the ancestry check).
 Reply: ``{ok, run_id, sha, status, detail, batons, recorded}`` or ``{ok: false, error}``; ``status`` is the
 leg's ``ran`` | ``discharged`` | ``not-applicable`` (the run claims no baton).
@@ -49,7 +49,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     from coordinator_core.ops.dispatch_emit import ask_contract, run_close, run_token
     from coordinator_core.ops.dispatch_emit.close_without_script import _claimed_batons
     from coordinator_core.ops.dispatch_emit.halted_run_superseded import _all_ancestors_of_head
-    from coordinator_core.ops.dispatch_emit.run_close_baton_ship import baton_ship_leg
+    from coordinator_core.ops.dispatch_emit.run_close_baton_ship import ship_delivered, split_delivered
 
     if repo_root is None:
         return _refuse(f"{OP_NAME} requires repo_root")
@@ -82,11 +82,13 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     why = _all_ancestors_of_head(root, [sha])
     if why:
         return _refuse(why)
-    result = baton_ship_leg(root, run_id, batons, sha)
+    plan_rel = (record or {}).get("plan_rel")
+    result, _shipped = ship_delivered(root, run_id, batons, sha, plan_rel if isinstance(plan_rel, str) else None)
     if result.status == "failed":
         return _refuse(result.detail)
     recorded = _settle(root, stem, record, result) if stem else False
+    delivered = split_delivered(root, run_id, plan_rel if isinstance(plan_rel, str) else None, batons)[0]
     return {
         "ok": True, "run_id": run_id, "sha": sha, "status": result.status,
-        "detail": result.detail, "batons": batons, "recorded": recorded,
+        "detail": result.detail, "batons": delivered, "recorded": recorded,
     }

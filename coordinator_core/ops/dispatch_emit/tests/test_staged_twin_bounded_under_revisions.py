@@ -4,6 +4,7 @@ requirements ledger and plan by repo-relative path and inlines none of their tex
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ import yaml
 
 from coordinator_core.ops.dispatch_emit import ask_compose, ask_stage, emit, halt_resume_record as hrr, halted_run, prompt_fragments
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 
 CAP = 524288
@@ -54,7 +56,7 @@ def _plan(root: Path) -> None:
 
 def _sizing(root: Path) -> None:
     doc = {
-        "schema": "sizing-object", "intent": "bound the twin", "estimate": {"tshirt": "M", "provisional": False},
+        "schema": "sizing-object", "intent": "bound the twin", "estimate": {"tshirt": "M", "provisional": True},
         "route": "plan", "detents": [], "fork": None, "xl_exit": None, "status": "sized",
         "premise": {"provenance": "not-applicable", "evidence": "fixture"},
         "pm_verbatims": [{"turn": 1, "text": "bound the twin"}], "interaction_mode": "pm",
@@ -66,6 +68,19 @@ def _sizing(root: Path) -> None:
     path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
 
+def _commit_all(root: Path) -> str:
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", *args], cwd=root, check=True,
+            capture_output=True, text=True, **no_console_creationflags(),
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("add", "docs", "state")
+    git("commit", "-q", "-m", "base")
+    return git("rev-parse", "HEAD")
+
+
 def _ledger(revisions: int) -> str:
     quote = f"{REVISION_MARK} " + "revise the staged twin so it stays small. " * 30
     rows = "".join(f"\n## R{i} (relayed)\n\n> {quote.strip()} {i}\n" for i in range(1, revisions + 1))
@@ -75,15 +90,15 @@ def _ledger(revisions: int) -> str:
 def _halted_run(root: Path, revisions: int, monkeypatch: pytest.MonkeyPatch) -> None:
     """run.json, a halt marker, a 150 KB resume record, requirements.md with `revisions` rows, and the
     launcher-child run script the production composer renders over that ledger."""
-    (root / ".git").mkdir(parents=True, exist_ok=True)
     _plan(root)
     _sizing(root)
+    base_sha = _commit_all(root)
     rd = record_dir(root, RUN)
     rd.mkdir(parents=True, exist_ok=True)
     (rd / "run.json").write_text(json.dumps({"sizing_rel": SIZING_REL}), encoding="utf-8")
     (rd / "requirements.md").write_text(_ledger(revisions), encoding="utf-8")
     monkeypatch.setattr(halted_run, "_RESUME_SPAWNER", lambda r, run_id: None)
-    halted_run.write_halt_marker(rd, halted="criterion", sizing_rel=SIZING_REL, run_base_sha="a" * 40)
+    halted_run.write_halt_marker(rd, halted="criterion", sizing_rel=SIZING_REL, run_base_sha=base_sha)
     hrr.write(rd, {"schema": hrr.SCHEMA, "hoisted_fragments": {"f": (RESUME_MARK + " ") * 12000}, "fingerprint": {}})
     monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", True)
     script = ask_compose.compose_ask_script(
@@ -97,7 +112,7 @@ def _halted_run(root: Path, revisions: int, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def _staged_twin(root: Path) -> str:
-    reply = ask_stage._handler({"run_id": RUN, "plan_path": PLAN_REL, "sizing_path": SIZING_REL}, repo_root=root)
+    reply = ask_stage._handler({"run_id": RUN, "sizing_path": SIZING_REL}, repo_root=root)
     assert "error" not in reply, reply
     twin_rel = reply["twin_path"]
     assert not Path(twin_rel).is_absolute()

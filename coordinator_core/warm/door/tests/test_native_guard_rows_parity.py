@@ -141,7 +141,7 @@ _OVER_DENY_CONTROL = [
     "git worktree list", "git worktree remove x", "rm scratch/a.txt", "rm -rf scratch/spike-8993bd/tmpdir",
     "rm -rf __pycache__", "git clean -n -d", "git clean -fdn", "git branch -d old", "git branch --list",
     "pytest -p no:cacheprovider tests/x.py", "pytest -p xdist -n 2 a.py", "find . -name '*.py'",
-    "find /d/claude-klabauter/scratch -name x", "grep -rn foo coordinator_core/x.py", "taskkill /PID 123 /F",
+    "find /d/agent-klabauter/scratch -name x", "grep -rn foo coordinator_core/x.py", "taskkill /PID 123 /F",
     "ls /", "echo find / -name x", "git diff --stat", "python -m pytest tests/a.py", "gh pr view 3",
     "p4 sync", "git revert --abort",
     "git push origin feature-unheld",

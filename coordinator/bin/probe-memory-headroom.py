@@ -14,12 +14,12 @@ a wedged driver, or a parse miss yields `unknown` for that field rather than abo
 The caller treats `unknown` as "no signal on this axis" and falls back to the cores proxy.
 Exit is always 0 except a usage error; absence of signal is communicated in the VALUES,
 never the exit code. External tool calls (PowerShell / nvidia-smi) are wall-clock bounded
-via coordinator_core.watchdog.cs_timeout (claude-klabauter) so a stuck nvidia-smi or a slow
+via coordinator_core.watchdog.cs_timeout (agent-klabauter) so a stuck nvidia-smi or a slow
 PowerShell cold-start cannot stall the caller's dispatch.
 
 Windows de-bash campaign (Plan C, Wave E3-d, per-op port): Port of:
 probe-memory-headroom.sh (DoE 71e76370, 2026-07-21), which sourced
-coordinator/lib/coordinator-claude-klabauter-root.sh and coordinator/lib/resolve-python.sh
+coordinator/lib/coordinator-agent-klabauter-root.sh and coordinator/lib/resolve-python.sh
 to build a `cs_timeout` shell shim over a
 `python -c` subprocess dispatching coordinator_core.watchdog.cs_timeout — bash needed
 that native trampoline because bash itself has no portable built-in timeout (GNU

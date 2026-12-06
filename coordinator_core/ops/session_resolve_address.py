@@ -87,7 +87,7 @@ def _session_resolve_address(params: dict, repo_root: Optional[Path] = None) -> 
     resolved target. It exists because a `not_reachable` /
     `peer-messaging-unavailable` pair reads identically whether nothing ever
     asked the harness to open its cross-session inbox or whether this session
-    asked and the inbox did not open -- the second is a claude-klabauter defect
+    asked and the inbox did not open -- the second is a agent-klabauter defect
     (`state/bug-backlog/2026-08-15-the-messaging-gate-default-ships-and-no-
     session-binds.yaml`) and the first is not, and three repos read the
     collapsed reading as "the remote GrowthBook flag is still off". A reader

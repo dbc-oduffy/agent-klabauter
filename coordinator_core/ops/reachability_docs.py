@@ -23,7 +23,7 @@ _RECORD_PREFIXES = (
 _DISCOVERED = re.compile(r"(^|/)(SKILL\.md|(commands|agents)/[^/]+\.md)$")
 _SKILL_PAGE = re.compile(r"(^|/)skills/[^/]+/.+\.md$")
 _MODELLED_PREFIXES = ("docs/wiki/", "docs/reference/")
-_INDEX_NAMES = ("README.md", "index.md", "DIRECTORY.md", "SKILL.md", "CLAUDE.md", "_index.md")
+_INDEX_NAMES = ("README.md", "index.md", "DIRECTORY.md", "SKILL.md", "CLAUDE.md", "AGENTS.md", "_index.md")
 _GENERIC_NAMES = frozenset(_INDEX_NAMES)
 _TEST_RE = re.compile(r"(\.test\.|\.spec\.|(^|/)tests?/|(^|/)__tests__/|(^|/)test_[^/]*\.py$|_test\.py$|(^|/)fixtures?/)")
 

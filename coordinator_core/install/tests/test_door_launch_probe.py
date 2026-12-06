@@ -62,6 +62,23 @@ def test_timeout_is_a_failure_not_a_raise():
     assert ok is False and "did not answer" in detail
 
 
+def test_default_runner_timeout_is_not_held_by_a_grandchild_holding_stdout():
+    import sys
+    import time
+
+    import pytest
+
+    grandchild = "import time; time.sleep(8)"
+    child = (
+        "import subprocess, sys, time; "
+        f"subprocess.Popen([sys.executable, '-c', {grandchild!r}]); time.sleep(30)"
+    )
+    start = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        dlp._default_runner([sys.executable, "-c", child], 1.0)
+    assert time.monotonic() - start < 5
+
+
 def test_probe_spawns_the_image_once_with_bounded_timeout():
     seen = []
 

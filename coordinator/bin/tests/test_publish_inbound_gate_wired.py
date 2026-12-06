@@ -82,29 +82,109 @@ def _run_round_tree():
     return next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_run_round")
 
 
-def test_run_round_calls_the_gate_beside_the_provenance_gate_with_default_arguments():
+def _first_call_line(fn, name):
+    return min(n.lineno for n in ast.walk(fn)
+               if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == name)
+
+
+def test_run_round_starts_the_gate_before_identity_and_joins_at_the_old_call_site():
     fn = _run_round_tree()
-    calls = {
-        n.func.id: n for n in ast.walk(fn)
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-        and n.func.id in ("dispatch_end_of_run_plugin_provenance_gate",
-                          "dispatch_end_of_run_unimatrix_inbound_gate")
-    }
-    assert set(calls) == {"dispatch_end_of_run_plugin_provenance_gate",
-                          "dispatch_end_of_run_unimatrix_inbound_gate"}
-    gate_call = calls["dispatch_end_of_run_unimatrix_inbound_gate"]
-    assert not gate_call.args and not gate_call.keywords
+    start = _first_call_line(fn, "start_end_of_run_unimatrix_inbound_gate")
+    identity = _first_call_line(fn, "dispatch_end_of_run_identity_check")
+    join = _first_call_line(fn, "join_end_of_run_unimatrix_inbound_gate")
+    provenance = _first_call_line(fn, "dispatch_end_of_run_plugin_provenance_gate")
+    assert start < identity < provenance < join
+    starts = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+              and n.func.id == "start_end_of_run_unimatrix_inbound_gate"]
+    assert not starts[0].args and not starts[0].keywords
+    assert "dispatch_end_of_run_unimatrix_inbound_gate" not in {
+        n.func.id for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+
+
+def test_run_round_finally_aborts_the_started_gate():
+    fn = _run_round_tree()
+    finals = [t for t in ast.walk(fn) if isinstance(t, ast.Try) and t.finalbody]
+    aborting = [
+        t for t in finals
+        if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+               and n.func.id == "abort_end_of_run_unimatrix_inbound_gate"
+               for stmt in t.finalbody for n in ast.walk(stmt))
+    ]
+    assert aborting
+    start_line = _first_call_line(fn, "start_end_of_run_unimatrix_inbound_gate")
+    assert any(t.lineno < start_line <= t.end_lineno for t in aborting)
+
+
+def test_start_prints_nothing_and_join_reports_the_pass(tmp_path):
+    gate = _stub_gate(tmp_path, "print('mini: arrived')\n")
+    handle = publish.start_end_of_run_unimatrix_inbound_gate(gate_path=gate)
+    out, err = io.StringIO(), io.StringIO()
+    ok = publish.join_end_of_run_unimatrix_inbound_gate(handle, out=out, err=err)
+    assert ok is True
+    assert "[inbound-gate] mini: arrived" in out.getvalue()
+    assert err.getvalue() == ""
+
+
+def test_start_returns_while_the_child_is_still_running_and_join_waits(tmp_path):
+    gate = _stub_gate(tmp_path, "import time\ntime.sleep(1.0)\nprint('late: arrived')\n")
+    handle = publish.start_end_of_run_unimatrix_inbound_gate(gate_path=gate)
+    try:
+        assert handle.proc is not None and handle.proc.poll() is None
+        out = io.StringIO()
+        assert publish.join_end_of_run_unimatrix_inbound_gate(handle, out=out, err=io.StringIO()) is True
+        assert "late: arrived" in out.getvalue()
+    finally:
+        publish.abort_end_of_run_unimatrix_inbound_gate(handle)
+
+
+def test_output_beyond_the_pipe_buffer_is_drained_before_join(tmp_path):
+    gate = _stub_gate(tmp_path, "import sys\nsys.stdout.write(('x' * 99 + '\\n') * 5000)\n")
+    handle = publish.start_end_of_run_unimatrix_inbound_gate(gate_path=gate, timeout_s=30)
+    try:
+        handle.proc.wait(timeout=20)
+        out = io.StringIO()
+        assert publish.join_end_of_run_unimatrix_inbound_gate(handle, out=out, err=io.StringIO()) is True
+        assert out.getvalue().count("[inbound-gate]") == 5000
+    finally:
+        publish.abort_end_of_run_unimatrix_inbound_gate(handle)
+
+
+def test_join_times_out_a_hung_child_and_fails(tmp_path):
+    gate = _stub_gate(tmp_path, "import time\ntime.sleep(60)\n")
+    handle = publish.start_end_of_run_unimatrix_inbound_gate(gate_path=gate, timeout_s=0.5)
+    err = io.StringIO()
+    assert publish.join_end_of_run_unimatrix_inbound_gate(handle, out=io.StringIO(), err=err) is False
+    assert "killed" in err.getvalue()
+
+
+def test_abort_before_join_kills_and_reaps_the_child(tmp_path):
+    gate = _stub_gate(tmp_path, "import time\ntime.sleep(60)\n")
+    handle = publish.start_end_of_run_unimatrix_inbound_gate(gate_path=gate, timeout_s=300)
+    proc = handle.proc
+    assert proc.poll() is None
+    publish.abort_end_of_run_unimatrix_inbound_gate(handle)
+    assert proc.poll() is not None
+    assert handle.proc is None
+    publish.abort_end_of_run_unimatrix_inbound_gate(handle)
+
+
+def test_settled_handles_print_at_join_not_at_start(tmp_path):
+    handle = publish.start_end_of_run_unimatrix_inbound_gate(gate_path=tmp_path / "absent.py")
+    err = io.StringIO()
+    assert err.getvalue() == ""
+    assert publish.join_end_of_run_unimatrix_inbound_gate(handle, out=io.StringIO(), err=err) is False
+    assert "not found" in err.getvalue()
 
 
 def test_the_gate_result_is_conjoined_into_gates_ok():
-    fn = _run_round_tree()
-    gates_ok = next(
-        n for n in ast.walk(fn)
-        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "gates_ok" for t in n.targets)
-        and isinstance(n.value, ast.BoolOp)
-    )
-    names = {v.id for v in gates_ok.value.values if isinstance(v, ast.Name)}
-    assert "unimatrix_inbound_ok" in names
+    conjoined = {
+        t.id: {v.id for v in n.value.values if isinstance(v, ast.Name)}
+        for n in ast.walk(_run_round_tree())
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.BoolOp) and isinstance(n.value.op, ast.And)
+        for t in n.targets if isinstance(t, ast.Name)
+    }
+    assert "other_gates_ok" in conjoined["gates_ok"]
+    assert "unimatrix_inbound_ok" in conjoined["other_gates_ok"]
 
 
 def test_the_off_switch_skips_the_gate_without_running_it(tmp_path, _unimatrix_on):

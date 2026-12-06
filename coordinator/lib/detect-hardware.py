@@ -1,13 +1,13 @@
 from __future__ import annotations
 """
-detect-hardware.py — CLI trampoline over claude-klabauter coordinator_core.ops.detect_hardware.
+detect-hardware.py — CLI trampoline over agent-klabauter coordinator_core.ops.detect_hardware.
 
 Finish-strangler port: the bash implementation (cross-platform CPU/RAM/GPU
 audit, persisted into hardware.local.toml via the machine-local --concern
 writer) has been fully ported to coordinator_core/ops/detect_hardware.py, with
 tests in the co-located test_detect_hardware.py. This file is now a thin
-DoE-side (contract) trampoline over that claude-klabauter (engine) module, per DR-047
-(DoE owns contract/generator, claude-klabauter owns engine).
+DoE-side (contract) trampoline over that agent-klabauter (engine) module, per DR-047
+(DoE owns contract/generator, agent-klabauter owns engine).
 
 Shebang note: the SHEBANG line above is `python3` — irrelevant on Windows,
 where the `.cmd` sibling launcher (not this shebang) resolves the interpreter;
@@ -43,7 +43,7 @@ from cc_invoke import require_dispatch_engine_on_path  # noqa: E402
 
 
 def _import_main():
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.detect_hardware import main as _op_main
 
     return _op_main
@@ -53,7 +53,7 @@ def main() -> None:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"detect-hardware: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"detect-hardware: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         sys.exit(1)
     except ImportError as exc:
         print(

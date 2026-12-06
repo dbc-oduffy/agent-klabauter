@@ -14,6 +14,7 @@ import pytest
 from coordinator_core.ask_spool import record
 from coordinator_core.hooks import submit_engine_ask as mod
 from coordinator_core.hooks.tests import test_submit_engine_ask_real_emit as real
+from coordinator_core.ipc import POOL_NOT_STARTED_ERROR
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
 from coordinator_core.ops.dispatch_emit.requirements_ledger import HandoverPending
@@ -75,6 +76,21 @@ def test_dispatch_timeout_32004_with_no_minted_run_spools(repo):
     spool_id = _assert_spooled_allow(env, repo)
     header, _ = record.read_entry(record.entry_path(str(repo), spool_id))
     assert header["reason"] == "dispatch-timeout"
+
+
+def test_pool_not_started_32010_with_no_minted_run_spools(repo):
+    class NotStarted(Exception):
+        code = POOL_NOT_STARTED_ERROR
+
+    def emit(_p, _r):
+        raise NotStarted("pool not started")
+
+    env = mod.evaluate(_ask(repo), emit=emit)
+    spool_id = _assert_spooled_allow(env, repo)
+    header, payload = record.read_entry(record.entry_path(str(repo), spool_id))
+    assert POOL_NOT_STARTED_ERROR == -32010
+    assert header["reason"] == "pool-not-started"
+    assert b"build the thing" in payload
 
 
 def test_the_same_ask_resubmitted_spools_once(repo):

@@ -75,7 +75,7 @@ def _run(dag, roadmap_id="sedge-2026-08-06"):
     with mock.patch.object(
         query_roadmap_serve, "resolve_repo_root_or_exit", return_value="/repo/match"
     ), mock.patch.object(
-        query_roadmap_serve, "resolve_claude_klabauter_root_or_exit", return_value=os.getcwd()
+        query_roadmap_serve, "resolve_agent_klabauter_root_or_exit", return_value=os.getcwd()
     ), mock.patch(
         "coordinator_core.ops.emit.resolvers.resolve_context"
     ), mock.patch(
@@ -205,7 +205,7 @@ class TestFailurePaths(unittest.TestCase):
         with mock.patch.object(
             query_roadmap_serve, "resolve_repo_root_or_exit", return_value="/repo/match"
         ), mock.patch.object(
-            query_roadmap_serve, "resolve_claude_klabauter_root_or_exit", return_value=os.getcwd()
+            query_roadmap_serve, "resolve_agent_klabauter_root_or_exit", return_value=os.getcwd()
         ), mock.patch(
             "coordinator_core.ops.emit.resolvers.resolve_context"
         ), mock.patch(

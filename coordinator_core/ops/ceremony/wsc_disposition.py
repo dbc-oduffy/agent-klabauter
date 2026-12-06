@@ -85,7 +85,7 @@ def canonicalize(value: str) -> str:
 # ESCALATE-ONLY env override — shared by every WSC disposition resolver
 # ---------------------------------------------------------------------------
 #
-# Spec backlink: cross-repo memo (claude-klabauter commit 1b07cded) fixed a
+# Spec backlink: cross-repo memo (agent-klabauter commit 1b07cded) fixed a
 # break-class defect where every WSC_DISPOSITION/WSC_CONSUMED_HANDOFF remedy
 # string told the operator to export the override, but resolve_disposition
 # (coordinator/bin/wsc-session-disposition.py) never read either variable

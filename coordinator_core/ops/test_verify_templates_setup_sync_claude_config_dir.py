@@ -8,7 +8,7 @@ manifest's tracked set) at `.percolate-identity.example`, a real
 `SETUP_TEMPLATE_FILES` entry that carries no publish_sync.py-shaped
 contract check on the template<->live leg this test exercises.
 
-Spec backlink: cross-repo/inbox/2026-08-14-example-retrieval-repo-em-claude-home-routing-gap-c6-claude-klabauter-sites.md
+Spec backlink: cross-repo/inbox/2026-08-14-example-retrieval-repo-em-claude-home-routing-gap-c6-agent-klabauter-sites.md
 """
 from __future__ import annotations
 

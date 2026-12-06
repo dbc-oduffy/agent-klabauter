@@ -78,7 +78,7 @@ def _make_git_repo(root: Path) -> Path:
         cwd=str(root), capture_output=True, check=True, creationflags=_NO_WIN,
     )
     subprocess.run(
-        ["git", "config", "user.email", "queue-scaffold-test@claude-klabauter.test"],
+        ["git", "config", "user.email", "queue-scaffold-test@agent-klabauter.test"],
         cwd=str(root), capture_output=True, check=True, creationflags=_NO_WIN,
     )
     subprocess.run(
@@ -117,7 +117,7 @@ def _seed_improvement(root: Path, name: str, *, title: str) -> Path:
         "status: open",
         'surface: "test-surface"',
         'proposed_action: "None required."',
-        'from_repo: "claude-klabauter"',
+        'from_repo: "agent-klabauter"',
         "change_kind: doc-edit",
         "---",
     ]

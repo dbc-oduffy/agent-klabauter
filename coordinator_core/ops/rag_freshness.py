@@ -15,7 +15,11 @@ Invariants:
   * Only ``schema_version`` 1, a ``current`` verdict with null reason and action
     ``none``, or a ``stale``/``absent`` verdict with a recognised reason and
     action reads as a known state; anything else reads ``unknown`` (never fresh).
-  * Only action ``refresh_from_release`` ever spawns a remedy.
+  * Only action ``refresh_from_release``, or ``local_rebuild`` whose argv carries
+    ``--semantic-scope none``, ever spawns a remedy; any other ``local_rebuild`` is surfaced, never run.
+  * A cached ``current`` verdict whose head_commit differs from the repo HEAD (read
+    in-process) is expired. The verdict worker, once it writes the cache, queues the
+    remedy the verdict names through the same marker and admission.
   * Dedupe is a timestamped marker under the settings home (never example-retrieval-repo's
     store); an expired marker never suppresses later queues.
   * Every spawn is closed argv, ``shell=False``, detached, and admitted through
@@ -48,7 +52,7 @@ KNOWN_REASONS = (
     "git_unavailable",
     "unknown_repo",
 )
-REMEDY_ACTIONS = ("none", "refresh_from_release", "register_publish_repo")
+REMEDY_ACTIONS = ("none", "refresh_from_release", "register_publish_repo", "local_rebuild")
 MARKER_TTL_SECONDS = 1800
 VERDICT_MARKER_TTL_SECONDS = 120
 VERDICT_CACHE_TTL_SECONDS = 600
@@ -121,7 +125,21 @@ def verdict_from_reply(reply: object, slugs: Sequence[str]) -> FreshnessVerdict:
         return FreshnessVerdict(verdict, tuple(argv), _RAG_NAME, action)
     if action == "register_publish_repo":
         return FreshnessVerdict(verdict, (), _RAG_NAME, action)
+    if action == "local_rebuild":
+        argv = remedy.get("argv")
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and a for a in argv):
+            return _unknown("malformed_argv")
+        if not _semantic_scope_none(argv):
+            return FreshnessVerdict(verdict, (), _RAG_NAME, action)
+        return FreshnessVerdict(verdict, tuple(argv), _RAG_NAME, action)
     return _unknown("stale_without_action")
+
+
+def _semantic_scope_none(argv: Sequence[str]) -> bool:
+    """True when ``argv`` carries ``--semantic-scope none`` (or ``--semantic-scope=none``)."""
+    if "--semantic-scope=none" in argv:
+        return True
+    return any(a == "--semantic-scope" and b == "none" for a, b in zip(argv, argv[1:]))
 
 
 def detach_kwargs(os_name: Optional[str] = None) -> dict:
@@ -256,6 +274,61 @@ def _read_cache(path: Path, now: float) -> Optional[object]:
     return reply if 0 <= now - stamp < VERDICT_CACHE_TTL_SECONDS else None
 
 
+def _cache_head(path: Path) -> Optional[str]:
+    """The repo HEAD the worker recorded when it wrote the cache, or None."""
+    try:
+        head = json.loads(path.read_text(encoding="utf-8")).get("head")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return head if isinstance(head, str) and head else None
+
+
+def _head_moved(reply: object, slugs: Sequence[str], repo_root: str, fetched_head: Optional[str] = None) -> bool:
+    """True when a cached ``current`` row predates the repo HEAD, read in-process (no git spawn).
+
+    Compared against the HEAD the worker recorded at fetch (``fetched_head``) so a example-retrieval-repo
+    ``head_commit`` that never equals HEAD expires once, not on every read; a cache without it
+    falls back to the row's head_commit. Unreadable HEAD or no comparand is not moved."""
+    if not isinstance(reply, dict) or not isinstance(reply.get("repos"), list):
+        return False
+    rows = [r for r in reply["repos"] if isinstance(r, dict) and r.get("slug") in slugs]
+    if len(rows) != 1 or rows[0].get("verdict") != "current":
+        return False
+    cached = fetched_head or rows[0].get("head_commit")
+    if not isinstance(cached, str) or not cached:
+        return False
+    try:
+        from coordinator_core.git import git_state
+
+        head = git_state.head_sha(repo_root, fresh=True)
+    except Exception:  # noqa: BLE001 -- unreadable HEAD never expires the cache
+        return False
+    return bool(head) and not (head.startswith(cached) or cached.startswith(head))
+
+
+def queue_cached_remedy(
+    repo_root: str,
+    *,
+    spawn_fn: Optional[SpawnFn] = None,
+    marker_root: Optional[Path] = None,
+    now: Optional[float] = None,
+) -> bool:
+    """Worker tail: read the cache just written and queue the remedy it names through
+    ``queue_refresh`` (same marker and admission). Never raises; True when a spawn happened."""
+    stamp = time.time() if now is None else now
+    try:
+        reply = _read_cache(_marker_path(repo_root, marker_root, ".verdict.json"), stamp)
+        slugs = _slugs_for(repo_root)
+        if reply is None or not slugs:
+            return False
+        verdict = verdict_from_reply(reply, slugs)
+        if verdict.state not in ("stale", "absent"):
+            return False
+        return queue_refresh(repo_root, verdict.remedy, spawn_fn=spawn_fn, marker_root=marker_root, now=stamp)
+    except Exception:  # noqa: BLE001 -- fail open
+        return False
+
+
 def _worker_argv(repo_root: str) -> list[str]:
     return [sys.executable, "-m", "coordinator_core.ops.rag_freshness", "--fetch", repo_root]
 
@@ -267,15 +340,19 @@ def default_verdict_fn(
     now: Optional[float] = None,
     verdict_spawn_fn: Optional[SpawnFn] = None,
 ) -> FreshnessVerdict:
-    """Read the cached example-retrieval-repo verdict for ``repo_root``. A missing or expired cache
-    reads ``unknown`` and queues at most one detached worker that rewrites it; the
-    verdict CLI is never run inline."""
+    """Read the cached example-retrieval-repo verdict for ``repo_root``. A missing or expired cache,
+    or a ``current`` verdict whose head_commit no longer matches the repo HEAD, reads
+    ``unknown`` and queues at most one detached worker that rewrites the cache and
+    queues the remedy it names; the verdict CLI is never run inline."""
     stamp = time.time() if now is None else now
     cache = _marker_path(repo_root, marker_root, ".verdict.json")
     reply = _read_cache(cache, stamp)
     if reply is not None:
         slugs = _slugs_for(repo_root)
-        return verdict_from_reply(reply, slugs) if slugs else _unknown("unregistered_repo")
+        if not slugs:
+            return _unknown("unregistered_repo")
+        if not _head_moved(reply, slugs, repo_root, _cache_head(cache)):
+            return verdict_from_reply(reply, slugs)
     from coordinator_core.install.rag_fleet_registration import detect_example_retrieval_repo
 
     if detect_example_retrieval_repo() is None:
@@ -324,7 +401,14 @@ def fetch_and_cache(
         return "failed: non-json stdout"
     cache.parent.mkdir(parents=True, exist_ok=True)
     tmp = cache.with_name(cache.name + f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps({"fetched_at": time.time() if now is None else now, "reply": reply}), encoding="utf-8")
+    blob = {"fetched_at": time.time() if now is None else now, "reply": reply}
+    try:
+        from coordinator_core.git import git_state
+
+        blob["head"] = git_state.head_sha(repo_root, fresh=True) or None
+    except Exception:  # noqa: BLE001 -- no recorded HEAD falls back to the row's head_commit
+        pass
+    tmp.write_text(json.dumps(blob), encoding="utf-8")
     os.replace(tmp, cache)
     return "written"
 
@@ -378,7 +462,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except FreshnessRefusal as exc:
         print(str(exc), file=sys.stderr)
         return 3
-    return 0 if result == "written" else 1
+    if result != "written":
+        return 1
+    queue_cached_remedy(args[1])
+    return 0
 
 
 if __name__ == "__main__":

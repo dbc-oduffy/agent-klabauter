@@ -56,6 +56,8 @@ def world(tmp_path, monkeypatch):
         lambda *_a, **_k: {SIBLING_TEST: "other-run", SIBLING_MOD: "other-run"},
     )
     monkeypatch.setattr(rr, "declare_write", lambda _p: None)
+    # The fixture's tests pass when rerun alone; the cases model reds that stay red.
+    monkeypatch.setattr(rr, "_rerun_alone", lambda _root, _ids: [])
     return tmp_path
 
 

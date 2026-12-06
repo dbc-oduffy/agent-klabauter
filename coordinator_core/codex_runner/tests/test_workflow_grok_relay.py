@@ -82,7 +82,9 @@ def test_grok_stage_rejects_an_unknown_effort(tmp_path, stub):
         )
 
 
-def test_grok_stage_leaves_model_and_effort_to_the_cli_when_omitted(tmp_path, stub):
+def test_grok_stage_takes_the_tier_table_model_when_omitted(tmp_path, stub):
+    from coordinator_core.agent_pipe.model_tiers import FALLBACK_TIER, resolve
+
     seen, box = stub
     box["STUB_ENVELOPE"] = json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"})
     workflow.run_agent(
@@ -90,7 +92,7 @@ def test_grok_stage_leaves_model_and_effort_to_the_cli_when_omitted(tmp_path, st
         repo_root=tmp_path, artifact_dir=tmp_path / "art", backend="grok", parent_session_id="sid",
     )
     argv, = seen
-    assert "--model" not in argv and "--reasoning-effort" not in argv
+    assert argv[argv.index("--model") + 1] == resolve("grok", FALLBACK_TIER)[1]
 
 
 def test_grok_sizing_uses_native_progress_and_reads_terminal_result(tmp_path, stub):
@@ -99,14 +101,23 @@ def test_grok_sizing_uses_native_progress_and_reads_terminal_result(tmp_path, st
         {"type": "available_commands", "commands": []},
         {"type": "text", "data": '{"a":'},
         {"type": "text", "data": " 1}"},
-        {"type": "end", "stopReason": "end_turn", "modelUsage": {"grok-build": {"modelCalls": 1}}},
+        {"type": "end", "stopReason": "end_turn", "modelUsage": {"grok-4.7-build-fast": {"modelCalls": 1}}},
     ))
 
     assert _run(tmp_path, "coordinator:sizing-scout") == {"a": 1}
     argv, = seen
     assert argv[argv.index("--output-format") + 1] == "streaming-json"
     receipt = json.loads((tmp_path / "art/process.json").read_text(encoding="utf-8"))
-    assert receipt["model"] == "grok-build"
+    assert receipt["model"] == "grok-4.7-build-fast"
+
+
+def test_grok_one_shot_envelope_typed_result_is_accepted(tmp_path, stub):
+    _, box = stub
+    box["STUB_ENVELOPE"] = json.dumps({
+        "type": "result", "subtype": "success", "is_error": False, "stopReason": "end_turn",
+        "text": '{"a": 1}', "result": "prose", "modelUsage": {"grok-4.7-build-fast": {"modelCalls": 17}},
+    }, indent=2)
+    assert _run(tmp_path, "game-dev:ue-corpus-checker") == {"a": 1}
 
 
 def test_grok_sizing_never_accepts_a_partial_stream_as_a_result(tmp_path, stub):
@@ -114,6 +125,46 @@ def test_grok_sizing_never_accepts_a_partial_stream_as_a_result(tmp_path, stub):
     box["STUB_ENVELOPE"] = json.dumps({"type": "text", "data": '{"a":1}'}) + "\n"
     with pytest.raises(workflow.AgentFailed, match="grok emitted no terminal end event"):
         _run(tmp_path, "coordinator:sizing-scout")
+
+
+def _belt_prompt(tmp_path, written):
+    dir_ = tmp_path / "pre-planning" / "game-dev"
+    dir_.mkdir(parents=True, exist_ok=True)
+    if written:
+        (dir_ / "corpus-basis.md").write_text("basis", encoding="utf-8")
+        (dir_ / "research-found-material.json").write_text("{}", encoding="utf-8")
+    return f"research it\noutput_path: {dir_}/corpus-basis.md\noutput_dir: {dir_}\nfound_path: {dir_}/research-found-material.json\n"
+
+
+def _run_belt(tmp_path, prompt):
+    return workflow.run_agent(prompt, {"agentType": "game-dev:ue-corpus-checker"}, repo_root=tmp_path,
+                              artifact_dir=tmp_path / "art", backend="grok", parent_session_id="sid")
+
+
+def test_endless_text_stream_is_complete_when_declared_artifacts_were_written(tmp_path, stub):
+    _, box = stub
+    box["STUB_ENVELOPE"] = json.dumps({"type": "text", "data": "DONE written"}) + "\n"
+    assert _run_belt(tmp_path, _belt_prompt(tmp_path, True)) == "DONE written"
+
+
+def test_endless_stream_with_no_text_still_returns_a_reply_naming_the_artifacts(tmp_path, stub):
+    _, box = stub
+    box["STUB_ENVELOPE"] = json.dumps({"type": "available_commands", "commands": []}) + "\n"
+    assert "research-found-material.json" in _run_belt(tmp_path, _belt_prompt(tmp_path, True))
+
+
+def test_endless_text_stream_still_fails_when_a_declared_artifact_is_missing(tmp_path, stub):
+    _, box = stub
+    box["STUB_ENVELOPE"] = json.dumps({"type": "text", "data": "DONE written"}) + "\n"
+    with pytest.raises(workflow.AgentFailed, match="grok emitted no terminal end event"):
+        _run_belt(tmp_path, _belt_prompt(tmp_path, False))
+
+
+def test_endless_text_stream_still_fails_when_the_prompt_declares_no_artifact(tmp_path, stub):
+    _, box = stub
+    box["STUB_ENVELOPE"] = json.dumps({"type": "text", "data": "DONE"}) + "\n"
+    with pytest.raises(workflow.AgentFailed, match="grok emitted no terminal end event"):
+        _run_belt(tmp_path, "research it")
 
 
 def test_grok_sizing_names_native_stream_cancellation(tmp_path, stub):
@@ -132,17 +183,16 @@ def test_relay_child_gets_only_the_coordinator_invoke_allow_rule(tmp_path: Path,
     box.update(STUB_ENVELOPE=json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"}))
     assert _run(tmp_path, "coordinator:op-relay") == {"a": 1}
     argv = seen[0]
-    assert _allow(argv) == _invoke_allow()
-    assert argv.count("--allow") == 1
+    assert _allows(argv) == _invoke_allow()
     assert not {"--always-approve", "--dangerously-skip-permissions", "--yolo"} & set(argv)
 
 
-def _invoke_allow() -> str:
-    """The one coordinator-invoke rule a POSIX grok child is given: the absolute launcher."""
+def _invoke_allow() -> list:
+    """The coordinator-invoke rules a grok child is given: on POSIX the absolute launcher and the bare name."""
     if os.name == "nt":
-        return workflow._RELAY_ALLOW
+        return [workflow._RELAY_ALLOW]
     launcher = (workflow.settings_home() / "bin" / "coordinator-invoke").as_posix()
-    return f"Bash({launcher}:*)"
+    return [f"Bash({launcher}:*)", workflow._RELAY_ALLOW]
 
 
 def _rule_matches(rule, command):
@@ -161,8 +211,8 @@ def test_commit_stage_child_gets_only_the_coordinator_invoke_allow_rule(tmp_path
     box.update(STUB_ENVELOPE=json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"}))
     assert _run(tmp_path, "coordinator:git-commit-agent") == {"a": 1}
     argv = seen[0]
-    assert _allow(argv) == _invoke_allow()
-    assert argv.count("--allow") == 1
+    assert any(_rule_matches(rule, "coordinator-invoke dispatch.land_run --params-file p.json") for rule in _allows(argv))
+    assert _allows(argv) == _invoke_allow()
     assert not {"--always-approve", "--dangerously-skip-permissions", "--yolo"} & set(argv)
 
 
@@ -343,7 +393,7 @@ def test_invoke_only_children_get_no_example_retrieval_repo_allow(tmp_path: Path
     seen, box = stub
     box.update(STUB_ENVELOPE=json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"}))
     assert _run(tmp_path, agent_type) == {"a": 1}
-    assert _allows(seen[0]) == [_invoke_allow()]
+    assert _allows(seen[0]) == _invoke_allow()
     assert "MCPTool(example_retrieval_repo__*)" not in _allows(seen[0])
 
 

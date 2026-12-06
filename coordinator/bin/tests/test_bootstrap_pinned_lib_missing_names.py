@@ -17,12 +17,13 @@ _PUBLISH = _REPO / "coordinator" / "bin" / "publish.py"
 
 _DRIVER = r"""
 import importlib.util, io, json, sys
+from pathlib import Path
 from types import SimpleNamespace
-sys.path[:0] = [sys.argv[2], sys.argv[3]]
 spec = importlib.util.spec_from_file_location("publish_under_test", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 sys.modules["publish_under_test"] = mod
 spec.loader.exec_module(mod)
+mod._ENGINE_ROOT = Path(sys.argv[2])
 mod._bootstrap_engine()
 out, err = io.StringIO(), io.StringIO()
 ok = mod._commit_import_name_gate(
@@ -38,9 +39,9 @@ print(json.dumps({
 """
 
 
-def _run(lib: Path) -> dict:
+def _run(engine_root: Path) -> dict:
     proc = subprocess.run(
-        [sys.executable, "-I", "-c", _DRIVER, str(_PUBLISH), str(lib), str(_REPO / "coordinator" / "lib")],
+        [sys.executable, "-I", "-c", _DRIVER, str(_PUBLISH), str(engine_root)],
         capture_output=True, text=True, cwd=str(_REPO), timeout=120,
     )
     assert proc.returncode == 0, proc.stderr
@@ -48,16 +49,18 @@ def _run(lib: Path) -> dict:
 
 
 def test_bootstrap_against_lib_lacking_the_names_skips_the_gate(tmp_path):
-    lib = tmp_path / "lib"
+    engine_root = tmp_path / "engine"
+    lib = engine_root / "coordinator" / "lib"
     shutil.copytree(_REPO / "coordinator" / "lib" / "percolate", lib / "percolate",
                     ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    (engine_root / "coordinator_core").symlink_to(_REPO / "coordinator_core", target_is_directory=True)
     closure = lib / "percolate" / "import_closure.py"
     text = closure.read_text(encoding="utf-8")
     text = re.sub(r"^class CommitReadError\b", "class _Gone1", text, flags=re.M)
     text = re.sub(r"^def find_commit_from_import_name_violations\b", "def _gone2", text, flags=re.M)
     closure.write_text(text, encoding="utf-8")
 
-    result = _run(lib)
+    result = _run(engine_root)
 
     assert result["sentinel"] == [True, True]
     assert result["ok"] is True
@@ -66,7 +69,7 @@ def test_bootstrap_against_lib_lacking_the_names_skips_the_gate(tmp_path):
 
 
 def test_bootstrap_against_current_lib_binds_the_names():
-    result = _run(_REPO / "coordinator" / "lib")
+    result = _run(_REPO)
 
     assert result["sentinel"] == [False, False]
     assert "skipped" not in result["out"]

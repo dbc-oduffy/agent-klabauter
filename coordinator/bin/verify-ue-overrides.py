@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-verify-ue-overrides.py — CLI trampoline over claude-klabauter
+verify-ue-overrides.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.verify_ue_overrides.
 
 Finish-strangler port (DR-047/DR-059): the bash implementation (walks the
@@ -9,8 +9,8 @@ expected UE plugin override in .claude/settings.json — spec backlink docs/plan
 2026-05-20-coordinator-doctor-wiki.md § Chunk 10) has been fully ported to
 coordinator_core/ops/verify_ue_overrides.py (co-located test:
 test_verify_ue_overrides.py). This file is now a thin DoE-side (contract)
-trampoline over that claude-klabauter (engine) module, per DR-047 (DoE owns
-contract/generator, claude-klabauter owns engine).
+trampoline over that agent-klabauter (engine) module, per DR-047 (DoE owns
+contract/generator, agent-klabauter owns engine).
 
 Shebang note: the SHEBANG line above is `#!/usr/bin/env python3`, generator-
 owned by `gen-launcher-shim.py --ensure-unix`, and correct for this shape. On
@@ -46,7 +46,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.verify_ue_overrides import main as _op_main
 
     return _op_main

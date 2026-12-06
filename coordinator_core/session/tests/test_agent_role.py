@@ -1,4 +1,5 @@
 import pytest
+from coordinator_core.session import agent_role
 from coordinator_core.session.agent_role import classify
 SID = "00000000-0000-4000-8000-000000000001"
 BASE = {"hook_event_name":"SessionStart", "session_id":SID, "source":"startup"}
@@ -81,6 +82,42 @@ def test_codex_external_record_in_harness_snapshot_is_not_claude_em(harness_row,
     monkeypatch.setattr(harness_registry, 'lookup',
                         lambda sid: SimpleNamespace(pid=1, start_epoch=1.0, provider='codex'))
     assert role_for_caller({}, SID) == 'unknown'
+
+
+@pytest.mark.parametrize(
+    'pid,observed_birth,env,expected',
+    [
+        pytest.param(4242, 1234.125, {}, 'em', id='live'),
+        pytest.param(None, 1234.125, {}, 'unknown', id='missing-pid'),
+        pytest.param(4242, None, {}, 'unknown', id='dead-pid'),
+        pytest.param(4242, 1235.125, {}, 'unknown', id='reused-pid'),
+        pytest.param(4242, 1234.125, {'COORDINATOR_AGENT_WORKER': '1'}, 'worker', id='worker'),
+        pytest.param(4242, 1234.125, {'COORDINATOR_PARENT_SESSION_ID': SID}, 'unknown', id='parent'),
+    ],
+)
+def test_mistral_harness_role_requires_live_birth_and_respects_markers(
+    monkeypatch, pid, observed_birth, env, expected,
+):
+    from types import SimpleNamespace
+
+    import psutil
+    from coordinator_core.session import external_registry, harness_registry, native_actor
+
+    monkeypatch.setattr(external_registry, 'lookup', lambda sid: None)
+    monkeypatch.setattr(external_registry, 'lookup_claude', lambda sid: None)
+    monkeypatch.setattr(external_registry, 'snapshot', lambda: {
+        SID: {'pid': pid, 'start_epoch': 1234.125, 'cwd': None, 'provider': 'mistral'},
+    })
+    monkeypatch.setattr(harness_registry, 'registry_dir', lambda: None)
+    monkeypatch.setattr(native_actor, '_kernel_live_pid',
+                        lambda candidate: candidate == 4242 and observed_birth is not None)
+    monkeypatch.setattr(psutil, 'Process', lambda candidate: SimpleNamespace(
+        is_running=lambda: True,
+        create_time=lambda: observed_birth,
+        status=lambda: psutil.STATUS_RUNNING,
+    ))
+
+    assert agent_role.role_for_caller(env, SID) == expected
 
 
 def test_warm_served_request_carries_worker_marker(harness_row):
@@ -169,3 +206,32 @@ def test_native_launch_uses_observed_full_command_line(monkeypatch):
     monkeypatch.setattr(psutil,'Process',lambda pid:SimpleNamespace(parents=lambda:[host]))
     assert classify(BASE,{},**native_launch())=='em'
     assert classify(BASE,{'COORDINATOR_PARENT_SESSION_ID':SID},**native_launch())=='worker'
+
+
+@pytest.mark.parametrize("argv,role", [
+    (["vibe-rs", "--auto-approve", "--model", "mistral-large-4-0", "--thinking", "medium"], "em"),
+    (["vibe-rs", "--auto-approve", "--continue"], "em"),
+    (["vibe", "fix the build"], "em"),
+    (["vibe-rs", "--auto-approve", "-p", "hi", "--output", "json"], "unknown"),
+    (["vibe", "--prompt=hi"], "unknown"),
+    (["vibe", "mcp", "list"], "unknown"),
+    ([], "unknown"),
+])
+def test_vibe_launch_role(argv, role):
+    assert agent_role.observed_vibe_launch(argv)["native_role"] == role
+
+
+@pytest.mark.parametrize("argv,role", [
+    (["muse-bin-1.4.25", "--contributor-mode", "off"], "em"),
+    (["muse-bin-1.4.25", "--contributor-mode", "off", "resume", "--last"], "em"),
+    (["muse-bin-1.4.25", "exec", "--contributor-mode", "off", "hi"], "worker"),
+    (["muse-bin-1.4.25", "--model", "muse-wonder-1.0", "exec", "hi"], "worker"),
+    (["muse-bin-1.4.25", "serve"], "unknown"),
+    (["muse-bin-1.4.25", "--contributor-mode", "off", "-p", "task"], "unknown"),
+    (["muse-bin-1.4.25", "--contributor-mode=off", "--print", "task"], "unknown"),
+    (["muse-bin-1.4.25", "--contributor-mode", "off", "config", "list"], "unknown"),
+    (["muse-bin-1.4.25", "--contributor-mode", "config"], "em"),
+    ([], "unknown"),
+])
+def test_muse_launch_role(argv, role):
+    assert agent_role.observed_muse_launch(argv)["native_role"] == role

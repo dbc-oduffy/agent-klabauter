@@ -1,4 +1,4 @@
-"""Per-host hook shim: `python -m coordinator_core.host_hooks.shim --host codex|agy|grok`.
+"""Per-host hook shim: `python -m coordinator_core.host_hooks.shim --host codex|agy|grok|muse|mistral`.
 
 Reads one hook payload on stdin, adapts it, asks the warm engine under a hard budget, and prints
 the host-shaped answer. No engine verdict (down, slow, error) falls to the engine-free backstop,
@@ -16,7 +16,16 @@ import sys
 import threading
 from typing import Any, Dict, Mapping, Optional
 
-from coordinator_core.host_hooks.contract import HOST_AGY, HOST_CODEX, HOST_GROK, HOSTS, HostEvent, neutral_fallback
+from coordinator_core.host_hooks.contract import (
+    HOST_AGY,
+    HOST_CODEX,
+    HOST_GROK,
+    HOST_MISTRAL,
+    HOST_MUSE,
+    HOSTS,
+    HostEvent,
+    neutral_fallback,
+)
 
 #: Hard wall for the engine dial, inside the 200ms process budget.
 DIAL_BUDGET_SECS = 0.15
@@ -26,7 +35,7 @@ ENGINE_METHOD = "warm_guard.evaluate"
 _SESSION_ENV = "COORDINATOR_SESSION_ID"
 
 
-def _adapter(host: str):
+def _adapter(host: str) -> Any:
     if host == HOST_CODEX:
         from coordinator_core.host_hooks.codex_adapter import CodexAdapter
 
@@ -39,7 +48,32 @@ def _adapter(host: str):
         from coordinator_core.host_hooks.agy_adapter import AgyAdapter
 
         return AgyAdapter()
+    if host == HOST_MUSE:
+        from coordinator_core.host_hooks.muse_adapter import MuseAdapter
+
+        return MuseAdapter()
+    if host == HOST_MISTRAL:
+        from coordinator_core.host_hooks.mistral_adapter import MistralAdapter
+
+        return MistralAdapter()
     raise ValueError("unknown host: %r" % (host,))
+
+
+def _ensure_launch_anchor(event: HostEvent) -> None:
+    """Record the session's launch cwd when no SessionStart hook did; never raises. One stat, the writer loads only on a miss."""
+    try:
+        if event.event != "PreToolUse" or not event.session_id or not event.cwd:
+            return
+        from coordinator_core._data_root import engine_data_root
+
+        record = engine_data_root(os.environ) / "write-bump-anchor" / event.session_id / "write_bump_launch_cwd"
+        if record.is_file():
+            return
+        from coordinator_core.bash_guards._write_bump_session_start import write_session_start_record
+
+        write_session_start_record(event.session_id, launch_cwd=event.cwd)
+    except Exception:  # noqa: BLE001 -- the anchor is advisory plumbing
+        return
 
 
 def _request(engine_event: Mapping[str, Any]) -> Dict[str, Any]:
@@ -140,6 +174,53 @@ def _cold_verdict(event: HostEvent, engine_event: Mapping[str, Any]) -> Optional
     if verdict.get("permissionDecision") == "deny":
         return verdict
     return verdict if verdict.get("additionalContext") else {}
+
+
+_NUDGE_TOOLS = frozenset({"Write", "Edit", "MultiEdit"})
+
+
+def _write_nudge_verdict(event: HostEvent, engine_event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """trap: the use-the-engine write guard's verdict for a mapped file write, run alone (None: none or raised); the full write chain costs ~350ms cold, over the host guard's 500ms wall, and a wall miss answers neutral."""
+    if event.tool_name not in _NUDGE_TOOLS:
+        return None
+    try:
+        from coordinator_core.host_hooks.tool_policy import _merge
+        from coordinator_core.write_guards import nudge_em_code_dispatch
+
+        result = nudge_em_code_dispatch.check(dict(engine_event))
+        return (_merge([result], []) or None) if result else None
+    except Exception:  # noqa: BLE001 -- a raising guard is a miss; the full chain still runs
+        return None
+
+
+_NUDGE_IMPORT_LANES = (
+    ("coordinator_core.write_guards.nudge_em_code_dispatch",),
+    ("coordinator_core.host_hooks.tool_policy", "coordinator_core.session.xs_lane_budget"),
+    ("coordinator_core.session.scope", "coordinator_core.session.touch_record"),
+    ("coordinator_core.ops.warp_run_deliverable",),
+    ("coordinator_core.group_em.gem_home", "coordinator_core.hooks._em_post_fire"),
+)
+
+
+def _prefetch_nudge(event: HostEvent) -> None:
+    """Import the nudge guard's modules on one daemon thread per `_NUDGE_IMPORT_LANES` lane, overlapping the cold import with the launch-anchor imports. Never raises."""
+    if event.tool_name not in _NUDGE_TOOLS:
+        return
+
+    def _run(lane: tuple) -> None:
+        import importlib
+
+        for name in lane:
+            try:
+                importlib.import_module(name)
+            except Exception:  # noqa: BLE001 -- the real call site imports again and owns the failure
+                return
+
+    for lane in _NUDGE_IMPORT_LANES:
+        try:
+            threading.Thread(target=_run, args=(lane,), daemon=True).start()
+        except Exception:  # noqa: BLE001
+            return
 
 
 def _nag_text(host: str, event: HostEvent, engine_event: Mapping[str, Any]) -> str:
@@ -310,6 +391,10 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
         refused = task_repo_reads.match(event)
         if refused is not None:
             return adapter.render(event, refused)
+    if host == HOST_MUSE:
+        _prefetch_nudge(event)
+    if host in (HOST_MUSE, HOST_MISTRAL):
+        _ensure_launch_anchor(event)
     previous = os.environ.get(_SESSION_ENV)
     if event.session_id:
         os.environ[_SESSION_ENV] = event.session_id
@@ -346,6 +431,12 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
     nag = _nag_text(host, event, engine_event)
     if nag:
         return adapter.render(event, {"additionalContext": nag})
+    if host == HOST_MUSE:
+        nudged = _write_nudge_verdict(event, engine_event)
+        if nudged is not None:
+            denied_write = nudged.get("permissionDecision") == "deny"
+            _note("cold", [("backstop", "allow"), ("nudge-em-code-dispatch", "deny" if denied_write else "advisory")])
+            return adapter.render(event, nudged)
     cold = _cold_verdict(event, engine_event)
     if cold is not None:
         trace = _chain_trace(event, engine_event, cold)

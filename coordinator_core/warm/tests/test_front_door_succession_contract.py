@@ -14,7 +14,7 @@ caller would have spawned one doomed door per session on a ~30-session box.
 
 The resolution is that the marker asserts CONFORMANCE, not identity (see
 `front_door`'s module docstring). That makes the exact bytes a holder must serve
-load-bearing across a repo boundary: DoE builds the endpoint, claude-klabauter owns the
+load-bearing across a repo boundary: DoE builds the endpoint, agent-klabauter owns the
 predicate, and neither can see the other's tests. This file is the shared
 artifact -- the requirements table in
 `docs/reference/hook-seam-warm-reach-contract.md` § The fixed-port succession,

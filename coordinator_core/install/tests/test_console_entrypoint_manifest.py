@@ -1,10 +1,10 @@
 """Tests for docs/install/agent-install-manifest.json's console-entrypoint
-registration -- AC5 of docs/plans/2026-08-06-claude-klabauter-ize-the-survey-census.md.
+registration -- AC5 of docs/plans/2026-08-06-agent-klabauter-ize-the-survey-census.md.
 
 Covers manifest shape only (static JSON assertions); live fresh-install
 evidence for AC5 is EM-run and cited in the AC table, not exercised here.
-The registration assertions about claude-klabauter's own manifest live in
-`test_console_entrypoint_manifest_claude_klabauter_corpus.py`.
+The registration assertions about agent-klabauter's own manifest live in
+`test_console_entrypoint_manifest_agent_klabauter_corpus.py`.
 """
 
 from __future__ import annotations

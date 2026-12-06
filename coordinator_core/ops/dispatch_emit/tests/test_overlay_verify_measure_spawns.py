@@ -35,6 +35,7 @@ def _repo(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     subprocess.run(["git", "init", "-q", str(root)], check=True, **no_console_creationflags())
+    _write(root, "coordinator.local.md", f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n')
     _write(root, _PASSING, "def test_ok():\n    assert True\n")
     _write(root, _FAILING, "def test_bad():\n    assert False\n")
     _git(root, "add", "-A")

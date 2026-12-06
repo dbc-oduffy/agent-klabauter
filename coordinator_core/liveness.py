@@ -54,20 +54,20 @@ logger = logging.getLogger(__name__)
 # session lib — it delegates to the native session.* port above. The
 # 3-rung __file__-walk + resolve-coordinator-clone subprocess ladder this
 # function used to run is GONE: coordinator-session.sh was retired
-# repo-wide (migrated to claude-klabauter's coordinator/lib/coordinator_session.py,
+# repo-wide (migrated to agent-klabauter's coordinator/lib/coordinator_session.py,
 # not to a DoE-side sibling __file__ can walk to), so every one of those
 # rungs always missed. The ladder collapses to a single call through the
 # canonical engine-root resolver (coordinator_core.engine_root) — no
 # __file__-walking, no hardcoded sibling names, no subprocess spawn (and
-# therefore no 15s hang path if CLAUDE_KLABAUTER_ROOT can't be resolved).
+# therefore no 15s hang path if AGENT_KLABAUTER_ROOT can't be resolved).
 # ---------------------------------------------------------------------------
 _CACHED_LIB: Optional[str] = None
 
 
 def _lib_path() -> Optional[str]:
     """Return path to the successor of coordinator-session.sh
-    (<claude_klabauter_root>/coordinator/lib/coordinator_session.py), or None if
-    CLAUDE_KLABAUTER_ROOT can't be resolved or the file isn't there."""
+    (<agent_klabauter_root>/coordinator/lib/coordinator_session.py), or None if
+    AGENT_KLABAUTER_ROOT can't be resolved or the file isn't there."""
     global _CACHED_LIB
     if _CACHED_LIB is not None:
         return _CACHED_LIB
@@ -75,7 +75,7 @@ def _lib_path() -> Optional[str]:
     try:
         engine_root = coordinator_engine_root()
     except RuntimeError as exc:
-        logger.debug("coordinator_core.liveness: _lib_path: CLAUDE_KLABAUTER_ROOT unresolvable: %s", exc)
+        logger.debug("coordinator_core.liveness: _lib_path: AGENT_KLABAUTER_ROOT unresolvable: %s", exc)
         return None
 
     candidate = Path(engine_root) / "coordinator" / "lib" / "coordinator_session.py"

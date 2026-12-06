@@ -125,7 +125,7 @@ def test_empty_sibling_over_real_claims_is_undrained(tmp_path: Path) -> None:
 
     Regression, 2026-08-27. The predicate was `record_path.exists()`, so a
     zero-byte sink left by a failed migration read as success. Measured on
-    claude-klabauter: 133 dirs scanned, `undrained: []` reported, while eight
+    agent-klabauter: 133 dirs scanned, `undrained: []` reported, while eight
     sessions held 167 legacy claims against empty siblings -- claims
     compute_scope cannot see, on paths every peer's scope check therefore
     treats as orphans and is free to sweep. This module gates removal of

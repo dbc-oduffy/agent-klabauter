@@ -14,7 +14,7 @@ Spec backlink: archive/specs/2026-06/2026-06-25-example-initiative-tc-4-fleet-ma
 
 PURPOSE
 Emits `artifact-shape-contract/artifact-shape-contract.schema.json` (written under the
-Coordinator-content-repo coordinator/ tree, NOT claude-klabauter) — a stable, versioned JSON Schema contract
+Coordinator-content-repo coordinator/ tree, NOT agent-klabauter) — a stable, versioned JSON Schema contract
 (draft-2020-12) carrying:
   (a) One JSON Schema per registered schema type (under `$defs`).
   (b) The cross-type liveness mapping as first-class contract data (tc-0 D2 forward
@@ -61,7 +61,7 @@ preserved there as the historical record; this port carries only the CURRENT pin
     (3) `applies_to` widened to a recursive glob. All three additive/widening — no
     `$defs` removed, no enum value narrowed. Ratified DoE-side in
     coordinator-content-repo coordinator/artifact-shape-contract/DECISIONS.md 2.1.0 row; that row
-    notes the bundle regen is claude-klabauter-run and lagged the ratification — this bump
+    notes the bundle regen is agent-klabauter-run and lagged the ratification — this bump
     discharges that lag.
   3.0.0  (2026-07-28) MAJOR: schema_to_json_schema's `_isJsonSchema` branch now
     carries through top-level `allOf` and `additionalProperties` from `.schema.json`
@@ -87,7 +87,7 @@ preserved there as the historical record; this port carries only the CURRENT pin
     existed for this today; production artifact dsrc-03 carried 'rolled_up', which
     its own producer documented as wrong). Governance-ratified DoE-side
     (cockpit-contract/DECISIONS.md D42, twin note artifact-shape-contract/
-    DECISIONS.md) as the claude-klabauter-side half of the D31 emitter-ownership split — D42
+    DECISIONS.md) as the agent-klabauter-side half of the D31 emitter-ownership split — D42
     ratifies the enum widen, this bump lands the bytes. Additive-only: one enum
     array gains one member, no $defs removed, no field narrowed.
   3.2.0  (2026-08-03) MINOR: bundler now rewrites every `$defs.*` `$ref` carrying the
@@ -137,7 +137,7 @@ preserved there as the historical record; this port carries only the CURRENT pin
     title slug at scaffold time, so a --title-less scaffold baked a placeholder into a DURABLE
     id; because such an id is well-formed it matched the old pattern, and a `blocked_by`
     naming one RESOLVED and silently cleared instead of dangling. Mint-site guard
-    (claude-klabauter f67a1d859530) landed FIRST and the fleet-wide corpus sweep SECOND, so this
+    (agent-klabauter f67a1d859530) landed FIRST and the fleet-wide corpus sweep SECOND, so this
     narrow strands nothing — verified across 7 coordinator repos, 1588 id-field values, zero
     stranded. Mirrors handoff.schema.json's own 4.0.0 -> 5.0.0 (DoE 0391ab20c), which is the
     source this contract regenerates from.
@@ -153,13 +153,13 @@ preserved there as the historical record; this port carries only the CURRENT pin
     coordinator-content-repo (`computed-skills-B*`, `agent-fleet-G*` families) and 1 dot-bearing in
     example-retrieval-repo-ue-addon. Hence case-permissive, `.`-admitting, and NOT anchored on
     `-[0-9a-f]{6}` (the stub-origin shape carries no hex suffix; the corpus holds
-    trailing-dash-before-hex slug-truncation artifacts). Verified twice independently: claude-klabauter
+    trailing-dash-before-hex slug-truncation artifacts). Verified twice independently: agent-klabauter
     swept 7 repos / 2200 non-null values, zero rejections; DoE re-derived on their own corpus,
     675 values, zero rejections, and confirmed the 23-id stranding count separately.
     SEQUENCING — THIS CONSTANT MOVES BEFORE THE BODY IT DESCRIBES, DELIBERATELY. The schema
     edit is DoE's: `coordinator/schemas/handoff.schema.json` is authored there and VENDORED
     here (`check_schema_drift` is a byte-for-byte tamper-check against DoE HEAD), so at this
-    commit claude-klabauter's vendored copy does NOT yet carry the pattern and this emitter's output body
+    commit agent-klabauter's vendored copy does NOT yet carry the pattern and this emitter's output body
     is unchanged. That is not a violation of the bump rule below, which forbids two different
     bodies sharing one stamp — not one body briefly spanning two stamps. It is a hard
     precondition: DoE's `coordinator/tests/test_artifact_shape_contract_freshness.py`
@@ -187,7 +187,7 @@ preserved there as the historical record; this port carries only the CURRENT pin
     doors were a red freshness gate or a changed body stamped 6.0.0 — two bodies under one
     stamp, which the bump rule forbids. No consumer is exposed in the window: the stamped
     artifact lives in DoE's tree, so until they regenerate no committed bundle anywhere carries
-    6.1.0. They regenerate, commit the bundle, and own the DECISIONS.md row on their side; claude-klabauter
+    6.1.0. They regenerate, commit the bundle, and own the DECISIONS.md row on their side; agent-klabauter
     owns only this constant. Cross-repo edits stay declined in both directions per DR-127.
     Requested in cross-repo/inbox/2026-08-13-coordinator-content-repo-em-contract-not-pinned-bump-6-1-0-owed-first.md.
   7.0.0  (2026-08-14) `reviewed_range` pattern narrow, PLUS the `census-document`
@@ -204,7 +204,7 @@ preserved there as the historical record; this port carries only the CURRENT pin
     committed at 993891f5c, rather than regenerate against a staged index, so all five landed
     in the one body they stamped 7.0.0. Recorded on their side in
     coordinator/artifact-shape-contract/DECISIONS.md's 7.0.0 row; recorded here because this
-    history is claude-klabauter's own account of what a stamp it owns covers, and naming two of five
+    history is agent-klabauter's own account of what a stamp it owns covers, and naming two of five
     would leave the other three undiscoverable from this side. (1) `census-document`
     registered: `schema_count` 63 -> 64, `$defs` 77 -> 79, zero removed. The second new `$def`
     is `conversion-census-row`, THIS REPO'S row shape
@@ -224,7 +224,7 @@ preserved there as the historical record; this port carries only the CURRENT pin
     declared version lives at `x-schema-version`, not `version` — only the emitted bundle uses
     a bare `version` key. Additive every one: the MAJOR is still paid for by the narrow alone.
     WHY THIS IS NOT THE USUAL CONSTANT-MOVES-FIRST SEQUENCING. 6.0.0 and 6.1.0 both
-    record claude-klabauter moving the stamp ahead of a body DoE had yet to regenerate. This bump
+    record agent-klabauter moving the stamp ahead of a body DoE had yet to regenerate. This bump
     is the inverse and the rule's actual failure case: the narrowed body ALREADY LANDED
     in DoE's committed bundle at 49dd0ecdc ("refresh five generated artifacts their
     source commits left stale") under an unmoved 6.1.0 stamp. Two different bundle
@@ -243,7 +243,7 @@ preserved there as the historical record; this port carries only the CURRENT pin
     Both asks arrived as
     cross-repo/inbox/2026-08-14-coordinator-content-repo-em-bug-blitz-engine-plane-findings.md § 4 and
     cross-repo/inbox/2026-08-14-coordinator-content-repo-em-contract-bump-6-2-0-owed-for-census-document.md.
-    Cross-repo edits stay declined in both directions per DR-127: claude-klabauter owns this
+    Cross-repo edits stay declined in both directions per DR-127: agent-klabauter owns this
     constant, DoE owns the regen, the bundle commit, and the DECISIONS.md row.
   8.0.0  (2026-08-14) `conversion-census-row` — the vendored row shape this repo owns —
     changes non-additively at a1f3b7f72. `mechanical_part` and `judgment_part` go
@@ -272,7 +272,7 @@ preserved there as the historical record; this port carries only the CURRENT pin
     Requested in
     cross-repo/inbox/2026-08-14-coordinator-content-repo-em-census-field-set-answer-received-8-0-0-owed.md,
     superseding their earlier 6.2.0 ask. Cross-repo edits stay declined in both directions
-    per DR-127: claude-klabauter owns this constant, DoE owns the re-vendor, the regen, the bundle
+    per DR-127: agent-klabauter owns this constant, DoE owns the re-vendor, the regen, the bundle
     commit, and the DECISIONS.md row.
   9.0.0  (2026-09-11) DoE's committed bundle had drifted from its own sources at an
     unchanged 8.0.0 stamp: 24 `$defs` differ from a fresh emit, so the stamp identified two
@@ -372,7 +372,7 @@ Exit codes (parity-critical):
       the corpus's own content, which is what rc=1 reports).
       The JS oracle has no equivalent state (it always resolves its own
       __dirname-relative COORDINATOR constant) — this rc is new surface introduced by
-      the cross-repo split (this module runs claude-klabauter-side, schemas live DoE-side) and is
+      the cross-repo split (this module runs agent-klabauter-side, schemas live DoE-side) and is
       deliberately a code the business logic never returns (porter-brief addendum § 3b).
 """
 from __future__ import annotations
@@ -774,7 +774,7 @@ SUB_SHAPES: dict = {
     "ProvenanceEnvelope": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "ProvenanceEnvelope",
-        "description": "Cross-cutting provenance sub-shape embedded by emitted fleet work-state records (emission embeds provenance embeds artifact-shape-conformant record). Owned by coordinator-claude per the ratified tri-plane boundary; claude-klabauter emits conformant instances, example-retrieval-repo/cockpit vendor it. NOT a coordinator-local artifact type (no applies_to; coordinator writes no files of this shape).",
+        "description": "Cross-cutting provenance sub-shape embedded by emitted fleet work-state records (emission embeds provenance embeds artifact-shape-conformant record). Owned by coordinator-claude per the ratified tri-plane boundary; agent-klabauter emits conformant instances, example-retrieval-repo/cockpit vendor it. NOT a coordinator-local artifact type (no applies_to; coordinator writes no files of this shape).",
         "type": "object",
         "properties": {
             "source_kind": {
@@ -1114,7 +1114,7 @@ _USAGE = (
     "coordinator-content-repo coordinator root. Takes no arguments.\n"
     "\n"
     "NOTE — this writes into a SIBLING repo's working tree (coordinator-content-repo owns\n"
-    "artifact-shape-contract/; claude-klabauter owns the sole regeneration path). The write is\n"
+    "artifact-shape-contract/; agent-klabauter owns the sole regeneration path). The write is\n"
     "deterministic and uncommitted; claim it with the peer rather than leaving it for\n"
     "them to find in a diff.\n"
     "\n"

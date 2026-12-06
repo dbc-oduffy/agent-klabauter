@@ -188,7 +188,7 @@ ENGINE_ERROR = "ENGINE-ERROR"
 CLASS_ORDER = (
     "SPINE", "CENSUS", "EXTERNAL_DEPS", "PRIME_EXIT", "CI_RETIRED", "EXECUTOR_COMMIT",
     "EXECUTOR_HEAVY", "TEST_RUNNER_OUT_OF_ROLE", "EXECUTOR_MERGE", "GITIGNORED_WRITES", "CAPABILITIES",
-    "ANCHOR", "SCHEMA", "RULINGS", "REGISTER", "DONE_CLAUSE",
+    "SOURCE_PIN", "ANCHOR", "SCHEMA", "RULINGS", "REGISTER", "DONE_CLAUSE",
 )
 
 #: ``classes["CAPABILITIES"]["kind"]`` for an absent ``capabilities`` key; the
@@ -220,14 +220,14 @@ REQUIRES_VALUES = (REQUIRES_LANDED, REQUIRES_COMMIT)
 #: alone; a gate that takes a repo root and finds the doctrine repo a sibling
 #: must be able to name it.
 FLEET_REPOS = (
-    "claude-klabauter",
-    "claude-klabauter",
+    "agent-klabauter",
+    "agent-klabauter",
     "project-rag",
     "coordinator-claude",
-    "example-game-workbench-repo",
+    "claude-unreal-holodeck",
     "example-cockpit-repo",
     "example-market-data-repo",
-    "coordinator-content-repo",
+    "DoE-claude",
     "example-retrieval-repo-ue-addon",
 )
 
@@ -526,6 +526,10 @@ def _refuse(kind: str, detail: str, withheld: Optional[List[str]] = None) -> Dic
 #: keys on it to carry the defect's detail (the EM-owned row ids) into its reason.
 ZERO_DISPATCHABLE_KIND = "zero-dispatchable-rows"
 
+#: SPINE defect kind for a code-edit row with no writes and no direct epistemic-premise edge
+#: naming the row whose premise-record supplies them, even when transitively held.
+CODE_EDIT_WRITES_UNDECLARED_KIND = "code-edit-writes-undeclared"
+
 
 def _spine(
     plan_path: Path,
@@ -666,6 +670,23 @@ def _spine(
             f"rows with no writes: {', '.join(undeclared)} "
             "(a row that writes nothing declares `writes: []`; a row whose files an earlier "
             "row decides declares an epistemic-premise `depends_on` edge instead)",
+        )
+    no_derivation = [
+        row.id for row in rows
+        if row.change_kind == "code-edit"
+        and row.writes is UNDECLARED
+        and not row.writes_under
+        and not any(
+            isinstance(edge, dict) and edge.get("gate_kind") == "epistemic-premise"
+            for edge in row.depends_on
+        )
+    ]
+    if no_derivation:
+        return _defect(
+            CODE_EDIT_WRITES_UNDECLARED_KIND,
+            f"code-edit rows with no writes and no direct epistemic-premise edge: "
+            f"{', '.join(no_derivation)} (declare `writes:`, or add an epistemic-premise "
+            "`depends_on` edge to the row whose premise-record carries writes)",
         )
     try:
         waves = build_waves(rows)
@@ -1085,8 +1106,8 @@ def _path_leaves_repo(
     SIBLING-NAME (``writes:``, ``reads:``, ``surface:``) — the value begins with a
     fleet repo shortname. The match is on the name plus any non-alphanumeric
     separator rather than on one punctuation: an author writing
-    ``claude-klabauter@coordinator_core/...`` has said the same thing as one writing
-    ``claude-klabauter/coordinator_core/...``, and a leg that saw only one of them
+    ``agent-klabauter@coordinator_core/...`` has said the same thing as one writing
+    ``agent-klabauter/coordinator_core/...``, and a leg that saw only one of them
     would report the corpus as mostly clean. A repo shortname is a NAME, not a
     path shape, so this leg reads ``surface:`` safely.
 
@@ -1096,7 +1117,7 @@ def _path_leaves_repo(
     peers, in plan prose and in cross-repo archives — so a case-sensitive ``==``
     made a row declaring a genuine cross-repo surface in the corpus's OWN
     spelling invisible to this leg. Folding case widens which spellings are SEEN;
-    it does not widen what counts as a separator, so ``claude_klabauter2/x`` is
+    it does not widen what counts as a separator, so ``agent_klabauter2/x`` is
     still not a match.
 
     ROOT-EXISTENCE (``writes:``, ``reads:`` only) — the value is a MULTI-SEGMENT
@@ -1193,6 +1214,7 @@ def _path_leaves_repo(
 
 
 _SETTINGS_HOME_PREFIXES = (
+    "~/.agent-coordinator-settings/",
     "~/.coordinator-claude-settings/",
     "$COORDINATOR_SETTINGS_HOME/",
     "${COORDINATOR_SETTINGS_HOME}/",
@@ -1402,7 +1424,7 @@ def _gate_covers_reason(value: str, siblings: Sequence[str], gates: List[Dict[st
     """Does ANY of ``gates`` actually cover the sibling ``value`` names?
 
     Finding 1 (code-reviewer, 2026-09-08-hoexec-close/mise-prep-gate.md): a row
-    writing into ``claude-klabauter`` carrying an ``external_gate`` naming a
+    writing into ``agent-klabauter`` carrying an ``external_gate`` naming a
     DIFFERENT sibling (``example-retrieval-repo``) used to silence the undeclared-path
     defect on the strength of gate PRESENCE alone. Attaching an unrelated gate
     must be no better than attaching none. Correlated by ``owner_repo``,
@@ -1894,6 +1916,20 @@ def _capabilities(fm: Dict[str, Any]) -> Dict[str, Any]:
             "plan frontmatter declares no capabilities key; `capabilities: []` declares none",
         )
     return _pass("capabilities key declared")
+
+
+def _source_pin(fm: Dict[str, Any]) -> Dict[str, Any]:
+    """Re-hash a declared ``local_source_identity``; an absent key passes."""
+    if "local_source_identity" not in fm:
+        return _pass("no local_source_identity declared")
+    from coordinator_core.roadmap.local_source_identity import verify_identity
+
+    identity = fm["local_source_identity"]
+    result = verify_identity(identity)
+    if result["ok"]:
+        n = len(identity["files"])
+        return _pass(f"local source identity verified: {n} files under {identity['root']}")
+    return _defect(result["kind"], result["detail"])
 
 
 def _anchors(fm: Dict[str, Any], text: str, edge_root: Any) -> Dict[str, Any]:
@@ -2477,6 +2513,13 @@ def _prime_exit(
     if not inherits_accepted:
         unwired = wiring_clause_refusal(statement)
         if unwired is not None:
+            companion = _wiring_companion_text(criterion, text)
+            if companion and wiring_clause_refusal(f"{statement} {companion}") is None:
+                unwired = None
+        if unwired is not None:
+            suggested = _suggested_wiring_statement(text)
+            if suggested is not None:
+                unwired = f"{unwired} suggested statement: {suggested}"
             return _defect("prime-exit-unwired", unwired)
     shape_defect = _falsifier_shape_defect(fm, repo_root)
     if shape_defect is not None:
@@ -2527,6 +2570,130 @@ def _em_owned_exit_warnings(
     except Exception:  # noqa: BLE001 - a warning leg never fails the gate
         return []
     return []
+
+
+_RUNTIME_CODE_SUFFIXES = (".py", ".ts", ".js", ".mjs", ".cs", ".cpp", ".h", ".ps1", ".rs")
+
+
+def _is_runtime_code_write(path: str) -> bool:
+    """True for a code-file write outside a test tree; docs and tests are not runtime seams."""
+    parts = [s for s in str(path).replace("\\", "/").split("/") if s]
+    if not parts or not parts[-1].lower().endswith(_RUNTIME_CODE_SUFFIXES):
+        return False
+    base = parts[-1].lower()
+    if any(s in ("tests", "test") for s in parts[:-1]):
+        return False
+    return not (base.startswith("test_") or ".test." in base or base == "conftest.py")
+
+
+def _wiring_stub(rows: List[tuple]) -> str:
+    lines = ["wiring:"]
+    for rid, built in rows:
+        lines += [f"  - id: {rid}", "    status: not_built", f"    built_path: {built}"]
+    return "\n".join(lines)
+
+
+def _unconsumed_parts(wiring: List[Any]) -> List[tuple]:
+    """`(part id, entry)` per `produces` entry no other part `consumes`, for parts naming no consumer."""
+    parts = [p for p in wiring if isinstance(p, dict) and p.get("status") != "off_route"]
+
+    def _strs(p: Dict[str, Any], key: str) -> List[str]:
+        v = p.get(key)
+        return [e for e in v if isinstance(e, str)] if isinstance(v, list) else []
+
+    out = []
+    for i, p in enumerate(parts):
+        if p.get("consumer") or p.get("consumers"):
+            continue
+        used = {e for j, q in enumerate(parts) if j != i for e in _strs(q, "consumes")}
+        out.extend((str(p.get("id", "?")), e) for e in _strs(p, "produces") if e not in used)
+    return out
+
+
+def _wiring_route_warnings(
+    text: str, fm: Dict[str, Any], repo_root: Optional[Path]
+) -> List[str]:
+    """Advisory lines for a plan with no declared consumer; never raises, never changes a verdict."""
+    out: List[str] = []
+    try:
+        wiring = fm.get("wiring")
+        if "wiring" not in fm or wiring is None:
+            built = []
+            for r in raw_spine_rows(text):
+                if str(r.get("disposition") or "open") != "open":
+                    continue
+                writes = r.get("writes")
+                code = [w for w in (writes if isinstance(writes, list) else []) if isinstance(w, str) and _is_runtime_code_write(w)]
+                if code:
+                    built.append((str(r.get("id", "?")), code[0]))
+            if built:
+                out.append(
+                    "plan rows write runtime code but declare no `wiring:`; paste and complete "
+                    "(`wiring: []` states there is no runtime seam):\n" + _wiring_stub(built)
+                )
+        elif isinstance(wiring, list):
+            gaps = _unconsumed_parts(wiring)
+            if gaps:
+                out.append(
+                    "wiring parts produce what no part consumes and name no consumer: "
+                    + ", ".join(f"{pid} ({entry})" for pid, entry in gaps)
+                    + "; add the consuming part or a `consumer:` naming it"
+                )
+        criterion = fm.get("prime_exit_criterion")
+        derived = criterion.get("derived_from") if isinstance(criterion, dict) else None
+        if repo_root is not None and str(derived or "").strip():
+            sizing_exit = _read_sizing_exit_criterion(repo_root, str(derived).strip())
+            accepted = sizing_exit.get("accepted") if isinstance(sizing_exit, dict) else None
+            if isinstance(accepted, dict) and accepted.get("source") != "engine-size-rule":
+                refusal = wiring_clause_refusal(sizing_exit.get("statement"))
+                if refusal is not None:
+                    out.append(f"inherited accepted criterion on {derived}: {refusal}")
+    except Exception as exc:  # noqa: BLE001 - a warning leg never fails the gate
+        out.append(f"wiring advisory leg raised {type(exc).__name__}: {exc}".splitlines()[0][:300])
+    return out
+
+
+_EXIT_CRITERIA_HEADING = re.compile(r"^##[ \t]+Exit criteria\b[^\n]*$", re.IGNORECASE | re.MULTILINE)
+_NEXT_H2 = re.compile(r"^##[ \t]+\S", re.MULTILINE)
+
+
+def _wiring_companion_text(criterion: Dict[str, Any], text: Optional[str]) -> str:
+    """The criterion's falsifier text plus the plan's `## Exit criteria` section: the only places besides the statement that may name its wiring."""
+
+    def flatten(value: Any) -> str:
+        if isinstance(value, dict):
+            return " ".join(flatten(v) for v in value.values())
+        if isinstance(value, (list, tuple)):
+            return " ".join(flatten(v) for v in value)
+        return "" if value is None else str(value)
+
+    parts = [flatten(criterion.get("falsifier"))]
+    if text:
+        head = _EXIT_CRITERIA_HEADING.search(text)
+        if head:
+            rest = text[head.end():]
+            nxt = _NEXT_H2.search(rest)
+            parts.append(rest[: nxt.start()] if nxt else rest)
+    return " ".join(p for p in parts if p.strip())
+
+
+def _suggested_wiring_statement(text: Optional[str]) -> Optional[str]:
+    """A statement built from entry points and pytest paths named in the rows' acceptance and body, if it passes."""
+    if not text:
+        return None
+    try:
+        from coordinator_core.roadmap.wiring_clause import named_wiring
+
+        blob = " ".join(
+            str(r.get(k) or "") for r in raw_spine_rows(text) for k in ("acceptance", "body")
+        )
+        entries, checks = named_wiring(blob)
+        if not entries or not checks:
+            return None
+        statement = f"{entries[0]}; {checks[0]}"
+        return statement if wiring_clause_refusal(statement) is None else None
+    except Exception:  # noqa: BLE001 - a suggestion never fails the gate
+        return None
 
 
 #: The plan schema this gate validates against, resolved off this module's own
@@ -2592,6 +2759,22 @@ def _is_stamp_field_error(error: Mapping[str, Any]) -> bool:
 RULINGS_KIND = "ruling-deferred-or-contradicted"
 
 
+_RULING_LOCATIONS_SHOWN = 12
+
+
+def _ruling_locations(locations: List[Dict[str, Any]]) -> str:
+    """Where in the plan each RULINGS finding matched: line number, matched phrase and line text."""
+    if not locations:
+        return ""
+    rows = []
+    for loc in locations[:_RULING_LOCATIONS_SHOWN]:
+        tag = ", ".join(str(loc[k]) for k in ("ruling", "reason") if loc.get(k)) or "unnamed"
+        rows.append(f"line {loc['line']} '{loc['phrase']}' [{tag}]: {loc['text']}")
+    more = len(locations) - _RULING_LOCATIONS_SHOWN
+    tail = f" (+{more} more)" if more > 0 else ""
+    return " Matched: " + " | ".join(rows) + tail + "."
+
+
 def _rulings(text: str, repo_root: Path) -> Dict[str, Any]:
     """Gate the already-read plan ``text`` against the accepted PM rulings register.
 
@@ -2613,11 +2796,16 @@ def _rulings(text: str, repo_root: Path) -> Dict[str, Any]:
     if unnamed:
         parts.append(f"{unnamed} unnamed defer-to-PM phrase(s)")
     route = reply.get("route") or "coordinator:apm"
+    verbatims = "".join(
+        f' PM verbatim behind {rid}: "{text}".' for rid, text in (reply.get("pm_verbatims") or {}).items()
+    )
     return _defect(
         RULINGS_KIND,
-        f"{'; '.join(parts)}. Route: {route}. Fix: drop the deferral, or cite the newer PM turn "
+        f"{'; '.join(parts)}.{_ruling_locations(reply.get('locations') or [])} Route: {route}. "
+        "Fix: drop the deferral, or cite the newer PM turn "
         "(`pm_turn: <ref> <YYYY-MM-DD> <ruling-id>`); an unruled question goes to the route "
-        "as a named question.",
+        "as a named question; a follow-up ask is no exit: add a plan-tasks row whose "
+        f"traces_to_brief or body cites the ruling id.{verbatims}",
     )
 
 
@@ -2811,6 +2999,24 @@ def _cited_register_ids(row: Any) -> set:
     if isinstance(cited, str):
         cited = [cited]
     return {str(c) for c in cited} if isinstance(cited, list) else set()
+
+
+def row_is_open(row: Any) -> bool:
+    """True for a spine row whose disposition is ``open`` (the schema default)."""
+    if not isinstance(row, dict):
+        return False
+    return (str(row.get("disposition") or "").strip() or "open") == "open"
+
+
+def duplicate_open_register_claims(rows: Sequence[Any]) -> Dict[str, List[str]]:
+    """``{register id: [row ids]}`` for each id cited by two or more open rows; a closed row never counts."""
+    claimants: Dict[str, List[str]] = {}
+    for row in rows:
+        if not row_is_open(row):
+            continue
+        for reg in sorted(_cited_register_ids(row)):
+            claimants.setdefault(reg, []).append(str(row.get("id")))
+    return {reg: ids for reg, ids in claimants.items() if len(ids) > 1}
 
 
 def _register_citations(rows: Sequence[Any], claimed: set) -> Optional[Dict[str, Any]]:
@@ -3178,6 +3384,7 @@ def evaluate_plan(
         sizing_cache: Dict[str, Optional[bytes]] = {}
         prime_exit = _prime_exit(fm, repo_root, text)
         prime_exit["warnings"] = _em_owned_exit_warnings(plan_path, text, fm, plan_edge_cache)
+        prime_exit["wiring_warnings"] = _wiring_route_warnings(text, fm, repo_root)
         classes = {
             "SPINE": _spine(plan_path, text, repo_root, plan_edge_cache),
             "CENSUS": _census(fm, edge_root),
@@ -3201,6 +3408,7 @@ def evaluate_plan(
             "EXECUTOR_MERGE": _executor_merge(raw_spine_rows(text)),
             "GITIGNORED_WRITES": _gitignored_writes(raw_spine_rows(text), gitignored_roots),
             "CAPABILITIES": _capabilities(fm),
+            "SOURCE_PIN": _source_pin(fm),
             "ANCHOR": _anchors(fm, text, edge_root),
             "SCHEMA": _schema(fm, prime_exit, parse_error),
             "RULINGS": _rulings(text, edge_root),
@@ -3236,13 +3444,21 @@ def evaluate_plan(
     withheld = sorted({r for v in classes.values() for r in v["withheld"]})
     status = str(fm.get("status") or "").strip()
     terminal = status in _terminal_statuses()
+    message = refusal_message(plan_path, verdict, classes, withheld, terminal=terminal, status=status)
+    prime = classes.get("PRIME_EXIT") or {}
+    for warning in [*(prime.get("warnings") or []), *(prime.get("wiring_warnings") or [])]:
+        message += "\n  advisory: " + str(warning).replace("\n", "\n    ")
+    register_duplicates = duplicate_open_register_claims(raw_spine_rows(text))
+    for reg, row_ids in register_duplicates.items():
+        message += f"\n  advisory: register row {reg} is claimed by open rows {', '.join(row_ids)}"
     return {
         "path": plan_path.as_posix(),
         "verdict": verdict,
         "withheld_rows": withheld,
+        "register_duplicates": register_duplicates,
         "classes": classes,
         "terminal": terminal,
-        "message": refusal_message(plan_path, verdict, classes, withheld, terminal=terminal, status=status),
+        "message": message,
     }
 
 
@@ -3291,7 +3507,7 @@ def _upgrade_fix_line() -> str:
         )
     return (
         "  fix: the mise-prep converter is not present beside this engine — reinstall or "
-        "republish claude-klabauter, then rerun"
+        "republish agent-klabauter, then rerun"
     )
 
 
@@ -3359,6 +3575,11 @@ def _authoring_fix_lines(failing_classes: "Sequence[str] | set") -> List[str]:
             "  fix: declare `capabilities: []` for a plan with no user-facing capability, "
             "or entries with role/click_path/ui_consumer; mise-prep-upgrade derives `[]` "
             "where the body names no UI consumer"
+        )
+    if "SOURCE_PIN" in failing_classes:
+        lines.append(
+            "  fix: re-record `local_source_identity` (root plus per-file sha256) "
+            "or restore the named file"
         )
     if "REGISTER" in failing_classes:
         lines.append(_REGISTER_FIX)

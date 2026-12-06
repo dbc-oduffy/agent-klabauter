@@ -57,7 +57,7 @@ affirmation block's bound->test citations, DR-228 § D2a/D2b):
     - test_denorm_untracked_child_unlink_failure_writes_no_denorm_entry
       (same regression, untracked-child leg)
 
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C14
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C14
 Governing DR: docs/decisions/DR-228-distill-disposal-substrate-writer-category.md § D2a, D2b, D3, D4
 """
 
@@ -572,6 +572,7 @@ def test_git_add_failure_reverts_log_path_and_replay_has_no_duplicates(
     assert log_text.count("archive/handoffs/eligible.md ->") == 1
 
 
+@_requires_rg
 def test_git_add_failure_and_revert_failure_both_surface_in_reason(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -629,6 +630,7 @@ def _stage_pending_watermark(root: Path, run_id: str, **fields) -> None:
     )
 
 
+@_requires_rg
 def test_apply_promotes_pending_watermark_into_the_one_commit(tmp_path: Path) -> None:
     shas = _init_repo_with_commits(tmp_path)
     manifest = _manifest([_eligible_row("archive/handoffs/eligible.md")])
@@ -1648,3 +1650,71 @@ def test_absent_manifest_error_names_assemble_not_stamp_as_producer(tmp_path: Pa
     (tmp_path / ".git").mkdir()
     with pytest.raises(ValueError, match="run distill.assemble_disposal_manifest"):
         _run(_handler({"run_id": "r1", "harvest_committed_sha": "abc"}, repo_root=tmp_path / ".git"))
+
+
+def _init_repo_with_warp_runs(tmp_path: Path) -> str:
+    """Harvest commit tracks the log (DISTILLED row for run `ask-consumed` only) and two terminal
+    warp runs; then the candidate commit. Returns the harvest sha."""
+    _git("init", "-q", "-b", "main", cwd=tmp_path)
+    _git("config", "user.email", "test@example.com", cwd=tmp_path)
+    _git("config", "user.name", "Test", cwd=tmp_path)
+    (tmp_path / "README.md").write_text("root\n", encoding="utf-8")
+    _git("add", "--", "README.md", cwd=tmp_path)
+    _git("commit", "-q", "-m", "root commit", cwd=tmp_path)
+    for name in ("ask-consumed", "ask-unlogged"):
+        run = tmp_path / "state" / "warp" / name
+        run.mkdir(parents=True)
+        (run / "spine.md").write_text("spine\n", encoding="utf-8")
+        (run / "run-outcome.json").write_text("{}", encoding="utf-8")
+    log = tmp_path / "state" / "distillation-log.md"
+    log.write_text("## Run r1\n- state/warp/ask-consumed/spine.md -> DISTILLED, fate (run: r1)\n",
+                   encoding="utf-8")
+    _git("add", "--", "state/warp", "state/distillation-log.md", cwd=tmp_path)
+    _git("commit", "-q", "-m", "harvest commit", cwd=tmp_path)
+    harvest = _git("rev-parse", "HEAD", cwd=tmp_path)
+    handoff = tmp_path / "archive" / "handoffs" / "eligible.md"
+    handoff.parent.mkdir(parents=True, exist_ok=True)
+    handoff.write_text(
+        "---\nshipped_in: 68b27420\nstatus: consumed\ndeployment_state: shipped\n"
+        "realized_by: inline\n---\nbody\n",
+        encoding="utf-8",
+    )
+    _git("add", "--", "archive/handoffs/eligible.md", cwd=tmp_path)
+    _git("commit", "-q", "-m", "add candidate", cwd=tmp_path)
+    return harvest
+
+
+@_requires_rg
+def test_apply_removes_the_consumed_warp_run_and_keeps_the_unconsumed_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", _SID)
+    harvest = _init_repo_with_warp_runs(tmp_path)
+
+    applied = _dispatch_apply(tmp_path, harvest, "2026-07-23-09h00")
+
+    assert "result" in applied, applied.get("error")
+    cleanup = applied["result"]["warp_cleanup"]
+    assert cleanup["removed_tracked"] == ["ask-consumed"], cleanup
+    assert sorted(cleanup["removed_paths"]) == [
+        "state/warp/ask-consumed/run-outcome.json",
+        "state/warp/ask-consumed/spine.md",
+    ]
+    assert {k["run"]: k["reason"] for k in cleanup["kept"]} == {"ask-unlogged": "not-consumed"}
+    assert not (tmp_path / "state" / "warp" / "ask-consumed").exists()
+    assert (tmp_path / "state" / "warp" / "ask-unlogged" / "spine.md").is_file()
+    assert applied["result"]["post_run"]["exit_code"] == 0, applied["result"]["post_run"]
+    tracked = _git("ls-files", "state/warp", cwd=tmp_path).splitlines()
+    assert all(p.startswith("state/warp/ask-unlogged/") for p in tracked)
+
+
+@_requires_rg
+def test_apply_with_no_consumed_warp_run_changes_no_warp_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", _SID)
+    harvest = _init_repo_with_wiki_harvest(tmp_path)
+
+    cleanup = _dispatch_apply(tmp_path, harvest, "2026-07-23-10h00")["result"]["warp_cleanup"]
+
+    assert cleanup["removed_paths"] == [] and cleanup["removed_tracked"] == []

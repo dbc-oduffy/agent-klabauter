@@ -59,12 +59,12 @@ def test_both_doors_answer_hook_mode_post_delivery_with_the_hook_envelope(source
 def test_the_engine_failure_builder_is_a_pass_not_a_deny_and_one_line(source):
     text = source.read_text(encoding="utf-8")
     start = text.index("static int door_engine_failure_allow_envelope(")
-    assert "build_hook_engine_failure_allow_envelope(out, detail, event_name)" in text[start: text.index("\n}\n", start)]
+    assert "build_hook_engine_failure_allow_envelope(out, detail, event_name, &note)" in text[start: text.index("\n}\n", start)]
     core = (_DOOR_DIR / "door_core.c").read_text(encoding="utf-8")
-    start = core.index("int build_hook_engine_failure_allow_envelope(")
+    start = core.index("static int build_failure_envelope(")
     body = re.sub(r'"\s*\n\s*"', "", core[start: core.index("\n}\n", start)])
     assert "permissionDecision" not in body
-    assert "guard not evaluated, command allowed." in body
+    assert "command allowed" in core[core.index("static int build_failure_text("): start]
 
 
 _MATCHER_MAIN = r'''
@@ -245,8 +245,9 @@ def test_a_wedged_engine_yields_a_one_line_allow_naming_the_deadline(tmp_path):
     assert "permissionDecision" not in json.dumps(body)
     assert proc.stdout.decode("utf-8").count("\n") == 1
     for text in (body["systemMessage"], body["hookSpecificOutput"]["additionalContext"]):
-        assert f"{deadline_ms}ms" in text
+        assert "did not answer in time" in text
         assert "command allowed" in text
+    assert f"{deadline_ms}ms" in body["hookSpecificOutput"]["additionalContext"]
     assert body["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
 
 
@@ -400,7 +401,8 @@ def test_a_live_engine_that_never_answers_fails_open_only_at_the_live_bound_and_
 
     body = json.loads(proc.stdout.decode("utf-8"))
     assert "command allowed" in body["systemMessage"]
-    assert f"{_LIVE_MS}ms" in body["systemMessage"]
+    assert "did not answer in time" in body["systemMessage"]
+    assert f"{_LIVE_MS}ms" in body["hookSpecificOutput"]["additionalContext"]
     assert _LIVE_MS * 0.9 <= elapsed_ms < _LIVE_MS + 2000
     (line,) = _fail_open_lines(tmp_path / "settings")
     assert f"deadline_ms={_LIVE_MS}" in line and "op=hooks.preuse_bash_dispatch" in line

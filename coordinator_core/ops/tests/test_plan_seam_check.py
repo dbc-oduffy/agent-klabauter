@@ -715,7 +715,7 @@ def test_unreadable_spine_implicates_only_its_plan_in_a_named_set(tmp_path, git)
 def test_a_sibling_repo_consume_is_not_an_unpromised_export(tmp_path, git, monkeypatch):
     from coordinator_core.roadmap import prep_gate
 
-    monkeypatch.setattr(prep_gate, "fleet_siblings", lambda _root: ("coordinator-content-repo",))
+    monkeypatch.setattr(prep_gate, "fleet_siblings", lambda _root: ("DoE-claude",))
     root = _root(tmp_path)
     a = _plan(root, "a", _row("R1", "[x.py]", "[coordinator-content-repo/coordinator/hooks/hooks.json, gone.py]"))
     r = _check(root, [a])

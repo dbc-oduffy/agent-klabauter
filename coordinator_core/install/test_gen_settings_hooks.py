@@ -55,7 +55,7 @@ from coordinator_core.testing.content_root import resolve_content_root
 
 # `generate()` reaches `guard_settings_integrity.detect_hook_delivery_duplication`
 # -> `resolve_coordinator_clone.resolve_content_root`'s registry-fallback rung,
-# which now resolves through the shared, memoized `_claude_klabauter_root._machine_local_get`
+# which now resolves through the shared, memoized `_agent_klabauter_root._machine_local_get`
 # (`sys.executable <impl> get <key>` -- a statically-detectable real spawn,
 # P153-C4). Whole file tiered: every test here exercises `generate()`.
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -121,7 +121,7 @@ class _OSPosixPathOverrideProxy(_OSNameProxy):
 _PORTABLE_EXPR = hook_root_env_expr(windows=(os.name == "nt"))
 
 # ---------------------------------------------------------------------------
-# fixture location — co-located first (the oracle fixtures moved TO claude-klabauter
+# fixture location — co-located first (the oracle fixtures moved TO agent-klabauter
 # as part of the 2026-07-22 executable-surface migration:
 # coordinator/bin/fixtures/gen-settings-hooks/), DoE-resident sibling
 # checkout second (pre-migration / alternate layouts). This mirrors the
@@ -131,8 +131,8 @@ _PORTABLE_EXPR = hook_root_env_expr(windows=(os.name == "nt"))
 # resolved gets a hard, informative failure, not a quietly-skipped suite.
 # ---------------------------------------------------------------------------
 
-_CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[2]
-_COLOCATED_FIXTURES = _CLAUDE_KLABAUTER_ROOT / "coordinator" / "bin" / "fixtures" / "gen-settings-hooks"
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[2]
+_COLOCATED_FIXTURES = _AGENT_KLABAUTER_ROOT / "coordinator" / "bin" / "fixtures" / "gen-settings-hooks"
 _CONTENT_ROOT = Path(resolve_content_root() or "/content-root-unresolved")
 _DOE_FIXTURES = _CONTENT_ROOT / "coordinator" / "bin" / "fixtures" / "gen-settings-hooks"
 
@@ -143,7 +143,7 @@ elif (_DOE_FIXTURES / "hooks.json").is_file():
 else:
     raise RuntimeError(
         "test_gen_settings_hooks: oracle fixture not found. "
-        f"Co-located (claude-klabauter) tried: {_COLOCATED_FIXTURES}. "
+        f"Co-located (agent-klabauter) tried: {_COLOCATED_FIXTURES}. "
         f"DoE-resident tried: {_DOE_FIXTURES}."
     )
 

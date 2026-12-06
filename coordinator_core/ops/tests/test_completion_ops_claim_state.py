@@ -61,7 +61,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
-    _git(repo, "config", "user.email", "completion-ops-claim-state-test@claude-klabauter.test")
+    _git(repo, "config", "user.email", "completion-ops-claim-state-test@agent-klabauter.test")
     _git(repo, "config", "user.name", "Completion Ops Claim State Test")
     _git(repo, "config", "commit.gpgsign", "false")
 

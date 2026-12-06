@@ -36,7 +36,7 @@ cross-repo Deliverable-Id fallback added to both files in the same change:
 `_resolve_deliverable_id()` now re-checks coordinator-content-repo's own git-dir, located
 via the content-root pointer, when the local git-dir's
 `session-shape.json` lookup misses -- the structural miss for every commit
-landed directly into claude-klabauter under the DoE->claude-klabauter cross-repo write
+landed directly into agent-klabauter under the DoE->agent-klabauter cross-repo write
 grant, since `session-shape.json` is written wherever `/pickup` actually
 ran (almost always coordinator-content-repo), not wherever the eventual commit lands --
 and the 2026-08-01 claimed-plan tier added to both files in this same
@@ -48,7 +48,7 @@ handoff.md`'s execution note and closed here per DR-207 DD#1). The
 2026-08-04 artifact-first tier (`compute_missing_trailer_args(..., paths=
 ...)` -> `_resolve_deliverable_id_from_paths()`, tier 0, checked BEFORE
 every session-keyed tier) closes a cross-repo-reported defect (market-
-intelligence-em -> claude-klabauter-em, 2026-08-04 memo, defect 2): every
+intelligence-em -> agent-klabauter-em, 2026-08-04 memo, defect 2): every
 tier below tier 0 is keyed on the SESSION, which is wrong the moment a
 session holds more than one deliverable at once (`/pickup a AND b AND c`,
 the pickup skill's documented Multi-Artifact Grab shape) -- a multi-baton
@@ -718,7 +718,7 @@ def _resolve_deliverable_id_from_paths(
     the session.
 
     Cause of the defect this closes (2026-08-04 cross-repo memo,
-    `example-market-data-repo-em` -> `claude-klabauter-em`, defect 2): every tier
+    `example-market-data-repo-em` -> `agent-klabauter-em`, defect 2): every tier
     below this one is keyed on the SESSION (pickup record, then claimed
     plan) -- correct while a session holds exactly one deliverable, but
     `/pickup a AND b AND c` is a documented, supported shape (pickup skill's
@@ -832,8 +832,8 @@ def _resolve_deliverable_id(
     `session_holds_multiple_plan_claims` (C2 spec § (2)), which OMITS rather than guesses whenever the session
     holds more than one plan claim and neither tier above disambiguated --
     check `git_dir`, then fall back to coordinator-content-repo's own git-dir -- the
-    cross-repo case where a commit lands directly into claude-klabauter under
-    the standing DoE->claude-klabauter write grant while `session-shape.json` was
+    cross-repo case where a commit lands directly into agent-klabauter under
+    the standing DoE->agent-klabauter write grant while `session-shape.json` was
     written into coordinator-content-repo's git-dir (wherever `/pickup` actually ran).
     When all of those miss (or the ambiguity gate fired), fall back to the
     session's claimed PLAN (tier 3 -- see

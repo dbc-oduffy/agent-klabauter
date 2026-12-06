@@ -176,6 +176,40 @@ def test_detach_shape_opaque(command):
     assert ledger.detach_shape(command) == "opaque"
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python3 send.py peer \"$MSG & more\"",
+        "python3 send.py peer 'a & b'",
+        "python3 send.py peer \"$MSG\" # it's a & b",
+        "cat <<'EOF'\nit's a & b\n$X &\nnohup $CMD &\nEOF",
+        "python3 send.py peer \"$(cat <<'EOF'\nit's here & there\nEOF\n)\"",
+        "cat <<-EOF | cat\n\tdon't & stop\n\tEOF\necho done",
+        "cat <<EOF\nhello\nEOF\ncat <<'END'\nx & y\nEND",
+        "echo don't stop & go",
+    ],
+)
+def test_detach_shape_foreground_message_data_is_none(command):
+    assert ledger.detach_shape(command) == "none"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<'EOF'\nbody & text\nEOF\nnohup $CMD > out.log 2>&1 &",
+        "cat <<'EOF' && nohup $CMD &\nbody\nEOF",
+        "echo \"<<X\"\nnohup $CMD &\nX",
+        "cat <<'EOF'\nunterminated body\nnohup $CMD &",
+        "echo it's; nohup $CMD",
+        "echo it's $CMD &",
+        "cat <<EOF\n$(nohup $CMD &)\nEOF",
+        "cat <<EOF\n`nohup $CMD &`\nEOF",
+    ],
+)
+def test_detach_shape_real_detach_beside_message_data_is_opaque(command):
+    assert ledger.detach_shape(command) == "opaque"
+
+
 def test_opaque_head_without_detach_word_is_none():
     assert ledger.detach_shape("eval \"$CMD\"") == "none"
     assert ledger.detach_shape("$RUNNER arg") == "none"

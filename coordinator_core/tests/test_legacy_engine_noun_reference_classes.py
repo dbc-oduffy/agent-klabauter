@@ -1,7 +1,7 @@
 """Ratchet: fails when a `.py` file outside C2's recorded exemption set gains the
-``claude-klabauter`` noun, and skips loudly (never vacuously) when the manifest is unusable.
+``agent-klabauter`` noun, and skips loudly (never vacuously) when the manifest is unusable.
 
-Plan: docs/plans/2026-09-10-claude-klabauter-noun-sweep-across-the-tree.md, row C7.
+Plan: docs/plans/2026-09-10-agent-klabauter-noun-sweep-across-the-tree.md, row C7.
 Spec backlink: that row's body and AC8.
 
 Universe: every ``*.py`` file under the four noun-bearing code trees
@@ -28,7 +28,7 @@ offending file(s) plus the regeneration command.
 
 PERF BUDGET: one in-process read pass, no subprocess. The file walk is in-process too
 (no `git ls-files`); only files outside the exemption set are read, because they are
-the ratchet's whole universe. Held to 500ms process time (DR-344, claude-klabauter's brightline).
+the ratchet's whole universe. Held to 500ms process time (DR-344, agent-klabauter's brightline).
 """
 
 from __future__ import annotations
@@ -48,12 +48,12 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TREES = ("coordinator", "coordinator_core", "bin", "scripts")
-NOUN = re.compile(r"claude-klabauter", re.IGNORECASE)
+NOUN = re.compile(r"agent-klabauter", re.IGNORECASE)
 #: ASCII-lowercase needle used for the production offender scan (§ PERF BUDGET): a raw
 #: bytes `in` check after a single `.lower()` measures ~4x faster than a per-file
 #: decode-then-regex pass over this tree (census spike, in-session), and is equivalent
 #: for the ASCII-only spelling this noun uses.
-NOUN_NEEDLE = b"claude-klabauter"
+NOUN_NEEDLE = b"agent-klabauter"
 CLASSES_JSON_PATH = REPO_ROOT / "coordinator/bin/legacy-engine-noun-reference-classes.json"
 GENERATOR_PATH = REPO_ROOT / "coordinator/bin/classify-legacy-engine-noun-references.py"
 REGENERATE_COMMAND = "python coordinator/bin/classify-legacy-engine-noun-references.py"
@@ -176,7 +176,7 @@ def test_generator_refuses_a_new_renameable_local_row_outside_the_slice_list(
     coordinator_dir = repo_root / "coordinator"
     coordinator_dir.mkdir(parents=True)
     new_file = coordinator_dir / "new_local_thing.py"
-    new_file.write_text("claude_klabauter_local_helper = 1\n", encoding="utf-8")
+    new_file.write_text("agent_klabauter_local_helper = 1\n", encoding="utf-8")
 
     _init_bare_git_repo(repo_root)
 
@@ -224,16 +224,16 @@ if __name__ == "__main__":
 @pytest.mark.parametrize(
     "rel,line,expected",
     [
-        ("coordinator_core/tests/test_x.py", 'p.write_text("claude_klabauter_helper = 1\\n")', "FIXTURE-LITERAL"),
-        ("coordinator_core/tests/test_x.py", 'f = d / "new_claude_klabauter_thing.py"', "FIXTURE-LITERAL"),
-        ("coordinator_core/tests/test_x.py", 'x = f"{claude_klabauter_root}/a"', "RENAMEABLE-LOCAL"),
-        ("coordinator_core/tests/test_x.py", "claude_klabauter_helper = 1", "RENAMEABLE-LOCAL"),
-        ("coordinator_core/x.py", 'p.write_text("claude_klabauter_helper = 1\\n")', "RENAMEABLE-LOCAL"),
-        ("coordinator_core/tests/test_x.py", "def test_claude_klabauter_em_suggests_it(self):", "FIXTURE-LITERAL"),
-        ("coordinator_core/tests/test_x.py", "def test_expected_claude_klabauter_spelling(tmp_path):", "FIXTURE-LITERAL"),
-        ("coordinator_core/tests/test_x.py", "def test_a(claude_klabauter_root):", "RENAMEABLE-LOCAL"),
-        ("coordinator_core/tests/test_x.py", "def helper_claude_klabauter(x):", "RENAMEABLE-LOCAL"),
-        ("coordinator_core/x.py", "def test_claude_klabauter_thing():", "RENAMEABLE-LOCAL"),
+        ("coordinator_core/tests/test_x.py", 'p.write_text("agent_klabauter_helper = 1\\n")', "FIXTURE-LITERAL"),
+        ("coordinator_core/tests/test_x.py", 'f = d / "new_agent_klabauter_thing.py"', "FIXTURE-LITERAL"),
+        ("coordinator_core/tests/test_x.py", 'x = f"{agent_klabauter_root}/a"', "RENAMEABLE-LOCAL"),
+        ("coordinator_core/tests/test_x.py", "agent_klabauter_helper = 1", "RENAMEABLE-LOCAL"),
+        ("coordinator_core/x.py", 'p.write_text("agent_klabauter_helper = 1\\n")', "RENAMEABLE-LOCAL"),
+        ("coordinator_core/tests/test_x.py", "def test_agent_klabauter_em_suggests_it(self):", "FIXTURE-LITERAL"),
+        ("coordinator_core/tests/test_x.py", "def test_expected_agent_klabauter_spelling(tmp_path):", "FIXTURE-LITERAL"),
+        ("coordinator_core/tests/test_x.py", "def test_a(agent_klabauter_root):", "RENAMEABLE-LOCAL"),
+        ("coordinator_core/tests/test_x.py", "def helper_agent_klabauter(x):", "RENAMEABLE-LOCAL"),
+        ("coordinator_core/x.py", "def test_agent_klabauter_thing():", "RENAMEABLE-LOCAL"),
     ],
 )
 def test_a_tests_own_fixture_literal_is_not_a_renameable_row(rel, line, expected):
@@ -244,10 +244,10 @@ def test_a_tests_own_fixture_literal_is_not_a_renameable_row(rel, line, expected
 @pytest.mark.parametrize(
     "line,expected",
     [
-        ('"""Opens a claude-klabauter docstring', "PROSE-ONLY"),
-        ('"""One-line claude-klabauter docstring."""', "PROSE-ONLY"),
-        ("r'''raw claude-klabauter opener", "PROSE-ONLY"),
-        ('x = claude_klabauter_y  # """', "RENAMEABLE-LOCAL"),
+        ('"""Opens a agent-klabauter docstring', "PROSE-ONLY"),
+        ('"""One-line agent-klabauter docstring."""', "PROSE-ONLY"),
+        ("r'''raw agent-klabauter opener", "PROSE-ONLY"),
+        ('x = agent_klabauter_y  # """', "RENAMEABLE-LOCAL"),
     ],
 )
 def test_a_docstring_opener_line_is_prose_only(line, expected):
@@ -267,24 +267,24 @@ def _scan_classes(tmp_path, source):
 
 def test_only_a_genuine_docstring_is_prose_only(tmp_path):
     source = (
-        '"""Module claude-klabauter docstring."""\n'  # 1 genuine
+        '"""Module agent-klabauter docstring."""\n'  # 1 genuine
         "import os\n"
         "\n"
         "class C:\n"
-        '    """Class claude-klabauter doc\n'  # 5 genuine opener
-        "    claude-klabauter body\n"  # 6 genuine body
+        '    """Class agent-klabauter doc\n'  # 5 genuine opener
+        "    agent-klabauter body\n"  # 6 genuine body
         '    """\n'
         "\n"
         "    def f(self,\n"
         "          a) -> int:\n"
-        '        """Func claude-klabauter doc."""\n'  # 11 genuine (multi-line header)
+        '        """Func agent-klabauter doc."""\n'  # 11 genuine (multi-line header)
         '        sql = """\n'  # 12 not a docstring
-        "        select claude_klabauter_col\n"  # 13 string body: code
+        "        select agent_klabauter_col\n"  # 13 string body: code
         '        """\n'
-        '        return """claude-klabauter one-line"""\n'  # 15 not a docstring
+        '        return """agent-klabauter one-line"""\n'  # 15 not a docstring
         '\n'
         'TEMPLATE = """\n'
-        "claude_klabauter_template\n"  # 18 code
+        "agent_klabauter_template\n"  # 18 code
         '"""\n'
     )
     classes = _scan_classes(tmp_path, source)
@@ -296,11 +296,11 @@ def test_only_a_genuine_docstring_is_prose_only(tmp_path):
 @pytest.mark.parametrize(
     "text,expected",
     [
-        ("def test_to_claude_klabauter_memo_is_engine():", True),
-        ('    registry_value = _registry_key(d, "claude-klabauter")', True),
-        ('    env_override = os.environ.get("CLAUDE_KLABAUTER_TEST_CONTENT_ROOT")', True),
-        ("def test_claude_klabauter_em_suggests_claude_klabauter_em(self):", False),
-        ("def test_expected_claude_klabauter_spelling(tmp_path):", False),
+        ("def test_to_agent_klabauter_memo_is_engine():", True),
+        ('    registry_value = _registry_key(d, "agent-klabauter")', True),
+        ('    env_override = os.environ.get("AGENT_KLABAUTER_TEST_CONTENT_ROOT")', True),
+        ("def test_agent_klabauter_em_suggests_agent_klabauter_em(self):", False),
+        ("def test_expected_agent_klabauter_spelling(tmp_path):", False),
         ("x = 1", False),
     ],
 )

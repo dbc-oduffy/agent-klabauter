@@ -1,7 +1,7 @@
 """Repo standing: registered / onboarded / install-clone, resolved with zero spawns.
 
 `install_clone` is true for a path under the plugin cache, or for the published
-engine mirror on a consumer-profile box. An author box's claude-klabauter checkout is never
+engine mirror on a consumer-profile box. An author box's agent-klabauter checkout is never
 an install clone.
 """
 

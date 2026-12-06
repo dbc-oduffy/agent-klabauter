@@ -191,18 +191,18 @@ def test_grouping_delegate_role_signoff(root, source, approver) -> None:
     from coordinator_core.ops.signoff_provenance import read_grouping
 
     mod._handler({"plan_path": "docs/plans/p.md", "target": {"grouping": "spun_off"}, "source": source,
-                  "approver": "claude-klabauter-6e", "ruling": "spin it off", "ruling_ref": "docs/plans/p.md",
+                  "approver": "agent-klabauter-6e", "ruling": "spin it off", "ruling_ref": "docs/plans/p.md",
                   "on": "2026-10-09"}, root)
     block = _fm(root)["grouping_approvals"]["spun_off"]
     assert block["approver"] == approver and block["pm_utterance"] == "spin it off"
-    assert block["signoff"] == {"source": source, "approver": "claude-klabauter-6e", "ruling": "spin it off",
+    assert block["signoff"] == {"source": source, "approver": "agent-klabauter-6e", "ruling": "spin it off",
                                 "ruling_ref": "docs/plans/p.md", "on": "2026-10-09"}
     assert _grouping_signoff_error("spun_off", block) is None
     assert _bucket(read_grouping(block)) == "delegated"
     _call(root, {"grouping": "spun_off"}, pm_quote="countersigned")
     block = _fm(root)["grouping_approvals"]["spun_off"]
     assert block["approver"] == "PM" and block["signoff"]["source"] == "pm"
-    assert block["signoff"]["history"] == [{"source": source, "approver": "claude-klabauter-6e",
+    assert block["signoff"]["history"] == [{"source": source, "approver": "agent-klabauter-6e",
                                             "ruling": "spin it off", "ruling_ref": "docs/plans/p.md",
                                             "on": "2026-10-09"}]
     assert _grouping_signoff_error("spun_off", block) is None

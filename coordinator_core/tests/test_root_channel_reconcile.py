@@ -29,13 +29,13 @@ def test_all_channels_agreeing_and_present_is_ok(
     _stub_registry(
         monkeypatch,
         {
-            "repos.claude_klabauter": str(real),
-            "publish.mirrors.claude_klabauter.path": str(real),
+            "repos.agent_klabauter": str(real),
+            "publish.mirrors.agent_klabauter.path": str(real),
         },
     )
-    (machine_local / ".claude-klabauter-root").write_text(str(real), encoding="utf-8")
+    (machine_local / ".agent-klabauter-root").write_text(str(real), encoding="utf-8")
 
-    report = rcr.reconcile("claude_klabauter", machine_local)
+    report = rcr.reconcile("agent_klabauter", machine_local)
 
     assert report.ok
     assert report.disagreeing == ()
@@ -53,16 +53,16 @@ def test_pointer_disagreeing_with_registry_is_named_with_both_paths(
     is told only "no engine build stamp" has nothing to edit."""
     real = tmp_path / "klabauter"
     real.mkdir()
-    _stub_registry(monkeypatch, {"repos.claude_klabauter": str(real)})
-    pointer = machine_local / ".claude-klabauter-root"
+    _stub_registry(monkeypatch, {"repos.agent_klabauter": str(real)})
+    pointer = machine_local / ".agent-klabauter-root"
     pointer.write_text(str(tmp_path / "no-such-klabauter"), encoding="utf-8")
 
-    report = rcr.reconcile("claude_klabauter", machine_local)
+    report = rcr.reconcile("agent_klabauter", machine_local)
 
     assert not report.ok
-    assert "pointer .claude-klabauter-root" in report.disagreeing
-    assert "registry repos.claude_klabauter" in report.disagreeing
-    assert report.absent_targets == ("pointer .claude-klabauter-root",)
+    assert "pointer .agent-klabauter-root" in report.disagreeing
+    assert "registry repos.agent_klabauter" in report.disagreeing
+    assert report.absent_targets == ("pointer .agent-klabauter-root",)
 
     message = rcr.disagreement_message([report])
     assert message is not None
@@ -80,26 +80,26 @@ def test_a_present_path_that_disagrees_is_still_a_finding(
     _stub_registry(
         monkeypatch,
         {
-            "repos.claude_klabauter": str(a),
-            "publish.mirrors.claude_klabauter.path": str(b),
+            "repos.agent_klabauter": str(a),
+            "publish.mirrors.agent_klabauter.path": str(b),
         },
     )
 
-    report = rcr.reconcile("claude_klabauter", machine_local)
+    report = rcr.reconcile("agent_klabauter", machine_local)
 
     assert not report.ok
-    assert report.absent_targets == ("pointer .claude-klabauter-root",)
+    assert report.absent_targets == ("pointer .agent-klabauter-root",)
     assert len(report.disagreeing) == 2
 
 
 def test_silent_channels_never_count_as_disagreement(
     tmp_path: Path, machine_local: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = tmp_path / "claude-klabauter"
+    real = tmp_path / "agent-klabauter"
     real.mkdir()
-    _stub_registry(monkeypatch, {"repos.claude_klabauter": str(real)})
+    _stub_registry(monkeypatch, {"repos.agent_klabauter": str(real)})
 
-    report = rcr.reconcile("claude_klabauter", machine_local)
+    report = rcr.reconcile("agent_klabauter", machine_local)
 
     assert report.ok
     assert [c.value for c in report.channels if c.value] == [str(real)]
@@ -110,12 +110,12 @@ def test_trailing_separator_and_dot_segments_are_not_a_disagreement(
 ) -> None:
     real = tmp_path / "klabauter"
     real.mkdir()
-    _stub_registry(monkeypatch, {"repos.claude_klabauter": str(real) + "/"})
-    (machine_local / ".claude-klabauter-root").write_text(
+    _stub_registry(monkeypatch, {"repos.agent_klabauter": str(real) + "/"})
+    (machine_local / ".agent-klabauter-root").write_text(
         str(tmp_path) + "/./klabauter\n", encoding="utf-8"
     )
 
-    report = rcr.reconcile("claude_klabauter", machine_local)
+    report = rcr.reconcile("agent_klabauter", machine_local)
 
     assert report.ok
 
@@ -124,10 +124,10 @@ def test_unreadable_channel_is_reported_and_never_raises(
     machine_local: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(rcr, "_read_registry", lambda key: (None, True))
-    pointer = machine_local / ".claude-klabauter-root"
+    pointer = machine_local / ".agent-klabauter-root"
     pointer.mkdir()
 
-    report = rcr.reconcile("claude_klabauter", machine_local)
+    report = rcr.reconcile("agent_klabauter", machine_local)
 
     assert all(c.unreadable for c in report.channels)
     assert report.ok, "nothing spoke, so there is nothing to reconcile"
@@ -143,8 +143,8 @@ def test_cli_exits_nonzero_on_a_split_and_zero_when_reconciled(
 ) -> None:
     real = tmp_path / "klabauter"
     real.mkdir()
-    _stub_registry(monkeypatch, {"repos.claude_klabauter": str(real)})
-    pointer = machine_local / ".claude-klabauter-root"
+    _stub_registry(monkeypatch, {"repos.agent_klabauter": str(real)})
+    pointer = machine_local / ".agent-klabauter-root"
     pointer.write_text(str(tmp_path / "gone"), encoding="utf-8")
 
     assert rcr.main(["--machine-local", str(machine_local)]) == 1
@@ -159,31 +159,31 @@ def test_every_flagged_channel_carries_a_runnable_remedy_and_agreeing_roots_none
 ) -> None:
     real = tmp_path / "klabauter"
     real.mkdir()
-    _stub_registry(monkeypatch, {"repos.claude_klabauter": str(real)})
-    pointer = machine_local / ".claude-klabauter-root"
+    _stub_registry(monkeypatch, {"repos.agent_klabauter": str(real)})
+    pointer = machine_local / ".agent-klabauter-root"
     pointer.write_text(str(tmp_path / "gone"), encoding="utf-8")
-    report = rcr.reconcile("claude_klabauter", machine_local)
+    report = rcr.reconcile("agent_klabauter", machine_local)
 
     lines = rcr.remedy_lines([report])
 
     assert len(lines) == 2
     pointer_line = next(l for l in lines if str(pointer) in l)
     assert str(real) in pointer_line and "write_text" in pointer_line
-    registry_line = next(l for l in lines if "repos.claude_klabauter" in l)
+    registry_line = next(l for l in lines if "repos.agent_klabauter" in l)
     assert "machine-local" in registry_line and " set " in registry_line
     assert "/slash" not in "".join(lines) and "/coordinator:" not in "".join(lines)
-    assert rcr.remedy_lines([rcr.reconcile("claude_klabauter", machine_local)]) == []
+    assert rcr.remedy_lines([rcr.reconcile("agent_klabauter", machine_local)]) == []
 
 
 def test_message_cites_no_decision_record(
     tmp_path: Path, machine_local: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _stub_registry(monkeypatch, {"repos.claude_klabauter": str(tmp_path)})
-    (machine_local / ".claude-klabauter-root").write_text(
+    _stub_registry(monkeypatch, {"repos.agent_klabauter": str(tmp_path)})
+    (machine_local / ".agent-klabauter-root").write_text(
         str(tmp_path / "elsewhere"), encoding="utf-8"
     )
 
-    message = rcr.disagreement_message([rcr.reconcile("claude_klabauter", machine_local)])
+    message = rcr.disagreement_message([rcr.reconcile("agent_klabauter", machine_local)])
 
     assert message is not None
     assert "DR-" not in message
@@ -192,16 +192,16 @@ def test_message_cites_no_decision_record(
 def test_missing_pointer_has_a_remedy_but_unconfigured_roots_stay_silent(
     tmp_path: Path, machine_local: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _stub_registry(monkeypatch, {"repos.claude_klabauter": str(tmp_path)})
-    report = rcr.reconcile("claude_klabauter", machine_local)
-    pointer = machine_local / ".claude-klabauter-root"
+    _stub_registry(monkeypatch, {"repos.agent_klabauter": str(tmp_path)})
+    report = rcr.reconcile("agent_klabauter", machine_local)
+    pointer = machine_local / ".agent-klabauter-root"
 
     assert not report.ok
     message = rcr.disagreement_message([report])
     assert message is not None and str(pointer) in message
     assert "write_text" in message
     _stub_registry(monkeypatch, {})
-    assert rcr.disagreement_message([rcr.reconcile("claude_klabauter", machine_local)]) is None
+    assert rcr.disagreement_message([rcr.reconcile("agent_klabauter", machine_local)]) is None
 
 
 def test_ambiguous_existing_roots_require_an_operator_choice(tmp_path: Path) -> None:
@@ -220,9 +220,9 @@ def test_registry_remedy_names_the_installed_script(
     tmp_path: Path, machine_local: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings home"))
-    _stub_registry(monkeypatch, {"repos.claude_klabauter": str(tmp_path / "gone")})
+    _stub_registry(monkeypatch, {"repos.agent_klabauter": str(tmp_path / "gone")})
 
-    message = rcr.disagreement_message([rcr.reconcile("claude_klabauter", machine_local)])
+    message = rcr.disagreement_message([rcr.reconcile("agent_klabauter", machine_local)])
 
     assert message is not None
     assert str(tmp_path / "settings home" / "bin" / "machine-local") in message
@@ -232,8 +232,8 @@ def test_registry_remedy_names_the_installed_script(
 def test_pointer_remedy_runs_with_shell_metacharacters(tmp_path: Path) -> None:
     root = tmp_path / "example-operator $root café"
     root.mkdir()
-    pointer = tmp_path / "example-operator $settings" / ".claude-klabauter-root"
-    channel = rcr.Channel("pointer .claude-klabauter-root", str(pointer), None, False)
+    pointer = tmp_path / "example-operator $settings" / ".agent-klabauter-root"
+    channel = rcr.Channel("pointer .agent-klabauter-root", str(pointer), None, False)
     command = rcr._remedy_for(channel, str(root))
     argv = (
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",

@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 from coordinator_core.group_em import remote_roster as rr
 
@@ -130,7 +131,7 @@ def test_refresh_fs_box_copies_published_roster(tmp_path):
     out = rr.read_snapshot(d, now=NOW, local_id="box-me")
     assert out["box-a"]["reachable"] is True
     assert out["box-a"]["sessions"] == [
-        {"session_id": "s1", "name": "n-s1", "cwd": "/c", "status": "idle", "address": "a", "role": None}
+        {"session_id": "s1", "name": "n-s1", "cwd": "/c", "status": "idle", "address": "a", "role": None, "headless": None}
     ]
 
 
@@ -245,10 +246,30 @@ def test_publish_local_writes_fs_source(tmp_path):
 
 def test_published_snapshot_carries_role(tmp_path):
     d = _primary(tmp_path)
-    rows = [_row("m1", role="em"), _row("m2", role="worker_leg")]
+    rows = [_row("m1", role="em"), _row("m2", role="other")]
     assert rr.publish_local(d, rows, now=NOW, local_id="box-me") is True
     raw = json.loads(rr.snapshot_path(d, "box-me").read_text(encoding="utf-8"))
-    assert {s["session_id"]: s["role"] for s in raw["sessions"]} == {"m1": "em", "m2": "worker_leg"}
+    assert {s["session_id"]: s["role"] for s in raw["sessions"]} == {"m1": "em", "m2": "other"}
+
+
+def test_publish_drops_subagent_and_worker_leg_rows(tmp_path):
+    d = _primary(tmp_path)
+    rows = [_row("m1", role="em"), _row("m2", role="subagent"), _row("m3", role="worker_leg"), _row("m4")]
+    assert rr.publish_local(d, rows, now=NOW, local_id="box-me") is True
+    raw = json.loads(rr.snapshot_path(d, "box-me").read_text(encoding="utf-8"))
+    assert sorted(s["session_id"] for s in raw["sessions"]) == ["m1", "m4"]
+
+
+def test_prior_subagent_row_never_becomes_ended(tmp_path):
+    d = _primary(tmp_path)
+    path = rr.snapshot_path(d, "box-me")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    prior = {"box_id": "box-me", "fetched_at": NOW - 60, "ok": True, "ended": [],
+             "sessions": [_row("sub1", role="subagent", pid=999999999)]}
+    path.write_text(json.dumps(prior), encoding="utf-8")
+    assert rr.publish_local(d, [_row("m1", role="em")], now=NOW, local_id="box-me") is True
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["ended"] == [] and not raw.get("pending_end")
 
 
 def test_publish_local_skips_unidentified_box(tmp_path):
@@ -265,3 +286,305 @@ def test_refresh_due_and_refresh_run_once_per_interval(tmp_path):
     assert rr.refresh(d, now=NOW + 1, local_id="box-me") == {}
     assert rr.refresh_due(d, now=NOW + rr.REFRESH_INTERVAL_S + 1, local_id="box-me") is True
     assert box["box_id"] == "box-a"
+
+
+def _published(d, box_id="box-me"):
+    return json.loads(rr.snapshot_path(d, box_id).read_text(encoding="utf-8"))
+
+
+def _alive_only(monkeypatch, alive):
+    from coordinator_core.group_em import session_registry
+
+    monkeypatch.setattr(session_registry, "pid_alive", lambda pid: pid in alive)
+
+
+def test_published_row_carries_pid(tmp_path):
+    d = _primary(tmp_path)
+    assert rr.publish_local(d, [_row("m1", pid=4242)], now=NOW, local_id="box-me")
+    assert _published(d)["sessions"][0]["pid"] == 4242
+
+
+def test_leaving_roster_with_dead_pid_lands_in_ended(tmp_path, monkeypatch):
+    d = _primary(tmp_path)
+    _alive_only(monkeypatch, {9})
+    rr.publish_local(d, [_row("m1", pid=7), _row("m2", pid=9)], now=NOW, local_id="box-me")
+    rr.publish_local(d, [], now=NOW + 10, local_id="box-me")
+    raw = _published(d)
+    assert raw["ended"] == [{"session_id": "m1", "ended_at": NOW + 10, "signal": "pid_dead"}]
+    assert [p["session_id"] for p in raw["pending_end"]] == ["m2"]
+    assert rr.read_snapshot(d, now=NOW + 10, local_id="x")["box-me"]["ended"] == raw["ended"]
+
+
+def test_live_pid_absent_is_not_ended_then_judged_again(tmp_path, monkeypatch):
+    d = _primary(tmp_path)
+    _alive_only(monkeypatch, {9})
+    rr.publish_local(d, [_row("m2", pid=9)], now=NOW, local_id="box-me")
+    rr.publish_local(d, [], now=NOW + 10, local_id="box-me")
+    assert _published(d)["ended"] == []
+    rr.publish_local(d, [], now=NOW + 20, local_id="box-me")
+    assert _published(d)["ended"] == []
+    _alive_only(monkeypatch, set())
+    rr.publish_local(d, [], now=NOW + 30, local_id="box-me")
+    raw = _published(d)
+    assert [(e["session_id"], e["signal"]) for e in raw["ended"]] == [("m2", "pid_dead")]
+    assert "pending_end" not in raw
+
+
+def test_pid_none_row_with_existing_cwd_never_ended(tmp_path, monkeypatch):
+    d = _primary(tmp_path)
+    _alive_only(monkeypatch, set())
+    rr.publish_local(d, [_row("f1", pid=None, cwd=str(tmp_path))], now=NOW, local_id="box-me")
+    for i in (1, 2, 3):
+        rr.publish_local(d, [], now=NOW + i, local_id="box-me")
+    raw = _published(d)
+    assert raw["ended"] == []
+    assert [p["session_id"] for p in raw["pending_end"]] == ["f1"]
+
+
+def test_pid_none_row_with_gone_root_is_ended_root_gone(tmp_path, monkeypatch):
+    d = _primary(tmp_path)
+    _alive_only(monkeypatch, set())
+    gone = tmp_path / "worktree-gone"
+    rr.publish_local(d, [_row("f1", pid=None, cwd=str(gone))], now=NOW, local_id="box-me")
+    rr.publish_local(d, [], now=NOW + 1, local_id="box-me")
+    assert [(e["session_id"], e["signal"]) for e in _published(d)["ended"]] == [("f1", "root_gone")]
+
+
+def test_live_pid_with_gone_cwd_is_not_ended(tmp_path, monkeypatch):
+    d = _primary(tmp_path)
+    _alive_only(monkeypatch, {9})
+    rr.publish_local(d, [_row("m1", pid=9, cwd=str(tmp_path / "gone"))], now=NOW, local_id="box-me")
+    rr.publish_local(d, [], now=NOW + 1, local_id="box-me")
+    assert _published(d)["ended"] == []
+
+
+def test_returning_session_leaves_pending_and_ended(tmp_path, monkeypatch):
+    d = _primary(tmp_path)
+    _alive_only(monkeypatch, {9})
+    rr.publish_local(d, [_row("m1", pid=9)], now=NOW, local_id="box-me")
+    rr.publish_local(d, [], now=NOW + 1, local_id="box-me")
+    rr.publish_local(d, [_row("m1", pid=9)], now=NOW + 2, local_id="box-me")
+    raw = _published(d)
+    assert raw["ended"] == [] and "pending_end" not in raw
+
+
+def test_ended_and_pending_expire_after_ttl(tmp_path, monkeypatch):
+    d = _primary(tmp_path)
+    ttl = rr.ENDED_TTL_S
+    _alive_only(monkeypatch, {9})
+    rr.publish_local(d, [_row("dead", pid=7), _row("live", pid=9)], now=NOW, local_id="box-me")
+    rr.publish_local(d, [], now=NOW + 1, local_id="box-me")
+    assert [e["session_id"] for e in _published(d)["ended"]] == ["dead"]
+    rr.publish_local(d, [], now=NOW + 1 + ttl + 1, local_id="box-me")
+    raw = _published(d)
+    assert raw["ended"] == [] and "pending_end" not in raw
+
+
+def test_ttl_constant_lives_here_and_publish_never_loads_watch(tmp_path):
+    import sys
+
+    sys.modules.pop("coordinator_core.group_em.watch", None)
+    assert rr.ENDED_TTL_S == 7 * 24 * 3600
+    assert rr.publish_local(_primary(tmp_path), [], now=NOW, local_id="box-me") is True
+    assert "coordinator_core.group_em.watch" not in sys.modules
+
+
+def test_ended_carries_through_fs_mirror_and_ok_false(tmp_path, monkeypatch):
+    d = _primary(tmp_path)
+    box = _fs_box(tmp_path, d, published=False)
+    far = rr.snapshot_path(Path(box["root"]) / "state" / "group-em", "box-a")
+    far.parent.mkdir(parents=True, exist_ok=True)
+    ended = [{"session_id": "s9", "ended_at": NOW - 1, "signal": "pid_dead"}]
+    far.write_text(
+        json.dumps({"box_id": "box-a", "fetched_at": NOW - 5, "ok": True, "sessions": [], "ended": ended}),
+        encoding="utf-8",
+    )
+    assert rr.refresh_box(d, box, now=NOW) is True
+    assert rr.read_snapshot(d, now=NOW, local_id="box-me")["box-a"]["ended"] == ended
+    far.unlink()
+    assert rr.refresh_box(d, box, now=NOW + 1) is False
+    assert _published(d, "box-a")["ended"] == ended
+
+
+def test_transport_face_rows_are_not_top_level():
+    assert rr.is_top_level_row(_row("m1")) is True
+    assert rr.is_top_level_row(_row("peer-unimatrix-transport-x-41156")) is False
+    assert rr.is_top_level_row(_row("m2", name="unimatrix-transport-x-on-y")) is False
+    assert rr.is_top_level_row(_row("m3", transport=True)) is False
+    assert rr.is_top_level_row({"sessionId": "peer-unimatrix-transport-x-1"}) is False
+    assert rr.is_top_level_row(_row("m4", name="unimatrix-transporter")) is True
+
+
+def test_is_transport_face_names_each_face_and_spares_roles_and_sessions():
+    assert rr.is_transport_face(_row("peer-unimatrix-transport-x-41156")) is True
+    assert rr.is_transport_face(_row("m2", name="unimatrix-transport-x-on-y")) is True
+    assert rr.is_transport_face(_row("m3", transport=True)) is True
+    assert rr.is_transport_face({"sessionId": "peer-unimatrix-transport-x-1"}) is True
+    assert rr.is_transport_face(_row("m1")) is False
+    assert rr.is_transport_face(_row("m4", name="unimatrix-transporter")) is False
+    assert rr.is_transport_face(_row("m5", role="subagent")) is False
+    assert rr.is_top_level_row(_row("m5", role="subagent")) is False
+    assert rr.is_transport_face("not-a-row") is False
+
+
+def test_publish_local_drops_transport_face_rows(tmp_path):
+    d = _primary(tmp_path)
+    rows = [_row("m1"), _row("peer-unimatrix-transport-x-41156"), _row("m3", name="unimatrix-transport-x-on-y")]
+    assert rr.publish_local(d, rows, now=NOW, local_id="box-me") is True
+    assert [s["session_id"] for s in _published(d)["sessions"]] == ["m1"]
+
+
+def test_publish_due_writes_when_absent_or_stale_and_skips_when_fresh(tmp_path, monkeypatch):
+    from coordinator_core.session import peer_roster
+    import dataclasses
+
+    @dataclasses.dataclass
+    class _R:
+        session_id: str
+        name: str = "n"
+        cwd: str = "/c"
+        status: str = "idle"
+        address: str = "a"
+        role: str = None
+        pid: int = 9
+
+    monkeypatch.setattr(peer_roster, "build_roster", lambda box_wide=False: [_R("m1"), _R("peer-unimatrix-transport-z-1")])
+    d = _primary(tmp_path)
+    assert rr.publish_due(d, now=NOW, local_id="box-me") is True
+    raw = _published(d)
+    assert "ended" in raw and [s["session_id"] for s in raw["sessions"]] == ["m1"]
+    assert rr.publish_due(d, now=NOW + 1, local_id="box-me") is False
+    assert _published(d)["fetched_at"] == NOW
+    assert rr.publish_due(d, now=NOW + rr.REFRESH_INTERVAL_S + 1, local_id="box-me") is True
+    assert rr.publish_due(d, now=NOW, local_id="local") is False
+    assert _published(d)["fetched_at"] == NOW + rr.REFRESH_INTERVAL_S + 1
+
+
+def test_publish_due_builds_the_harness_roster_once_on_stale_and_never_on_fresh_or_given_rows(tmp_path, monkeypatch):
+    from coordinator_core.session import peer_roster
+
+    calls = []
+    monkeypatch.setattr(peer_roster, "build_roster", lambda box_wide=False: calls.append(box_wide) or [])
+    d = _primary(tmp_path)
+    assert rr.publish_due(d, now=NOW, local_id="box-me") is True
+    assert calls == [True]
+    assert rr.publish_due(d, now=NOW + 1, local_id="box-me") is False
+    assert calls == [True]
+    stale = NOW + rr.REFRESH_INTERVAL_S + 1
+    assert rr.publish_due(d, now=stale, local_id="box-me", sessions=[_row("m1")]) is True
+    assert calls == [True]
+    assert [s["session_id"] for s in _published(d)["sessions"]] == ["m1"]
+
+
+def test_publish_due_on_a_stale_snapshot_with_given_rows_does_not_rebuild(tmp_path, monkeypatch):
+    from coordinator_core.session import peer_roster
+
+    def _no_respawn(*_a, **_k):
+        raise AssertionError("publish_due rebuilt the roster for given rows")
+
+    monkeypatch.setattr(peer_roster, "build_roster", _no_respawn)
+    d = _primary(tmp_path)
+    assert rr.publish_due(d, now=NOW, local_id="box-me", sessions=[_row("m0")]) is True
+    stale = NOW + rr.REFRESH_INTERVAL_S + 1
+    rows = [_row(f"m{i}") for i in range(200)]
+    assert rr.publish_due(d, now=stale, local_id="box-me", sessions=rows) is True
+    assert len(_published(d)["sessions"]) == 200
+
+
+def test_publish_marks_a_session_whose_own_transcript_is_headless(tmp_path, monkeypatch):
+    from coordinator_core.group_em import read_pass
+
+    monkeypatch.setattr(read_pass, "is_headless_worker_peer", lambda a, *x, **k: a == "w1")
+    d = _primary(tmp_path)
+    assert rr.publish_local(d, [_row("w1"), _row("e1")], now=NOW, local_id="box-me") is True
+    raw = json.loads(rr.snapshot_path(d, "box-me").read_text(encoding="utf-8"))
+    assert {s["session_id"]: s["headless"] for s in raw["sessions"]} == {"w1": True, "e1": None}
+
+
+def test_publish_leaves_rows_unmarked_when_the_transcript_read_raises(tmp_path, monkeypatch):
+    from coordinator_core.group_em import read_pass
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(read_pass, "is_headless_worker_peer", boom)
+    d = _primary(tmp_path)
+    assert rr.publish_local(d, [_row("w1")], now=NOW, local_id="box-me") is True
+    raw = json.loads(rr.snapshot_path(d, "box-me").read_text(encoding="utf-8"))
+    assert raw["sessions"][0]["headless"] is None
+
+
+def test_headless_marker_survives_the_fs_refresh_copy_and_old_box_rows_read_unmarked(tmp_path):
+    d = _primary(tmp_path)
+    box = _fs_box(tmp_path, d)
+    p = rr.snapshot_path(Path(box["root"]) / "state" / "group-em", "box-a")
+    p.write_text(
+        json.dumps({"box_id": "box-a", "fetched_at": NOW - 5, "ok": True,
+                    "sessions": [_row("w1", headless=True), _row("old")]}),
+        encoding="utf-8",
+    )
+    assert rr.refresh_box(d, box, now=NOW) is True
+    out = rr.read_snapshot(d, now=NOW, local_id="box-me")["box-a"]["sessions"]
+    assert {s["session_id"]: s.get("headless") for s in out} == {"w1": True, "old": None}
+
+
+def _linux_transcript(config_dir, sid, entrypoint):
+    d = config_dir / "projects" / "-home-example-operator-dev-example-game-workbench-repo"
+    d.mkdir(parents=True, exist_ok=True)
+    line = {"type": "attachment", "uuid": "u1", "timestamp": "2026-12-03T10:00:00Z",
+            "cwd": "/home/example-operator/dev/example-game-workbench-repo", "entrypoint": entrypoint}
+    (d / f"{sid}.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+
+
+def test_publish_marks_an_sdk_cli_session_on_a_linux_shaped_projects_path(tmp_path, monkeypatch):
+    from coordinator_core.group_em import read_pass
+
+    read_pass._HEADLESS_VERDICTS.clear()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "dot-claude"))
+    _linux_transcript(tmp_path / "dot-claude", "w-sdk", "sdk-cli")
+    _linux_transcript(tmp_path / "dot-claude", "e-cli", "cli")
+    d = _primary(tmp_path)
+    assert rr.publish_local(d, [_row("w-sdk"), _row("e-cli")], now=NOW, local_id="box-me") is True
+    assert {s["session_id"]: s["headless"] for s in _published(d)["sessions"]} == {"w-sdk": True, "e-cli": None}
+    read_pass._HEADLESS_VERDICTS.clear()
+
+
+def test_worker_first_published_unmarked_is_marked_headless_in_ended_at_departure(tmp_path, monkeypatch):
+    from coordinator_core.group_em import read_pass
+
+    read_pass._HEADLESS_VERDICTS.clear()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "dot-claude"))
+    _alive_only(monkeypatch, set())
+    d = _primary(tmp_path)
+    rr.publish_local(d, [_row("w-sdk", pid=7), _row("e-cli", pid=8)], now=NOW, local_id="box-me")
+    assert all(s["headless"] is None for s in _published(d)["sessions"])
+    _linux_transcript(tmp_path / "dot-claude", "w-sdk", "sdk-cli")
+    _linux_transcript(tmp_path / "dot-claude", "e-cli", "cli")
+    rr.publish_local(d, [], now=NOW + 10, local_id="box-me")
+    ended = {e["session_id"]: e for e in _published(d)["ended"]}
+    assert ended["w-sdk"]["headless"] is True
+    assert "headless" not in ended["e-cli"]
+    box = rr.read_snapshot(d, now=NOW + 10, local_id="x")["box-me"]
+    assert {e["session_id"]: e.get("headless") for e in box["ended"]} == {"w-sdk": True, "e-cli": None}
+    read_pass._HEADLESS_VERDICTS.clear()
+
+
+def test_departed_row_marked_headless_keeps_its_mark_without_a_transcript(tmp_path, monkeypatch):
+    _alive_only(monkeypatch, set())
+    d = _primary(tmp_path)
+    rr.publish_local(d, [_row("w1", pid=7, headless=True)], now=NOW, local_id="box-me")
+    rr.publish_local(d, [], now=NOW + 10, local_id="box-me")
+    assert _published(d)["ended"] == [
+        {"session_id": "w1", "ended_at": NOW + 10, "signal": "pid_dead", "headless": True}
+    ]
+
+
+def test_pending_departure_carries_the_headless_mark_until_it_is_ended(tmp_path, monkeypatch):
+    _alive_only(monkeypatch, {7})
+    d = _primary(tmp_path)
+    rr.publish_local(d, [_row("w1", pid=7, headless=True)], now=NOW, local_id="box-me")
+    rr.publish_local(d, [], now=NOW + 10, local_id="box-me")
+    assert _published(d)["pending_end"][0]["headless"] is True
+    _alive_only(monkeypatch, set())
+    rr.publish_local(d, [], now=NOW + 20, local_id="box-me")
+    assert _published(d)["ended"][0]["headless"] is True

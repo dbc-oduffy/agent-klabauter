@@ -1,6 +1,7 @@
 """The clean-overlay run holder is a run_scratch scratch claim: present while a verify's pytest runs, gone when it returns or raises, and a dead worker's holder is swept by the next claim."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -59,8 +60,6 @@ def test_run_holder_is_a_live_scratch_claim_during_the_run_and_gone_after(scratc
 
     _stub_body(monkeypatch, run)
     _base_failing(repo, tmp_path)
-    import os
-
     assert len(seen["holders"]) == 1 and seen["owner"] == os.getpid()
     assert not seen["swept_live"]
     assert not seen["holders"][0].exists()
@@ -87,9 +86,57 @@ def test_a_dead_workers_holder_is_swept_by_the_next_claim(scratch, repo) -> None
     assert not holder.exists()
 
 
+@pytest.mark.parametrize("inside", ["scratch-root", "pytest-run-root"])
+def test_a_scratch_root_inside_the_repo_relocates_the_basetemp_outside_it(inside, repo, tmp_path, monkeypatch) -> None:
+    from coordinator_core import temp_layout
+
+    (repo / ".git").mkdir()
+    monkeypatch.setattr(temp_layout, "_pytest_temp_parent", lambda: tmp_path / "disk")
+    monkeypatch.setattr(cov.scoped_pytest.machine_resolver, "registry_get", lambda key: str(repo / "pt") if inside == "pytest-run-root" else None)
+    monkeypatch.setenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT", str(repo / "scratch"))
+    holder, basetemp, tmp = cov._claim_run_dirs(repo, "run-3")
+    try:
+        for path in (holder, basetemp, tmp):
+            assert not cov.scoped_pytest.inside_repo(path, repo)
+        assert basetemp.is_dir() and tmp.is_dir()
+        assert run_scratch.read_mark(holder)["pid"] == os.getpid()
+        assert list((repo / "scratch").rglob("run-3*")) == []
+    finally:
+        run_scratch.finish(holder)
+    assert not holder.exists()
+
+
+def test_a_scratch_root_outside_the_repo_is_used_as_is(scratch, repo) -> None:
+    holder, basetemp, _ = cov._claim_run_dirs(repo, "run-4")
+    try:
+        assert holder.parent == _kind_dir(scratch) and basetemp.parent == holder
+    finally:
+        run_scratch.finish(holder)
+
+
 def test_a_slug_with_path_characters_still_claims(scratch, repo) -> None:
     holder, _, _ = cov._claim_run_dirs(repo, "ask-1:run/2")
     try:
         assert holder.parent == _kind_dir(scratch)
     finally:
         run_scratch.finish(holder)
+
+
+def test_a_relocated_holder_sweeps_a_dead_workers_relocated_holder_and_tolerates_a_name_clash(scratch, repo, tmp_path, monkeypatch) -> None:
+    from coordinator_core import temp_layout
+
+    monkeypatch.setattr(temp_layout, "_pytest_temp_parent", lambda: tmp_path / "disk")
+    monkeypatch.setattr(cov.scoped_pytest.machine_resolver, "registry_get", lambda key: None)
+    kind_dir = cov.scoped_pytest.per_run_root(repo) / cov.RUN_HOLDER_KIND
+    dead = run_scratch.claim("myrepo", cov.RUN_HOLDER_KIND, "left-behind", pid=DEAD_PID)
+    dead_moved = cov._relocate_holder(dead, repo)
+    assert dead_moved.parent == kind_dir and not dead.exists()
+    live = run_scratch.claim("myrepo", cov.RUN_HOLDER_KIND, "mine")
+    clash = kind_dir / live.name
+    clash.mkdir()
+    moved = cov._relocate_holder(live, repo)
+    try:
+        assert not dead_moved.exists()
+        assert moved == clash and run_scratch.read_mark(moved)["pid"] == os.getpid()
+    finally:
+        run_scratch.finish(moved)

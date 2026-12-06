@@ -112,6 +112,58 @@ def _who(nomination, repo_root: str) -> NominationResult:
     return NominationResult(True, message, 0, annotated)
 
 
+def _roster_resolve() -> Optional[dict]:
+    """The `gem_holder.resolve` answer over this box's live session rows, or None on any fault."""
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import importlib.util
+
+        from _unimatrix import gem_holder
+
+        spec = importlib.util.spec_from_file_location("unimatrix_roster_gem", os.path.join(here, "unimatrix-roster.py"))
+        roster = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(roster)
+        sessions, rows = roster.sessions_dir(), []
+        for name in sorted(os.listdir(sessions)):
+            if not name.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(sessions, name), encoding="utf-8") as fh:
+                    row = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if (isinstance(row, dict) and isinstance(row.get("name"), str)
+                    and isinstance(row.get("pid"), int) and roster.pid_alive(row["pid"])):
+                rows.append(row)
+        return gem_holder.resolve(rows)
+    except Exception:  # noqa: BLE001 - the roster is a second opinion; a fault keeps the record answer
+        return None
+
+
+def _describe(resolved: dict) -> str:
+    parts = [
+        f"{c['name']} (box {c['box'] or 'unknown'}, {c['evidence']}"
+        + (f", address {c['address']}" if c["address"] else "") + ")"
+        for c in resolved["candidates"]
+    ]
+    return "; ".join(parts)
+
+
+def _far_holder_row(nomination, repo_root: str) -> Optional[dict]:
+    """The live far-box holder `nomination.who_fleet` reports, or None on no far row or any fault."""
+    try:
+        row = nomination.who_fleet(repo_root)
+    except Exception:  # noqa: BLE001 - the far ask is a second opinion; a fault keeps today's answer
+        return None
+    return row if isinstance(row, dict) and row.get("remote") is True else None
+
+
+def _describe_far(row: dict) -> str:
+    return f"{row.get('session_id')} on box {row.get('box_id') or 'unknown'}"
+
+
 def _standing(nomination, repo_root: str, peer: str) -> NominationResult:
     record = nomination.standing(repo_root, peer)
     if record is None:
@@ -260,13 +312,49 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.verb == "who":
         result = _who(nomination, repo)
+        consult = args.repo is None and (
+            not result.ok
+            or not result.record.get("live")
+            or result.record.get("entry_status") != "verified"
+        )
+        resolved = _roster_resolve() if consult else None
+        shown = resolved is not None and resolved["state"] in ("live", "ambiguous")
+        far = None
+        if consult and not (resolved is not None and resolved["state"] == "live"):
+            far = _far_holder_row(nomination, repo)
         if not result.ok:
+            if shown and resolved["state"] == "live":
+                if args.json:
+                    print(json.dumps(resolved))
+                else:
+                    print(f"no nomination on record here; live roster shows {_describe(resolved)}")
+                return 0
+            if far is not None:
+                if args.json:
+                    print(json.dumps(far))
+                else:
+                    print(f"no nomination on record here; fleet shows {_describe_far(far)}")
+                    if shown:
+                        print(f"live roster shows {_describe(resolved)}")
+                return 0
             print(result.message, file=sys.stderr)
+            if shown:
+                print(f"live roster shows {_describe(resolved)}", file=sys.stderr)
             return result.exit_code
         if args.json:
-            print(json.dumps(result.record))
+            if far is not None:
+                body = {**result.record, "fleet_holder": far}
+                if shown:
+                    body["roster_holder"] = resolved
+            else:
+                body = {**result.record, "fleet_holder": resolved} if shown else result.record
+            print(json.dumps(body))
         else:
             print(result.message)
+            if far is not None:
+                print(f"fleet shows {_describe_far(far)}")
+            if shown:
+                print(f"live roster shows {_describe(resolved)}")
         return 0
 
     if args.verb == "standing":

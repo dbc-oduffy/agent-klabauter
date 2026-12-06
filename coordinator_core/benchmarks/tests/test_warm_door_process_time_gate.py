@@ -73,7 +73,7 @@ twice with nothing noticing.
 
 WHAT "ESTABLISH" MEANS, MECHANICALLY -- `_boot_isolated_server()` below:
   1. Resolve a SOURCE engine root with a valid build stamp (the sibling
-     `claude-klabauter` published-mirror clone by convention, override via
+     `agent-klabauter` published-mirror clone by convention, override via
      `COORDINATOR_WARM_GATE_ENGINE_ROOT`) via `warm.engine_root.is_engine_root`.
   2. Hardlink (`os.link`, same-volume, zero data copy -- ~1.4s for this
      package's ~2850 files) ONLY its `coordinator_core/` subtree into a

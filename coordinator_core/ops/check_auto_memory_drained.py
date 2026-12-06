@@ -72,7 +72,7 @@ sole writer deleted 2026-07-15) — the same proven seam
 Project-slug resolution: the target repo's absolute path with OS path
 separators replaced by ``-``, mirroring Claude Code's own
 ``~/.claude/projects/<slug>/`` naming (verified against this repo's own
-live slug, ``-Users-example-operator-X-claude-klabauter``, and coordinator-content-repo's,
+live slug, ``-Users-example-operator-X-agent-klabauter``, and coordinator-content-repo's,
 ``-Users-example-operator-X-coordinator-content-repo`` — neither contains a character this
 replacement does not cover). This is deliberately the same shape as
 ``check_harvest_debt``'s ``--root`` resolution (explicit flag, else

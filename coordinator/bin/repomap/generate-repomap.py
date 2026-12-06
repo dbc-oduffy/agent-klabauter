@@ -71,7 +71,7 @@ EXCLUDED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "build", "dist"
 
 ROOT_ONLY_IMPORTANT = {
     "README.md", "README", "README.rst", "README.txt",
-    "CLAUDE.md", "ARCHITECTURE.md", "CONTRIBUTING.md",
+    "CLAUDE.md", "AGENTS.md", "ARCHITECTURE.md", "CONTRIBUTING.md",
 }
 
 IMPORTANT_FILES = {

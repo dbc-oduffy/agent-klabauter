@@ -313,6 +313,17 @@ def _criterion_status_expr(falsifier_var: Optional[str]) -> str:
     )
 
 
+def _verified_conformance_js(integration_var: str, session_id: str, stem_expr: str) -> str:
+    unmet = f"{integration_var}?.brief_conformance?.unmet"
+    return (
+        "let _finalReviewVerified = false; "
+        f"if (typeof engineOp === 'function' && Array.isArray({unmet}) && {unmet}.length) {{ "
+        "try { const _proof = await engineOp('dispatch.review_conformance', "
+        f"{{ session_id: {_js_lit(session_id)}, record_stem: {stem_expr}, rows: {unmet} }}); "
+        "_finalReviewVerified = _proof?.verified === true; } catch {} }\n"
+    )
+
+
 def _judge_fields_js(judge_var: str, schema: dict) -> tuple:
     """`(completion_summary, lesson_candidates)` JS expressions off the criterion judge's
     result. Carried only when `authored_by === 'terminal-judge'`; an absent field reads null,
@@ -640,6 +651,11 @@ def completion_return_js(
     wave_var = review_field("wave")
     delivery_var = review_field("delivery")
     integration_var = review_field("integration")
+    conformance_check = (
+        _verified_conformance_js(integration_var, session_id, review_vars["bookkeeping_stem"])
+        if session_id and review_vars and review_vars.get("bookkeeping_stem") else ""
+    )
+    conformance_guard = "&& !_finalReviewVerified " if conformance_check else ""
     review_status_expr = (
         f"({integration_var} ? 'integrated' : "
         f"((typeof {INTEGRATION_NOT_RUN_VAR} !== 'undefined' && {INTEGRATION_NOT_RUN_VAR}) ? 'not_run' : "
@@ -717,7 +733,13 @@ def completion_return_js(
         + f"({tests_status_expr} === 'fail' || {tests_status_expr} === 'error' ? 'tests failed' : "
         + (f"({integration_var} && {integration_var}.unresolved && {integration_var}.unresolved.length ? 'unresolved review notes' : " if review_vars else "(")
         + (f"({integration_var} && {integration_var}.rebuild_decision ? 'rebuild decision raised' : " if review_vars else "(")
-        + (f"({integration_var} && {integration_var}.brief_conformance && {integration_var}.brief_conformance.unmet ? 'brief items unmet' : " if review_vars else "(")
+        + (
+            f"({integration_var} && {integration_var}.brief_conformance && {integration_var}.brief_conformance.unmet "
+            + conformance_guard
+            + "? 'brief items unmet' : "
+            if review_vars
+            else "("
+        )
         + f"({RUNTIME_VARS[0]}.length ? 'incomplete chunks' : "
         + f"({owed_unverified_js} ? 'owed build gate unverified: ' + {owed_ids_js}.join(', ') : "
         + f"({RUNTIME_VARS[1]}.length ? 'unanswered briefs: ' + {RUNTIME_VARS[1]}.join(', ') : null)))"
@@ -929,7 +951,7 @@ def completion_return_js(
     if missing:
         raise AssertionError(f"completion_return_js field table missing schema paths: {sorted(missing)}")
 
-    lines = [CAP_HELPER_JS, TERMINAL_COMMIT_CLI_HELPER_JS, ""]
+    lines = [CAP_HELPER_JS, TERMINAL_COMMIT_CLI_HELPER_JS, conformance_check]
     lines.append("return {")
     # First properties: the harness truncates a large return from the tail, and the driver's
     # one relay step reads `next_action`.

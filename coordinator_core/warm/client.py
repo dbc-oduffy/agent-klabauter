@@ -319,7 +319,7 @@ _live_tree_cold = False
 #: DR-315 s2 (PM ruling 2026-08-16, restated in CLAUDE.md) settles that the
 #: warm server runs the published build, never the live working tree,
 #: box-wide -- corroborated by DR-326 ("the engine does not resolve via
-#: claude-klabauter") and DR-331 ("an engine root is a stamped build"), both accepted.
+#: agent-klabauter") and DR-331 ("an engine root is a stamped build"), both accepted.
 #: LIVE-TREE-COLD IS CORRECT BEHAVIOUR: this message exists so the code that
 #: implements the ruling says so by name, instead of leaving a reader to
 #: independently conclude, as a staff reviewer once did, that the question
@@ -357,6 +357,7 @@ _cold_reason: "str | None" = None
 COLD_BUCKET_SPAWN_TRIGGERING_MISS = "spawn-triggering-miss"
 COLD_BUCKET_DRAIN_WINDOW_ZERO_BYTE_CLOSE = "drain-window-zero-byte-close"
 COLD_BUCKET_MUTATION_DEADLINE_COLD_REPLAY = "mutation-deadline-cold-replay"
+COLD_BUCKET_FOREIGN_ROOT = "foreign-engine-root"
 
 #: MUTATING ops whose delivered-then-expired warm request may be re-run cold
 #: once. Admission invariant: the op's writes are content-addressed and a
@@ -548,7 +549,17 @@ _last_cold_bucket: "str | None" = None
 #: True when the last `_try_warm_dispatch_inner` call hit "no server" -- the one miss that
 #: starts a server. The inner only records it; `try_warm_dispatch` acts on it, so a caller of
 #: `try_warm_dispatch_no_spawn` reaches no spawn site.
-_spawn_wanted = False
+_warm_attempt = threading.local()
+
+
+#: Per-call like `_last_cold_bucket`: why the last call was refused over the
+#: configured engine root. Recurs on every retry, so a caller never waits on it.
+_foreign_root_reason: "str | None" = None
+
+
+def last_foreign_root_reason() -> "str | None":
+    """Why the last call went cold over its configured engine root, else None."""
+    return _foreign_root_reason
 
 
 def _cold_bucket_for_row() -> "str | None":
@@ -814,6 +825,7 @@ def spawn_detached(
     script_path: str,
     args: Optional[Any] = None,
     env_extra: Optional[dict] = None,
+    stderr_path: "Optional[str]" = None,
 ) -> bool:
     """Lazy delegate to `ops.ceremony.detached_spawn.spawn_detached`.
 
@@ -840,7 +852,7 @@ def spawn_detached(
     faster than cold (221 ms vs 224 ms for CLI `ping`, 2026-08-19). It also
     silently undid `__main__`'s own "No eager `import coordinator_core.ops`"
     property, through a package-`__init__` side door rather than a direct
-    import. Found by claude-klabauter-44.
+    import. Found by agent-klabauter-44.
 
     The only caller is `_spawn_once`, on the `FileNotFoundError` "no pipe,
     nobody home" branch — never on a warm hit, a disabled read, or any
@@ -868,7 +880,49 @@ def spawn_detached(
     holder_env = breadcrumb.publish_holder_env(Path(repo_root))
     if holder_env:
         env_extra = {**(env_extra or {}), **holder_env}
+    if stderr_path is not None:
+        return _spawn_detached_impl(repo_root, script_path, args, env_extra, stderr_path=stderr_path)
     return _spawn_detached_impl(repo_root, script_path, args, env_extra)
+
+
+#: invariant: a death row older than this process's own spawn belongs to a previous child.
+_spawn_epoch: "float | None" = None
+
+_BOOT_DEATH_REASON_MAX = 200
+
+
+def _boot_death_reason(path: Path, stderr_path: Path, wait: float = 0.0) -> "str | None":
+    """The cold reason for the newest un-served death row at `path`, else None. Never raises."""
+    try:
+        from coordinator_core.warm import boot_death
+
+        row = boot_death.latest(path)
+        if row is None:
+            return None
+        if _spawn_epoch is not None and float(row.get("ts") or 0.0) < _spawn_epoch:
+            return None
+        text = " ".join(str(row.get("reason") or "").split())
+        if len(text) > _BOOT_DEATH_REASON_MAX:
+            text = text[: _BOOT_DEATH_REASON_MAX - 3] + "..."
+        reason = (
+            f"warm server died at boot ({row.get('stage')}: {text}, exit {row.get('exit_code')}); "
+            f"record {path}; stderr {stderr_path}"
+        )
+        if wait > 0:
+            reason += f"; next respawn in {wait:.0f}s"
+        return reason
+    except Exception:  # noqa: BLE001 -- a hint; never fails the op
+        return None
+
+
+def _note_boot_death(path: Path, stderr_path: Path, wait: float = 0.0) -> None:
+    """Set the permanent cold reason from the boot-death record unless one is already set."""
+    global _cold_reason
+    if _cold_reason is not None:
+        return
+    reason = _boot_death_reason(path, stderr_path, wait)
+    if reason is not None:
+        _cold_reason = reason
 
 
 def _server_autostart_disabled() -> bool:
@@ -908,18 +962,30 @@ def _spawn_once() -> None:
     the `FileNotFoundError` branch that was already about to import
     `spawn_detached`'s own heavy `ops` chain, never on a warm hit or any
     other cold-fallback outcome."""
-    global _spawned_this_process
-    if _spawned_this_process:
-        return
+    global _spawned_this_process, _spawn_epoch
     if _server_autostart_disabled():
         return
     if _live_tree_cold:
         return
     root = _engine_clone_root()
-    from coordinator_core.warm.breadcrumb import should_spawn
+    from coordinator_core.warm import boot_death
+    from coordinator_core.warm.breadcrumb import should_spawn, svc_dir
     from coordinator_core.warm.idle import ladder_gone_tombstoned
 
+    svc = svc_dir(root)
+    death_path = boot_death.boot_death_path(svc)
+    stderr_path = boot_death.boot_stderr_path(svc)
+    if _spawned_this_process:
+        _note_boot_death(death_path, stderr_path)
+        return
+    import time
+
+    wait = boot_death.respawn_wait_secs(death_path, time.time())
+    if wait > 0:
+        _note_boot_death(death_path, stderr_path, wait)
+        return
     if ladder_gone_tombstoned(root) or not should_spawn(root):
+        _note_boot_death(death_path, stderr_path)
         return
     _spawned_this_process = True
     # Stamp the spawn instant so the CHILD can measure its own boot. Boot has
@@ -936,14 +1002,18 @@ def _spawn_once() -> None:
     # a stale t0 and record a FABRICATED boot duration -- the exact invented-t0
     # failure `_record_own_boot` refuses on the server side. Caught here by the
     # suite's env-leak fixture, which names the fix: scope the write.
-    import time
-
     from coordinator_core.warm.telemetry import SPAWN_EPOCH_ENV
 
+    _spawn_epoch = time.time()
     spawn_detached(
         str(root),
         SERVER_ENTRY_SCRIPT,
-        env_extra={SPAWN_EPOCH_ENV: repr(time.time())},
+        env_extra={
+            SPAWN_EPOCH_ENV: repr(_spawn_epoch),
+            boot_death.BOOT_DEATH_PATH_ENV: str(death_path),
+            boot_death.BOOT_STDERR_PATH_ENV: str(stderr_path),
+        },
+        stderr_path=str(stderr_path),
     )
 
 
@@ -1016,10 +1086,10 @@ def _settings_home() -> Path:
 
 
 def _settings_configured_root() -> str:
-    """The root named by settings-home `machine-local/.claude-klabauter-root`,
+    """The root named by settings-home `machine-local/.agent-klabauter-root`,
     the channel the door's rung 3 reads; empty when absent or unreadable."""
     try:
-        return (_settings_home() / "machine-local" / ".claude-klabauter-root").read_text(encoding="utf-8").strip()
+        return (_settings_home() / "machine-local" / ".agent-klabauter-root").read_text(encoding="utf-8").strip()
     except OSError:
         return ""
 
@@ -1063,19 +1133,76 @@ def _warn_scratch_sidecar_once(root: str) -> None:
 
 
 def _configured_root() -> str:
-    return (
-        os.environ.get(CONFIGURED_ROOT_ENV, "").strip()
-        or _settings_configured_root()
-        or _door_sidecar_root()
+    return _configured_root_and_source()[0]
+
+
+_stale_root_warned: set = set()
+
+
+def _warn_stale_root_once(root: str, source: str) -> None:
+    key = (root, source)
+    if key in _stale_root_warned:
+        return
+    _stale_root_warned.add(key)
+    print(
+        f"[warm-client] {source} names an engine root that does not exist: {root}; "
+        "stale pointer, skipped.",
+        file=sys.stderr,
     )
+
+
+def _resolve_configured_root() -> "tuple[str, str, list]":
+    """(root, source, stale): the first channel naming an engine root that exists
+    (`COORDINATOR_CLONE_ROOT`, settings `.agent-klabauter-root`, door sidecar);
+    `stale` lists the (root, source) pairs of nonexistent roots skipped before it.
+    No root exists: the first named stale root, with every stale pair in `stale`.
+    Nothing named: ("", sidecar path, [])."""
+    sidecar = str(_settings_home() / "bin" / "door.engine-root.txt")
+    channels = (
+        (CONFIGURED_ROOT_ENV, lambda: os.environ.get(CONFIGURED_ROOT_ENV, "").strip()),
+        (str(_settings_home() / "machine-local" / ".agent-klabauter-root"), _settings_configured_root),
+        (sidecar, _door_sidecar_root),
+    )
+    stale: list = []
+    for source, read in channels:
+        root = read()
+        if not root:
+            continue
+        if os.path.isdir(root):
+            for stale_root, stale_source in stale:
+                _warn_stale_root_once(stale_root, stale_source)
+            return root, source, stale
+        stale.append((root, source))
+    for stale_root, stale_source in stale:
+        _warn_stale_root_once(stale_root, stale_source)
+    if stale:
+        return stale[0][0], stale[0][1], stale
+    return "", sidecar, []
+
+
+def _configured_root_and_source() -> "tuple[str, str]":
+    """The configured engine root and the channel that named it."""
+    root, source, _ = _resolve_configured_root()
+    return root, source
+
+
+def _describe_foreign_root() -> str:
+    root, source, stale = _resolve_configured_root()
+    if os.path.isdir(root):
+        return f"{source} names another engine root: {root}"
+    return "; ".join(
+        f"{src} names an engine root that does not exist: {r}" for r, src in stale
+    ) or f"{source} names an engine root that does not exist: {root}"
 
 
 def _configured_root_is_foreign() -> bool:
     """True when the session names an engine root other than the clone this
     client was imported from: `COORDINATOR_CLONE_ROOT`, else the settings-home
-    `.claude-klabauter-root`, else the door sidecar's root. This clone's endpoint reaches only this clone's
+    `.agent-klabauter-root`, else the door sidecar's root, each skipped when its
+    root does not exist. This clone's endpoint reaches only this clone's
     server, so serving the session would run another root's code; the caller
-    goes cold, never spawns. No named root is not foreign."""
+    goes cold, never spawns. No named root is not foreign; only nonexistent
+    roots are foreign."""
     configured = _configured_root()
     if not configured:
         return False
@@ -1104,12 +1231,12 @@ def _endpoint_name(token: str) -> str:
 
 
 def _sidecar_keyed_clone() -> "Optional[Path]":
-    """The door sidecar's root when it is the only configured source, so the
+    """The door sidecar's root when it is the channel the selection chose, so the
     endpoint is keyed on it; None keeps the import clone's key."""
-    if os.environ.get(CONFIGURED_ROOT_ENV, "").strip() or _settings_configured_root():
-        return None
-    root = _door_sidecar_root()
-    return Path(root) if root else None
+    root, source, _ = _resolve_configured_root()
+    if root and os.path.isdir(root) and source == str(_settings_home() / "bin" / "door.engine-root.txt"):
+        return Path(root)
+    return None
 
 
 def _open_pipe(endpoint: str):
@@ -1810,10 +1937,26 @@ def _reconcile_or_indeterminate(
     engine = {"pid": data["engine_pid"]} if isinstance(data.get("engine_pid"), int) else None
     status = _reconcile_poll(pipe, token, dispatch_key, engine)
     reply = _reconciled_reply(msg, status)
-    deadline = time.monotonic() + RECONCILE_SETTLE_SECS
+    settle_budget = RECONCILE_SETTLE_SECS
+    bound = None
+    try:
+        from coordinator_core.ops.workflow_fire.issued_deadline import DeadlineRefused, current_issued_deadline
+
+        bound = current_issued_deadline()
+        if bound is not None:
+            settle_budget = min(settle_budget, bound.remaining_s())
+    except DeadlineRefused:
+        settle_budget = 0.0
+    deadline = time.monotonic() + settle_budget
     interval = RECONCILE_SETTLE_INTERVAL_SECS
     while reply is None and _still_running(status):
-        remaining = deadline - time.monotonic()
+        if bound is not None:
+            try:
+                remaining = min(deadline - time.monotonic(), bound.remaining_s())
+            except DeadlineRefused:
+                break
+        else:
+            remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         time.sleep(min(interval, remaining))
@@ -2067,7 +2210,7 @@ def try_warm_dispatch(
     signal rather than propagated.
     """
     result = try_warm_dispatch_no_spawn(msg, read_deadline_secs=read_deadline_secs, hook_path=hook_path)
-    if _spawn_wanted:
+    if spawn_wanted():
         try:
             _spawn_once()
         except Exception as exc:  # noqa: BLE001 -- Backstop 2: never fail the op
@@ -2082,8 +2225,7 @@ def try_warm_dispatch_no_spawn(
 
     `spawn_wanted()` reports whether the miss was the one that would have. Same return and
     never-raises contract; a caller that must not spawn (a sandboxed codex EM) uses this."""
-    global _spawn_wanted
-    _spawn_wanted = False
+    _warm_attempt.spawn_wanted = False
     try:
         result = _try_warm_dispatch_inner(msg, read_deadline_secs, hook_path)
     except Exception as exc:  # noqa: BLE001 -- Backstop 2: never fail the op
@@ -2099,8 +2241,8 @@ def try_warm_dispatch_no_spawn(
 
 
 def spawn_wanted() -> bool:
-    """True when the last dispatch missed because no server was listening."""
-    return _spawn_wanted
+    """True when this thread missed because no server was listening."""
+    return getattr(_warm_attempt, "spawn_wanted", False)
 
 
 def _record_permanent_preamble_failure(exc: Exception) -> None:
@@ -2182,12 +2324,17 @@ def _process_token_is_restricted() -> bool:
 
 
 def _record_restricted_token_denial(exc: PermissionError) -> None:
-    """Name the cause of a winerror-5 pipe denial when the caller's token is
+    """Record a Darwin EPERM, or name a winerror-5 pipe denial when the caller's token is
     restricted, so the COLD line says why instead of citing a respawn that
     never happened. A non-restricted denial records nothing (still "someone
     else's pipe"). First reason wins; never overwrites."""
     global _cold_reason
-    if _cold_reason is not None or getattr(exc, "winerror", None) != 5:
+    if _cold_reason is not None:
+        return
+    if sys.platform == "darwin" and exc.errno == errno.EPERM:
+        _cold_reason = "warm Unix socket connect denied (EPERM)"
+        return
+    if getattr(exc, "winerror", None) != 5:
         return
     if not _process_token_is_restricted():
         return
@@ -2237,8 +2384,9 @@ def _record_cold_fallback(op: "str | None" = None) -> None:
 def _try_warm_dispatch_inner(
     msg: dict, read_deadline_secs: Optional[float] = None, hook_path: bool = False
 ) -> Optional[dict]:
-    global _last_cold_bucket, _spawn_wanted
+    global _foreign_root_reason, _last_cold_bucket
 
+    _foreign_root_reason = None
     # AC3: a per-call classification, reset every call -- never a permanent,
     # first-wins value like `_cold_reason`. Left `None` if this call raises
     # before reaching any of the return sites below (`_cold_bucket_for_row()`
@@ -2277,9 +2425,8 @@ def _try_warm_dispatch_inner(
     if _configured_root_is_foreign():
         # Decided before any connect: a foreign server has already executed
         # the op by the time a response could name its root.
-        # Bucket is the spawn-triggering-miss label by reuse: no dedicated
-        # refusal bucket exists yet.
-        _last_cold_bucket = COLD_BUCKET_SPAWN_TRIGGERING_MISS
+        _last_cold_bucket = COLD_BUCKET_FOREIGN_ROOT
+        _foreign_root_reason = _describe_foreign_root()
         return None
     pipe = _endpoint_name(token)
     request = {**msg, "_engine_token": token}
@@ -2458,7 +2605,7 @@ def _try_warm_dispatch_inner(
                     if outcome is False:
                         _last_cold_bucket = COLD_BUCKET_SPAWN_TRIGGERING_MISS
                         return None
-                _spawn_wanted = True
+                _warm_attempt.spawn_wanted = True
                 _last_cold_bucket = COLD_BUCKET_SPAWN_TRIGGERING_MISS
                 return None
         except PermissionError as exc:

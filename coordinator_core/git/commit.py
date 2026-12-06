@@ -95,7 +95,8 @@ from coordinator_core.git.content_hash import (
     _repo_autocrlf_true,
     _text_attribute_pinned,
 )
-from coordinator_core.git.git_index import parse_index_identity
+# Alias keeps the phase name `commit.parse_index_identity` that commit_leg_profile.py and its baselines key on.
+from coordinator_core.git.git_index import locate_selective, scoped_index_identity as parse_index_identity
 from coordinator_core.git.git_objects import (
     _obj_path,
     _ref_exists_loose_or_packed,
@@ -109,7 +110,7 @@ from coordinator_core.git.git_objects import (
     object_batch,
     write_object,
 )
-from coordinator_core.git.git_state import IndexParseError, head_blobs, head_branch, head_sha, head_tree_sha, index_read_cache_scope, read_commit, read_index, read_tree_spine
+from coordinator_core.git.git_state import IndexParseError, head_blobs, head_branch, head_sha, head_tree_sha, index_read_cache_scope, index_scope_drop, read_commit, read_index, read_tree_spine
 from coordinator_core.git import published_tree_classification
 from coordinator_core.git import rollback_check
 from coordinator_core.git.worktree_sync import sync_landed_paths
@@ -1514,6 +1515,7 @@ def commit_paths(
     expected_content_sha256: Optional[Mapping[str, str]] = None,
     finish_merge: bool = False,
     written_content: Optional[Mapping[str, Tuple[bytes, int]]] = None,
+    validate_tree: Optional[Callable[[str], None]] = None,
 ) -> CommitOutcome:
     """Commit exactly `paths` (+ remove `deleted_paths`). Zero git spawns.
 
@@ -1526,6 +1528,9 @@ def commit_paths(
     equal the merge's own path set, no unmerged path may be left out, and no conflict marker
     may remain (`merge_state.merge_refusal`); the merge state is cleared once the ref moves.
     Without MERGE_HEAD it is an ordinary commit. The other four sequencer files still refuse.
+
+    `validate_tree`, if supplied, receives the assembled tree object ID before commit creation
+    or any ref or index update. Raising refuses the commit.
 
     `modes` declares a path's tree-entry mode (e.g. 0o100755), taking
     precedence over the index entry and `_mode_for`. None leaves every
@@ -1581,7 +1586,7 @@ def commit_paths(
     "leg 1 is unavailable" -- it is NOT sanction to call this function
     in-process. The sanctioned routes are `ops/ceremony/commit_v2.py` and a
     scoped `git commit -- <paths>` with a trailer, per DoE's own
-    `agents/git-commit-agent.md`. A doc claude-klabauter does not own
+    `agents/git-commit-agent.md`. A doc agent-klabauter does not own
     (`agents/git-commit-agent.md`, `snippets/scoped-commit-route.md` -- both
     name the parameter `repo_root`) names `repo_root` for the same value
     `ops/dispatch_emit/emit.py` uses throughout, so a stray in-process caller
@@ -1845,7 +1850,7 @@ def commit_paths(
     # carrying stage != 0 entries -- then fails `splice_index`, surfacing as
     # `IndexStaleAfterCommit` AFTER the wrong commit is already unreachable-
     # by-nothing. Observed 2026-09-02: a percolate round pulled
-    # origin/candidate into `claude-klabauter`, conflicted on 31 generated
+    # origin/candidate into `agent-klabauter`, conflicted on 31 generated
     # paths, and committed over the top; the merge parent survived only
     # because the pending commit was still on the remote.
     #
@@ -1887,10 +1892,12 @@ def commit_paths(
         )
         if merge_refused:
             raise CommitRefused(merge_refused)
-    staged = parse_index_identity(
-        repo, wanted=set(path_list), with_flags=True,
-        unmerged_out=set() if merge_view is not None else None,
-    )
+    staged_unmerged = set() if merge_view is not None else None
+    staged = locate_selective(repo, set(path_list), with_flags=True, unmerged_out=staged_unmerged)
+    if staged is None:
+        staged = parse_index_identity(
+            repo, wanted=set(path_list), with_flags=True, unmerged_out=staged_unmerged,
+        )
 
     declared_modes = {k.replace("\\", "/"): v for k, v in (modes or {}).items()}
     assembled: Dict[str, object] = {}
@@ -2267,6 +2274,9 @@ def commit_paths(
             "unmoved, and the shared index was never touched"
         )
 
+    if validate_tree is not None:
+        validate_tree(root_tree)
+
     if not allow_empty and root_tree == head_tree_sha(repo):
         # THE BACKSTOP, and it is deliberately redundant with the per-path
         # delta pass above. That pass answers "does each declared path differ" by
@@ -2370,6 +2380,8 @@ def commit_paths(
         prepared.publish()
     except index_write.IndexWriteError as exc:
         publish_error = exc
+    finally:
+        index_scope_drop()
 
     if merge_view is not None:
         # The ref move concluded the merge; a splice failure below must not leave MERGE_HEAD
@@ -2785,7 +2797,10 @@ def stage_paths_in_process(
     for raw_path in deleted_paths:
         updates[_index_key(root, raw_path)] = index_write.ABSENT
     if updates:
-        index_write.splice_index(repo, updates)
+        try:
+            index_write.splice_index(repo, updates)
+        finally:
+            index_scope_drop()
     return tuple(staged)
 
 
@@ -2800,7 +2815,7 @@ def refresh_stat_in_process(repo: Union[str, Path], paths: Sequence[str]) -> Tup
     git's `ie_modified` treats a size change as modified WITHOUT hashing
     whenever the recorded size is non-zero, so `--refresh` leaves the entry
     stale and `git status` reports ` M` forever while `git diff` (which does
-    hash) shows nothing. Measured at `claude-klabauter`, 2026-09-11: 151 such
+    hash) shows nothing. Measured at `agent-klabauter`, 2026-09-11: 151 such
     paths, index size = CRLF length, worktree = LF length, same blob.
 
     A PURE REFRESH, NEVER A STAGE. An entry is rewritten only when the hash
@@ -2819,7 +2834,9 @@ def refresh_stat_in_process(repo: Union[str, Path], paths: Sequence[str]) -> Tup
     keys = {_index_key(root, raw_path) for raw_path in paths}
     if not keys:
         return ()
-    existing = parse_index_identity(repo, wanted=keys)
+    existing = locate_selective(repo, keys)
+    if existing is None:
+        existing = parse_index_identity(repo, wanted=keys)
     autocrlf_true: Optional[bool] = None
     updates: Dict[str, object] = {}
     for p in sorted(keys):
@@ -2853,5 +2870,8 @@ def refresh_stat_in_process(repo: Union[str, Path], paths: Sequence[str]) -> Tup
         if hashlib.sha1(header + data).hexdigest() == entry.sha:
             updates[p] = (entry.mode, entry.sha)
     if updates:
-        index_write.splice_index(repo, updates)
+        try:
+            index_write.splice_index(repo, updates)
+        finally:
+            index_scope_drop()
     return tuple(sorted(updates))

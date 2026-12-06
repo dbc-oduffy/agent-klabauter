@@ -22,6 +22,7 @@ from typing import Any, Callable, Optional, Sequence
 from coordinator_core import tenant_priority
 from coordinator_core.agent_pipe.agy import AgyAdapter
 from coordinator_core.agent_pipe.mistral import MistralAdapter
+from coordinator_core.agent_pipe.muse import MuseAdapter, muse_exec_argv
 from coordinator_core.agent_pipe.codex import CodexAdapter
 from coordinator_core.agent_pipe.reviewer_provider import ProviderChoice
 from coordinator_core.hooks.block_unenumerated_agent_type import plugin_agent_model
@@ -55,10 +56,13 @@ def _grok_argv(prompt: str, model: str) -> list[str]:
 
 
 def _mistral_argv(prompt: str, model: str) -> list[str]:
-    # MistralAdapter.spawn_argv is `vibe -p <prompt> --output streaming --auto-approve`; the
-    # streaming NDJSON lines are what the adapter's parse_line consumes below. No read-only
-    # sandbox flag exists on vibe; the reviewer relies on the brief's read-only instruction.
-    return [*MistralAdapter().spawn_argv(prompt), "--model", model]
+    # Vibe has no read-only sandbox flag; the reviewer relies on the brief's read-only instruction.
+    return MistralAdapter(role="reviewer", model=model).spawn_argv(prompt)
+
+
+def _muse_argv(prompt: str, model: str) -> list[str]:
+    argv = muse_exec_argv(prompt)
+    return [*argv[:-1], "--disable-write", "--disable-shell", "--model", model, argv[-1]]
 
 
 class _AgyMessages:
@@ -97,6 +101,7 @@ _PROVIDERS: dict[str, tuple[Callable[[str, str], list[str]], Callable[[], Any]]]
     "agy": (_agy_argv, _AgyMessages),
     "grok": (_grok_argv, _GrokMessages),
     "mistral": (_mistral_argv, MistralAdapter),
+    "muse": (_muse_argv, MuseAdapter),
 }
 
 
@@ -165,7 +170,7 @@ def _provider_env(provider: str) -> Optional[dict[str, str]]:
     if provider == "grok":
         from coordinator_core.codex_runner.grok import _build_env
         return _build_env()
-    # mistral: vibe authenticates from its own config (~/.vibe); no runner env shaping exists.
+    # mistral and muse authenticate from their own config; no runner env shaping exists.
     return None
 
 

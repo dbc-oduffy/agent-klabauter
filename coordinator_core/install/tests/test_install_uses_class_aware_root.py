@@ -1,4 +1,4 @@
-"""Guard: every `coordinator_core/install/*` module resolves the claude-klabauter
+"""Guard: every `coordinator_core/install/*` module resolves the agent-klabauter
 root through the class-AWARE resolver, never the class-less one.
 
 Spec backlink: docs/plans/2026-08-16-one-engine-for-the-whole-box.md § C6
@@ -14,7 +14,7 @@ Negative-spec: this test does NOT assert that every found call site uses
 the two-tuple return value for gating logic -- only that no module under
 `coordinator_core/install/` imports/uses the bare class-less name. Modules
 outside `coordinator_core/install/` (e.g. `substrate.py`'s siblings under
-other packages, or `coordinator/lib/resolve-claude-klabauter/`) are out of this
+other packages, or `coordinator/lib/resolve-agent-klabauter/`) are out of this
 test's scope by design.
 """
 

@@ -98,16 +98,16 @@ _ORACLE_BACKFILL_AVAILABLE = bool(
 )
 
 # ---------------------------------------------------------------------------
-# inject_anchor oracle resolution — this oracle is a claude-klabauter-owned in-repo CLI
+# inject_anchor oracle resolution — this oracle is a agent-klabauter-owned in-repo CLI
 # (coordinator/bin/workday-complete-backfill-inject-anchor.py), NOT a DoE
 # artifact behind the content-root pointer used above. Resolved
 # directly relative to this repo; skipped gracefully (not failed hard) if the
 # file is ever moved/absent, per the strang-10 handoff's dispatch note.
 # ---------------------------------------------------------------------------
 
-_CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
 _INJECT_ANCHOR_ORACLE = (
-    _CLAUDE_KLABAUTER_ROOT / "coordinator" / "bin" / "workday-complete-backfill-inject-anchor.py"
+    _AGENT_KLABAUTER_ROOT / "coordinator" / "bin" / "workday-complete-backfill-inject-anchor.py"
 )
 _ORACLE_INJECT_ANCHOR_AVAILABLE = _INJECT_ANCHOR_ORACLE.is_file()
 
@@ -300,7 +300,7 @@ def _run_oracle_append_day(
     env["COORDINATOR_MACHINE"] = machine
     env["RC_VALIDATE"] = rc_validate
     env["RC_PLUGIN_SUITE"] = rc_plugin_suite
-    env.pop("CLAUDE_KLABAUTER_ROOT", None)
+    env.pop("AGENT_KLABAUTER_ROOT", None)
 
     result = subprocess.run(
         [sys.executable, str(_DOE_APPEND_ORACLE), "--for-date", date, "--no-push"],
@@ -341,7 +341,7 @@ def _run_oracle_backfill_gaps(
     assert _DOE_BACKFILL_ORACLE is not None
     env = os.environ.copy()
     env.update(_GIT_ENV_BASE)
-    env.pop("CLAUDE_KLABAUTER_ROOT", None)
+    env.pop("AGENT_KLABAUTER_ROOT", None)
     # Do NOT set COORDINATOR_MACHINE — backfill oracle uses hostname, not COORDINATOR_MACHINE.
 
     result = subprocess.run(
@@ -408,8 +408,8 @@ def _run_oracle_inject_anchor(
 
 
 @_requires_append_oracle
-@pytest.mark.real_home  # oracle subprocess resolves CLAUDE_KLABAUTER_ROOT via the real machine-local
-# registry / <settings-home>/machine-local/.claude-klabauter-live-root pointer — see note below.
+@pytest.mark.real_home  # oracle subprocess resolves AGENT_KLABAUTER_ROOT via the real machine-local
+# registry / <settings-home>/machine-local/.agent-klabauter-live-root pointer — see note below.
 class TestAppendDayByteParity:
     """Facade-wiring parity: changelog.append_day env/arg mapping vs. step9-append-changelog.sh
     (strang-10 AC).
@@ -442,13 +442,13 @@ class TestAppendDayByteParity:
     conftest.py) points ``HOME``/``USERPROFILE`` at a throwaway per-test tmpdir *before*
     this test body runs. ``_run_oracle_append_day`` does ``env = os.environ.copy()``,
     which inherits that quarantined HOME into the oracle subprocess's environment. The
-    oracle's CLAUDE_KLABAUTER_ROOT resolver (coordinator-claude-klabauter-root.sh, sourced transitively via
+    oracle's AGENT_KLABAUTER_ROOT resolver (coordinator-agent-klabauter-root.sh, sourced transitively via
     coordinator-core-invoke.sh's ``_cc_resolve_deps``) then looks for the settings-home
     pointer file and the machine-local registry entry *under the quarantined HOME*,
-    finds neither, and hard-fails with "repos.claude_klabauter is not set" — even on a
+    finds neither, and hard-fails with "repos.agent_klabauter is not set" — even on a
     machine where the real registry has that key populated. This is a false negative
     from test-isolation leakage, NOT a genuine host-config gap (verified: the real
-    ``coordinator_claude_klabauter_root`` resolves correctly outside the quarantine). The write
+    ``coordinator_agent_klabauter_root`` resolves correctly outside the quarantine). The write
     target (``COORDINATOR_ROOT``, set explicitly to a controlled ``tmp_path`` repo) never
     touches real ``$HOME``, so opting this class out of the quarantine is safe under the
     same "read-only-ish, tmp-scoped writes only" contract ``real_home``'s docstring
@@ -559,8 +559,8 @@ class TestAppendDayByteParity:
 
 
 @_requires_backfill_oracle
-@pytest.mark.real_home  # oracle subprocess resolves CLAUDE_KLABAUTER_ROOT via the real machine-local
-# registry / <settings-home>/machine-local/.claude-klabauter-live-root pointer — see note below.
+@pytest.mark.real_home  # oracle subprocess resolves AGENT_KLABAUTER_ROOT via the real machine-local
+# registry / <settings-home>/machine-local/.agent-klabauter-live-root pointer — see note below.
 class TestBackfillGapsByteParity:
     """Byte-identical parity: changelog.backfill_gaps == backfill-week-changelog-gaps.py.
 
@@ -573,8 +573,8 @@ class TestBackfillGapsByteParity:
     here identically — without this marker the suite-root ``_quarantine_real_home``
     autouse fixture points ``HOME``/``USERPROFILE`` at a throwaway per-test tmpdir before
     ``_run_oracle_backfill_gaps``'s ``env = os.environ.copy()`` inherits it into the oracle
-    subprocess, whose CLAUDE_KLABAUTER_ROOT resolver then fails to find the real settings-home
-    pointer / machine-local registry entry and hard-fails with "repos.claude_klabauter is
+    subprocess, whose AGENT_KLABAUTER_ROOT resolver then fails to find the real settings-home
+    pointer / machine-local registry entry and hard-fails with "repos.agent_klabauter is
     not set" — a false negative from test-isolation leakage, not a genuine host-config
     gap. This class was missing the marker before this repoint (the prior ``.sh`` oracle
     invocation apparently never surfaced it, or was itself always skipped in whatever
@@ -1056,7 +1056,7 @@ class TestInjectAnchorByteParity:
     """Byte-parity: changelog.inject_anchor (injection path only) vs. the
     in-repo workday-complete-backfill-inject-anchor.py oracle's injection path.
 
-    Unlike append_day/backfill_gaps, this oracle is a claude-klabauter-owned CLI resolved
+    Unlike append_day/backfill_gaps, this oracle is a agent-klabauter-owned CLI resolved
     directly at coordinator/bin/ in this repo, not a DoE artifact behind the
     content-root pointer (see the module-level oracle-resolution
     comment above `_requires_inject_anchor_oracle`).

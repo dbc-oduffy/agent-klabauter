@@ -218,7 +218,7 @@ _SESSION_ID_ENV_KEYS: tuple = (
 #   what this key actually accepts.
 # - MSYSTEM, OS: coordinator_core/hooks/auto_push.py's _is_windows_bash()
 #   reads these to select the PowerShell-SSH push branch under a
-#   claude-klabauter-initiated commit; without them that branch is never selected on
+#   agent-klabauter-initiated commit; without them that branch is never selected on
 #   Windows.
 #
 # COMSPEC was here and is NOT: it
@@ -839,7 +839,7 @@ def build_act_result(
     reservations do — see this module's archive_and_commit docstring for the
     annotation's origin). Landing a new key on this wire is a bilateral,
     cross-repo-memo-gated change, NOT something this fix unilaterally ships.
-    The annotation still reaches claude-klabauter-internal consumers that read
+    The annotation still reaches agent-klabauter-internal consumers that read
     archive_and_commit/rm_and_commit's return value directly, BEFORE it flows
     through this function — see session.boot_sweep's `_index_resync_warnings`,
     which is the sanctioned surfacing path today.

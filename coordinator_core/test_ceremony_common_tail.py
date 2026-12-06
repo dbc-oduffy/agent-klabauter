@@ -24,7 +24,7 @@ artifact itself (2026-08-22 CUT); what remains is the post-command hook.
 Spec backlink: coordinator-content-repo coordinator-content-repo:pln-b1-ceremony-complete-computed--9ffa54,
 chunk C5, AC9
 
-Run: cd /Users/example-operator/X/claude-klabauter && python3 -m pytest coordinator_core/test_ceremony_common_tail.py -q
+Run: cd /Users/example-operator/X/agent-klabauter && python3 -m pytest coordinator_core/test_ceremony_common_tail.py -q
 """
 from __future__ import annotations
 

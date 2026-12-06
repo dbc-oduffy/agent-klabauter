@@ -119,10 +119,10 @@ def test_codename_free_ladder_reaches_both_twins_via_real_delegation(tmp_path, m
 
     # read_content_root() is NOT stubbed — it IS the ladder this test
     # proves engine-side gets "for free" via delegation (per C2's finding:
-    # this module needs no ladder of its own). The REPO_DOE_CLAUDE env
+    # this module needs no ladder of its own). The REPO_CONTENT_ROOT env
     # override is cleared so it does not short-circuit ahead of the
     # ladder this test targets.
-    monkeypatch.delenv("REPO_DOE_CLAUDE", raising=False)
+    monkeypatch.delenv("REPO_CONTENT_ROOT", raising=False)
     monkeypatch.setattr(dr_mod, "_colocated_root", lambda: colocated_core_miss)
 
     if str(_BIN_LIB_DIR) not in sys.path:
@@ -162,7 +162,7 @@ def test_module_imports_standalone_in_an_oss_shaped_hermetic_subprocess(tmp_path
     Regression, 2026-08-21: a module-level import of a content-root resolver
     from the `coordinator_core` package failed that gate with
     `ModuleNotFoundError: No module named 'coordinator_core'`, so the ENGINE row
-    of the claude-klabauter target never published while the other eight landed —
+    of the agent-klabauter target never published while the other eight landed —
     the mirror silently lagged the source tree fleet-wide
     (`state/bug-backlog/2026-08-21-the-engine-row-cannot-publish-data-root-b0706ca7fc0d.yaml`).
     This asserts the gate's own import, not a proxy for it.

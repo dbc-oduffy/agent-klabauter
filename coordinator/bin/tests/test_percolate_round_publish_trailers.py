@@ -22,14 +22,19 @@ def _no_origin_slot(monkeypatch):
     monkeypatch.setattr(_mod._publish_slot, "slot_remote", lambda repo_root: None)
 
 
-def _drive(tmp_path, monkeypatch, *, stamp_source_head="", stamp_signature=""):
+def _drive(
+    tmp_path, monkeypatch, *, stamp_source_head="", stamp_signature="", stamp_shipped_head="",
+    source_sha="",
+):
     def _stub(mp, spy):
         def _read(repo_root, not_before):
             return _mod._RoundManifest(
                 round_id="round-xyz",
                 added_or_updated=frozenset({"added-file.md"}),
                 declared_payload=frozenset({"added-file.md"}),
+                source_sha=source_sha,
                 stamp_source_head=stamp_source_head,
+                stamp_shipped_head=stamp_shipped_head,
                 stamp_signature=stamp_signature,
             )
 
@@ -60,6 +65,36 @@ def test_stamp_source_head_without_signature_omits_signature(tmp_path, monkeypat
     parsed = parse_publish_trailers(message)
     assert parsed.source_head == SHA_A
     assert parsed.signature is None
+
+
+def test_withholding_round_commits_shipped_head_trailer_and_stamp_subject(tmp_path, monkeypatch):
+    message, _ = _drive(
+        tmp_path, monkeypatch, stamp_source_head=SHA_A, stamp_shipped_head=SHA_B,
+        stamp_signature=SHA_B, source_sha="c" * 40,
+    )
+    parsed = parse_publish_trailers(message)
+    assert (parsed.source_head, parsed.shipped_head) == (SHA_A, SHA_B)
+    assert f"[source-head {SHA_A[:12]}]" in message.splitlines()[0]
+    assert "c" * 12 not in message
+
+
+def test_publisher_head_trailer_follows_the_stamped_round_commit(tmp_path, monkeypatch):
+    monkeypatch.setattr(_mod, "_publisher_head", lambda: SHA_B)
+    message, _ = _drive(tmp_path, monkeypatch, stamp_source_head=SHA_A)
+    assert parse_publish_trailers(message).publisher_head == SHA_B
+    assert f"Publisher-Head: {SHA_B}" in message
+
+
+def test_no_publisher_head_trailer_when_the_round_ran_from_no_commit(tmp_path, monkeypatch):
+    monkeypatch.setattr(_mod, "_publisher_head", lambda: "")
+    message, _ = _drive(tmp_path, monkeypatch, stamp_source_head=SHA_A)
+    assert parse_publish_trailers(message).publisher_head is None
+    assert "Publisher-Head" not in message
+
+
+def test_unstamped_manifest_subject_carries_no_pin_or_head_stamp(tmp_path, monkeypatch):
+    message, _ = _drive(tmp_path, monkeypatch, source_sha="c" * 40)
+    assert "[source-head" not in message.splitlines()[0]
 
 
 def test_unstamped_manifest_adds_no_trailers(tmp_path, monkeypatch):

@@ -30,16 +30,16 @@ def engine_addresses(monkeypatch):
     """Discovery admits only Codex threads with an engine address; each fixture id gets one."""
     def read(directory, ident, box):
         return {"schema_version": 1, "provider": "codex", "session_id": ident,
-                "address_version": 1, "name": f"claude-klabauter-codex-test-{ident}", "box": box}
+                "address_version": 1, "name": f"agent-klabauter-codex-test-{ident}", "box": box}
     monkeypatch.setattr(router._contract(), "read_codex_address", read)
 
 
 def test_names_distinguish_sessions_and_normalize_foreign_paths():
-    name = router.readable_peer_name("codex", "thread-one", r"E:\work\claude-klabauter")
-    assert name.startswith("codex-claude-klabauter-")
+    name = router.readable_peer_name("codex", "thread-one", r"E:\work\agent-klabauter")
+    assert name.startswith("codex-agent-klabauter-")
     assert "-on-" in name and "@" not in name
-    assert name != router.readable_peer_name("codex", "thread-two", "/work/claude-klabauter")
-    assert name == router.readable_peer_name("codex", "thread-one", "/work/claude-klabauter")
+    assert name != router.readable_peer_name("codex", "thread-two", "/work/agent-klabauter")
+    assert name == router.readable_peer_name("codex", "thread-one", "/work/agent-klabauter")
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows named pipes")
@@ -59,7 +59,7 @@ def test_pipe_router_faces_and_private_acl(tmp_path):
             assert response["peers"] == ["codex-test"]
             response = await asyncio.to_thread(router.request_line, r.ctl,
                 {"op": "send", "to": "codex-test", "text": "test message"})
-            assert response["ok"] and "test message" in response["reply"]
+            assert response["ok"] and "reply" not in response and "test message" in calls[0]
             import win32security
             sd = r.server.security.SECURITY_DESCRIPTOR
             assert sd.GetSecurityDescriptorDacl().GetAceCount() == 1
@@ -128,7 +128,10 @@ def test_codex_queue_fallback_without_unix_streams(monkeypatch):
         "codex_windows_adapter", Path(__file__).resolve().parents[1] / "unimatrix-peer-codex.py")
     codex = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(codex)
-    monkeypatch.delattr(asyncio, "open_unix_connection", raising=False)
+    async def unconnectable(*a, **k):
+        raise OSError("unix sockets are unavailable")
+
+    monkeypatch.setattr(asyncio, "open_unix_connection", unconnectable, raising=False)
     calls = []
 
     async def queue(thread, text, timeout, *, on_queued=None, on_echoed=None, sock=None):
@@ -200,14 +203,14 @@ def test_outbound_frame_is_written_by_its_registered_face(tmp_path):
             inbound = router._contract().build_frame(destination, "claude-receiver", "question")
             await r.handle_inbound("codex-test", inbound)
             for _ in range(100):
-                if len(seen) == 2:
+                if len(seen) == 1:
                     break
                 await asyncio.sleep(0.01)
-            assert len(seen) == 2
-            assert client_pids == [r.faces["codex-test"].pid] * 2
+            await asyncio.sleep(0.2)
+            assert len(seen) == 1
+            assert client_pids == [r.faces["codex-test"].pid]
             assert all(frame["from"] == "uds:" + r.endpoint_of("codex-test") for frame in seen)
             assert "direct message" in seen[0]["message"]["content"]
-            assert "reply from adapter" in seen[1]["message"]["content"]
         finally:
             receiver.close()
             await r.stop()

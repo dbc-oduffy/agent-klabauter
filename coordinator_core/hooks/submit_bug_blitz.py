@@ -22,8 +22,8 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Mapping, Optional
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from coordinator_core.bug_blitz.contract import (
     SCRATCH_ROOT,
@@ -47,6 +47,7 @@ SUBMIT_NAME = f"coordinator:{STUB_NAME}"
 PROFILE = "bug"
 QUEUE_DIR = BACKLOG_DIR
 DECISIONS_FILE = "decisions.json"
+SUBMIT_KEY_FILE = "submit-key.json"
 _ALLOWED_ARGS = frozenset({"targets", "appetite", "limit", "budget_tokens", "rulings"})
 _ARGS_SHAPE = (
     'args: {targets: "<path>"}, optional appetite, limit, budget_tokens, '
@@ -210,18 +211,18 @@ def _baseline_dirty(root: Path, session_id: str) -> list[str]:
     return [p for p in claims if under_roots(p, roots)]
 
 
-def _read_selection(script: Path) -> tuple[list[dict], list[str], list[str]]:
-    """(declined, not_admitted, unselected) from the emit receipt beside the script.
+def _read_selection(script: Path) -> tuple[list[dict], list[str], list[str], int]:
+    """(declined, not_admitted, unselected, admitted_count) from the emit receipt beside the script.
 
     The receipt has no `entries` key and keys a declined row `id`; the caller derives entries.
-    An unreadable receipt yields empty lists (every minted id then reads as an entry).
+    An unreadable receipt yields empty lists and 0 (every minted id then reads as an entry).
     """
     try:
         receipt = json.loads(script.with_name(script.name + ".emitted.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return [], [], []
+        return [], [], [], 0
     if not isinstance(receipt, dict):
-        return [], [], []
+        return [], [], [], 0
 
     def _ids(key: str) -> list[str]:
         block = receipt.get(key)
@@ -233,66 +234,84 @@ def _read_selection(script: Path) -> tuple[list[dict], list[str], list[str]]:
         for d in (receipt.get("declined") or [])
         if isinstance(d, dict) and d.get("id", d.get("row_id")) is not None
     ]
-    return declined, _ids("not_admitted"), _ids("unselected")
+    count = receipt.get("admitted_count")
+    admitted = count if isinstance(count, int) and not isinstance(count, bool) else 0
+    return declined, _ids("not_admitted"), _ids("unselected"), admitted
 
 
-def _account(script: Path, parsed: Optional[ParseResult], minted: list[str]) -> list:
+def _account(
+    script: Path, parsed: Optional[ParseResult], minted: list[str], carried: Sequence[str] = (), selection: Optional[tuple] = None,
+) -> list:
     if parsed is None:
         return []
     from coordinator_core.bug_blitz.accounting import account_targets
 
-    declined, not_admitted, unselected = _read_selection(script)
+    declined, not_admitted, unselected, _ = selection or _read_selection(script)
     excluded = {d["row_id"] for d in declined} | set(not_admitted) | set(unselected)
     entries = [m for m in minted if m not in excluded]
-    return account_targets(parsed.tests, minted, entries, declined, not_admitted)
+    return account_targets(parsed.tests, minted, entries, declined, not_admitted, carried)
+
+
+def _carry_record(
+    parsed: Optional[ParseResult],
+    minted: list[str],
+    selection: tuple,
+    *,
+    stamp: str,
+    tag: str,
+    depth: int,
+    appetite: str,
+    budget_tokens: Optional[int],
+    target_ref: str,
+    session_id: str,
+) -> Optional[dict]:
+    """The continuation record for the rows this blitz minted and its cap did not admit, else None.
+    A backlog target mints none, so it carries none."""
+    if parsed is None or not minted:
+        return None
+    from coordinator_core.bug_blitz.accounting import _nodeid, distinct_targets
+    from coordinator_core.bug_blitz.continuation import carry
+
+    _, not_admitted, _, admitted_count = selection
+    owned = set(minted)
+    targets = [
+        {"nodeid": _nodeid(t), "test_file": t.file, "row_id": row_id}
+        for t, row_id in zip(distinct_targets(parsed.tests), minted)
+    ]
+    return carry(
+        [row_id for row_id in not_admitted if row_id in owned],
+        parent_stamp=stamp,
+        run_tag=tag,
+        depth=depth,
+        appetite=appetite,
+        budget_tokens=budget_tokens,
+        target_ref=target_ref,
+        session_id=session_id,
+        admitted_count=admitted_count,
+        targets=targets,
+    )
+
+
+def _carried_tests(record: Mapping[str, Any]) -> tuple:
+    """The failing tests a continuation run owes, rebuilt from the record's targets in carried-id order."""
+    from coordinator_core.bug_blitz.contract import FailingTest
+
+    by_row = {t.get("row_id"): t for t in record.get("targets") or [] if isinstance(t, dict)}
+    tests = []
+    for row_id in record.get("carried_row_ids") or []:
+        target = by_row.get(row_id) or {}
+        file = str(target.get("test_file") or "")
+        nodeid = str(target.get("nodeid") or file)
+        tests.append(FailingTest(file=file, name=nodeid[len(file) + 2 :] if nodeid.startswith(file + "::") else ""))
+    return tuple(tests)
 
 
 def _not_run_line(accounts: list) -> str:
-    rest = [a for a in accounts if a.disposition != "row"]
+    rest = [a for a in accounts if a.disposition not in ("row", "carried")]
     if not rest:
         return ""
     named = "; ".join(dict.fromkeys(f"{a.row_id or a.nodeid} ({a.reason})" for a in rest))
     return f"{len(rest)} of {len(accounts)} targets not run: {named}."
-
-
-def _work_root(root: Path, run_id: str) -> str:
-    """Where the run's worker clone lives, computed with no spawn and no disk write; "" when it has no safe path.
-    The clone is not provisioned here (a checkout would breach this hook's process budget): the fire args carry
-    this path and the composed script's first call provisions it (`targeted-test-run provision`)."""
-    from coordinator_core.bug_blitz.worker_clone import _clones_dir
-    from coordinator_core.ops._path_guard import safe_id
-
-    if not safe_id(run_id):
-        return ""
-    try:
-        return (_clones_dir(root) / run_id).as_posix()
-    except ValueError:
-        return ""
-
-
-def _cone_dirs(tests: tuple) -> list[str]:
-    """The top-level directory of each failing test file, in first-seen order without duplicates. A root-level
-    file names none (cone mode always carries root files); an absolute, climbing or option-shaped path is
-    skipped, as `worker_clone.read_cone` refuses those."""
-    out: list[str] = []
-    for test in tests:
-        rel = PurePosixPath(str(test.file).replace("\\", "/"))
-        if rel.is_absolute() or len(rel.parts) < 2 or ".." in rel.parts or ":" in rel.parts[0] or rel.parts[0].startswith("-"):
-            continue
-        if rel.parts[0] not in out:
-            out.append(rel.parts[0])
-    return out
-
-
-def _write_cone(run_dir: Path, tests: tuple) -> None:
-    """Persist the worker clone's sparse cone beside the run's script; no dirs, no file (full checkout)."""
-    from coordinator_core.bug_blitz.worker_clone import CONE_FILE
-
-    dirs = _cone_dirs(tests)
-    if not dirs:
-        return
-    run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / CONE_FILE).write_text("\n".join(dirs) + "\n", encoding="utf-8", newline="\n")
 
 
 def _write_decisions(
@@ -302,10 +321,8 @@ def _write_decisions(
     target_ref: str,
     baseline_dirty: list[str],
     accounts: Optional[list] = None,
-    work_root: str = "",
 ) -> None:
     record = {
-        "work_root": work_root,
         BASELINE_DIRTY_KEY: baseline_dirty,
         "commit_authority": {"basis": "submission"},
         "suite": "not-run (targeted-runner)",
@@ -322,6 +339,129 @@ def _write_decisions(
     )
 
 
+def _submit_key(
+    session_id: str, target: str, rulings: Sequence[Any], appetite: object, limit: object, budget_tokens: object,
+    target_digest: str = "",
+) -> str:
+    """Digest of the inputs that make two submits the same submission."""
+    import hashlib
+
+    body = {
+        "session_id": session_id,
+        "target": target,
+        "target_digest": target_digest,
+        "rulings": [[r.match, r.text] for r in rulings],
+        "appetite": appetite,
+        "limit": limit,
+        "budget_tokens": budget_tokens,
+    }
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _target_digest(path: str) -> str:
+    """Digest of the target's content: a file's bytes, a directory's (relative path, size, mtime) entries; "" when
+    unreadable or no path."""
+    import hashlib
+
+    if not path:
+        return ""
+    target = Path(path)
+    try:
+        if target.is_dir():
+            entries = sorted(
+                (p.relative_to(target).as_posix(), st.st_size, st.st_mtime_ns)
+                for p in target.rglob("*")
+                if p.is_file()
+                for st in (p.stat(),)
+            )
+            return hashlib.sha256(json.dumps(entries).encode("utf-8")).hexdigest()
+        return hashlib.sha256(target.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _write_submit_key(run_dir: Path, key: str, session_id: str, stamp: str) -> None:
+    """Atomically write the run dir's submit key; best-effort, a failed write only forgoes reuse."""
+    import os
+
+    try:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        if (run_dir / SUBMIT_KEY_FILE).exists():
+            return
+        tmp = run_dir / (SUBMIT_KEY_FILE + ".tmp")
+        tmp.write_text(
+            json.dumps({"key": key, "session_id": session_id, "stamp": stamp}, sort_keys=True) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        os.replace(tmp, run_dir / SUBMIT_KEY_FILE)
+    except OSError:
+        pass
+
+
+_REUSE_SCAN_LIMIT = 64
+
+
+def _find_unfired_mint(root: Path, session_id: str, key: str) -> Optional[tuple[str, Path]]:
+    """(stamp, script) of this session's newest unfired run carrying `key`, else None.
+
+    Unfired: its run token record is still live (a fired run's record is claimed or spent) and its script
+    is on disk. A tokenless run is never reused."""
+    import time
+
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    base = root / SCRATCH_ROOT
+    try:
+        run_dirs = sorted((d for d in base.iterdir() if d.is_dir()), key=lambda d: d.name, reverse=True)
+    except OSError:
+        return None
+    run_dirs = run_dirs[:_REUSE_SCAN_LIMIT]
+    for run_dir in run_dirs:
+        try:
+            record = json.loads((run_dir / SUBMIT_KEY_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or record.get("key") != key or record.get("session_id") != session_id:
+            continue
+        script = root / blitz_script_rel(run_dir.name)
+        minted_at = run_token.minted_at(root, run_dir.name)
+        if minted_at is None or time.time() - minted_at >= run_token.TTL_SECONDS or not script.is_file():
+            continue
+        return run_dir.name, script
+    return None
+
+
+def _reuse_envelope(root: Path, stamp: str, script: Path, session_id: str) -> dict:
+    """The fire rewrite for an existing unfired run: its script, a fresh token that keeps the run's earlier
+    ones admitted, and nothing minted."""
+    fire_args = {
+        "run_stamp": stamp,
+        "script_path": str(script),
+        "profile_dir": _profile_dir(),
+        "repo_root": root.as_posix(),
+    }
+    try:
+        from coordinator_core.ops.dispatch_emit import run_token
+
+        fire_args["run_token"] = run_token.mint(
+            root, stamp, str(script), session_id=session_id or None, kind="grind", carry_prior=True
+        )
+    except (OSError, ValueError):
+        pass
+    envelope = rewrite_input(
+        "PreToolUse",
+        {"scriptPath": str(script), "args": fire_args},
+        f"Submitted to the engine as run {stamp} (reused: this identical submission was already emitted and "
+        "has not fired). It runs to one terminal commit in the background; its completion notification is "
+        "your one wake. Do not poll or verify this run meanwhile; unrelated work proceeds.",
+    )
+    hso = envelope["hookSpecificOutput"]
+    hso["permissionDecision"] = "allow"
+    hso["permissionDecisionReason"] = f"Bug blitz submission: reused run {stamp}; nothing minted this call."
+    return envelope
+
+
 def evaluate(
     payload: Mapping[str, Any],
     *,
@@ -330,16 +470,95 @@ def evaluate(
     emit: Optional[EmitFn] = None,
     resolve: Optional[ResolveFn] = None,
     run_id: Optional[str] = None,
+    continuation: Optional[Mapping[str, Any]] = None,
 ) -> dict:
     """The PreToolUse envelope for a Workflow call: the fire rewrite for a submission, else nothing.
 
+    `continuation` is a parent run's continuation record: the run then selects exactly its carried rows
+    under the parent's run tag and mints nothing. It is a keyword, never a Workflow arg.
+
     A deny is logged whole and leads with its cause (`submit_engine_ask._durable_refusal`)."""
-    envelope = _evaluate(payload, parse=parse, mint=mint, emit=emit, resolve=resolve, run_id=run_id)
+    envelope = _evaluate(
+        payload, parse=parse, mint=mint, emit=emit, resolve=resolve, run_id=run_id, continuation=continuation
+    )
     if not is_submission(payload):
         return envelope
     from coordinator_core.hooks.submit_engine_ask import _durable_refusal
 
     return _durable_refusal(payload, envelope)
+
+
+_LOCK_WAIT_SECONDS = 2.0
+_LOCK_STALE_SECONDS = 120.0
+
+
+class _SessionLock:
+    """Serializes one session's submits so the find-then-mint window cannot admit two identical mints.
+
+    A directory lock; a wait past `_LOCK_WAIT_SECONDS` proceeds unlocked (fail-open), a lock older than
+    `_LOCK_STALE_SECONDS` is broken."""
+
+    def __init__(self, root: Path, session_id: str) -> None:
+        import hashlib
+
+        name = ".submit-" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:16] + ".lock"
+        self._path = root / SCRATCH_ROOT / name
+        self._held = False
+
+    def __enter__(self) -> "_SessionLock":
+        import os
+        import time
+
+        deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return self
+        while True:
+            try:
+                os.mkdir(self._path)
+                self._held = True
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - self._path.stat().st_mtime > _LOCK_STALE_SECONDS:
+                        grave = self._path.with_name(self._path.name + f".stale-{os.getpid()}-{time.monotonic_ns()}")
+                        os.rename(self._path, grave)
+                        os.rmdir(grave)
+                        continue
+                except OSError:
+                    pass
+                if time.monotonic() >= deadline:
+                    return self
+                time.sleep(0.02)
+            except OSError:
+                return self
+
+    def __exit__(self, *exc: object) -> None:
+        import os
+
+        if self._held:
+            try:
+                os.rmdir(self._path)
+            except OSError:
+                pass
+
+
+def _forget_unfinished_key(root: Path, stamp: str) -> None:
+    """Drop the submit key a refused submission left, and its run dir when nothing else is in it."""
+    run_dir = _run_dir(root, stamp)
+    try:
+        if any(p.name != SUBMIT_KEY_FILE for p in run_dir.iterdir()):
+            return
+        (run_dir / SUBMIT_KEY_FILE).unlink()
+        run_dir.rmdir()
+    except OSError:
+        pass
+
+
+def _is_deny(envelope: Mapping[str, Any]) -> bool:
+    hso = envelope.get("hookSpecificOutput")
+    return isinstance(hso, dict) and hso.get("permissionDecision") == "deny"
 
 
 def _evaluate(
@@ -350,6 +569,36 @@ def _evaluate(
     emit: Optional[EmitFn],
     resolve: Optional[ResolveFn],
     run_id: Optional[str],
+    continuation: Optional[Mapping[str, Any]] = None,
+) -> dict:
+    if not is_submission(payload):
+        return no_advisory()
+    session_id = payload.get("session_id")
+    root = _repo_root(payload.get("cwd")) if continuation is None and isinstance(session_id, str) and session_id else None
+    if root is None:
+        return _evaluate_locked(
+            payload, parse=parse, mint=mint, emit=emit, resolve=resolve, run_id=run_id, continuation=continuation
+        )
+    stamp = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp_owned_earlier = (_run_dir(root, stamp) / SUBMIT_KEY_FILE).exists()
+    with _SessionLock(root, str(session_id)):
+        envelope = _evaluate_locked(
+            payload, parse=parse, mint=mint, emit=emit, resolve=resolve, run_id=stamp, continuation=continuation
+        )
+    if _is_deny(envelope) and not stamp_owned_earlier:
+        _forget_unfinished_key(root, stamp)
+    return envelope
+
+
+def _evaluate_locked(
+    payload: Mapping[str, Any],
+    *,
+    parse: Optional[ParseTargets],
+    mint: Optional[MintRows],
+    emit: Optional[EmitFn],
+    resolve: Optional[ResolveFn],
+    run_id: Optional[str],
+    continuation: Optional[Mapping[str, Any]] = None,
 ) -> dict:
     if not is_submission(payload):
         return no_advisory()
@@ -372,26 +621,47 @@ def _evaluate(
     parsed: Optional[ParseResult] = None
     minted: list[str] = []
     overrides: dict = {}
-    try:
-        spec = (resolve or _default_resolve)(target_raw, root)
-    except Exception as exc:  # the resolve refusal text is the whole message
-        return _refuse(f"{exc} [targets: {target_raw}]")
+    carried_ids: list[str] = [str(i) for i in (continuation or {}).get("carried_row_ids") or []]
+    if continuation is not None:
+        if not carried_ids:
+            return _refuse("the continuation record carries no rows.")
+        if not continuation.get("run_tag"):
+            return _refuse("the continuation record carries no run tag.")
+        target_raw = str(continuation.get("target_ref") or target_raw)
+        spec = TargetSpec(kind="continuation", path="")
+    else:
+        try:
+            spec = (resolve or _default_resolve)(target_raw, root)
+        except Exception as exc:  # the resolve refusal text is the whole message
+            return _refuse(f"{exc} [targets: {target_raw}]")
     # The resolved absolute path, so a relative spelling and its absolute one reach mint and decisions.json alike.
     if spec.path and Path(spec.path).is_absolute():
         target_raw = Path(spec.path).as_posix()
-    rulings = args.get("rulings") or ()
+    rulings = () if continuation is not None else args.get("rulings") or ()
+    session_id = payload.get("session_id") if isinstance(payload.get("session_id"), str) else ""
+    submit_key = ""
+    if continuation is None and session_id:
+        target_digest = _target_digest(spec.path)
+        submit_key = _submit_key(
+            session_id, target_raw, rulings, args.get("appetite"), args.get("limit"), args.get("budget_tokens"),
+            target_digest,
+        )
+        prior = _find_unfired_mint(root, session_id, submit_key)
+        if prior is not None:
+            return _reuse_envelope(root, prior[0], prior[1], session_id)
+        _write_submit_key(_run_dir(root, stamp), submit_key, session_id, stamp)
     applied: list[str] = []
     unmatched: list[str] = []
     skipped_bare = ""
-    if spec.kind != "backlog":
+    if continuation is not None:
+        parsed = ParseResult(tests=_carried_tests(continuation))
+        minted = carried_ids
+        overrides["where"] = [[["status", "==", "open"], ["tags", "contains", str(continuation.get("run_tag") or "")]]]
+    elif spec.kind != "backlog":
         try:
             parsed = (parse or _default_parse)(spec)
             if not parsed.tests:
                 raise ValueError("no failing test parsed")
-            try:
-                _write_cone(_run_dir(root, stamp), parsed.tests)
-            except OSError as exc:
-                raise ValueError(f"the sparse cone was not written: {exc}") from exc
             minted = (mint or _default_mint)(root, stamp, parsed.tests, target_ref=target_raw)
             if rulings:
                 applied, unmatched = _apply_rulings(root, stamp, [f"{QUEUE_DIR}/{m}.yaml" for m in minted], rulings)
@@ -416,13 +686,18 @@ def _evaluate(
                 _settle_minted(root, stamp)
         except Exception as exc:  # the rulings refusal text is the whole message
             return _refuse(f"{exc} [targets: {target_raw}]")
-    for key in ("limit", "budget_tokens"):
-        if args.get(key) is not None:
-            overrides[key] = args[key]
-    appetite = args.get("appetite") or ("sweep" if minted else "standard")
+    if continuation is not None:
+        budget_tokens = continuation.get("budget_tokens")
+        appetite = continuation.get("appetite") or args.get("appetite") or "sweep"
+    else:
+        budget_tokens = args.get("budget_tokens")
+        appetite = args.get("appetite") or ("sweep" if minted else "standard")
+        if args.get("limit") is not None:
+            overrides["limit"] = args["limit"]
+    if budget_tokens is not None:
+        overrides["budget_tokens"] = budget_tokens
 
     out_path = str(root / blitz_script_rel(stamp))
-    session_id = payload.get("session_id") if isinstance(payload.get("session_id"), str) else ""
     params: dict = {
         "queue": [QUEUE_DIR],
         "profile": PROFILE,
@@ -453,11 +728,23 @@ def _evaluate(
         mint_run_parent(root, stamp, label="bug-blitz")
     except (OSError, ValueError):
         pass  # best-effort: a missing parent record only leaves workflow.revise refusing this run id
-    work_root = _work_root(root, stamp)
+    selection = _read_selection(Path(script))
+    depth = int(continuation.get("depth") or 0) + 1 if continuation is not None else 0
+    record = _carry_record(
+        parsed, minted, selection,
+        stamp=stamp,
+        tag=str(continuation.get("run_tag")) if continuation is not None else run_tag(stamp),
+        depth=depth,
+        appetite=appetite,
+        budget_tokens=budget_tokens,
+        target_ref=target_raw,
+        session_id=session_id,
+    )
+    carried = record["carried_row_ids"] if record else []
     try:
-        accounts = _account(Path(script), parsed, minted)
+        accounts = _account(Path(script), parsed, minted, carried, selection)
         _write_decisions(
-            Path(script).parent, parsed, minted, target_raw, _baseline_dirty(root, session_id), accounts, work_root,
+            Path(script).parent, parsed, minted, target_raw, _baseline_dirty(root, session_id), accounts,
         )
     except OSError as exc:
         return _refuse(f"decisions.json not written: {exc}")
@@ -468,14 +755,23 @@ def _evaluate(
         "profile_dir": params["profile_dir"],
         "repo_root": root.as_posix(),
     }
-    if work_root:
-        fire_args["work_root"] = work_root
+    minted_token = False
     try:
         from coordinator_core.ops.dispatch_emit import run_token
 
         fire_args["run_token"] = run_token.mint(root, stamp, str(script), session_id=session_id or None, kind="grind")
+        minted_token = True
     except (OSError, ValueError):
         pass  # fail-open by design: tokenless, the grind hands finished rows back uncommitted (pinned by test_mint_failure_submits_without_a_token)
+    if record:
+        from coordinator_core.bug_blitz.continuation import write_record
+
+        try:
+            write_record(Path(script).parent, {**record, "parent_token": minted_token})
+        except OSError as exc:
+            if minted_token:
+                run_token.discard(root, stamp)
+            return _refuse(f"continuation.json not written: {exc}")
     new_input = {"scriptPath": str(script), "args": fire_args}
     envelope = rewrite_input(
         "PreToolUse",
@@ -490,6 +786,7 @@ def _evaluate(
         part
         for part in (
             f"Bug blitz submission: emitted {Path(script).name} this call.",
+            f"{len(carried)} rows carried to a continuation run." if carried else "",
             _not_run_line(accounts),
             _rulings_line(applied, unmatched, bool(rulings)),
             skipped_bare,

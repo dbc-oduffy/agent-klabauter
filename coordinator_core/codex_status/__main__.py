@@ -12,8 +12,8 @@ from coordinator_core.group_em.atomic_record import holder_lock, LockTimeout
 from coordinator_core._settings_home import settings_home
 from .collect import advance, discover, load, registered_paths, rollout_for, save
 from .model import descendants, ingest, summary, warn
-from .render import render, registered_alias, NATIVE_FOOTER
-from coordinator_core.tui_status.grok import before_compact
+from .render import render, registered_alias
+from coordinator_core.tui_status.grok import before_compact, budget_used
 
 
 def _auto_compact_limit(row: dict | None = None) -> tuple[int | None, str | None]:
@@ -138,19 +138,7 @@ def _snapshot_locked(params, sid, cache) -> dict:
             raise ValueError("coverage manifest belongs to a different session")
         state["coverage"] = {key: data.get("coverage", {}).get(key) is True for key in ("subagents", "workflows")}
     save(cache, state)
-    value = summary(state, registered_alias(sid))
-    limit, basis = _auto_compact_limit(state["threads"].get(sid))
-    window = value.get("context_window")
-    if limit and isinstance(window, (int, float)) and not isinstance(window, bool) and window > 0:
-        before = before_compact(value.get("remaining_percent"), 100 * limit / window)
-        if before is not None:
-            value["before_compact_percent"] = before
-            value["context_basis"] = basis
-            value["auto_compact_token_limit"] = limit
-    value["text"] = render(value)
-    value["native_footer_items"] = NATIVE_FOOTER
-    value["cache_path"] = str(cache)
-    value["pricing_basis"] = "last-known API-equivalent list rates; standard when service tier is absent; not an invoice"
+    value = _snapshot_value(state, sid, cache)
     if value["backlog_complete"] and value.get("captured_at") and value.get("remaining_percent") is not None:
         from coordinator_core.session.context_usage_sidecar import write_usage
         try:
@@ -159,6 +147,29 @@ def _snapshot_locked(params, sid, cache) -> dict:
                               "context_window_size": value["context_window"]}, now=value["captured_at"])
         except OSError:
             value["warnings"] = [*value["warnings"], "context advisory sidecar could not be refreshed"]
+    return value
+
+
+def cached_snapshot(sid: str) -> dict:
+    """Render existing accounting state without discovering or advancing transcripts."""
+    cache = settings_home() / "state" / "codex-status" / f"{sid}.json"
+    return _snapshot_value(load(cache, sid), sid, cache)
+
+
+def _snapshot_value(state: dict, sid: str, cache: Path) -> dict:
+    value = summary(state, registered_alias(sid))
+    limit, basis = _auto_compact_limit(state["threads"].get(sid))
+    window = value.get("context_window")
+    if limit and isinstance(window, (int, float)) and not isinstance(window, bool) and window > 0:
+        before = before_compact(value.get("remaining_percent"), 100 * limit / window)
+        if before is not None:
+            value["before_compact_percent"] = before
+            value["budget_used_percent"] = budget_used(value.get("remaining_percent"), 100 * limit / window)
+            value["context_basis"] = basis
+            value["auto_compact_token_limit"] = limit
+    value["text"] = render(value)
+    value["cache_path"] = str(cache)
+    value["pricing_basis"] = "last-known API-equivalent list rates; standard when service tier is absent; not an invoice"
     return value
 
 

@@ -1,4 +1,4 @@
-"""coordinator_core.write_guards.block_derived_global_doctrine_write — hard-deny
+"""coordinator_core.write_guards.block_derived_global_doctrine_write — advisory
 guard for a direct write to the DERIVED live global-doctrine copy
 (``~/.claude/CLAUDE.md``).
 
@@ -20,18 +20,10 @@ and from size (``check_claude_md_size``): this guard is about SURFACE
 ROUTING — which of the four copies is the authoring one — and fires
 regardless of who is writing or how large the edit is.
 
-Deny, not advisory (evidence, not a guess): the loss this guard prevents is
-TOTAL (the whole edit vanishes) and SILENT (no error at write time, no error
-at the moment of loss either) — the same total-and-silent shape the DoE
-``invisible-doctrine.md`` FLOOR classification exists for. An advisory would
-let the edit land and vanish anyway; only a deny actually prevents the loss.
-The one concern a deny would need to clear — blocking the re-derivation hook
-itself — does not apply: the hook (see its own docstring, "Portability")
-writes via ``shutil.copyfile`` directly from Python, invoked as a PostToolUse
-hook subprocess. It never issues a ``Write``/``Edit``/``MultiEdit``/
-``NotebookEdit`` tool call, so this PreToolUse guard never observes that
-write at all — a hard deny here cannot cause the self-inflicted outage a
-deny-the-deriver guard would risk.
+Verdict: ``check`` builds a deny envelope, and ``machine_profile.apply_guard_level``
+resolves it to a log-only advisory, because ``deny_registry.ADVISORY_BY_RULING`` lists
+this guard. The registered deny on ``~/.claude/CLAUDE.md`` is
+``guard_doctrine_surface_edits``.
 
 Exact target set (do NOT widen): the derived surfaces
 ``<home>/.claude/CLAUDE.md`` and direct ``*.md`` children of

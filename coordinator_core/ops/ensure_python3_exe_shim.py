@@ -37,7 +37,7 @@ Direct-import adaptation: the bash oracle (coordinator/bin/install-health/
 ensure-python3-exe-shim.sh, coordinator-content-repo) bootstrapped a bare off-PATH
 interpreter, then shelled BACK into coordinator_core.pyresolve's print-bin
 CLI mode (a subprocess hop) because the caller was itself bash. This module
-IS that claude-klabauter process now, so it calls
+IS that agent-klabauter process now, so it calls
 coordinator_core.pyresolve.resolve_python_bin() directly in-process — the
 same simplification the auto_push/handoff_gate_aging ports made (see their
 module docstrings). PythonPinInvalid (a bad pin found on disk) is mapped to

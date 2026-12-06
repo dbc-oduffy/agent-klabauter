@@ -1,9 +1,9 @@
 """Heavy dispatch-pool size from measured box headroom (free RAM, CPU load, disk queue), never a constant.
 
 `dispatch_pool_size` answers "how many heavy workers can this box hold right now". `sample_headroom`
-reads the box through ctypes on Windows (no child process, no WMI, no PDH) and is cached for a short
-TTL so an admission path calls it without blocking filesystem or syscall cost. Platforms without the
-Windows readers report the inputs they lack as `None`; a missing input never shrinks the pool.
+reads the box without a child process (ctypes on Windows and macOS, `/proc` on Linux) and is cached for
+a short TTL so an admission path calls it without blocking filesystem or syscall cost. An input a
+platform cannot read is reported as `None`; a missing input never shrinks the pool.
 """
 
 from __future__ import annotations
@@ -38,37 +38,64 @@ class Headroom:
     ncpu: int
     load: Optional[float] = None
     disk_queue: Optional[float] = None
+    total_ram_mb: Optional[float] = None
 
 
-def dispatch_pool_size(sample: Optional[Headroom] = None) -> int:
-    """Worker count the box can hold now: min(RAM slots, idle-CPU slots), shrunk by disk queue; at least 1."""
+def dispatch_pool_size(sample: Optional[Headroom] = None, own_heavy_held: int = 0) -> int:
+    """Worker count the box can hold now, counting the `own_heavy_held` heavy ops the engine already runs.
+
+    Idle cores and free RAM exclude those held workers (they are busy and resident), so each is credited
+    back. CPU load never takes the pool below `_cpu_floor`; disk and RAM pressure never below two. Only a one-CPU box
+    returns 1."""
     s = sample if sample is not None else sample_headroom()
+    own = max(0, int(own_heavy_held))
+    ncpu = max(1, s.ncpu)
+    pressure_floor = min(2, ncpu)
     if s.free_ram_mb == float("inf"):
-        ram_slots = s.ncpu
+        ram_slots = ncpu
     else:
-        ram_slots = int(max(0.0, s.free_ram_mb - RAM_RESERVE_MB) // PER_WORKER_RAM_MB)
+        reserve = RAM_RESERVE_MB
+        if s.total_ram_mb:
+            reserve = min(reserve, s.total_ram_mb / 4)
+        ram_slots = min(ncpu, int(max(0.0, s.free_ram_mb - reserve) // PER_WORKER_RAM_MB) + own)
     if s.load is None:
-        cpu_slots = s.ncpu
+        cpu_slots = ncpu
     else:
-        cpu_slots = int(s.ncpu * max(0.0, 1.0 - max(0.0, min(1.0, s.load))) + 1e-9)
-    size = min(ram_slots, cpu_slots, s.ncpu)
+        idle = int(ncpu * max(0.0, 1.0 - max(0.0, min(1.0, s.load))) + 1e-9)
+        cpu_slots = max(_cpu_floor(ncpu), min(ncpu, idle + own))
+    size = min(max(ram_slots, pressure_floor), cpu_slots, ncpu)
     if s.disk_queue is not None and s.disk_queue > DISK_QUEUE_HIGH:
-        size = int(size * DISK_QUEUE_HIGH / s.disk_queue)
+        size = max(pressure_floor, int(size * DISK_QUEUE_HIGH / s.disk_queue))
     return max(1, size)
+
+
+def _cpu_floor(ncpu: int) -> int:
+    """Workers kept under any CPU load: half the cores, between 2 and 4; a one-CPU box keeps 1."""
+    return min(ncpu, 4, max(2, ncpu // 2))
 
 
 _cache_lock = threading.Lock()
 _cached: Optional[tuple] = None  # (monotonic stamp, Headroom)
-_prev_cpu: Optional[tuple] = None  # (idle, total) from the previous GetSystemTimes
+_prev_cpu: Optional[tuple] = None  # (idle, total) ticks from the previous call
 
 
-def _free_ram_mb() -> Optional[float]:
+def _ram_mb() -> tuple:
+    """`(free_mb, total_mb)`; either is None when the platform reader fails or reports no total."""
     try:
-        from coordinator_core.warm.box_sample import _memory_mb
+        if sys.platform == "win32":
+            from coordinator_core.warm.box_sample import _memory_mb
 
-        return _memory_mb()[0]
+            free, total, _cache = _memory_mb()
+        else:
+            from coordinator_core.telemetry import host_sampler
+
+            reader = host_sampler._darwin_memory_mb if sys.platform == "darwin" else host_sampler._posix_memory_mb
+            _used, free, total = reader()
+        if free is None or not total:
+            return None, None
+        return float(free), float(total)
     except Exception:  # noqa: BLE001 -- an unreadable input never stops admission
-        return None
+        return None, None
 
 
 def _ncpu() -> int:
@@ -77,14 +104,7 @@ def _ncpu() -> int:
     return n()
 
 
-def _cpu_load() -> Optional[float]:
-    """Busy fraction since the previous call (first call has no baseline and returns None)."""
-    global _prev_cpu
-    if sys.platform != "win32":
-        try:
-            return min(1.0, os.getloadavg()[0] / _ncpu())
-        except (OSError, AttributeError):
-            return None
+def _ticks_win32() -> Optional[tuple]:
     import ctypes
     from ctypes import wintypes
 
@@ -95,7 +115,52 @@ def _cpu_load() -> Optional[float]:
     def _v(f: "wintypes.FILETIME") -> int:
         return (f.dwHighDateTime << 32) | f.dwLowDateTime
 
-    now = (_v(idle), _v(kern) + _v(user))  # kernel time includes idle
+    return _v(idle), _v(kern) + _v(user)  # kernel time includes idle
+
+
+def _ticks_darwin() -> Optional[tuple]:
+    """`(idle, total)` from `host_statistics(HOST_CPU_LOAD_INFO)`: user, system, idle, nice ticks."""
+    import ctypes
+
+    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    lib.mach_host_self.restype = ctypes.c_uint
+    info = (ctypes.c_uint * 4)()
+    count = ctypes.c_uint(4)
+    lib.host_statistics.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+    lib.host_statistics.restype = ctypes.c_int
+    if lib.host_statistics(lib.mach_host_self(), 3, info, ctypes.byref(count)) != 0:
+        return None
+    return int(info[2]), int(sum(info))
+
+
+def _ticks_linux(path: str = "/proc/stat") -> Optional[tuple]:
+    """`(idle, total)` from the aggregate `cpu` line; iowait counts as idle, guest ticks are in user."""
+    with open(path, "r", encoding="ascii") as fh:
+        fields = fh.readline().split()
+    if not fields or fields[0] != "cpu" or len(fields) < 5:
+        return None
+    vals = [int(v) for v in fields[1:9]]
+    idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+    return idle, sum(vals)
+
+
+def _cpu_ticks() -> Optional[tuple]:
+    try:
+        if sys.platform == "win32":
+            return _ticks_win32()
+        if sys.platform == "darwin":
+            return _ticks_darwin()
+        return _ticks_linux()
+    except Exception:  # noqa: BLE001 -- an unreadable input never stops admission
+        return None
+
+
+def _cpu_load() -> Optional[float]:
+    """Busy fraction since the previous call (first call has no baseline and returns None)."""
+    global _prev_cpu
+    now = _cpu_ticks()
+    if now is None:
+        return None
     prev, _prev_cpu = _prev_cpu, now
     if prev is None or now[1] <= prev[1]:
         return None
@@ -146,12 +211,13 @@ def _op_drive() -> str:
 
 
 def _read_headroom() -> Headroom:
-    free = _free_ram_mb()
+    free, total = _ram_mb()
     return Headroom(
         free_ram_mb=free if free is not None else float("inf"),
         ncpu=_ncpu(),
         load=_cpu_load(),
         disk_queue=_disk_queue(_op_drive()),
+        total_ram_mb=total,
     )
 
 

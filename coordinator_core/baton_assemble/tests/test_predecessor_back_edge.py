@@ -32,7 +32,7 @@ from coordinator_core.workstream_complete import _dispatch_has_live_children
 from coordinator_core.test_baton_assemble import (
     _FAKE_OPERATOR_CONFIG,
     _PRED_REL,
-    _REPO_CLAUDE_KLABAUTER_BIN,
+    _REPO_AGENT_KLABAUTER_BIN,
     _ReplayHarness,
 )
 from pathlib import Path
@@ -43,7 +43,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 @pytest.fixture(autouse=True)
 def _stub_operator_config(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
-    monkeypatch.setattr(ba_apply, "_resolve_claude_klabauter_bin", lambda: _REPO_CLAUDE_KLABAUTER_BIN)
+    monkeypatch.setattr(ba_apply, "_resolve_agent_klabauter_bin", lambda: _REPO_AGENT_KLABAUTER_BIN)
 
 
 def test_supersede_stamped_back_edge_is_read_by_wsc_leg_b_as_a_live_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

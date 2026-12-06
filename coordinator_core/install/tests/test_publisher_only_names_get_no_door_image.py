@@ -1,6 +1,6 @@
 """A `PUBLISHER_ONLY_TARGETS` name never gets a native door image: the door
 dials a mirror that does not ship the script, so every call fails -32004. The
-installer reaps a stale image and writes the claude-klabauter-resolving forwarder.
+installer reaps a stale image and writes the agent-klabauter-resolving forwarder.
 
 The set under test is the real one, read from the repo's own resolver.
 """
@@ -42,7 +42,7 @@ def test_publisher_only_names_reap_image_and_only_launchable_get_forwarder(tmp_p
     substrate._write_agent_helper_forwarders(
         target_map, bin_dst, False,
         engine_root=tmp_path / "engine",
-        resolver_module="_resolve_claude_klabauter",
+        resolver_module="_resolve_agent_klabauter",
         publisher_only_names=publisher_only,
         publisher_only_launchable=launchable,
     )
@@ -53,6 +53,6 @@ def test_publisher_only_names_reap_image_and_only_launchable_get_forwarder(tmp_p
         if target in launchable:
             body = dest.read_bytes()
             assert not body.startswith(b"\xcf\xfa"), name
-            assert b"_resolve_claude_klabauter" in body, name
+            assert b"_resolve_agent_klabauter" in body, name
         else:
             assert not dest.exists() and not dest.is_symlink(), name

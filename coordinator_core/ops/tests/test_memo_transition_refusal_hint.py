@@ -1,8 +1,8 @@
 """
-Item 25 (2026-09-26 inbox-blitz claude-klabauter fixes, DoE thread) — the `MutateAbort`
+Item 25 (2026-09-26 inbox-blitz agent-klabauter fixes, DoE thread) — the `MutateAbort`
 `_action()` raises on an unexpected status names a recovery verb instead of
 just refusing. See `state/cross-repo/archive/2026-09-23-coordinator-content-repo-em-memo-
-refusal-recovery-staged-in-claude-klabauter.md`: land the hint naming
+refusal-recovery-staged-in-agent-klabauter.md`: land the hint naming
 `claim-memo-stamp` and `resolve-memo` as the next step
 (`coordinator-content-repo:state/improvement-queue/2026-08-27-memo-inbox-status-open-is-
 not-evidence-of-unactioned.yaml`).

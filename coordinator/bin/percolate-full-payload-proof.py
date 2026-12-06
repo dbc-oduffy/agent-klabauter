@@ -14,7 +14,7 @@ one script, one command, a verdict plus the evidence behind it, not a
 
 WHAT COUNTS AS "REAL" HERE (and what does not)
     `publish.main([])` -- the actual CLI entrypoint, unfiltered (every
-    `claude-klabauter*` row, not one row via `--target`) -- is called
+    `agent-klabauter*` row, not one row via `--target`) -- is called
     IN-PROCESS (not subprocess-spawned) but otherwise completely
     unmodified: every gate `main()` itself dispatches runs for real --
     percolate-root resolution, the REAL (unedited) `percolate-store.yaml`
@@ -69,7 +69,7 @@ TWO-PASS CONVERGENCE PROOF
 
 VERDICT SHAPE
     A single top-line PASS/FAIL, followed by: each pass's `publish.py` exit
-    code; whether every declared `claude-klabauter*` row actually PROCESSED
+    code; whether every declared `agent-klabauter*` row actually PROCESSED
     (§ ROW-COMPLETENESS below) -- a skipped row silently absent from the
     output is a HARD FAIL, never a note under a PASS; whether each end-of-run
     leg (identity check, install-doc-payload check) actually RAN, SKIPPED, or
@@ -91,7 +91,7 @@ ROW-COMPLETENESS (a skipped ROW is the same failure class as a skipped LEG)
     a real run (7 declared rows,
     2 skipped) printed a bare top-line PASS despite the largest row (the
     engine itself) never having been checked at all. `_declared_row_names`
-    derives the expected `claude-klabauter*` set from `load_targets()`'s OWN
+    derives the expected `agent-klabauter*` set from `load_targets()`'s OWN
     resolved rows (never a constant this script maintains), `_parse_
     skipped_row_names` reads every "Skipping {name}" line `publish.py`
     actually printed, and `_processed_rows` independently confirms a row
@@ -165,7 +165,7 @@ SOURCE PIN -- BOTH PASSES PUBLISH FROM THE SAME RESOLVED COMMIT SHA(S)
     published, but never silently invisible either.
 
 WHAT THIS DELIBERATELY DOES NOT COVER
-    - Does not run any real publish against `$HOME/X/claude-klabauter` or
+    - Does not run any real publish against `$HOME/X/agent-klabauter` or
       any other live registry-resolved destination -- scratch only, by
       construction (§ `_rewrite_rows_dest_root`).
     - Does not inspect the working tree's dirtiness at all (see above) --
@@ -200,8 +200,8 @@ from typing import Dict, List, Optional
 
 _BIN_DIR = Path(__file__).resolve().parent
 
-_TOPLEVEL_ROW_NAME = "claude-klabauter-publish-repo-toplevel"
-_ROW_NAME_PREFIX = "claude-klabauter"
+_TOPLEVEL_ROW_NAME = "agent-klabauter-publish-repo-toplevel"
+_ROW_NAME_PREFIX = "agent-klabauter"
 
 _SKIPPING_LINE_RE = re.compile(r"Skipping (\S+?)(?=\.|\s\()")
 
@@ -231,7 +231,7 @@ def _rewrite_rows_dest_root(rows: List[str], scratch_dest_root: Path) -> List[st
     preserving `dest_subdir` and every other field untouched.
 
     The real dest root is derived from the resolved rows THEMSELVES, not a
-    second machine-local call: `claude-klabauter-publish-repo-toplevel`'s
+    second machine-local call: `agent-klabauter-publish-repo-toplevel`'s
     own row has an empty `dest_subdir`, so its resolved `dest` field IS the
     real dest root exactly (§ this repo's own `setup/publish-targets.
     portable` header comment on field shapes). Every other row's `dest` is
@@ -245,7 +245,7 @@ def _rewrite_rows_dest_root(rows: List[str], scratch_dest_root: Path) -> List[st
     REAL installed `machine-local` reader (not this repo's forwarder;
     `${COORDINATOR_SETTINGS_HOME}/bin/machine-local`) honors
     `MACHINE_LOCAL_REGISTRY_DIR` (confirmed: pointing it at an empty
-    scratch dir made `publish.mirrors.claude_klabauter.path` resolve
+    scratch dir made `publish.mirrors.agent_klabauter.path` resolve
     "not found" instead of the real path) but does NOT honor a per-key
     `MACHINE_LOCAL_<KEY>` override (confirmed: still returned the real
     path with one set) -- so a whole-registry-dir override would also have
@@ -254,7 +254,7 @@ def _rewrite_rows_dest_root(rows: List[str], scratch_dest_root: Path) -> List[st
     a second, parallel, drift-prone registry-authoring surface this
     function's simpler row-rewrite avoids entirely.
 
-    Raises `RuntimeError` if no row named `claude-klabauter-publish-repo-
+    Raises `RuntimeError` if no row named `agent-klabauter-publish-repo-
     toplevel` is present in `rows` -- the real-dest-root derivation has no
     fallback; this is a loud abort, not a guess.
     """
@@ -606,6 +606,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = build_arg_parser().parse_args(argv)
 
     pin_module = _load_publish_module()
+    pin_module._bootstrap_engine()
 
     from percolate.targets import load_targets as _real_load_targets_for_pin
 

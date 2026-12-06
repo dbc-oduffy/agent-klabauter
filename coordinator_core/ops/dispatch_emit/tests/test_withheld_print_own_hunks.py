@@ -106,6 +106,29 @@ def test_attribution_error_prints_typed_never_the_tree(repo, monkeypatch):
     assert _prints(repo)["shared.py"] == {"kind": "co_tenant", "owner": "peer-run"}
 
 
+def _path_absent_from_head(repo):
+    (repo / "new.py").write_bytes(b"own\npeer\n")
+
+
+def test_no_diff_with_an_own_print_returns_the_own_print(repo, monkeypatch):
+    _owner(monkeypatch, "peer-run")
+    _path_absent_from_head(repo)
+    (repo / REL / "write_prints.json").write_text(json.dumps({"new.py": blob_sha(b"own\n")}), encoding="utf-8")
+
+    _record_withheld_prints(repo, REL, {"new.py": "run-dirt-uncommitted"}, [])
+
+    assert _prints(repo)["new.py"] == blob_sha(b"own\n")
+
+
+def test_no_diff_without_an_own_print_stays_typed(repo, monkeypatch):
+    _owner(monkeypatch, "peer-run")
+    _path_absent_from_head(repo)
+
+    _record_withheld_prints(repo, REL, {"new.py": "run-dirt-uncommitted"}, [])
+
+    assert _prints(repo)["new.py"] == {"kind": "co_tenant", "owner": "peer-run"}
+
+
 def test_owner_lookup_failure_falls_back_to_the_tree(repo, monkeypatch):
     def boom(*a, **k):
         raise OSError("index unreadable")

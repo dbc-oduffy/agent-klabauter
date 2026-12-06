@@ -21,6 +21,7 @@ from coordinator_core.ops.dispatch_emit.em_only_act import row_is_em_performed
 
 EM_OWED_TEST_CRITERION_FIELD = "em_owed_test_criterion"
 UE_AUTOMATION_KIND = "ue-automation"
+EM_DISCHARGED_KIND = "em-discharged"
 _PASSED_STATE = "Success"
 
 
@@ -41,13 +42,31 @@ def declared_test_criterion(rows: Iterable[Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
-def em_owed_test_criterion(rows: Iterable[Any], written_paths: Iterable[str]) -> Optional[Dict[str, Any]]:
-    """``declared_test_criterion`` when no written path is a ``.py`` file, else None: a Python change
-    keeps the ``tests_not_run`` halt."""
+def discharged_em_row(rows: Iterable[Any], em_discharges: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """``{row, kind, tests}`` for the first em-performed row recorded in ``em_discharges``
+    (``plan_tasks_mutate.read_em_discharges``) with a non-empty string ``evidence``, else None.
+    ``kind`` is ``em-discharged``; ``tests`` is empty."""
+    if not isinstance(em_discharges, dict) or not em_discharges:
+        return None
+    for raw in rows or ():
+        if not isinstance(raw, dict) or not row_is_em_performed(raw):
+            continue
+        entry = em_discharges.get(str(raw.get("id")))
+        evidence = entry.get("evidence") if isinstance(entry, dict) else None
+        if isinstance(evidence, str) and evidence.strip():
+            return {"row": raw.get("id"), "kind": EM_DISCHARGED_KIND, "tests": []}
+    return None
+
+
+def em_owed_test_criterion(
+    rows: Iterable[Any], written_paths: Iterable[str], em_discharges: Optional[Dict[str, Any]] = None
+) -> Optional[Dict[str, Any]]:
+    """``declared_test_criterion``, else ``discharged_em_row`` over ``em_discharges``, when no written
+    path is a ``.py`` file; else None: a Python change keeps the ``tests_not_run`` halt."""
     for p in written_paths or ():
         if isinstance(p, str) and PurePosixPath(p.replace("\\", "/")).suffix.lower() == ".py":
             return None
-    return declared_test_criterion(rows)
+    return declared_test_criterion(rows) or discharged_em_row(rows, em_discharges)
 
 
 def parse_ue_automation_report(index_json: Path, tests: List[str]) -> Dict[str, Any]:

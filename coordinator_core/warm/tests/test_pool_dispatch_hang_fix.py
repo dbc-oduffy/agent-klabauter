@@ -87,7 +87,7 @@ def test_saturated_pool_replies_at_the_deadline_with_occupancy_and_never_runs(tm
         elapsed = time.monotonic() - t0
 
         assert elapsed < _DEADLINE + 5.0
-        assert out["error"]["code"] == server.INTERNAL_ERROR
+        assert out["error"]["code"] == server.POOL_NOT_STARTED_ERROR
         assert out["error"]["code"] != server.WARM_DISPATCH_INDETERMINATE
         diagnosis = out["error"]["data"]["diagnosis"]
         assert diagnosis["phase"] == "queued"

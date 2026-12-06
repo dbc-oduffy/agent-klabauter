@@ -28,9 +28,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Mapping, Optional
 
-BLOCKER_KINDS = ("run_end", "run_landed", "file_state", "oracle_check", "remote_run")
+BLOCKER_KINDS = ("run_end", "run_landed", "file_state", "oracle_check", "remote_run", "commit_landed")
 RESUME_ACTIONS = ("refire", "close_landed", "notify")
 ON_BLOCKER_DEAD = ("surface", "proceed")
+
+#: Default policy for a blocker whose owner is gone. An explicit surface policy can hold the waiter.
+DEAD_POLICY = "proceed"
+
+#: Source tag of the spool entries `resume_halted_holders` writes.
+HOLDER_SOURCE = "stage-wait-holder"
 
 #: Seconds a parked stage may wait for its blockers; past it the baseline refusal applies.
 STAGE_WAIT_DEADLINE_S = 7200.0
@@ -116,6 +122,7 @@ def read(root: Path, run_id: str) -> Optional[dict]:
     if not isinstance(record, dict):
         return None
     record["typed_blockers"] = typed_blockers(record)
+    record["on_blocker_dead"] = DEAD_POLICY
     return record
 
 
@@ -178,15 +185,15 @@ def park(
     A blocker is a run-id string (a `run_end` blocker) or a `{kind, ref, ...}` mapping with `kind` in
     `BLOCKER_KINDS`. The record keeps `typed_blockers` (the objects) and `blockers` (their refs, for
     readers that test run-id membership). `resume_action` (`RESUME_ACTIONS`, default `refire`) and
-    `on_blocker_dead` (`ON_BLOCKER_DEAD`, default `surface`) are record-level; a repeat park that omits
-    one keeps the prior value.
+    `on_blocker_dead` (a value of `ON_BLOCKER_DEAD`, validated, always stored as `proceed`) are record-level;
+    a repeat park that omits `resume_action` keeps the prior value.
 
     A repeat park of a still-waiting run replaces the blocker set and keeps the first deadline, so
     re-attempts never extend the bound. `session_id` receives the start notice. `last_activity` maps a
     blocker ref to its last-activity epoch; the record carries it as ISO UTC under `last_activity`, so a
     reader tells a live blocker from a dead one without the stage stamp. `sizing_rel` is the refire's
     sizing when the waiter's own token record is gone (a halted run discards it); `reason` tags a park
-    that is not a stage-write overlap (`co-tenant-wait`). Both are omitted from the record when empty."""
+    that is not a stage-write overlap (`co-tenant-wait`, `verdict-pin-wait`). Both are omitted from the record when empty."""
     path = _path(root, run_id)
     normalised = [n for n in (_normalise_blocker(b) for b in blockers) if n is not None]
     unique = {(b["kind"], b["ref"]): b for b in normalised}
@@ -208,7 +215,7 @@ def park(
             "blockers": names,
             "typed_blockers": typed,
             "resume_action": resume_action or (prior or {}).get("resume_action") or RESUME_ACTIONS[0],
-            "on_blocker_dead": on_blocker_dead or (prior or {}).get("on_blocker_dead") or ON_BLOCKER_DEAD[0],
+            "on_blocker_dead": DEAD_POLICY,
             "writes": sorted({w for w in writes if isinstance(w, str)}),
             "session_id": session_id,
             "parked_at": prior["parked_at"] if keep else stamp,
@@ -299,18 +306,38 @@ def _wake_one(root: Path, path: Path, ended_run_id: str) -> Optional[dict]:
         return None
     if not isinstance(record, dict) or record.get("started"):
         return None
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
     typed = typed_blockers(record)
-    hit = [b for b in typed if b["ref"] == ended_run_id and b["kind"] in _END_KINDS]
+    hit = [
+        b for b in typed
+        if b["kind"] in _END_KINDS
+        and (b["ref"] == ended_run_id or blocker_check.spool_minted_run(root, b["ref"]) == ended_run_id)
+    ]
     if not hit:
         return None
-    cleared = [b for b in hit if b["kind"] == "run_end" or _landed_cleared(root, b["ref"])]
+    cleared = [b for b in hit if b["kind"] == "run_end" or _landed_cleared(root, ended_run_id)]
     if not cleared:
         return None
+    return _drop_cleared(root, path, record, typed, cleared)
+
+
+def _drop_cleared(root: Path, path: Path, record: dict, typed: list, cleared: list) -> Optional[dict]:
+    """Remove `cleared` from the record's blockers; start the record when none are left and return it."""
+    record.setdefault("recovery_blockers", typed)
     left = [b for b in typed if not any(b is c for c in cleared)]
     record["typed_blockers"] = left
     record["blockers"] = sorted({b["ref"] for b in left})
     if left:
         _write_quiet(path, record)
+        return None
+    return _start_cleared(root, path, record)
+
+
+def _start_cleared(root: Path, path: Path, record: dict) -> Optional[dict]:
+    """Start a cleared waiter and return it only when its legacy resume action is still needed."""
+    recovery = _admit_halted_waiter(root, record)
+    if recovery is False:
         return None
     if not _claim_start(path):
         return None
@@ -318,7 +345,259 @@ def _wake_one(root: Path, path: Path, ended_run_id: str) -> Optional[dict]:
     record["started"] = True
     record["started_at"] = time.time()
     _write_quiet(path, record)
-    return record
+    return record if recovery is None else None
+
+
+def _admit_halted_waiter(root: Path, record: dict) -> Optional[bool]:
+    """Use shared admission for a halted waiter. None leaves other wake actions with their caller."""
+    from coordinator_core.ops.dispatch_emit import halted_run, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if record.get("resume_action", "refire") != "refire":
+        return None
+    run_id = record["run_id"]
+    try:
+        marker = halted_run.read_strict(record_dir(root, run_id)) or {}
+    except (OSError, ValueError):
+        return False
+    if marker.get("status") != halted_run.STATUS_HALTED:
+        return None
+    sizing = marker.get("sizing_rel") or record.get("sizing_rel")
+    if not isinstance(sizing, str) or not sizing:
+        return None
+    if run_token.escrowed(root, run_id) is not None:
+        return None
+    witness = _holder_witness(root, run_id, marker.get("halted"))
+    if witness is None:
+        return False
+    return _spool_holder_recovery(
+        root, run_id, sizing, 1, source=HOLDER_SOURCE, reason="stage-wait: waiter dependencies cleared",
+        witness=witness,
+    )
+
+
+def sweep_terminal(root: Path) -> list[dict]:
+    """Start every un-started waiter whose blockers `blocker_check.evaluate` already reads `cleared`.
+
+    Covers a blocker that ended with no wake call (its record gone before the waiter parked, or removed by a
+    path that never woke). Only a `cleared` verdict drops a blocker; `live`, `dead` and `pending` stay for
+    `stranded_wait`. Returns the started waiters, each once; stat/json reads and record writes only, no
+    drain, spawn or sleep. Never raises for a bad record: it is skipped."""
+    directory = _wait_dir(root)
+    if directory is None:
+        return []
+    try:
+        names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))
+    except OSError:
+        return []
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
+    woken: list[dict] = []
+    for name in names:
+        path = directory / name
+        with _lock, _record_lock(path):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(record, dict) or record.get("started"):
+                continue
+            typed = typed_blockers(record)
+            cleared = []
+            for blocker in typed:
+                try:
+                    if blocker_check.evaluate(Path(root), blocker).cleared:
+                        cleared.append(blocker)
+                except Exception:  # noqa: BLE001 -- an unreadable blocker stays parked
+                    continue
+            if not cleared:
+                continue
+            started = _drop_cleared(root, path, record, typed, cleared)
+        if started is not None:
+            woken.append(started)
+    return woken
+
+
+def recovery_blockers(wait: Mapping) -> list[dict]:
+    """Return the full wait predicate, including blockers already dropped by a wake pass."""
+    saved = wait.get("recovery_blockers")
+    if isinstance(saved, list):
+        return saved
+    return typed_blockers(wait)
+
+
+def recovery_witness(root: Path, run_id: str, blockers: list[dict]) -> Optional[dict]:
+    """Read every predicate again and bind any landing receipt to its observed SHA."""
+    from coordinator_core.ops.dispatch_emit import blocker_check, halted_run, halted_run_landed
+    from coordinator_core.ops.dispatch_emit.ask_contract import SAME_REASON_REHALT, record_dir
+
+    try:
+        marker = halted_run.read_strict(record_dir(root, run_id)) or {}
+    except (OSError, ValueError):
+        return None
+    if marker.get("halted") == SAME_REASON_REHALT:
+        return None
+    if marker.get(halted_run_landed.PENDING_ORACLE_FIELD) and not halted_run_landed._oracle_clearance(run_id, marker):
+        return None
+    evidence = []
+    for blocker in blockers:
+        if not isinstance(blocker, dict) or blocker.get("kind") not in BLOCKER_KINDS:
+            return None
+        try:
+            verdict = blocker_check.evaluate(root, blocker)
+        except (OSError, ValueError):
+            return None
+        if not verdict.cleared:
+            return None
+        proof = {"blocker": blocker}
+        if blocker["kind"] in ("run_landed", "commit_landed"):
+            sha = verdict.payload.get("sha")
+            if not isinstance(sha, str) or not sha:
+                return None
+            proof["sha"] = sha
+        evidence.append(proof)
+    return {"kind": "stage_wait_cleared", "ref": run_id, "blockers": evidence} if evidence else None
+
+
+def _holder_witness(root: Path, run_id: str, halt_kind: Optional[str]) -> Optional[dict]:
+    """Verify a halted run's typed dependency or its durable pause remedy."""
+    from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run, halted_run_landed
+    from coordinator_core.ops.dispatch_emit.ask_contract import SAME_REASON_REHALT, record_dir
+
+    marker = halted_run._read(record_dir(root, run_id)) or {}
+    if SAME_REASON_REHALT in (halt_kind, marker.get("halted")):
+        return None
+    oracle = None
+    if marker.get(halted_run_landed.PENDING_ORACLE_FIELD):
+        oracle = halted_run_landed._oracle_clearance(run_id, marker)
+        if oracle is None:
+            return None
+    wait = read(root, run_id)
+    if wait:
+        blockers = recovery_blockers(wait)
+        witness = recovery_witness(root, run_id, blockers)
+        if witness is not None and oracle is None and len(blockers) == 1:
+            blocker = blockers[0]
+            if blocker["kind"] == "run_landed" and blocker.keys() == {"kind", "ref"}:
+                return {**blocker, "sha": witness["blockers"][0]["sha"]}
+        return witness
+    clearance = oracle or halt_pauses.halt_clearance(root, run_id, halt_kind)
+    if clearance:
+        return clearance
+    from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
+
+    recorded_kind = marker.get("halted")
+    if (marker.get("status") == halted_run.STATUS_HALTED and recorded_kind not in CAUSE_CLEARED
+            and recorded_kind != "review_blocked"):
+        return {"kind": "run_ended", "ref": run_id}
+    return None
+
+
+def _spool_holder_recovery(
+    root: Path, run_id: str, sizing_rel: str, attempt: int, *, source: str, reason: str, witness: dict,
+) -> bool:
+    """Submit a typed clearance with the C0 delivery identity to shared admission."""
+    from coordinator_core.lifecycle import main_worktree_root
+    from coordinator_core.ops.dispatch_emit import pending_oracle, unlanded_ask
+
+    repo = Path(main_worktree_root(root)).resolve()
+    if not (repo / sizing_rel).resolve().is_relative_to(repo):
+        return False
+    info = unlanded_ask._sizing_info(repo, sizing_rel)
+    if info is None or unlanded_ask.landed_work(repo, run_id, info["plan"]) is not False:
+        return False
+    delivery = info["delivery"]
+    if not isinstance(delivery, str) or not delivery:
+        return False
+    return pending_oracle.spool_refire(
+        repo, run_id, sizing_rel, attempt, source=source, reason=reason, queued=True,
+        recovery_event={"repo": str(repo), "delivery_id": delivery, "clearing_witness": witness},
+    )
+
+
+def resume_halted_holders(root: Path, now: Optional[float] = None) -> list[dict]:
+    """Resume halted holders whose typed wait records prove clearance, or release an uncontended waiter."""
+    from coordinator_core.ops.dispatch_emit import (
+        blocker_check, halt_pauses, pause_resume,
+    )
+
+    directory = _wait_dir(root)
+    if directory is None:
+        return []
+    try:
+        names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))
+    except OSError:
+        return []
+    waiting = []
+    for name in names:
+        record = read(root, name[: -len(".json")])
+        if record is None or record.get("started") or record.get("status") == "attention":
+            continue
+        refs = sorted({
+            b["ref"] for b in typed_blockers(record)
+            if b["kind"] in _END_KINDS and not b["ref"].startswith(blocker_check.SPOOL_REF_PREFIX)
+        })
+        if refs:
+            waiting.append((directory / name, refs))
+    if not waiting:
+        return []
+    pauses = {p.run_id: p for p in halt_pauses.open_pauses(root)}
+    actions: list[dict] = []
+    for path, refs in waiting:
+        for ref in refs:
+            pause = pauses.get(ref)
+            released = _release_uncontended(root, path, ref, pause, pause_resume)
+            if released is not None:
+                actions.append(released)
+                continue
+            if pause is None or not pause.sizing_rel:
+                continue
+            verdict = blocker_check._run_end(root, ref)
+            if verdict.state != blocker_check.LIVE or not verdict.payload.get("sizing_rel"):
+                continue
+            witness = _holder_witness(root, ref, pause.halt_kind)
+            if witness is None:
+                continue
+            with _lock, _record_lock(path):
+                record = read(root, path.stem)
+                if record is None or record.get("started") or ref not in (record.get("blockers") or ()):
+                    continue
+                counts = dict(record.get("holder_refires") or {})
+                done = int(counts.get(ref, 0))
+                if _spool_holder_recovery(
+                    root, ref, pause.sizing_rel, done + 1, source=HOLDER_SOURCE,
+                    reason=f"stage-wait: holder {pause.halt_kind}", witness=witness,
+                ):
+                    counts[ref] = done + 1
+                    record["holder_refires"] = counts
+                    _write_quiet(path, record)
+                    actions.append({"waiter": path.stem, "owner": ref, "action": "holder-resume", "attempt": done + 1})
+    return actions
+
+
+def _release_uncontended(root: Path, path: Path, ref: str, pause: object, pause_resume: object) -> Optional[dict]:
+    """Drop holder `ref` from the wait at `path` when it is dead (or the wait is a `co-tenant-wait` on a paused
+    holder) and `pause_resume.wait_released` finds the waiter's writes uncontended; the waiter starts when no
+    blocker is left. Returns the `release-uncontended` action, or None when the wait stays."""
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
+    with _lock, _record_lock(path):
+        record = read(root, path.stem)
+        if record is None or record.get("started") or ref not in (record.get("blockers") or ()):
+            return None
+        dead = blocker_check._run_end(root, ref).state == blocker_check.DEAD
+        if not (dead or (pause is not None and record.get("reason") == "co-tenant-wait")):
+            return None
+        if not pause_resume.wait_released(root, path.stem, record.get("writes")):  # type: ignore[attr-defined]
+            return None
+        typed = typed_blockers(record)
+        gone = [b for b in typed if b["ref"] == ref and b["kind"] in _END_KINDS]
+        record["proceeded_without"] = sorted({*(record.get("proceeded_without") or ()), ref})
+        woken = _drop_cleared(root, path, record, typed, gone)
+    acted = {"waiter": path.stem, "owner": ref, "action": "release-uncontended"}
+    if woken is not None:
+        acted["woken"] = woken
+    return acted
 
 
 def _write_quiet(path: Path, record: dict) -> None:

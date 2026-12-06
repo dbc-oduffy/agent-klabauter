@@ -181,13 +181,17 @@ Negative-spec:
 
 from __future__ import annotations
 
+import json
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
 
 from coordinator_core.ipc import register_op
 from coordinator_core.group_em import baseline as group_em_baseline
+from coordinator_core.group_em import box_registry as group_em_box_registry
+from coordinator_core.group_em import box_transport as group_em_box_transport
 from coordinator_core.group_em import human_entry as group_em_human_entry
 from coordinator_core.group_em import nomination as group_em_nomination
 from coordinator_core.group_em import read_pass as group_em_read_pass
@@ -195,6 +199,8 @@ from coordinator_core.group_em import send_pass as group_em_send_pass
 from coordinator_core.group_em import teammates as group_em_teammates
 from coordinator_core.group_em import watch_heartbeat as group_em_watch_heartbeat
 from coordinator_core.hooks.support import next_move_ledger
+from coordinator_core.session import machinery_paths
+from coordinator_core.session.claimed_write import append_claimed_line
 
 
 #: Exit code `group-em-enter.py` returns for a refusal with reason GROUP-EM-NOT-HUMAN-ENTERED.
@@ -321,7 +327,7 @@ def _run_baseline(
 ) -> tuple[Optional[dict], Optional[str]]:
     """Diff the ENUMERATED PEER SET -- never the candidate roster.
 
-    The population this leg tracks is "every peer session in this repo", not
+    The population this leg tracks is "every eligible peer session on this box", not
     "the peers currently eligible to be nudged". Feeding it the roster (as
     this leg did until 2026-08-30) makes `exited` mean "stopped being a
     paused candidate", so a peer that merely resumed work is reported as
@@ -359,7 +365,7 @@ def _run_baseline(
 
 
 def _run_teammates(
-    repo_root: str, caller_session_id: str
+    repo_root: str, caller_session_id: Optional[str], box_sessions: Optional[list[dict]] = None
 ) -> tuple[Optional[dict], Optional[str]]:
     """Assert the Group-EM's STANDING TEAMMATE obligation -- see
     `group_em.teammates` for the evidence rule (a dispatch record, never a
@@ -374,7 +380,7 @@ def _run_teammates(
     watcher" disappear exactly when something else has already gone wrong.
     """
     try:
-        return group_em_teammates.presence(repo_root, caller_session_id), None
+        return group_em_teammates.presence(repo_root, caller_session_id, box_sessions), None
     except Exception as exc:  # noqa: BLE001
         return None, _leg_error(exc)
 
@@ -490,6 +496,126 @@ def build_standing(nomination: Optional[dict], session_id: Optional[str], error:
     return standing
 
 
+RELEASE_NOTICE_OUTCOME = "release_notice"
+
+_remote_send_threads: list[threading.Thread] = []
+
+
+def _release_text(holder: str, box_id: str) -> str:
+    return (
+        f"Group EM standing moved to {holder} on box {box_id}. "
+        "Release your watch: stop your fleet-watch tick and stand down."
+    )
+
+
+def _release_rows(nomination: dict) -> list[dict]:
+    """Live displaced sessions owed the notice: `displaced`, then each `displaced_others` row."""
+    rows: list[dict] = []
+    seen: set[tuple] = set()
+    candidates = [nomination.get("displaced")] + list(nomination.get("displaced_others") or [])
+    for row in candidates:
+        if not isinstance(row, dict) or row.get("live") is not True:
+            continue
+        sid = row.get("session_id")
+        if not machinery_paths.safe_session_id(sid) or sid == nomination.get("holder"):
+            continue
+        key = (row.get("box_id"), sid)
+        if key not in seen:
+            seen.add(key)
+            rows.append(row)
+    return rows
+
+
+def _append_send_log(repo_root: str, caller_session_id: str, record: dict) -> None:
+    path = group_em_send_pass.send_log_path(repo_root, caller_session_id)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        append_claimed_line(path, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+    except OSError:
+        pass
+
+
+def _remote_send_outcome(box: dict, sid: str, text: str, caller_session_id: str, local_box: str) -> dict:
+    outcome = group_em_box_transport.send_outcome(
+        box, sid, text, from_session=caller_session_id, from_box=local_box
+    )
+    if outcome["enqueued"]:
+        return {"status": "delivered"}
+    return {"status": "owed", "reason": outcome.get("reason") or "not_sent"}
+
+
+def _queue_remote_release(
+    repo_root: str, caller_session_id: str, box: dict, sid: str, text: str, local_box: str
+) -> None:
+    def _run() -> None:
+        outcome = _remote_send_outcome(box, sid, text, caller_session_id, local_box)
+        _append_send_log(
+            repo_root,
+            caller_session_id,
+            {
+                "outcome": RELEASE_NOTICE_OUTCOME,
+                "to_session": sid,
+                "box_id": box.get("box_id"),
+                "at": time.time(),
+                **outcome,
+            },
+        )
+
+    thread = threading.Thread(target=_run, name="release-notice-send", daemon=False)
+    _remote_send_threads[:] = [t for t in _remote_send_threads if t.is_alive()]
+    _remote_send_threads.append(thread)
+    thread.start()
+
+
+def _deliver_release_notice(
+    repo_root: str, caller_session_id: str, row: dict, local_box: str, boxes: list[dict]
+) -> dict:
+    sid = row["session_id"]
+    box_id = row.get("box_id") or local_box
+    text = _release_text(caller_session_id, local_box)
+    if box_id == local_box:
+        from coordinator_core.ops import group_em_box_federation
+
+        reply = group_em_box_federation._groupem_box_send(
+            {"local": True, "to_session": sid, "text": text}
+        )
+        if isinstance(reply, dict) and reply.get("sent") is True:
+            return {"session_id": sid, "box_id": box_id, "status": "delivered", "handoff": reply.get("handoff")}
+        reason = (reply or {}).get("reason") or (reply or {}).get("error") or "not_sent"
+        return {"session_id": sid, "box_id": box_id, "status": "owed", "reason": reason}
+    box = next((b for b in boxes if b.get("box_id") == box_id), None)
+    if box is None:
+        return {"session_id": sid, "box_id": box_id, "status": "owed", "reason": "unknown_box"}
+    _queue_remote_release(repo_root, caller_session_id, box, sid, text, local_box)
+    return {"session_id": sid, "box_id": box_id, "status": "queued"}
+
+
+def _release_notices(repo_root: str, caller_session_id: str, nomination: dict, standing: dict) -> None:
+    """Deliver the release-watch notice to every live displaced session and report each beside
+    `displaced_holder`; a remote send is queued off the reply path, never awaited."""
+    if not isinstance(nomination, dict) or not nomination.get("claimed") or nomination.get("already_held"):
+        return
+    try:
+        rows = _release_rows(nomination)
+        if not rows:
+            return
+        local_box = group_em_box_registry.local_box_id()
+        boxes = group_em_box_registry.read_boxes()
+        notices = [
+            _deliver_release_notice(repo_root, caller_session_id, row, local_box, boxes) for row in rows
+        ]
+    except Exception as exc:  # noqa: BLE001 -- degrade-never-raise per module docstring
+        standing["release_notice_error"] = _leg_error(exc)
+        return
+    primary = nomination.get("displaced") or {}
+    first = [n for n in notices if n["session_id"] == primary.get("session_id")]
+    if first:
+        standing["displaced_holder_notice"] = first[0]
+    others = [n for n in notices if not first or n is not first[0]]
+    if others:
+        standing["displaced_others_notices"] = others
+
+
 @register_op("groupem.enter")
 def _group_em_enter(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "groupem.enter" handler.
@@ -596,12 +722,28 @@ def _group_em_enter(params: dict, repo_root: Optional[Path] = None) -> dict:
     if group_em_refused:
         return result
 
+    if caller_session_id:
+        _release_notices(target_root, caller_session_id, nomination_value, result["standing"])
+
     try:
-        agents: Optional[list] = group_em_read_pass.fetch_live_agents(
-            Path(target_root), raise_on_failure=True, raise_on_empty_snapshot=True
+        box_sessions: Optional[list] = group_em_read_pass.fetch_live_agents(
+            Path(target_root), box_wide=True, raise_on_failure=True, raise_on_empty_snapshot=True
         )
     except Exception:  # noqa: BLE001
-        agents = None
+        box_sessions = None
+
+    agents = None if box_sessions is None else [
+        row for row in box_sessions
+        if not group_em_read_pass.is_eval_sandbox_peer(row)
+        and not (
+            row.get("provider") == "codex"
+            and (
+                row.get("role") == "subagent"
+                or row.get("parentSessionId")
+                or not machinery_paths.safe_session_id(row.get("sessionId"))
+            )
+        )
+    ]
 
     roster, roster_excluded, roster_error = _run_roster_and_excluded(
         target_root, caller_session_id, agents
@@ -616,7 +758,7 @@ def _group_em_enter(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     _leg(result, "digest", _run_digest(target_root, roster, caller_session_id))
 
-    _leg(result, "teammates", _run_teammates(target_root, caller_session_id))
+    _leg(result, "teammates", _run_teammates(target_root, caller_session_id, box_sessions))
 
     if caller_session_id:
         stamp_error = _stamp_entry_heartbeat(

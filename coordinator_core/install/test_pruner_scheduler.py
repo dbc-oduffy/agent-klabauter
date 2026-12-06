@@ -20,6 +20,18 @@ def _env(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _launchctl(monkeypatch):
+    calls: list[tuple[str, ...]] = []
+
+    def fake(*args):
+        calls.append(args)
+        return subprocess.CompletedProcess(args=["launchctl", *args], returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(ps, "_run_launchctl", fake)
+    return calls
+
+
 @pytest.fixture
 def fake_home(monkeypatch, tmp_path):
     home = tmp_path / "home"
@@ -57,7 +69,7 @@ class TestFileBased:
         with mock.patch.object(ps, "_IS_WINDOWS", False), mock.patch.object(ps.sys, "platform", "darwin"):
             assert ps.register_pruner_task(tmp_path, python_exe="/x/py") is True
         data = plistlib.loads((fake_home / "Library/LaunchAgents/com.coordinator.pruner.plist").read_bytes())
-        log = fake_home / ".coordinator-claude-settings" / "logs" / "pruner.log"
+        log = fake_home / ".agent-coordinator-settings" / "logs" / "pruner.log"
         assert data["StandardOutPath"] == data["StandardErrorPath"] == str(log)
         assert log.parent.is_dir()
 
@@ -74,7 +86,7 @@ class TestFileBased:
         with mock.patch.object(ps, "_IS_WINDOWS", False), mock.patch.object(ps.sys, "platform", "linux"):
             ps.register_pruner_task(tmp_path, python_exe="/x/py")  # return value depends on symlink privilege
         text = (fake_home / ".config/systemd/user/coordinator-pruner.service").read_text()
-        log = fake_home / ".coordinator-claude-settings" / "logs" / "pruner.log"
+        log = fake_home / ".agent-coordinator-settings" / "logs" / "pruner.log"
         assert f"StandardOutput=append:{log}\n" in text and f"StandardError=append:{log}\n" in text
 
     def test_log_honours_the_settings_home_override(self, fake_home, tmp_path, monkeypatch):
@@ -119,11 +131,125 @@ class TestFileBased:
             assert ps.unregister_pruner_task() is True
         assert sampler.read_bytes() == b"sampler"
 
+    def test_plist_runs_the_engine_interpreter_not_the_installer_interpreter(self, fake_home, tmp_path):
+        engine_py = str(tmp_path / "framework" / "bin" / "python3.14")
+        with mock.patch.object(ps, "_IS_WINDOWS", False), mock.patch.object(ps.sys, "platform", "darwin"), \
+                mock.patch.object(ps.sys, "executable", "/opt/homebrew/bin/python3"), \
+                mock.patch(
+                    "coordinator_core.install.uninstall_engine_install.resolve_engine_interpreter",
+                    return_value=engine_py,
+                ):
+            assert ps.register_pruner_task(tmp_path) is True
+        data = plistlib.loads((fake_home / "Library/LaunchAgents/com.coordinator.pruner.plist").read_bytes())
+        assert data["ProgramArguments"][0] == engine_py
+
+    def test_no_interpreter_holding_the_engine_registers_nothing(self, fake_home, tmp_path, capsys):
+        with mock.patch.object(ps, "_IS_WINDOWS", False), mock.patch.object(ps.sys, "platform", "darwin"), \
+                mock.patch(
+                    "coordinator_core.install.uninstall_engine_install.resolve_engine_interpreter",
+                    return_value=None,
+                ):
+            assert ps.register_pruner_task(tmp_path) is False
+        assert not (fake_home / "Library/LaunchAgents/com.coordinator.pruner.plist").exists()
+        assert "no interpreter holding coordinator_core" in capsys.readouterr().out
+
+    def test_plist_resolution_end_to_end_picks_the_stamped_interpreter_holding_coordinator_core(
+        self, fake_home, tmp_path, monkeypatch
+    ):
+        from coordinator_core.install import engine_interpreter
+
+        def prefix(name, minor):
+            bin_dir, site = tmp_path / name / "bin", tmp_path / name / "lib" / f"python{minor}" / "site-packages"
+            bin_dir.mkdir(parents=True)
+            site.mkdir(parents=True)
+            exe = bin_dir / f"python{minor}"
+            exe.write_text("")
+            exe.chmod(0o755)
+            return exe, site
+
+        installer_exe, _ = prefix("installer", "3.13")
+        engine_exe, engine_site = prefix("engine", "3.14")
+        (engine_site / "__editable__.coordinator_core-0.1.0.pth").write_text("/repo\n")
+        monkeypatch.setenv("COORDINATOR_UNINSTALL_INTERPRETERS", os.pathsep.join([str(installer_exe), str(engine_exe)]))
+        monkeypatch.setattr(engine_interpreter, "stamp", lambda home=None: (3, 14))
+        with mock.patch.object(ps, "_IS_WINDOWS", False), mock.patch.object(ps.sys, "platform", "darwin"), \
+                mock.patch.object(ps.sys, "executable", str(installer_exe)):
+            assert ps.register_pruner_task(tmp_path) is True
+        data = plistlib.loads((fake_home / "Library/LaunchAgents/com.coordinator.pruner.plist").read_bytes())
+        assert data["ProgramArguments"][0] == str(engine_exe)
+
+    def test_unregister_boots_the_job_out_before_unlinking_the_plist(self, fake_home, tmp_path, _launchctl):
+        plist = fake_home / "Library/LaunchAgents/com.coordinator.pruner.plist"
+        seen_at_bootout = {}
+
+        def fake(*args):
+            _launchctl.append(args)
+            seen_at_bootout["plist_present"] = plist.exists()
+            return subprocess.CompletedProcess(args=["launchctl", *args], returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(ps, "_IS_WINDOWS", False), mock.patch.object(ps.sys, "platform", "darwin"):
+            ps.register_pruner_task(tmp_path, python_exe="/x/py")
+            with mock.patch.object(ps, "_run_launchctl", fake):
+                assert ps.unregister_pruner_task() is True
+        assert _launchctl[-1] == ("bootout", f"gui/{os.getuid()}/{ps.PLIST_LABEL}")
+        assert seen_at_bootout["plist_present"] is True
+        assert not plist.exists()
+
+    def test_unregister_without_a_plist_runs_no_launchctl(self, fake_home, _launchctl):
+        with mock.patch.object(ps, "_IS_WINDOWS", False), mock.patch.object(ps.sys, "platform", "darwin"):
+            assert ps.unregister_pruner_task() is True
+        assert _launchctl == []
+
+    def test_a_job_launchd_does_not_know_is_success(self, fake_home, tmp_path, monkeypatch):
+        with mock.patch.object(ps, "_IS_WINDOWS", False), mock.patch.object(ps.sys, "platform", "darwin"):
+            ps.register_pruner_task(tmp_path, python_exe="/x/py")
+            monkeypatch.setattr(
+                ps, "_run_launchctl",
+                lambda *a: subprocess.CompletedProcess(a, 3, "", "Boot-out failed: 3: No such process"),
+            )
+            assert ps.unregister_pruner_task() is True
+        assert not (fake_home / "Library/LaunchAgents/com.coordinator.pruner.plist").exists()
+
+    def test_a_failed_bootout_is_cannot_reverse_safely_and_still_unlinks(self, fake_home, tmp_path, monkeypatch, capsys):
+        with mock.patch.object(ps, "_IS_WINDOWS", False), mock.patch.object(ps.sys, "platform", "darwin"):
+            ps.register_pruner_task(tmp_path, python_exe="/x/py")
+            monkeypatch.setattr(
+                ps, "_run_launchctl", lambda *a: subprocess.CompletedProcess(a, 5, "", "Input/output error")
+            )
+            assert ps.unregister_pruner_task() is False
+        err = capsys.readouterr().err
+        assert f"cannot-reverse-safely" in err and f"launchctl bootout gui/{os.getuid()}/{ps.PLIST_LABEL}" in err
+        assert not (fake_home / "Library/LaunchAgents/com.coordinator.pruner.plist").exists()
+
+    def test_kill_switch_never_boots_out_but_still_unlinks_the_home_plist(
+        self, fake_home, tmp_path, monkeypatch, capsys, _launchctl
+    ):
+        with mock.patch.object(ps, "_IS_WINDOWS", False), mock.patch.object(ps.sys, "platform", "darwin"):
+            ps.register_pruner_task(tmp_path, python_exe="/x/py")
+            monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
+            assert ps.unregister_pruner_task() is True
+        assert _launchctl == []
+        assert not (fake_home / "Library/LaunchAgents/com.coordinator.pruner.plist").exists()
+        assert f"launchctl bootout gui/{os.getuid()}/{ps.PLIST_LABEL}" in capsys.readouterr().err
+
+    def test_unregister_in_a_redirected_install_never_touches_the_real_launchd_domain(
+        self, fake_home, tmp_path, monkeypatch, capsys, _launchctl
+    ):
+        plist = fake_home / "Library/LaunchAgents/com.coordinator.pruner.plist"
+        with mock.patch.object(ps, "_IS_WINDOWS", False), mock.patch.object(ps.sys, "platform", "darwin"):
+            ps.register_pruner_task(tmp_path, python_exe="/x/py")
+            monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "sandbox" / "settings"))
+            _launchctl.clear()
+            assert ps.unregister_pruner_task() is True
+        assert _launchctl == []
+        assert not plist.exists()
+        assert "[ADVISORY] pruner job not booted out: COORDINATOR_SETTINGS_HOME=" in capsys.readouterr().out
+
     def test_kill_switch_refuses_register_and_unregister(self, fake_home, tmp_path, monkeypatch):
         monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
         with mock.patch.object(ps, "_IS_WINDOWS", False), mock.patch.object(ps.sys, "platform", "darwin"):
             assert ps.register_pruner_task(tmp_path) is False
-            assert ps.unregister_pruner_task() is False
+            assert ps.unregister_pruner_task() is True
         assert not (fake_home / "Library").exists()
 
     @pytest.mark.parametrize("platform", ["darwin", "linux"])

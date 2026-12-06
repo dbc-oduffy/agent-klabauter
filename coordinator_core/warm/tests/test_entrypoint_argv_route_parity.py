@@ -301,7 +301,7 @@ def test_end_to_end_pickup_assemble_keeps_its_subcommand(monkeypatch):
     reported symptom through the same call, and the fixed route must not. A
     text assertion on the SUCCESS path would be environment-coupled -- under
     this suite's home quarantine `pickup-assemble` resolves its subcommand and
-    then fails at CLAUDE_KLABAUTER_ROOT resolution, which is a pass for the property
+    then fails at AGENT_KLABAUTER_ROOT resolution, which is a pass for the property
     under test and looks like a failure to a naive output match.
 
     The engine root is handed over by env var rather than by opting out of
@@ -387,6 +387,6 @@ def test_entrypoint_call_args_is_shape_keyed_not_name_keyed():
 def test_module_under_test_is_the_engine_tree_not_the_published_mirror():
     """Guards the trap that made two sessions read a post-commit reproduction
     as a failed fix: the warm server serves the PUBLISHED engine, so a green
-    run here certifies the claude-klabauter tree and says nothing about what is running
+    run here certifies the agent-klabauter tree and says nothing about what is running
     on the box until a publish lands."""
     assert Path(invoke_from_argv.__file__).resolve().is_relative_to(_ENGINE_ROOT)

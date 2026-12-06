@@ -35,7 +35,6 @@ DEFAULT_CHANGED = 20
 _PACKAGE = "coordinator_core"
 _ROW = "bench-git-native-core"
 _PLUGINS = 25
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 #: What the harness stubs so the real row runs on a generated fixture; the measured legs are the
 #: sync copy, the pre-sync gates (closure, commit import-name, module-attr) and the parity gate.
@@ -54,17 +53,19 @@ FAKED = (
 )
 
 
-def _git(repo: Path, *args: str) -> str:
-    result = subprocess.run(
-        [
-            "git", "-C", str(repo),
-            "-c", "user.name=bench", "-c", "user.email=bench@example.invalid",
-            "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-c", "init.defaultBranch=main",
-            *args,
-        ],
-        capture_output=True, text=True, check=True, creationflags=_NO_WINDOW,
-    )
-    return result.stdout.strip()
+def _git(repo: Path, *args: str, bulk: bool = False) -> str:
+    from coordinator_core.git.run import run_git
+
+    argv = [
+        "-C", str(repo),
+        "-c", "user.name=bench", "-c", "user.email=bench@example.invalid",
+        "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", "-c", "init.defaultBranch=main",
+        *args,
+    ]
+    done = run_git(argv, bulk=bulk)
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, ["git", *argv], done.stderr)
+    return done.stdout.strip()
 
 
 def _module_text(index: int, plugins: int) -> str:
@@ -112,9 +113,9 @@ def build_fixture(root: Path, files: int) -> Dict[str, Any]:
     (seed / "README.md").write_text("mirror\n", encoding="utf-8")
     _git(seed, "add", "-A")
     _git(seed, "commit", "-q", "-m", "mirror seed")
-    _git(root, "clone", "-q", "--bare", str(seed), str(origin))
+    _git(root, "clone", "-q", "--bare", str(seed), str(origin), bulk=True)
     mirror = root / "mirror"
-    _git(root, "clone", "-q", str(origin), str(mirror))
+    _git(root, "clone", "-q", str(origin), str(mirror), bulk=True)
     return {"src": src, "mirror": mirror, "sha": sha, "plugins": plugins, "files_written": written}
 
 
@@ -235,7 +236,7 @@ def run_round_child(workdir: Path, name: str, sha: str, plugins: int) -> int:
     setup_dir = workdir / "setup"
     setup_dir.mkdir(exist_ok=True)
     pinned = {str(src.resolve()): sha}
-    ctx = publish.PercolateEngineContext(engine_claude_klabauter=object(), store={})
+    ctx = publish.PercolateEngineContext(engine_agent_klabauter=object(), store={})
     cpu_before = time.process_time()
     counters.active = True
     try:

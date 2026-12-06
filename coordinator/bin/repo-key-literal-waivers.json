@@ -4,210 +4,175 @@
   "remove_when": "the scrub delta (#17) ships; its GO requires this gate green with no waivers",
   "waivers": [
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "_data_root.py",
-      "literal": "claude-klabauter",
+      "literal": "agent-klabauter",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
-      "path": "content_root.py",
-      "literal": "repos.content_root",
-      "source": 1,
-      "published": 2
-    },
-    {
-      "row": "claude-klabauter",
-      "path": "content_root.py",
-      "literal": "repos.doe_claude",
-      "source": 1,
-      "published": 0
-    },
-    {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "frontmatter/schema_drift_watch.py",
       "literal": "repos.project_opticon",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
-      "path": "machine_resolver.py",
-      "literal": "repos.content_root",
-      "source": 5,
-      "published": 7
-    },
-    {
-      "row": "claude-klabauter",
-      "path": "machine_resolver.py",
-      "literal": "repos.doe_claude",
-      "source": 2,
-      "published": 0
-    },
-    {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/check_machine_local_regeneratability.py",
       "literal": "repos.claude_unreal_holodeck",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/check_machine_local_regeneratability.py",
       "literal": "repos.delphios",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/check_machine_local_regeneratability.py",
       "literal": "repos.dronesim",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/check_machine_local_regeneratability.py",
       "literal": "repos.fifa_stats",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/check_machine_local_regeneratability.py",
       "literal": "repos.geneva_mvp",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/check_machine_local_regeneratability.py",
       "literal": "repos.project_opticon",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/check_posix_exec_assumptions.py",
       "literal": "claude_unreal_holodeck",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/check_posix_exec_assumptions.py",
-      "literal": "content_root",
+      "literal": "agent_klabauter",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
-      "path": "ops/check_posix_exec_assumptions.py",
-      "literal": "claude_klabauter",
-      "source": 1,
-      "published": 0
-    },
-    {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/fleet/consumer_corpus_preflight.py",
       "literal": "repos.delphi_store",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/fleet/consumer_corpus_preflight.py",
       "literal": "repos.delphios",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/fleet/consumer_corpus_preflight.py",
       "literal": "repos.dronesim",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/fleet/consumer_corpus_preflight.py",
       "literal": "repos.fifa_26wcle_data",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/fleet/consumer_corpus_preflight.py",
       "literal": "repos.fifa_stats",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/fleet/consumer_corpus_preflight.py",
       "literal": "repos.geneva_mvp",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/fleet/consumer_corpus_preflight.py",
       "literal": "repos.holodeck",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/fleet/consumer_corpus_preflight.py",
       "literal": "repos.memo_probe_receiver",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/fleet/consumer_corpus_preflight.py",
       "literal": "repos.nimbalyst",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/verify_ue_overrides.py",
       "literal": "repos.claude_unreal_holodeck",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/verify_ue_overrides.py",
       "literal": "repos.dronesim",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "percolate/live_identifiers.py",
       "literal": "repos.project_opticon",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "reconcile/ac27_differential_oracle.py",
       "literal": "repos.market_intelligence",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "reconcile/ac27_differential_oracle.py",
       "literal": "repos.project_opticon",
       "source": 1,
       "published": 0
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/check_machine_local_regeneratability.py",
       "literal": "repos.project_rag",
       "source": 1,
@@ -215,7 +180,7 @@
       "note": "G-EM group-em-c9 2026-11-01: same unshipped scrub #17 class; remove when #17 lands"
     },
     {
-      "row": "claude-klabauter",
+      "row": "agent-klabauter",
       "path": "ops/verify_ue_overrides.py",
       "literal": "repos.project_rag",
       "source": 1,
@@ -223,5 +188,5 @@
       "note": "G-EM group-em-c9 2026-11-01: same unshipped scrub #17 class; remove when #17 lands"
     }
   ],
-  "publish_record": "Local klabauter 93629c4829 (unpushed) carried HEAD's check-persona-names.py via the unpinned checker refresh; reset to 268caaf9c2 under G-EM GO, recoverable via E:/claude-klabauter reflog. Fixed in 4102329fff."
+  "publish_record": "Local klabauter 93629c4829 (unpushed) carried HEAD's check-persona-names.py via the unpinned checker refresh; reset to 268caaf9c2 under G-EM GO, recoverable via E:/agent-klabauter reflog. Fixed in 4102329fff."
 }

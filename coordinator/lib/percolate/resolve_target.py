@@ -2,7 +2,7 @@
 
 Native-Python port of `setup/lib/resolve-publish-target.sh`. Normalizes a single pipe-delimited
 publish-target row to the absolute `name|mode|ABSsource|ABSdest[|native_slugs
-[|allowlist]]` form the publish.sh main loop (and, downstream, claude-klabauter's
+[|allowlist]]` form the publish.sh main loop (and, downstream, agent-klabauter's
 percolate preflight) consumes — so callers can import this resolver directly
 instead of shelling out to bash.
 
@@ -105,7 +105,7 @@ def _settings_home_dir() -> Path:
     (``COORDINATOR_SETTINGS_HOME`` when set, else ``.coordinator-claude-settings``
     under ``CLAUDE_HOME`` or the home directory)
     rather than importing it: this module is deliberately self-contained, since
-    claude-klabauter-live-root resolution itself routes through the machine-local CLI this
+    agent-klabauter-live-root resolution itself routes through the machine-local CLI this
     function helps locate.
 
     ``Path.home()`` is used for the home fallback because it honours
@@ -243,7 +243,7 @@ def _kernel_beside(machine_local_bin: str) -> Optional[str]:
     """The `_machine_local.py` kernel shipped with `machine_local_bin`, or None.
 
     Looked up from the resolved bin's own directory (the settings-home bin dir, or a
-    claude-klabauter `coordinator/bin` whose kernel lives under `../templates/bin`), never from
+    agent-klabauter `coordinator/bin` whose kernel lives under `../templates/bin`), never from
     ambient settings, so a bin that ships no kernel (a test stub, a foreign CLI) is
     never answered from this box's real registry.
     """
@@ -580,9 +580,9 @@ def _resolve_source_sigil(
         if strict:
             if ps_base is None:
                 # repos.* keys are underscore-normalized fleet-wide
-                # (repos.content_root, repos.claude_klabauter, …) while
+                # (repos.content_root, repos.agent_klabauter, …) while
                 # plugin-source sigils use the repo's hyphenated directory
-                # name (plugin-source:claude-klabauter) — normalize before
+                # name (plugin-source:agent-klabauter) — normalize before
                 # the lookup, not the sigil itself.
                 repos_key = f"repos.{ps_key.replace('-', '_')}"
                 ps_base = _machine_local_get(machine_local_bin, repos_key)
@@ -643,7 +643,7 @@ def _refuse_engine_root_as_dest(
     mirror is a WORKTREE a round writes a projection into and pushes. They are
     the same repository on two different clones, which is exactly why the
     registry can be pointed at the wrong one and nothing downstream notices:
-    `/root/klabauter` is a real clone of `claude-klabauter`, checked out on
+    `/root/klabauter` is a real clone of `agent-klabauter`, checked out on
     `main`, with a live push remote. A publish resolving there commits and
     pushes the round straight onto the published mirror's default branch --
     the branch cloud Setup scripts curl from HEAD -- bypassing the
@@ -700,7 +700,7 @@ def _refuse_engine_root_as_dest(
                 return
     raise ResolveError(
         f"resolve-publish-target: {key} resolves to '{dest_root}', which is this "
-        "box's DEPLOYED ENGINE MIRROR (the registered repos.claude_klabauter "
+        "box's DEPLOYED ENGINE MIRROR (the registered repos.agent_klabauter "
         f"clone), not a publish worktree -- refusing to resolve dest for target "
         f"'{name}'. Publishing there would commit and push onto the published "
         "mirror's own checked-out branch, which is not its non-default track_ref.\n"
@@ -765,8 +765,8 @@ def _resolve_publish_mirror_row(
         raise ResolveError(
             f"resolve-publish-target: publish.mirrors.{key}.path is unset on this "
             f"machine — cannot resolve dest for target '{name}'.\n"
-            "  Remediation: run `python scripts/setup.py` from the claude-klabauter checkout "
-            "(registers publish.mirrors.claude_klabauter.* on a claude-klabauter box); "
+            "  Remediation: run `python scripts/setup.py` from the agent-klabauter checkout "
+            "(registers publish.mirrors.agent_klabauter.* on a agent-klabauter box); "
             f"fallback: machine-local set publish.mirrors.{key}.path "
             "<absolute-path-to-the-publish-repo>",
             1,

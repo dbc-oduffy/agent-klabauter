@@ -35,7 +35,7 @@ def _ctx(live_tree=False):
 
 
 def _result(**kw):
-    base = dict(upstream="origin/main", reason="", ahead=0, behind=0, fast_forwarded=False, dirty=False)
+    base = dict(upstream="origin/main", reason="", ahead=0, behind=0, fast_forwarded=False, dirty=False, deferred_to_roll=False)
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -131,6 +131,35 @@ def test_bootstrap_resolves_scripts_dir_once_via_resolve_scripts_dir(monkeypatch
     assert ccr._SCRIPTS_DIR == tmp_path
 
 
+def test_deferred_to_roll_refusal_is_recorded_not_error():
+    reason = "/e is the running engine checkout; fast-forward deferred to roll (publish handover)"
+    entry = ccr._engine_entry(FakePo([]), _ctx(), _lag, 0.0, lambda: {}, lambda r: _result(behind=4, ahead=1, reason=reason, deferred_to_roll=True))
+    eo = entry["engine_origin"]
+    assert eo["deferred_to_roll"] is True and eo["fast_forwarded"] is False
+    assert eo["behind"] == 4 and eo["ahead"] == 1 and "engine_origin_error" not in entry
+    assert "deferred to roll" in ccr._summary({"engine-mirror": entry}, Path("x"))
+
+
+def test_ordinary_result_is_not_deferred():
+    entry = ccr._engine_entry(FakePo([]), _ctx(), _lag, 0.0, lambda: {}, lambda r: _result(behind=2, reason="1 modified"))
+    assert entry["engine_origin"]["deferred_to_roll"] is False
+    assert "deferred to roll" not in ccr._summary({"engine-mirror": entry}, Path("x"))
+
+
 def test_import_origin_still_recorded():
     entry = ccr._engine_entry(FakePo([]), _ctx(), _lag, 0.0, lambda: {"package_dir": "p"}, lambda r: _result())
     assert entry["import_origin"] == {"package_dir": "p"}
+
+
+def test_root_pointers_honour_settings_home_override(monkeypatch, tmp_path):
+    monkeypatch.setattr(ccr.Path, "home", classmethod(lambda cls: tmp_path))
+    override = tmp_path / "custom"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(override))
+    assert ccr._root_pointers()[1] == override / ".coordinator-content-root"
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME")
+    assert ccr._root_pointers()[1] == tmp_path / ".agent-coordinator-settings" / ".coordinator-content-root"
+    (tmp_path / ".coordinator-claude-settings").mkdir()
+    assert ccr._root_pointers()[1] == tmp_path / ".coordinator-claude-settings" / ".coordinator-content-root"
+    (tmp_path / ".agent-coordinator-settings").mkdir()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / ".coordinator-claude-settings"))
+    assert ccr._root_pointers()[1] == tmp_path / ".agent-coordinator-settings" / ".coordinator-content-root"

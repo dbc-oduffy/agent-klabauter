@@ -9,12 +9,12 @@ import json
 import re
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 from coordinator_core.agent_pipe.contract import peers_path
 from coordinator_core.bin_lib_binding import exec_module_bin_bound
 
 UNKNOWN = "unknown"
-PARTIAL_MARK = "+ [coverage incomplete]"  # appended to the cost with no separator: "~$1.00+ [coverage incomplete]"
 
 
 def resolve_name(vendor: str, ids: Iterable[str]) -> str | None:
@@ -109,14 +109,60 @@ def _session_source_name(vendor: str, wanted: set[str]) -> str | None:
         return None
 
 
-def _gauge(pct: float) -> str:
-    filled = max(0, min(5, round(pct / 20)))
-    return "▰" * filled + "▱" * (5 - filled) + f" {pct:.0f}% ctx"
+def _statusline() -> Any:
+    """`coordinator/bin/statusline.py`, the one status-line formatter; raises ImportError when it cannot load."""
+    module = _bin_script("statusline.py", "coordinator_statusline")
+    if module is None:
+        raise ImportError("coordinator/bin/statusline.py did not load")
+    return module
 
 
-def format_line(name: str | None, before_compact_pct: float | None, usd: float | None,
-                partial: bool = False, middle: tuple[str, ...] = ()) -> str:
-    """`name · *middle · gauge · ~$usd`, each missing slot `unknown`; `partial` marks incomplete spend coverage."""
-    cost = UNKNOWN if usd is None else f"~${usd:.2f}" + (PARTIAL_MARK if partial else "")
-    context = UNKNOWN if before_compact_pct is None else _gauge(before_compact_pct)
-    return " · ".join((name or UNKNOWN, *middle, context, cost))
+def payload_model(payload: dict) -> str | None:
+    """The model a host's status payload names: `model.display_name`, `model.id`, or a bare `model` string."""
+    model = payload.get("model")
+    if isinstance(model, dict):
+        model = model.get("display_name") or model.get("id")
+    return model if isinstance(model, str) and model else None
+
+
+def payload_effort(payload: dict) -> str | None:
+    """The reasoning effort a host's status payload names, under any of the keys hosts use; None when absent."""
+    model = payload.get("model")
+    for source in (payload, model if isinstance(model, dict) else {}):
+        for key in ("effort", "reasoning_effort", "effort_level"):
+            value = source.get(key)
+            if isinstance(value, dict):
+                value = value.get("level")
+            if isinstance(value, str) and value:
+                return value
+    return None
+
+
+def spend_text(usd: object, partial: bool = False) -> str | None:
+    """`~$N.NN[+]`, or None when unobserved; see `statusline.spend_text`."""
+    return _statusline().spend_text(usd, partial)
+
+
+def canonical_line(name: str | None = None, model: str | None = None, effort: str | None = None,
+                   context_pct: float | None = None, spend: str | None = None, workflow: str | None = None) -> str:
+    """The one status line: `name · model · effort · gauge · spend[ · workflow]`; see `statusline.canonical_line`."""
+    return _statusline().canonical_line(name, model, effort, context_pct, spend, workflow)
+
+
+def footer(run: object | None, *, idle: bool = False) -> str | None:
+    """The one workflow footer token: `wf <run-id> <outcome or stage>[ exit N]`, `wf idle`, or None.
+
+    `run` is a session-status run record (run_id, terminal_outcome, stage, exit_code). None yields `wf idle`
+    when `idle` is set, else None. The run id is whole so it stays selectable and copyable.
+    """
+    if run is None:
+        return "wf idle" if idle else None
+    field = run.get if isinstance(run, dict) else lambda key: getattr(run, key, None)
+    run_id = field("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        return None
+    token = f"wf {run_id} {field('terminal_outcome') or field('stage') or UNKNOWN}"
+    code = field("exit_code")
+    if isinstance(code, int) and not isinstance(code, bool) and code != 0:
+        token += f" exit {code}"
+    return token

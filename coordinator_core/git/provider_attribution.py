@@ -11,6 +11,7 @@ ATTRIBUTIONS = {
     "agy": "agy <noreply@google.com>",
     "grok": "Grok <noreply@x.ai>",
     "mistral": "Mistral <noreply@mistral.ai>",
+    "muse": "Muse <noreply@meta.com>",
     "deepseek": "DeepSeek <noreply@deepseek.com>",
 }
 _CALLER = ContextVar("commit_attribution_caller", default=None)

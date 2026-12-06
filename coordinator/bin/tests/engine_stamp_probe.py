@@ -23,7 +23,7 @@ def _stamped_dispatch_root() -> "str | None":
     except Exception:
         return None
     try:
-        root = cc_invoke._resolve_claude_klabauter_root()
+        root = cc_invoke._resolve_agent_klabauter_root()
     except Exception:
         return None
     if not root:

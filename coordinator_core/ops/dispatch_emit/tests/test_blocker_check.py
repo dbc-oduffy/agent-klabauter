@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
+from coordinator_core.ask_spool import record
 from coordinator_core.ops.dispatch_emit import blocker_check, pending_oracle, stage_wait
 
 pytestmark = pytest.mark.complete
@@ -49,9 +52,51 @@ def test_run_end_halted_dependents_unstarted_is_dead_and_other_halt_is_live(repo
     assert verdict.payload["sizing_rel"] == SIZING
 
 
+def test_cancelled_constant_is_the_kind_resume_gate_refuses(repo) -> None:
+    from coordinator_core.ops.dispatch_emit import resume_gate
+
+    _marker(repo, status="halted", sizing_rel=SIZING, halted=blocker_check._HALT_CANCELLED)
+    with pytest.raises(resume_gate.ResumeRefused) as refused:
+        resume_gate.check_resume(repo, OWNER, "caller", None)
+    assert refused.value.reason == resume_gate.REFUSE_CANCELLED
+
+
+def test_run_end_cancelled_halt_is_dead_and_resumable_pauses_stay_live(repo) -> None:
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="cancelled")
+    assert _eval(repo, "run_end").state == "dead"
+    for resumable in ("commit", "usage_limit", "ledger_check"):
+        blocker_check._VERDICTS.clear()
+        _marker(repo, status="halted", sizing_rel=SIZING, halted=resumable)
+        assert _eval(repo, "run_end").state == "live"
+
+
+def test_run_end_cancelled_halt_with_a_statusless_run_json_is_dead_and_a_resumable_pause_stays_live(repo) -> None:
+    run_dir = repo / "state" / "warp" / OWNER
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "run.json").write_text(json.dumps({"run_id": OWNER}), encoding="utf-8")
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="cancelled")
+    assert _eval(repo, "run_end").state == "dead"
+    blocker_check._VERDICTS.clear()
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="usage_limit")
+    assert _eval(repo, "run_end").state == "live"
+
+
 def test_run_end_superseded_without_landed_successor_is_dead(repo) -> None:
     _marker(repo, status="superseded", sizing_rel=SIZING)
     assert _eval(repo, "run_end").state == "dead"
+
+
+def test_a_workflow_chain_unblocks_in_sequence_as_each_blocker_run_completes(repo) -> None:
+    first, second = "ask-20261123T084702-aaaaaa", "ask-20261123T084702-bbbbbb"
+    _marker(repo, first, status="halted", sizing_rel=SIZING, halted="commit")
+    _marker(repo, second, status="halted", sizing_rel=SIZING, halted="commit")
+    assert _eval(repo, "run_end", first).state == "live"
+    assert _eval(repo, "run_end", second).state == "live"
+    (repo / "state" / "warp" / first / "halted.json").unlink()
+    assert _eval(repo, "run_end", first).state == "cleared"
+    assert _eval(repo, "run_end", second).state == "live"
+    _marker(repo, second, status="landed", sha=SHA)
+    assert _eval(repo, "run_landed", second).payload == {"sha": SHA}
 
 
 def test_run_end_resumed_is_pending_and_corrupt_marker_is_live(repo) -> None:
@@ -142,3 +187,146 @@ def test_stage_wait_landed_cleared_reads_the_evaluator(repo) -> None:
     assert stage_wait._landed_cleared(repo, OWNER) is False
     _marker(repo, status="landed", sha=SHA)
     assert stage_wait._landed_cleared(repo, OWNER) is True
+
+
+def _spool_pending(root: Path, sid: str) -> None:
+    record.spool_ask(str(root), b"{}", session_id="s", tool_use_id=sid, reason="held")
+
+
+def test_spool_ref_pending_then_minted_run_then_withdrawn_or_unknown_is_dead(repo) -> None:
+    pending_id = record.spool_id_for("s", "p1", b"{}")
+    _spool_pending(repo, "p1")
+    assert _eval(repo, "run_end", f"spool:{pending_id}").state == "pending"
+    assert record.claim(str(repo), pending_id)
+    assert _eval(repo, "run_end", f"spool:{pending_id}").state == "pending"
+    record.mark_minted(str(repo), pending_id)
+    assert _eval(repo, "run_end", f"spool:{pending_id}").state == "pending"
+    minted = Path(record.entry_path(str(repo), pending_id, record.MINTED_SUFFIX))
+    minted.write_text(json.dumps({"spool_id": pending_id, "run_id": OWNER}) + "\n{}", encoding="utf-8")
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="other")
+    assert _eval(repo, "run_end", f"spool:{pending_id}").state == "live"
+    _marker(repo, status="landed", sha=SHA)
+    assert _eval(repo, "run_landed", f"spool:{pending_id}").payload == {"sha": SHA}
+    gone_id = record.spool_id_for("s", "p2", b"{}")
+    _spool_pending(repo, "p2")
+    assert record.withdraw(str(repo), gone_id, "no longer wanted")["withdrawn"]
+    assert _eval(repo, "run_end", f"spool:{gone_id}").state == "dead"
+    assert _eval(repo, "run_end", "spool:0123456789abcdef").state == "dead"
+    assert _eval(repo, "run_end", "spool:../x").state == "pending"
+
+
+def test_blocker_repo_evaluates_against_that_root_read_only(repo, tmp_path) -> None:
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="other")
+    assert _eval(repo, "run_end").state == "live"
+    assert _eval(repo, "run_end", repo=str(other)).state == "cleared"
+    assert not (other / "state").exists()
+    assert _eval(repo, "run_end", repo="relative/dir").state == "pending"
+    assert _eval(repo, "run_end", repo=str(tmp_path / "missing")).state == "pending"
+
+
+def test_commit_landed_reads_the_cache_file_only(repo, monkeypatch) -> None:
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("spawned"))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("spawned"))
+    base = "c" * 40
+    blocker = {"kind": "commit_landed", "ref": "docs/a.md", "base": base}
+    assert blocker_check.evaluate(repo, blocker).state == "pending"
+    ident = blocker_check.commit_identity(blocker)
+    assert ident == f"path:{base}:docs/a.md"
+    path = blocker_check.commit_cache_path(repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for entry, state, payload in (
+        ({"state": "live"}, "live", {}),
+        ({"state": "cleared", "sha": SHA}, "cleared", {"sha": SHA}),
+        ({"state": "pending"}, "pending", {}),
+        ({"state": "weird"}, "pending", {}),
+    ):
+        path.write_text(json.dumps({"entries": {ident: entry}}), encoding="utf-8")
+        verdict = blocker_check.evaluate(repo, blocker)
+        assert (verdict.state, verdict.payload) == (state, payload)
+    path.write_text("{nope", encoding="utf-8")
+    assert blocker_check.evaluate(repo, blocker).state == "pending"
+
+
+def test_commit_landed_without_a_base_or_with_an_unsafe_path_is_pending(repo) -> None:
+    assert blocker_check.commit_identity({"kind": "commit_landed", "ref": "a.md"}) is None
+    assert blocker_check.evaluate(repo, {"kind": "commit_landed", "ref": "a.md"}).state == "pending"
+    assert blocker_check.commit_identity({"ref": "../a", "base": SHA}) is None
+    assert blocker_check.commit_identity({"ref": SHA}) == f"sha:{SHA}"
+    assert blocker_check.commit_ref_problem(SHA) is None
+    assert blocker_check.commit_ref_problem("docs/a.md") is None
+    assert blocker_check.commit_ref_problem("../a") is not None
+
+
+def _witness(monkeypatch: pytest.MonkeyPatch, result: object) -> None:
+    from coordinator_core.session import liveness
+
+    def fake(sid: str, cwd: object = None):
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(liveness, "session_live_with_basis", fake)
+
+
+def _live_token(root: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    run_token.mint(root, OWNER, "ask.mjs", session_id="sess-1")
+    blocker_check._VERDICTS.clear()
+
+
+@pytest.mark.parametrize("basis", ["stable-pid", "host-gone"])
+def test_run_end_live_token_with_positive_dead_witness_and_no_marker_is_cleared(repo, monkeypatch, basis) -> None:
+    _live_token(repo)
+    _witness(monkeypatch, (False, basis))
+    verdict = _eval(repo, "run_end")
+    assert verdict.state == "cleared"
+    assert verdict.payload == {"basis": basis, "session_id": "sess-1"}
+
+
+@pytest.mark.parametrize("basis", ["stable-pid", "host-gone"])
+def test_run_end_live_token_with_dead_witness_and_resumable_halt_is_live_host_gone(repo, monkeypatch, basis) -> None:
+    _live_token(repo)
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="commit")
+    _witness(monkeypatch, (False, basis))
+    verdict = _eval(repo, "run_end")
+    assert verdict.state == "live"
+    assert verdict.payload["sizing_rel"] == SIZING
+    assert verdict.payload["host_gone"] is True
+
+
+@pytest.mark.parametrize(
+    "result", [RuntimeError("boom"), (False, "recency-window"), (False, "stable-pid-shared"), (False, "unknown"), (True, "stable-pid")]
+)
+def test_run_end_indeterminate_witness_leaves_a_live_token_live(repo, monkeypatch, result) -> None:
+    _live_token(repo)
+    _witness(monkeypatch, result)
+    verdict = _eval(repo, "run_end")
+    assert (verdict.state, verdict.payload) == ("live", {})
+
+
+def test_run_end_live_token_with_no_session_id_is_unchanged(repo, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    run_token.mint(repo, OWNER, "ask.mjs", session_id=None)
+    blocker_check._VERDICTS.clear()
+    _witness(monkeypatch, (False, "host-gone"))
+    assert _eval(repo, "run_end").state == "live"
+
+
+def test_run_end_halted_live_verdict_carries_undriven_age_and_a_host_gone_one_is_not_cached(repo, monkeypatch) -> None:
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="commit")
+    path = repo / "state" / "warp" / OWNER / "halted.json"
+    aged = time.time() - 3600
+    os.utime(path, (aged, aged))
+    verdict = _eval(repo, "run_end")
+    assert verdict.state == "live"
+    assert verdict.payload["undriven_s"] >= 3600
+    _live_token(repo)
+    _witness(monkeypatch, (False, "host-gone"))
+    assert _eval(repo, "run_end").payload["host_gone"] is True
+    assert blocker_check._VERDICTS == {}
+    _witness(monkeypatch, (True, "stable-pid"))
+    assert "host_gone" not in _eval(repo, "run_end").payload

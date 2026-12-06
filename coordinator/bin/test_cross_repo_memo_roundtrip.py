@@ -64,17 +64,17 @@ def _python() -> str:
 
 def _sibling_content_root_probe() -> str:
     here = os.path.dirname(os.path.abspath(__file__))
-    claude_klabauter_root = here
+    agent_klabauter_root = here
     for _ in range(8):
-        if os.path.isdir(os.path.join(claude_klabauter_root, ".git")):
+        if os.path.isdir(os.path.join(agent_klabauter_root, ".git")):
             break
-        parent = os.path.dirname(claude_klabauter_root)
-        if parent == claude_klabauter_root:
+        parent = os.path.dirname(agent_klabauter_root)
+        if parent == agent_klabauter_root:
             return ""
-        claude_klabauter_root = parent
+        agent_klabauter_root = parent
     else:
         return ""
-    candidate = os.path.join(os.path.dirname(claude_klabauter_root), "coordinator-content-repo")
+    candidate = os.path.join(os.path.dirname(agent_klabauter_root), "DoE-claude")
     manifest = os.path.join(
         candidate, "coordinator", "schemas", "coordinator-registry.manifest.json"
     )
@@ -95,12 +95,12 @@ def _resolve_content_root_for_tests() -> str:
 
 _CONTENT_ROOT_FOR_TESTS = _resolve_content_root_for_tests()
 if _CONTENT_ROOT_FOR_TESTS:
-    os.environ.setdefault("REPO_DOE_CLAUDE", _CONTENT_ROOT_FOR_TESTS)
+    os.environ.setdefault("REPO_CONTENT_ROOT", _CONTENT_ROOT_FOR_TESTS)
 
 
 def _with_content_root(env: dict) -> dict:
-    if "REPO_DOE_CLAUDE" not in env and _CONTENT_ROOT_FOR_TESTS:
-        env = {**env, "REPO_DOE_CLAUDE": _CONTENT_ROOT_FOR_TESTS}
+    if "REPO_CONTENT_ROOT" not in env and _CONTENT_ROOT_FOR_TESTS:
+        env = {**env, "REPO_CONTENT_ROOT": _CONTENT_ROOT_FOR_TESTS}
     # The isolated registry reads as a consumer box, where memos default off.
     return {"MACHINE_LOCAL_COORDINATOR_FEATURE_CROSS_REPO_MEMOS": "on", **env}
 
@@ -113,14 +113,14 @@ def skip_test(name: str, reason: str) -> None:
     print(msg)
 
 
-def _resolve_test_claude_klabauter_root() -> str | None:
+def _resolve_test_agent_klabauter_root() -> str | None:
     lib_dir = os.path.join(_bin_dir(), "lib")
     if lib_dir not in sys.path:
         sys.path.insert(0, lib_dir)
     import cc_invoke  # noqa: E402 (late import after sys.path manipulation)
 
     try:
-        root = cc_invoke._resolve_claude_klabauter_root()
+        root = cc_invoke._resolve_agent_klabauter_root()
     except RuntimeError:
         return None
 
@@ -228,8 +228,8 @@ def _fixture_envs(tmpdir: str, sender_repo: str, receiver_repo: str) -> tuple[di
 def test_send_delivers_staged_draft() -> None:
     name = "test_send_delivers_staged_draft"
 
-    claude_klabauter_root = _resolve_test_claude_klabauter_root()
-    if claude_klabauter_root is None:
+    agent_klabauter_root = _resolve_test_agent_klabauter_root()
+    if agent_klabauter_root is None:
         skip_test(name, "the engine root is unresolvable on this machine — cannot exercise the real memo.send op")
         return
 
@@ -247,7 +247,7 @@ def test_send_delivers_staged_draft() -> None:
         subprocess.run(["git", "-C", receiver_repo, "remote", "add", "origin", origin], capture_output=True, check=True)
         subprocess.run(["git", "-C", receiver_repo, "push", "-u", "origin", "main"], capture_output=True, check=True)
         env, _ = _fixture_envs(tmpdir, sender_repo, receiver_repo)
-        env["COORDINATOR_ENGINE_ROOT"] = claude_klabauter_root
+        env["COORDINATOR_ENGINE_ROOT"] = agent_klabauter_root
 
         draft_result = _run_dispatcher_in_repo(
             sender_repo,
@@ -336,8 +336,8 @@ def test_send_delivers_staged_draft() -> None:
 def test_send_missing_draft_hard_errors() -> None:
     name = "test_send_missing_draft_hard_errors"
 
-    claude_klabauter_root = _resolve_test_claude_klabauter_root()
-    if claude_klabauter_root is None:
+    agent_klabauter_root = _resolve_test_agent_klabauter_root()
+    if agent_klabauter_root is None:
         skip_test(name, "the engine root is unresolvable on this machine — cannot exercise the real memo.send op")
         return
 
@@ -345,7 +345,7 @@ def test_send_missing_draft_hard_errors() -> None:
         sender_repo = _make_git_repo(tmpdir, "sender_repo")
         receiver_repo = _make_git_repo(tmpdir, "receiver_repo")
         env, _ = _fixture_envs(tmpdir, sender_repo, receiver_repo)
-        env["COORDINATOR_ENGINE_ROOT"] = claude_klabauter_root
+        env["COORDINATOR_ENGINE_ROOT"] = agent_klabauter_root
 
         result = _run_dispatcher_in_repo(
             sender_repo, ["send", "no-such-staged-topic"], env=env,
@@ -522,8 +522,8 @@ def test_draft_summary_and_summary_file_mutually_exclusive() -> None:
 def test_draft_summary_file_resolves_into_draft() -> None:
     name = "test_draft_summary_file_resolves_into_draft"
 
-    claude_klabauter_root = _resolve_test_claude_klabauter_root()
-    if claude_klabauter_root is None:
+    agent_klabauter_root = _resolve_test_agent_klabauter_root()
+    if agent_klabauter_root is None:
         skip_test(name, "the engine root is unresolvable on this machine — cannot exercise the real memo.draft op")
         return
 
@@ -531,7 +531,7 @@ def test_draft_summary_file_resolves_into_draft() -> None:
         sender_repo = _make_git_repo(tmpdir, "sender_repo")
         receiver_repo = _make_git_repo(tmpdir, "receiver_repo")
         env, _ = _fixture_envs(tmpdir, sender_repo, receiver_repo)
-        env["COORDINATOR_ENGINE_ROOT"] = claude_klabauter_root
+        env["COORDINATOR_ENGINE_ROOT"] = agent_klabauter_root
 
         summary_file = os.path.join(tmpdir, "summary.txt")
         summary_text = "a summary carrying a \"quote\" that a file leg makes lossless"

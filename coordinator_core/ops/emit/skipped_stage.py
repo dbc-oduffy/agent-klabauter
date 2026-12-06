@@ -122,7 +122,7 @@ _ABSENT = object()
 
 # Per-process memo, keyed on the resolved cache path: several gated stages consult the same
 # prior emission within one build(), and that file is multi-megabyte on a real corpus. Safe
-# to memo for the life of the process because claude-klabauter is spawn-per-call (DR-215) — the file is
+# to memo for the life of the process because agent-klabauter is spawn-per-call (DR-215) — the file is
 # read before this run writes anything, and a fresh interpreter re-reads it next time.
 _PRIOR_CACHE: dict[str, Optional[dict]] = {}
 

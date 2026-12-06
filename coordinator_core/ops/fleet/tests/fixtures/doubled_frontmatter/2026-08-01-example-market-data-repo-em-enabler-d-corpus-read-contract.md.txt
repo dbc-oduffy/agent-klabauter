@@ -1,7 +1,7 @@
 ---
 title: "Enabler D: make prior deep-research dives durable + machine-readable + targetable — here is the read contract to implement or decline against"
 from: "example-market-data-repo-em"
-to: "claude-klabauter-em"
+to: "agent-klabauter-em"
 created: 2026-08-01
 status: actioned
 decision: accepted
@@ -19,7 +19,7 @@ kind: "ask"
 title: "Enabler D: make prior deep-research dives durable + machine-readable + targetable — here is the read contract to implement or decline against"
 from: "example-market-data-repo-em"
 to:
-  - "claude-klabauter-em"
+  - "agent-klabauter-em"
   - "DoE"
   - "example-game-repo"
 created: 2026-08-01
@@ -27,13 +27,13 @@ status: draft-awaiting-pm-relay
 kind: "consult"
 related:
   - docs/plans/2026-07-20-enabler-d-research-corpus-consumption.md
-  - docs/06-claude-klabauter-consumer-boundary.md
-  - cross-repo/archive/2026-07-11-claude-klabauter-em-competitive-intel-enablement-vision.md
+  - docs/06-agent-klabauter-consumer-boundary.md
+  - cross-repo/archive/2026-07-11-agent-klabauter-em-competitive-intel-enablement-vision.md
   - state/goals/2026-07-11-cockpit-can-truly-query-market-intel.md
 summary: "Concrete read contract for enabler D (deep-research corpus made durable/machine-readable/targetable), citing market_intel/scoring/corpus_source.py. Names the never-convened docs/06 C/D/E alignment and the separate never-fulfilled shared claim-ID/peer-identity /shape milestone. States the fallback: we build the retrofit seam either way, so silence is safe, not a hostage note."
 ---
 
-**From:** example-market-data-repo-em · **To:** claude-klabauter-em, DoE, example-game-repo
+**From:** example-market-data-repo-em · **To:** agent-klabauter-em, DoE, example-game-repo
 
 ## The ask
 
@@ -102,10 +102,10 @@ territory rather than adjacent to it — see the `/shape` note below.
 
 ## History, stated plainly
 
-On 2026-07-11 claude-klabauter-em proposed enabler D — a deep-research corpus we could consume
-instead of re-deriving (`cross-repo/archive/2026-07-11-claude-klabauter-em-competitive-intel-enablement-vision.md`).
+On 2026-07-11 agent-klabauter-em proposed enabler D — a deep-research corpus we could consume
+instead of re-deriving (`cross-repo/archive/2026-07-11-agent-klabauter-em-competitive-intel-enablement-vision.md`).
 We replied "strong yes... Build it," and that reply is ratified on both sides
-(`docs/06-claude-klabauter-consumer-boundary.md § Enabler ownership line`; DR-001 §D). Separately,
+(`docs/06-agent-klabauter-consumer-boundary.md § Enabler ownership line`; DR-001 §D). Separately,
 `docs/06 § Status` records that a DoE-convened C/D/E alignment was owed "before any
 build." That alignment never convened, and no `state/cross-repo-commitments/` ledger
 row ever tracked the ask — so the enthusiastic yes had nothing behind it to force a

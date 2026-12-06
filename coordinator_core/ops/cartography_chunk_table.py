@@ -113,7 +113,7 @@ Governing DR: docs/decisions/DR-228-distill-disposal-substrate-writer-category.m
 
 Consumption status: CONSUMED — one of only two of nine cartography op names
 with a real call site (``emit: true``) in the survey's Workflow script today
-(docs/plans/2026-08-06-claude-klabauter-ize-the-survey-census.md § "The survey calls
+(docs/plans/2026-08-06-agent-klabauter-ize-the-survey-census.md § "The survey calls
 two of nine cartography op names"); its consumer side is
 ``fanout.poll_scratch_dir`` (see "Purpose" above).
 """

@@ -1,6 +1,6 @@
 # Test tiers — markers, worker count, selection
 
-> Detail behind `CLAUDE.md` § Build & Test. Read this and `coordinator.local.md`'s Test-commands
+> Detail behind `AGENTS.md` § Build & Test. Read this and `coordinator.local.md`'s Test-commands
 > note before changing either tier.
 
 ## Roots and config
@@ -8,7 +8,7 @@
 **Read the root list off `pyproject.toml` `[tool.pytest.ini_options]` `testpaths`, not off any
 prose — including this doc.** `test_*.py` convention. No CI.
 
-Any test-count or `testpaths` figure written in prose — here or in `CLAUDE.md` — is a dated
+Any test-count or `testpaths` figure written in prose — here or in `AGENTS.md` — is a dated
 observation, not a fact: it drifts whenever anyone edits `pyproject.toml`, which is often, and
 nothing couples prose to that file. Derive the current root list and selection count with
 `pytest --collect-only` rather than trusting a number written down here.
@@ -89,7 +89,7 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/bash_guards/tests/test_terminal_commit_never_starts_without_params.py` | 20.2 | complete |
 | `coordinator/tests/test_arrival_plan_spine_check.py` | 19.7 | complete |
 | `coordinator_core/ops/tests/test_check_native_door_interpreter_handoff.py` | 19.7 | complete |
-| `coordinator_core/tests/test_citation_graph_claude_klabauter_corpus.py` | 19.5 | complete |
+| `coordinator_core/tests/test_citation_graph_agent_klabauter_corpus.py` | 19.5 | complete |
 | `coordinator_core/tests/test_no_output_swallowing_no_console_spawn.py` | 18.2 | complete |
 | `coordinator_core/session/tests/test_sharded_record_writers.py` | 17.1 | complete |
 | `coordinator_core/hooks/tests/test_submit_engine_ask_timeout_names_run.py` | 16.5 | complete |
@@ -106,7 +106,7 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/bash_guards/tests/test_override_route_inventory.py` | 14.5 | complete |
 | `coordinator_core/bash_guards/tests/test_no_machine_absolute_path_in_guard_messages.py` | 14.4 | complete |
 | `coordinator_core/workday_complete/test_workday_complete_contract.py` | 14.4 | complete |
-| `coordinator_core/tests/test_no_dangling_first_party_import_claude_klabauter_corpus.py` | 14.3 | complete |
+| `coordinator_core/tests/test_no_dangling_first_party_import_agent_klabauter_corpus.py` | 14.3 | complete |
 | `coordinator_core/bash_guards/tests/test_census_pinned_fates.py` | 13.5 | complete |
 | `coordinator_core/tests/test_no_cwd_unguarded_coordinator_core_subprocess_spawn.py` | 13.2 | complete |
 | `coordinator_core/install/tests/test_klabauter_freshness_apply.py` | 12.7 | complete |
@@ -127,8 +127,8 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/sizing_assemble/test_interaction_mode_touchpoints.py` | 11.4 | complete |
 | `coordinator_core/tests/test_commit_surface_protected_blocks.py` | 11.2 | complete |
 | `coordinator_core/hooks/tests/test_submit_engine_ask.py` | 11.2 | complete |
-| `coordinator_core/roadmap/tests/test_prep_gate_claude_klabauter_corpus.py` | 11.2 | complete |
-| `coordinator_core/bash_guards/tests/test_guard_message_size_claude_klabauter_corpus.py` | 11.0 | complete |
+| `coordinator_core/roadmap/tests/test_prep_gate_agent_klabauter_corpus.py` | 11.2 | complete |
+| `coordinator_core/bash_guards/tests/test_guard_message_size_agent_klabauter_corpus.py` | 11.0 | complete |
 | `coordinator_core/bash_guards/tests/test_block_approval_sentinel_creation.py` | 10.9 | complete |
 | `coordinator_core/tests/test_advisory_census.py` | 10.8 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_land_run_clean_overlay_verify.py` | 10.6 | complete |
@@ -242,7 +242,7 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/reconcile/tests/test_gate_eval.py` | 4.6 | complete |
 | `coordinator/tests/test_arrival_emit_wave_fire.py` | 4.6 | complete |
 | `coordinator_core/ops/tests/test_app_session_validate_run.py` | 4.6 | complete |
-| `coordinator_core/tests/test_no_dead_bin_references_claude_klabauter_corpus.py` | 4.5 | complete |
+| `coordinator_core/tests/test_no_dead_bin_references_agent_klabauter_corpus.py` | 4.5 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_sibling_claims.py` | 4.4 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_grind_stages.py` | 4.4 | complete |
 | `coordinator_core/test_daily_branch.py` | 4.4 | complete |
@@ -273,7 +273,7 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/workweek_complete/test_apply_memory_footprint.py` | 3.7 | complete |
 | `coordinator_core/bash_guards/tests/test_blanket_disarm.py` | 3.7 | complete |
 | `coordinator_core/warm/tests/test_front_door_stop_drains.py` | 3.7 | complete |
-| `coordinator_core/install/tests/test_uninstall_agentic_judgment_no_enumeration_claude_klabauter_corpus.py` | 3.7 | complete |
+| `coordinator_core/install/tests/test_uninstall_agentic_judgment_no_enumeration_agent_klabauter_corpus.py` | 3.7 | complete |
 | `coordinator_core/percolate/tests/test_peer_publish_drift.py` | 3.6 | complete |
 | `coordinator/lib/percolate/tests/test_unimatrix_bin_in_payload.py` | 3.6 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_foreign_hunks.py` | 3.6 | complete |
@@ -283,7 +283,7 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/ops/dispatch_emit/tests/test_run_close.py` | 3.5 | complete |
 | `coordinator/lib/test_home_resolution_lint_engine.py` | 3.5 | complete |
 | `coordinator_core/roadmap/tests/test_gate_v2.py` | 3.5 | complete |
-| `coordinator_core/benchmarks/tests/test_integration_claude_klabauter_corpus.py` | 3.5 | complete |
+| `coordinator_core/benchmarks/tests/test_integration_agent_klabauter_corpus.py` | 3.5 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_terminal_commit_ignore_answer_scale.py` | 3.5 | complete |
 | `coordinator_core/ops/tests/test_gen_ported_ops_fragment.py` | 3.5 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_every_emitted_leg_names_its_sidecar.py` | 3.4 | complete |
@@ -404,7 +404,7 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/tests/test_no_direct_retired_root_env_reads.py` | 2.5 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_m_plus_chain_emit_fallback.py` | 2.5 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_objective_calibrate.py` | 2.5 | complete |
-| `coordinator_core/roadmap/tests/test_gate_v2_claude_klabauter_corpus.py` | 2.5 | complete |
+| `coordinator_core/roadmap/tests/test_gate_v2_agent_klabauter_corpus.py` | 2.5 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_retest_fresh_by_blob.py` | 2.5 | complete |
 | `coordinator_core/warm/tests/test_pair_stop.py` | 2.4 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_land_run_bounded_waits.py` | 2.4 | complete |
@@ -617,7 +617,6 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator_core/group_em/tests/test_nomination.py` | 1.4 | complete |
 | `coordinator/bin/tests/test_install_doc_payload_gate_wiring.py` | 1.4 | complete |
 | `coordinator_core/ops/dispatch_emit/tests/test_emit_dag.py` | 1.4 | complete |
-| `coordinator/tests/test_percolate_ensure_required_targets.py` | 1.4 | complete |
 | `coordinator_core/hooks/tests/test_postuse_context_pressure.py` | 1.4 | complete |
 | `coordinator_core/hooks/tests/test_submit_engine_ask_one_door.py` | 1.4 | complete |
 | `coordinator/tests/test_arrival_triage_plan_candidates.py` | 1.4 | complete |
@@ -725,7 +724,7 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `scripts/dispatch_emit_split/test_measure.py` | 0.5 | complete |
 | `scripts/tests/test_cloud_setup_path_resilience.py` | 0.4 | complete |
 | `scripts/tests/test_cloud_setup_repo_bundle.py` | 0.4 | complete |
-| `bin/tests/test_claude_klabauter_doctor_c14_probes.py` | 0.4 | complete |
+| `bin/tests/test_agent_klabauter_doctor_c14_probes.py` | 0.4 | complete |
 | `coordinator/bin/tests/test_coordinator_doc_new_decision_id_mint.py` | 0.4 | complete |
 | `coordinator/tests/test_percolate_phase4_audit.py` | 0.4 | complete |
 | `coordinator/bin/tests/test_coordinator_doc_new_session_ledger_block.py` | 0.4 | complete |
@@ -737,7 +736,7 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator/tests/test_mise_certify_and_falsifier_record.py` | 0.4 | complete |
 | `coordinator/bin/tests/test_claude_author_control_transport_posix.py` | 0.4 | complete |
 | `coordinator/tests/test_percolate_ignore_coordinator_core.py` | 0.4 | complete |
-| `bin/tests/test_claude_klabauter_doctor_publish_mirror_clean_probe.py` | 0.4 | complete |
+| `bin/tests/test_agent_klabauter_doctor_publish_mirror_clean_probe.py` | 0.4 | complete |
 | `coordinator/tests/test_publish_allowlist_is_not_drifted.py` | 0.4 | complete |
 | `coordinator/bin/tests/test_validator_negative_corpus.py` | 0.4 | complete |
 | `coordinator/tests/test_arrival_check_projectragignore_fleet_drift.py` | 0.3 | complete |
@@ -755,7 +754,7 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator/bin/tests/test_mirror_native_inject_fidelity.py` | 0.3 | complete |
 | `coordinator/bin/tests/test_emit_wave_fire_plan_review.py` | 0.3 | complete |
 | `coordinator/bin/tests/test_coordinator_doc_new_goals_scope_type_scoping.py` | 0.3 | complete |
-| `bin/tests/test_claude_klabauter_doctor_new_probes.py` | 0.3 | complete |
+| `bin/tests/test_agent_klabauter_doctor_new_probes.py` | 0.3 | complete |
 | `coordinator/bin/tests/test_publish_allowlist_sibling_shellouts.py` | 0.3 | complete |
 | `coordinator/bin/tests/test_census_recheck.py` | 0.3 | complete |
 | `scripts/tests/test_measure_setup_steps.py` | 0.3 | complete |
@@ -786,7 +785,7 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `scripts/tests/test_setup_install_contract.py` | 0.2 | complete |
 | `coordinator/tests/test_arrival_host_gpu_probe.py` | 0.2 | complete |
 | `coordinator/tests/test_disk_budget_cache.py` | 0.2 | complete |
-| `bin/tests/test_claude_klabauter_doctor_schema_drift_probe.py` | 0.2 | complete |
+| `bin/tests/test_agent_klabauter_doctor_schema_drift_probe.py` | 0.2 | complete |
 | `coordinator/bin/tests/test_foreign_dir_names_index.py` | 0.2 | complete |
 | `coordinator/bin/tests/test_setup_verify.py` | 0.2 | complete |
 | `coordinator/lib/percolate/tests/test_publish_sync_orphan_sweep_per_directory_override.py` | 0.2 | complete |
@@ -838,7 +837,7 @@ the floor (cap 6), within budget with headroom under the 720s target. Read the l
 | `coordinator/tests/test_queue_triage_cli.py` | 0.1 | complete |
 | `coordinator/bin/tests/test_archive_stamp_cli_prose_file_siblings.py` | 0.1 | complete |
 | `coordinator/bin/tests/test_publish_identity_check_staged_deadlock.py` | 0.1 | complete |
-| `bin/tests/test_claude_klabauter_doctor_warm_roundtrip_probe.py` | 0.1 | complete |
+| `bin/tests/test_agent_klabauter_doctor_warm_roundtrip_probe.py` | 0.1 | complete |
 | `coordinator/bin/tests/test_coordinator_resolve_validation_cmd.py` | 0.1 | complete |
 | `coordinator/bin/tests/test_lesson_promote.py` | 0.1 | complete |
 | `coordinator/bin/tests/test_percolate_codename_redaction_guard.py` | 0.1 | complete |
@@ -957,7 +956,7 @@ plan step is not assent, whatever it says. A session the PM addresses directly a
 whatever brief started it. On a local box the EM runs it under a live `tier-u-grant-cli` grant,
 because peers share the box. On a cloud box no one runs it: `check_test_suite_invocation` denies a
 Tier-U or Tier-F run for every caller there (`_is_cloud_box`, the harness rung read off the
-caller's env), and `docs/claude-md/environment.cloud.md` states the same. This supersedes the
+caller's env), and `AGENTS.md` § Environment states the same. This supersedes the
 2026-09-30 carve-out that let a cloud EM run it with no grant (a 4-core cloud suite run hit the
 7200s cap at 88%). The venue is visible only where the caller's env reaches the guard: the cold
 path and the warm door carry `CLAUDE_CODE_REMOTE`; the http hook leg does not, so there the grant
@@ -1019,5 +1018,5 @@ Discriminator, in three lines:
 
 `coordinator_core/tests/test_no_wall_clock_ratchets.py` is the enforcing guard: an unmarked
 upper-bound assertion on a tainted wall-clock duration anywhere under `testpaths` fails, naming
-the file/function and the two routes above. See `CLAUDE.md` § The brightline and
+the file/function and the two routes above. See `AGENTS.md` § The brightline and
 `docs/wiki/machine-load-norm.md` for why wall clock is the wrong axis on this box.

@@ -73,7 +73,7 @@ def test_ensure_with_template_prints_no_notice(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(gem_home, "remote_status", lambda: (None, "gh-absent"))
     assert mod.main(["ensure"]) == 0
     assert "CLAUDE_PLUGIN_ROOT" not in capsys.readouterr().err
-    assert (home / "CLAUDE.md").read_text(encoding="utf-8") == "seed"
+    assert (home / "AGENTS.md").read_text(encoding="utf-8") == "seed"
 
 
 def test_refused_home_exits_3(tmp_path, monkeypatch, capsys):
@@ -154,11 +154,11 @@ _PROVENANCE_SEAM = '''\
 import sys
 
 
-def resolve_claude_klabauter_root():
+def resolve_agent_klabauter_root():
     raise AssertionError("the plain resolver must not answer when provenance is published")
 
 
-def resolve_claude_klabauter_root_with_provenance():
+def resolve_agent_klabauter_root_with_provenance():
     return ("PROV_ROOT", "published", "published-target")
 
 

@@ -211,3 +211,10 @@ def test_payload_without_subagent_type_stays_em_even_with_a_subagent_type_tool_a
 def test_subagent_type_without_session_id_does_not_invent_an_agent_id() -> None:
     ev = GrokAdapter().adapt_event(_payload("read_file", {"path": "/x"}, subagentType="explore"))
     assert "agent_id" not in ev.metadata
+
+
+def test_a_shell_advisory_from_the_policy_route_is_an_allow_carrying_context_never_a_deny() -> None:
+    a = GrokAdapter()
+    out = a.render(a.adapt_event(_payload("Bash", {"command": "ls"})), {"additionalContext": "route through the engine"})
+    assert out["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert out["hookSpecificOutput"]["additionalContext"] == "route through the engine"

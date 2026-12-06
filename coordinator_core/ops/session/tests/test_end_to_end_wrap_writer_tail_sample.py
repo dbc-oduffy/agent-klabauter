@@ -87,7 +87,7 @@ def test_wrap_leaves_none_of_the_migrated_writer_tail_fixtures_dirty_and_refuses
             period="day",
             period_value="2026-09-19",
             text="C9 writer-tail sample fixture",
-            repo="claude-klabauter",
+            repo="agent-klabauter",
             central_state_root=repo / "state" / "goals",
             hostname="c9-fixture-host",
         )

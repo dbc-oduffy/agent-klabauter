@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -27,18 +28,18 @@ from coordinator_core.completion_receipts.test_verdict import (
 )
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.git.run import run_git
-from coordinator_core.ops.dispatch_emit.ask_staged_prompts import bind_script_literals
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
 from coordinator_core.ops.dispatch_emit.delivery_credit import ancestor_refs, coded_row_landings
 from coordinator_core.session.declared_writes import declare_write
 from coordinator_core.ops.review_mint.compose import _agent_call_literal, with_sidecar_clause
 from coordinator_core.ops.review_mint.execute_review import (
     _DELIVERY_VERIFIER_AGENT_TYPE,
-    _DELIVERY_VERIFIER_HOST_NATIVE_TYPE,
     _DELIVERY_VERIFIER_ROLE_PREAMBLE,
+    _DELIVERY_VERIFIER_RUN_TYPE,
     CRITERION_JUDGE_PHASE_TITLE,
     NEW_GATE_CORPUS_PROBE_CLAUSE,
+    guard_file_cap,
     _agent_opts_for,
-    _host_native,
     _schema_literal,
     compose_criterion_judge,
     criterion_judge_parts,
@@ -53,6 +54,10 @@ from coordinator_core.ops.dispatch_emit.verdict_supersession import (  # noqa: F
     DIFF_SHA_KEY,
     RECORD_KIND,
     REJUDGE_KIND,
+    judged_file_hashes,
+    record_final_tree_criterion,
+    review_image,
+    verdict_subject_stem,
     VERDICT_DIR,
     _frontmatter,
     latest_criterion_supersession,
@@ -63,6 +68,7 @@ from coordinator_core.ops.dispatch_emit.verdict_supersession import (  # noqa: F
     repo_rel,
 )
 from coordinator_core.ops.dispatch_emit.interpreter_pin import interpreter_clause
+from coordinator_core.verify_coverage.contract import RED_VERDICTS
 from coordinator_core.ops.dispatch_emit.wake_digest import stage_schema_literal
 from coordinator_core.ops.workflow_scaffold import _js_string_literal
 
@@ -78,8 +84,6 @@ def _read_criterion_status(status: object) -> object:
     """Reader view of a recorded criterion status: a legacy `indeterminate` reads as `not_met`, never a pass."""
     return "not_met" if status == _LEGACY_INDETERMINATE else status
 _TESTS_PHASE = "Tests re-run"
-#: Effort of the tests leg when a degraded host runs it as general-purpose (the roster model is dropped there).
-_DEGRADED_TESTS_EFFORT = "low"
 _TESTS_STATUSES = ("pass", "fail", "error")
 _VERIFY_PHASE = "Verify"
 
@@ -90,8 +94,58 @@ _TESTS_FIELD = (
 )
 _CRITERION_FIELD = (
     ", criterion: _judge ? { status: _judge.status ?? null, "
-    "observation: _judge.observation ?? null } : null"
+    "observation: _judge.observation ?? null, coverage: _judge.coverage ?? null, "
+    "register_rows: _judge.register_rows ?? null, judged_files: _judge.judged_files ?? null } : null"
 )
+
+
+def _plan_text(plan_path: Optional[str], repo_root: Optional[Path]) -> Optional[str]:
+    if not plan_path or repo_root is None:
+        return None
+    path = Path(plan_path)
+    try:
+        return (path if path.is_absolute() else Path(repo_root) / path).read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _coverage_report(plan_path: Optional[str], repo_root: Optional[Path]) -> Optional[dict]:
+    """The plan falsifier's instrument coverage against its `requirement_scope`, recomputed from the plan on disk."""
+    text = _plan_text(plan_path, repo_root)
+    if not text:
+        return None
+    from coordinator_core.ops.dispatch_emit import emit
+
+    return emit._judge_coverage_report(text, emit._prime_exit_criterion_falsifier(text), Path(repo_root))
+
+
+def _plan_pm_verbatims(plan_path: Optional[str], repo_root: Optional[Path]) -> List[Tuple[str, str]]:
+    """The recorded PM verbatims of the sizing the plan cites, handed to every rejudge and reverify judge."""
+    text = _plan_text(plan_path, repo_root)
+    if not text or not text.startswith("---\n"):
+        return []
+    from coordinator_core.ops import requirement_register as rr
+    from coordinator_core.ops.dispatch_emit.ask_compose import _sizing_pm_verbatims
+
+    rel = rr._fm_scalar(text.split("\n---", 1)[0], "sizing_object")
+    return _sizing_pm_verbatims(str(repo_root), rel) if rel else []
+
+
+def _met_over_red_coverage(
+    criterion: dict, plan_path: Optional[str], repo_root: Optional[Path]
+) -> dict:
+    """`criterion`, with a `met` ruled over a red coverage recorded as `not_met` naming the verdict: the judge's
+    own `coverage`, or the report recomputed here when the judge omitted it."""
+    if criterion.get("status") != "met":
+        return criterion
+    claimed = criterion.get("coverage")
+    verdict = claimed.get("verdict") if isinstance(claimed, dict) else None
+    if verdict not in RED_VERDICTS:
+        verdict = (_coverage_report(plan_path, repo_root) or {}).get("verdict")
+    if verdict not in RED_VERDICTS:
+        return criterion
+    prior = criterion.get("observation")
+    return {**criterion, "status": "not_met", "observation": f"met over uncovered paths: {verdict}" + (f"; {prior}" if prior else "")}
 
 
 def _sidecar(call: str, plan_path: str, label: str) -> str:
@@ -125,8 +179,7 @@ def _select_scope(repo_root: Optional[Path], base: Optional[str], head_sha: str)
     return tests, "", unmapped, picked.get("notice", "")
 
 
-#: Paths per `python -m pytest` invocation: keeps each command line well under OS limits.
-_BATCH_SIZE = 40
+_BATCH_SIZE = guard_file_cap()
 
 _NO_STDIN_ASSEMBLY = (
     "Pass each batch's paths as literal arguments to `python -m pytest <paths> -q`; never assemble "
@@ -392,6 +445,25 @@ _JUDGE_NOW_HEAD = (
 )
 
 
+_JUDGED_FILES_SCHEMA = {
+    "properties": {
+        "judged_files": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"path": {"type": "string"}, "sha256": {"type": "string"}},
+                "required": ["path", "sha256"],
+            },
+        },
+    },
+}
+_JUDGED_FILES_PROMPT = (
+    "\nTo clear findings, include judged_files with one {path, sha256} for every checkout file whose bytes support "
+    "the decisions. Hash the exact bytes you examine with SHA-256; use repo-relative paths with forward slashes.\n"
+)
+
+
 def _head_sha(repo_root: Path) -> str:
     proc = run_git(["rev-parse", "HEAD"], cwd=str(repo_root), timeout=30)
     if proc.returncode != 0:
@@ -552,16 +624,16 @@ def compose_reverify_script(
         prompt += owner_repo_clause(owner_rows + engine_rows, owner_repo_roots())
     call = agent and _sidecar(
         _agent_call_literal(
-            _DELIVERY_VERIFIER_HOST_NATIVE_TYPE,
+            _DELIVERY_VERIFIER_RUN_TYPE,
             prompt,
             _PHASE,
             schema=True,
             as_arrow=False,
-            agent_opts=_agent_opts_for(agent, emitted_agent_type=_DELIVERY_VERIFIER_HOST_NATIVE_TYPE),
+            agent_opts=_agent_opts_for(agent, emitted_agent_type=_DELIVERY_VERIFIER_RUN_TYPE),
             schema_literal=_schema_literal(agent.schema, stage_schemas),
         ),
         plan_path,
-        f"delivery-{_DELIVERY_VERIFIER_HOST_NATIVE_TYPE}",
+        f"delivery-{agent.agent_type}",
     )
     judge_kwargs = dict(
         stage_schemas=stage_schemas,
@@ -569,19 +641,21 @@ def compose_reverify_script(
         run_base_sha=base,
         falsifier=None,
         criterion=criterion,
-        prompt_head=_JUDGE_NOW_HEAD.format(head_sha=head_sha) + owner_repo_clause(engine_rows, {}),
+        prompt_head=_JUDGE_NOW_HEAD.format(head_sha=head_sha) + _JUDGED_FILES_PROMPT + owner_repo_clause(engine_rows, {}),
+        ledger_schema=_JUDGED_FILES_SCHEMA,
         host_degraded=host_degraded,
         evidence_path=evidence_path,
         evidence=_register_evidence(plan_path, repo_root),
         em_owned_rows=owned,
+        coverage_report=_coverage_report(plan_path, repo_root),
+        pm_verbatims=_plan_pm_verbatims(plan_path, repo_root),
     )
     judge_call = compose_criterion_judge(review, sidecar_workflow="reverify", **judge_kwargs)
     phases = [_js_string_literal(_PHASE)] if call else []
     tests_lines = ""
     tests_field = ""
     tests_ident: dict[str, str] = {}
-    # A degraded host runs the judge as general-purpose, which has Write: keep the two legs there.
-    verify_merge = rerun_tests and judge_call is not None and not host_degraded
+    verify_merge = rerun_tests and judge_call is not None
     scope = _select_scope(repo_root, run_base_sha, head_sha) if rerun_tests else (None, "no selection", [], "")
     judge_lines = ""
     criterion_field = ""
@@ -630,20 +704,16 @@ def compose_reverify_script(
     elif rerun_tests:
         phases.append(_js_string_literal(_TESTS_PHASE))
         tests_prompt = _tests_prompt(head_sha, plan_path, base, repo_root, write_record=True, scope=scope)
-        tests_type, tests_role = _host_native(review.prep.agent_type, host_degraded)
+        tests_type = review.prep.agent_type
         tests_ident["tests_agent_type"] = tests_type
         tests_call = _sidecar(
             _agent_call_literal(
                 tests_type,
-                tests_role + tests_prompt,
+                tests_prompt,
                 _TESTS_PHASE,
                 schema=True,
                 as_arrow=False,
-                agent_opts=(
-                    _agent_opts_for(review.prep)
-                    if tests_type == review.prep.agent_type
-                    else {tests_type: {"effort": review.prep.effort or _DEGRADED_TESTS_EFFORT}}
-                ),
+                agent_opts=_agent_opts_for(review.prep),
                 schema_literal=stage_schema_literal("test_result"),
             ),
             plan_path,
@@ -671,6 +741,7 @@ def compose_reverify_script(
     ident = {
         "supersedes": run_record_rel,
         "plan_id": plan_id,
+        **({"review_image": binding} if repo_root and (binding := review_image(repo_root, run_record_rel)) else {}),
         "head_sha": head_sha,
         "plan_path": plan_path,
         **({"diff_sha": diff_sha} if diff_sha else {}),
@@ -806,6 +877,17 @@ def wiring_downgrade(
     return "FAIL", list(unbacked) + entries
 
 
+def _recorded_criterion(repo_root: Path, criterion: dict) -> dict:
+    record = {"status": criterion["status"], "observation": criterion.get("observation"), "sidecar": None}
+    rows = criterion.get("register_rows")
+    if isinstance(rows, list):
+        record["register_rows"] = [row for row in rows if isinstance(row, dict)]
+    hashes = judged_file_hashes(repo_root, criterion.get("judged_files"))
+    if hashes:
+        record["judged_files"] = [{"path": path, "sha256": digest} for path, digest in hashes.items()]
+    return record
+
+
 def record_delivery_verdict(
     *,
     repo_root: Path,
@@ -820,6 +902,7 @@ def record_delivery_verdict(
     foreign_claims: Optional[List[str]] = None,
     diff_sha: Optional[str] = None,
     plan_path: Optional[str] = None,
+    judged_review: Optional[dict] = None,
 ) -> str:
     """Exclusive-create the superseding delivery-verdict record; returns its repo-relative path.
     `diff_sha` binds the record to the reviewed terminal commit a null-slot re-run judged.
@@ -830,7 +913,7 @@ def record_delivery_verdict(
         raise ReverifyRefused(f"reverify-delivery: result verdict {verdict!r} is neither PASS nor FAIL")
     verdict, unbacked = wiring_downgrade(repo_root, plan_path, verdict, unbacked)
     now = datetime.now(timezone.utc)
-    stem = re.sub(r"[^A-Za-z0-9_.-]", "-", Path(supersedes).stem)
+    stem = verdict_subject_stem(Path(supersedes).stem)
     rel = VERDICT_DIR / now.strftime("%Y-%m") / f"{stem}.{now.strftime('%Y%m%dT%H%M%S%fZ')}.md"
     fm = {
         "kind": RECORD_KIND,
@@ -844,10 +927,11 @@ def record_delivery_verdict(
     if diff_sha:
         fm[DIFF_SHA_KEY] = diff_sha
     if criterion is not None:
+        criterion = _met_over_red_coverage(criterion, plan_path, repo_root)
         status = criterion.get("status")
         if status not in _CRITERION_STATUSES:
             raise ReverifyRefused(f"reverify-delivery: criterion status {status!r} is not one of {_CRITERION_STATUSES}")
-        fm["criterion"] = {"status": status, "observation": criterion.get("observation"), "sidecar": None}
+        fm["criterion"] = _recorded_criterion(repo_root, criterion)
     if tests is not None:
         status = charged_status(tests)
         # The re-verify workflow emits `pass-with-skips`; every reader takes the record's status as
@@ -870,6 +954,8 @@ def record_delivery_verdict(
             fm["tests"]["skipped"] = True
     if foreign_claims is not None:
         fm["foreign_claims"] = list(foreign_claims)
+    if isinstance(judged_review, dict) and judged_review.get("record") == supersedes:
+        record_final_tree_criterion(repo_root, judged_review, fm)
     target = repo_root / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     with open(target, "x", encoding="utf-8", newline="\n") as fh:
@@ -1123,6 +1209,30 @@ def _bookkeeping_record(repo_root: Path, plan_id: Optional[str]) -> Optional[Pat
     return None
 
 
+def _typed_script(script: str, agent_type_host: Optional[str]) -> str:
+    """`script` with every agentType the emitting session cannot spawn substituted, or the refusal."""
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _receipt_session_id
+    from coordinator_core.ops.dispatch_emit.emit import check_agent_types_resolve, resolve_script_agent_types
+    from coordinator_core.subagent_sandbox.provision_report import resolve_plugin_root
+
+    session_id = _receipt_session_id({})
+    plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT") or resolve_plugin_root()
+    script, loaded = resolve_script_agent_types(
+        script,
+        session_id=session_id,
+        claude_plugin_root=plugin_root,
+        agent_type_host=agent_type_host,
+    )
+    check_agent_types_resolve(
+        script,
+        claude_plugin_root=plugin_root,
+        agent_type_host=agent_type_host,
+        loaded=loaded,
+        session_id=session_id,
+    )
+    return script
+
+
 def emit_reverify(
     *, repo_root: Path, plan_path: str, run_record: str, out_path: str, agent_type_host: Optional[str] = None
 ) -> dict:
@@ -1184,13 +1294,85 @@ def emit_reverify(
         host_degraded=agent_type_host == _AGENT_TYPE_HOST_DEGRADED,
         diff_sha=diff_sha,
     )
-    Path(out_path).write_text(bind_script_literals(script), encoding="utf-8", newline="\n")
+    script = _typed_script(script, agent_type_host)
+    Path(out_path).write_text(deliver_script(script), encoding="utf-8", newline="\n")
     from coordinator_core.ops.dispatch_emit.emission_receipt import _write_emission_receipt
 
     receipt = _write_emission_receipt(
         Path(out_path), plan_path, {}, extras={"route": "reverify-delivery", "supersedes": rel}
     )
     return {"path": out_path, "supersedes": rel, "claims": len(claims), "receipt": receipt}
+
+
+_PRIME_RUN_MARKER = "prime pytest run:"
+_PRIME_RUN_JUDGE_CLAUSE = (
+    "\nThe plan's prime pytest command was run for you by coordinator:test-runner; its result is "
+    f"appended after this brief under `{_PRIME_RUN_MARKER}`. Rule on that result and never run "
+    "pytest yourself: a guard denies it to any agent but the test-runner."
+)
+_PRIME_RUN_PHASE = "Prime pytest run"
+_PRIME_RUN_AGENT_TYPE = "coordinator:test-runner"
+_PRIME_RUN_EFFORT = "low"
+_PYTEST_WORD = re.compile(r"\bpytest\b")
+_BACKTICK_SPAN = re.compile(r"`([^`\n]+)`")
+
+
+def _prime_pytest_commands(plan_path: str, repo_root: Optional[Path]) -> List[str]:
+    """The pytest commands the plan's prime exit criterion names: `falsifier.how` when it runs
+    pytest, else each backticked span of the operative criterion statement that does. Empty for a
+    plan whose prime criterion is not a pytest command."""
+    from coordinator_core.ops.dispatch_emit import emit
+
+    text = _plan_text(plan_path, repo_root)
+    if not text:
+        return []
+    found: List[str] = []
+    falsifier = emit._prime_exit_criterion_falsifier(text)
+    if falsifier and _PYTEST_WORD.search(falsifier["how"]):
+        found.append(falsifier["how"])
+    operative = resolve_operative_criterion_for_plan(plan_path, repo_root)
+    statement = operative.statement if operative is not None else emit._prime_exit_criterion_statement(text)
+    for span in _BACKTICK_SPAN.findall(statement or ""):
+        span = " ".join(span.split())
+        if _PYTEST_WORD.search(span) and span not in found:
+            found.append(span)
+    return found
+
+
+def _prime_run_prompt(commands: List[str], head_sha: str, plan_path: str, repo_root: Optional[Path]) -> str:
+    """The test-runner brief for the plan's prime pytest command(s)."""
+    listed = "\n".join(f"- `{c}`" for c in commands)
+    return (
+        f"Run the plan's prime pytest command at HEAD {head_sha}: {plan_path}. "
+        f"{interpreter_clause(repo_root)} "
+        f"Run each of these from the repo root, as written and nothing else:\n{listed}\n"
+        "Report raw evidence: status, tests_run, tests_failed, and in `summary` each failing node id "
+        "with its first error line. Do not gate and do not edit. "
+        "No sidecar is required: omit sidecar_path.\n"
+        f"plan_path: {plan_path}"
+    )
+
+
+def _prime_run_schema() -> dict:
+    schema = json.loads(stage_schema_literal("test_result"))
+    schema["required"] = [k for k in schema["required"] if k != "sidecar_path"]
+    return schema
+
+
+def _rejudge_prime_run(
+    plan_path: str, head_sha: str, repo_root: Optional[Path]
+) -> Optional[Dict[str, Any]]:
+    """The test-runner step ahead of the rejudge judge `{agent_type, effort, prompt, schema}`, or
+    `None` when the plan's prime criterion names no pytest command."""
+    commands = _prime_pytest_commands(plan_path, repo_root)
+    if not commands:
+        return None
+    return {
+        "agent_type": _PRIME_RUN_AGENT_TYPE,
+        "effort": _PRIME_RUN_EFFORT,
+        "prompt": _prime_run_prompt(commands, head_sha, plan_path, repo_root),
+        "schema": _prime_run_schema(),
+    }
 
 
 def _rejudge_judge_kwargs(
@@ -1200,8 +1382,11 @@ def _rejudge_judge_kwargs(
     head_sha: str,
     repo_root: Optional[Path],
     host_degraded: bool,
+    prime: Optional[Dict[str, Any]],
 ) -> dict:
-    """The judge-call keywords the rejudge script and the Agent-tool brief both render from."""
+    """The judge-call keywords the rejudge script and the Agent-tool brief both render from; `prime`
+    is the one `_rejudge_prime_run` result the caller also renders its prime phase from."""
+    prime_clause = _PRIME_RUN_JUDGE_CLAUSE if prime else ""
     return {
         "stage_schemas": stage_schemas,
         "plan_path": plan_path,
@@ -1209,20 +1394,27 @@ def _rejudge_judge_kwargs(
         "falsifier": None,
         "criterion": resolve_operative_criterion_for_plan(plan_path, repo_root),
         "prompt_head": _JUDGE_NOW_HEAD.format(head_sha=head_sha)
+        + _JUDGED_FILES_PROMPT
+        + prime_clause
         + owner_repo_clause(_engine_rows(plan_path, repo_root), {}),
         "host_degraded": host_degraded,
+        "ledger_schema": _JUDGED_FILES_SCHEMA,
         "evidence_path": _row_evidence_path(plan_path, repo_root),
         "evidence": _register_evidence(plan_path, repo_root),
         "em_owned_rows": _em_owned_rows(plan_path, repo_root),
+        "coverage_report": _coverage_report(plan_path, repo_root),
+        "pm_verbatims": _plan_pm_verbatims(plan_path, repo_root),
     }
 
 
 def _rejudge_ident(
-    plan_id: Optional[str], head_sha: str, plan_path: str, run_base_sha: Optional[str]
+    plan_id: Optional[str], head_sha: str, plan_path: str, run_base_sha: Optional[str],
+    judged_review: Optional[dict] = None,
 ) -> dict:
     return {
         "rejudge": True, "plan_id": plan_id, "head_sha": head_sha, "plan_path": plan_path,
         "run_base_sha": run_base_sha,
+        **({"review_image": judged_review} if judged_review else {}),
     }
 
 
@@ -1236,31 +1428,60 @@ def compose_rejudge_script(
     head_sha: str,
     repo_root: Optional[Path] = None,
     host_degraded: bool = False,
+    judged_review: Optional[dict] = None,
 ) -> str:
-    """A Workflow script holding only the roster's criterion judge, run at HEAD; its returned
-    `criterion` is what `record` turns into a `criterion-rejudge` record."""
+    """A Workflow script holding the roster's criterion judge, run at HEAD, behind a test-runner
+    phase when the plan's prime criterion names a pytest command (its result is appended to the
+    judge prompt); its returned `criterion` is what `record` turns into a `criterion-rejudge` record."""
     review = parse_execute_review(fragment)
+    prime = _rejudge_prime_run(plan_path, head_sha, repo_root)
     call = compose_criterion_judge(
         review,
+        prompt_suffix_js=(
+            f'"\\n\\n{_PRIME_RUN_MARKER} " + JSON.stringify(_prime)' if prime else None
+        ),
         **_rejudge_judge_kwargs(
-            stage_schemas, plan_path, run_base_sha, head_sha, repo_root, host_degraded
+            stage_schemas, plan_path, run_base_sha, head_sha, repo_root, host_degraded, prime
         ),
     )
     if call is None:
         raise ReverifyRefused("rejudge: the review roster declares no criterion judge")
-    ident = _rejudge_ident(plan_id, head_sha, plan_path, run_base_sha)
+    ident = _rejudge_ident(plan_id, head_sha, plan_path, run_base_sha, judged_review)
+    phases = [_js_string_literal(CRITERION_JUDGE_PHASE_TITLE)]
+    prime_lines = ""
+    if prime:
+        prime_call = _sidecar(
+            _agent_call_literal(
+                prime["agent_type"],
+                prime["prompt"],
+                _PRIME_RUN_PHASE,
+                schema=True,
+                as_arrow=False,
+                agent_opts={prime["agent_type"]: {"effort": prime["effort"]}},
+                schema_literal=json.dumps(prime["schema"], sort_keys=True),
+            ),
+            plan_path,
+            f"prime-{prime['agent_type']}",
+        )
+        phases.insert(0, _js_string_literal(_PRIME_RUN_PHASE))
+        prime_lines = (
+            f"  phase({_js_string_literal(_PRIME_RUN_PHASE)});\n"
+            f"  const _prime = await {prime_call};\n"
+        )
     return (
         "// Runs inside the Workflow runner; a top-level `return` is legal there.\n"
         "export const meta = {\n"
         "  name: 'rejudge-criterion',\n"
         "  description: 'Run only the criterion judge at HEAD over the exit criterion of the plan.',\n"
-        f"  phases: [{_js_string_literal(CRITERION_JUDGE_PHASE_TITLE)}],\n"
+        f"  phases: [{', '.join(phases)}],\n"
         "};\n\n"
+        f"{prime_lines}"
         f"  phase({_js_string_literal(CRITERION_JUDGE_PHASE_TITLE)});\n"
         f"  const _judge = await {call};\n"
         f"  return {{ reverify_delivery: {json.dumps(ident, sort_keys=True)}, "
         "criterion: _judge ? { status: _judge.status ?? null, observation: _judge.observation ?? null, "
-        "register_rows: _judge.register_rows ?? null } : null };\n"
+        "register_rows: _judge.register_rows ?? null, coverage: _judge.coverage ?? null, "
+        "judged_files: _judge.judged_files ?? null } : null };\n"
     )
 
 
@@ -1372,12 +1593,36 @@ def _rejudge_subject(repo_root: Path, plan_path: str) -> "tuple[Optional[str], O
     return plan_id, run_base_sha
 
 
+def _rejudge_review(repo_root: Path, plan_id: Optional[str], review_record: Optional[str]) -> Optional[dict]:
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit.emission_receipt import _receipt_session_id
+    from coordinator_core.ops.review_mint.wave_bookkeeping import review_wave_bookkeeping_stem
+
+    if review_record is None:
+        session = _receipt_session_id({})
+        if not plan_id or not session or not safe_id(session):
+            return None
+        stem = review_wave_bookkeeping_stem(plan_id, session)
+        relative = f".coordinator-local/subagent-share/{session}/{stem}.md"
+    else:
+        relative = repo_rel(repo_root, review_record)
+    binding = review_image(repo_root, relative)
+    fm = _frontmatter(repo_root / binding["record"]) if binding else None
+    if not fm or fm.get("plan_id") != plan_id:
+        if review_record is not None:
+            raise ReverifyRefused("rejudge: review record is missing or belongs to another plan")
+        return None
+    return binding
+
+
 def emit_rejudge_brief(
-    *, repo_root: Path, plan_path: str, agent_type_host: Optional[str] = None
+    *, repo_root: Path, plan_path: str, agent_type_host: Optional[str] = None, review_record: Optional[str] = None
 ) -> dict:
     """The criterion judge as an Agent-tool brief `{agent_type, model, prompt, schema, ident}`,
     under the refusals `emit_rejudge` applies; writes nothing and fires nothing. Its prompt and
-    schema are the ones the rejudge script embeds."""
+    schema are the ones the rejudge script embeds. A plan whose prime criterion names a pytest
+    command adds `prime_run` `{agent_type, prompt, schema, judge_prompt_suffix}`: run it first and
+    append its result to the judge prompt behind `judge_prompt_suffix`."""
     from coordinator_core.ops.dispatch_emit.emit import _AGENT_TYPE_HOST_DEGRADED
     from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
     from coordinator_core.ops.review_mint.roster import EMIT_ROUTE_PLAN
@@ -1385,26 +1630,37 @@ def emit_rejudge_brief(
     plan_id, run_base_sha = _rejudge_subject(repo_root, plan_path)
     fragment, schemas = _load_review_inputs(EMIT_ROUTE_PLAN)
     head_sha = _head_sha(repo_root)
+    prime = _rejudge_prime_run(plan_path, head_sha, repo_root)
     parts = criterion_judge_parts(
         parse_execute_review(fragment),
         **_rejudge_judge_kwargs(
             schemas, plan_path, run_base_sha, head_sha, repo_root,
-            agent_type_host == _AGENT_TYPE_HOST_DEGRADED,
+            agent_type_host == _AGENT_TYPE_HOST_DEGRADED, prime,
         ),
     )
     if parts is None:
         raise ReverifyRefused("rejudge: the review roster declares no criterion judge")
-    return {
+    brief = {
         "agent_type": parts.agent_type,
         "model": parts.model,
         "prompt": parts.prompt,
         "schema": parts.schema,
-        "ident": _rejudge_ident(plan_id, head_sha, plan_path, run_base_sha),
+        "ident": _rejudge_ident(plan_id, head_sha, plan_path, run_base_sha,
+                                _rejudge_review(repo_root, plan_id, review_record)),
     }
+    if prime is not None:
+        brief["prime_run"] = {
+            "agent_type": prime["agent_type"],
+            "prompt": prime["prompt"],
+            "schema": prime["schema"],
+            "judge_prompt_suffix": f"\n\n{_PRIME_RUN_MARKER} <the prime_run agent's result as JSON>",
+        }
+    return brief
 
 
 def emit_rejudge(
-    *, repo_root: Path, plan_path: str, out_path: str, agent_type_host: Optional[str] = None
+    *, repo_root: Path, plan_path: str, out_path: str, agent_type_host: Optional[str] = None,
+    review_record: Optional[str] = None,
 ) -> dict:
     """Emit the judge-only script for a plan whose `review_stamp` records an unmet criterion,
     whose delivery verdict records one, or that carries no `review_stamp` and has every row coded."""
@@ -1423,8 +1679,10 @@ def emit_rejudge(
         head_sha=_head_sha(repo_root),
         repo_root=repo_root,
         host_degraded=agent_type_host == _AGENT_TYPE_HOST_DEGRADED,
+        judged_review=_rejudge_review(repo_root, plan_id, review_record),
     )
-    Path(out_path).write_text(bind_script_literals(script), encoding="utf-8", newline="\n")
+    script = _typed_script(script, agent_type_host)
+    Path(out_path).write_text(deliver_script(script), encoding="utf-8", newline="\n")
     receipt = _write_emission_receipt(Path(out_path), plan_path, {}, extras={"route": "rejudge-criterion"})
     return {"path": out_path, "receipt": receipt}
 
@@ -1437,10 +1695,14 @@ def record_criterion_rejudge(
     criterion: Optional[dict],
     session_id: str = "",
     run_base_sha: Optional[str] = None,
+    plan_path: Optional[str] = None,
+    judged_review: Optional[dict] = None,
 ) -> str:
     """Exclusive-create the `criterion-rejudge` record from the judge's returned `criterion`;
     returns its repo-relative path. Carries no delivery block, so delivery supersession
-    never reads it."""
+    never reads it. A `met` over a red coverage lands as `not_met`."""
+    if criterion:
+        criterion = _met_over_red_coverage(criterion, plan_path, repo_root)
     status = (criterion or {}).get("status")
     if not plan_id or status not in _CRITERION_STATUSES:
         raise ReverifyRefused(
@@ -1451,7 +1713,7 @@ def record_criterion_rejudge(
     except ReverifyRefused:
         judged_head = head_sha
     now = datetime.now(timezone.utc)
-    stem = re.sub(r"[^A-Za-z0-9_.-]", "-", plan_id)
+    stem = verdict_subject_stem(plan_id)
     rel = VERDICT_DIR / now.strftime("%Y-%m") / f"{stem}.rejudge.{now.strftime('%Y%m%dT%H%M%S%fZ')}.md"
     fm = {
         "kind": REJUDGE_KIND,
@@ -1461,12 +1723,13 @@ def record_criterion_rejudge(
         "run_base_sha": run_base_sha,
         "recorded_at": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
         "session_id": session_id,
-        "criterion": {"status": status, "observation": criterion.get("observation"), "sidecar": None},
+        "criterion": _recorded_criterion(repo_root, criterion),
     }
-    rows = criterion.get("register_rows")
-    if isinstance(rows, list):
-        # review_stamp.rejudge runs the register gate over these.
-        fm["criterion"]["register_rows"] = [r for r in rows if isinstance(r, dict)]
+    if isinstance(judged_review, dict) and isinstance(record := judged_review.get("record"), str):
+        current = review_image(repo_root, record)
+        review = _frontmatter(repo_root / current["record"]) if current == judged_review else None
+        if review and review.get("plan_id") == plan_id:
+            record_final_tree_criterion(repo_root, judged_review, fm)
     target = repo_root / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     with open(target, "x", encoding="utf-8", newline="\n") as fh:
@@ -1652,9 +1915,11 @@ def main(argv: "Optional[list[str]]" = None) -> int:
                 repo_root=Path(args.repo_root) if args.repo_root else _repo_of_cwd(),
                 plan_id=ident.get("plan_id"),
                 head_sha=ident["head_sha"],
-                criterion={k: judged.get(k) for k in ("status", "observation", "register_rows")},
+                criterion={k: judged.get(k) for k in ("status", "observation", "register_rows", "coverage", "judged_files")},
                 session_id=args.session_id,
                 run_base_sha=ident.get("run_base_sha"),
+                plan_path=ident.get("plan_path"),
+                judged_review=ident.get("review_image"),
             ))
             return 0
         if args.result_json is None:
@@ -1671,6 +1936,8 @@ def main(argv: "Optional[list[str]]" = None) -> int:
                 criterion=result.get("criterion"),
                 session_id=args.session_id,
                 run_base_sha=ident.get("run_base_sha"),
+                plan_path=ident.get("plan_path"),
+                judged_review=ident.get("review_image"),
             ))
             return 0
         if not args.run_record:
@@ -1691,6 +1958,7 @@ def main(argv: "Optional[list[str]]" = None) -> int:
             foreign_claims=live_foreign_claims(repo_root, frozen or [], ident["head_sha"]),
             diff_sha=ident.get("diff_sha"),
             plan_path=ident.get("plan_path"),
+            judged_review=ident.get("review_image"),
         )
         settle_tests_sidecar(
             repo_root,

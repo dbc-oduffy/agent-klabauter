@@ -121,7 +121,7 @@ def test_inherited_override_does_not_capture_a_real_write(stamped_engine_env: st
                 "--status",
                 "open",
                 "--from-repo",
-                "claude-klabauter-em",
+                "agent-klabauter-em",
             ],
             cwd=repo_dir,
             capture_output=True,

@@ -192,3 +192,27 @@ def test_first_release_starts_from_zero(tmp_path, tags):
     assert r.passed and r.evidence["version"] == "0.0.1"
     r = version_rule.evaluate(tmp_path, point=_point("minor"), tag_prefix="v", state=UNSTAMPED)
     assert r.evidence["version"] == "0.1.0"
+
+
+@pytest.mark.parametrize(
+    ("prefix", "stem"),
+    [
+        ("agent-coordinator-", "agent-coordinator-v"),
+        ("agent-coordinator-v", "agent-coordinator-v"),
+        ("v", "v"),
+        ("", "v"),
+    ],
+)
+def test_prefixed_evaluate_lists_and_names_tags_by_stem(tmp_path, tags, monkeypatch, prefix, stem):
+    seen: list[str] = []
+    tags["latest"] = f"{stem}0.1.1"
+    monkeypatch.setattr(
+        version_rule,
+        "local_release_tags",
+        lambda root, tag_prefix: seen.append(tag_prefix) or [tags["latest"]],
+    )
+    r = version_rule.evaluate(tmp_path, point=_point("patch"), tag_prefix=prefix, state=UNSTAMPED)
+    assert seen == [stem]
+    assert r.passed
+    assert r.evidence["latest_tag"] == f"{stem}0.1.1"
+    assert r.evidence["tag"] == f"{stem}0.1.2"

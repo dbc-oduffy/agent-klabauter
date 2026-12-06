@@ -85,7 +85,7 @@ confidence -- the tier determines whether a class can block or only report:
     untrustworthy hits fleet-wide, and is absent here rather than shipped
     noisy). Zero-tolerance like Tier A (no baseline): the two repos this
     module has been run against had a small, mechanically-fixable count
-    (34 files in claude-klabauter, 1 in coordinator-content-repo), fixed outright on
+    (34 files in agent-klabauter, 1 in coordinator-content-repo), fixed outright on
     2026-07-28 rather than grandfathered into a shrinking baseline.
 
 Classes are independent tells and are NOT deduped against each other -- see
@@ -285,8 +285,8 @@ every run so a report-only finding is visible, never silent, even though it
 cannot fail a gate.
 
 This module is fleet-shaped: every function takes a `root` (the repo to
-scan), so the SAME engine backs a guard in claude-klabauter's own tree and,
-via cross-repo import (`_claude_klabauter_root.resolve_claude_klabauter_root()`), a guard
+scan), so the SAME engine backs a guard in agent-klabauter's own tree and,
+via cross-repo import (`_agent_klabauter_root.resolve_agent_klabauter_root()`), a guard
 invoked from any sibling repo's own test tier (e.g. Coordinator-content-repo) against
 ITS OWN tree and ITS OWN baseline. There is no notion of "the" tree here —
 callers always name one.
@@ -406,12 +406,12 @@ Keying (repo-scoped, closed 2026-08-03 — was the coordinator-content-repo memo
 `class -> repo_key -> relpath -> reason`, and `scan()` subtracts ONLY the
 sub-dict belonging to the repo actually being scanned. Bare-relpath keying
 (the prior shape) was a fleet-global over-exemption: this module is
-fleet-shaped, so `coordinator/scripts/setup.py` — granted for claude-klabauter
+fleet-shaped, so `coordinator/scripts/setup.py` — granted for agent-klabauter
 — also exempted that exact relpath in EVERY sibling repo, silently hiding a
 genuinely defective sibling file the guard exists to report. `repo_key` is
 NOT a new identity mechanism: it is the fleet's existing `repos.<key>`
 machine-local registry vocabulary (`repos.content_root`,
-`repos.claude_klabauter`), derived by the same normalization as
+`repos.agent_klabauter`), derived by the same normalization as
 `coordinator_core.install.first_run._derive_repo_key` -- but from the repo's
 OWN identity, the last path segment of its git `origin` remote URL (read
 straight from `.git/config`, no spawn), never the clone's folder name. A clone
@@ -484,7 +484,7 @@ one-file-at-a-time mechanism this coarser one exists to replace for that
 case) or sending a change here for a tree it does not own. The file is read
 from the SAME `root` `scan()` is scanning, so -- unlike `EXEMPT_PREFIXES`'s
 `repo_key` keying, needed because one in-code dict serves every fleet repo --
-it needs no repo key: a grant in claude-klabauter's tree can never leak into a
+it needs no repo key: a grant in agent-klabauter's tree can never leak into a
 sibling's scan. Same shape bar as `EXEMPT_PREFIXES` (trailing `/`,
 repo-relative, forward-slash spelled, non-escaping, written non-empty
 reason), same staleness gate (`check_no_stale_exempt_prefixes()` reads both
@@ -545,7 +545,7 @@ Spec backlink: coordinator-content-repo coordinator/docs/wiki/foreign-platform-p
   working-repos.yaml path leakage, not execution-assumption files)
 Prior art: coordinator/bin/check-machine-path-leak.py (git-ls-files-based
   enumeration, staged-vs-explicit file discrimination, structural JSON/YAML
-  parsing over text-grep); claude-klabauter
+  parsing over text-grep); agent-klabauter
   coordinator_core/test_bin_launcher_parity.py (PY_ENTRYPOINT_EXEMPTIONS
   shape, design-as-offers failure messages naming the fix + the generating
   command).
@@ -699,7 +699,7 @@ _FORBIDDEN_PATH_CHARS = re.compile(r'[:*?"<>|]')
 #
 # Zero-tolerance like Tier A (no baseline, no ratchet): the two repos this
 # module has been run against had a small, mechanically-fixable violation
-# count (34 files in claude-klabauter, 1 file in coordinator-content-repo, all fixed
+# count (34 files in agent-klabauter, 1 file in coordinator-content-repo, all fixed
 # 2026-07-28 by inserting `encoding="utf-8"` at each site) -- small enough
 # to fix outright rather than grandfather into a shrinking baseline.
 #
@@ -881,7 +881,7 @@ _GEN_SHIM_TWIN_PATHS = (
 
 _M8_REVIEW_TRAIL_SNAPSHOT_REASON = (
     "FROZEN REVIEW-EVIDENCE SNAPSHOT, not live code. Everything under this "
-    "prefix is a verbatim point-in-time copy of the claude-klabauter engine's own "
+    "prefix is a verbatim point-in-time copy of the agent-klabauter engine's own "
     "bash_guards/write_guards modules, checked into DoE's review trail so a "
     "landed review's subject can be re-read later; nothing imports, executes, "
     "or ships them, and the originals are already scanned in the engine repo "
@@ -906,13 +906,13 @@ _REASON_PMB_DARWIN_HOMEBREW_PROBE = (
     "meaningful on NTFS."
 )
 
-_MIRRORED_CLAUDE_KLABAUTER_BIN_REASON = (
-    "CLAUDE-KLABAUTER-OWNED MIRRORED CONTENT, not this repo's code. coordinator/bin/ in "
+_MIRRORED_AGENT_KLABAUTER_BIN_REASON = (
+    "AGENT-KLABAUTER-OWNED MIRRORED CONTENT, not this repo's code. coordinator/bin/ in "
     "the doctrine repo is a byte-for-byte resync of the engine repo's coordinator/bin/ "
     "(published through klabauter), so every file under it is authored, "
-    "scanned and fixed or granted in the engine repo, where claude-klabauter's own scan "
+    "scanned and fixed or granted in the engine repo, where agent-klabauter's own scan "
     "covers coordinator/bin/ in full. Scanning the mirror here double-counts "
-    "claude-klabauter's debt into DoE's shrink-only baseline and asks DoE to edit "
+    "agent-klabauter's debt into DoE's shrink-only baseline and asks DoE to edit "
     "bytes the next resync overwrites. Scoping by owner, not a loosening: "
     "the engine repo carries no such prefix."
 )
@@ -925,12 +925,12 @@ _MIRROR_NATIVE_DESTINATION_REASON = (
     "the publish twin's .github/ CI harness, homed by 720d56204 under the "
     "plan docs/plans/2026-08-03-mirror-native-content-homed-and-injected.md, "
     "whose AC6 is that publishing reproduces that .github/ byte-identically "
-    "from claude-klabauter alone. Nothing here is executed, imported, or installed by "
-    "claude-klabauter or by anything claude-klabauter installs; the only runtime these files ever "
+    "from agent-klabauter alone. Nothing here is executed, imported, or installed by "
+    "agent-klabauter or by anything agent-klabauter installs; the only runtime these files ever "
     "have is the destination's GitHub-Actions Linux runner, whose platform "
     "contract that repo sets and this one does not. Their "
     "`#!/usr/bin/env python3` lines and 100755 modes are not portability debt "
-    "claude-klabauter may fix — they are LOAD-BEARING AT THE DESTINATION: the harness's "
+    "agent-klabauter may fix — they are LOAD-BEARING AT THE DESTINATION: the harness's "
     "own check-exec-bit.py gate fails the mirror's CI without them (which is "
     "why 720d56204 added the exec bit deliberately), and byte-drift from the "
     "mirror is the one thing a source-of-truth copy must not introduce. A "
@@ -1274,8 +1274,8 @@ _REASON_HASATTR_FCHMOD_FEATURE_GUARD = (
 #: of that repo's canonical clone directory), named here so a typo in a
 #: nested key is a NameError at import rather than a silently-inert grant.
 _HOLO = "holo" + "deck"
-REPO_PROJECT_MAKIMA = "project" + "_claude_klabauter"
-REPO_DOE_CLAUDE = "doe" + "_claude"
+REPO_PROJECT_MAKIMA = "project" + "_agent_klabauter"
+REPO_CONTENT_ROOT = "doe" + "_claude"
 REPO_CLAUDE_UNREAL_HOLODECK = "claude_unreal_" + _HOLO
 _EXAMPLE_GAME_REPO_FORWARDER_PATH = f"plugin/{_HOLO}-control/bin/{_HOLO}-control"
 
@@ -1318,18 +1318,18 @@ EXEMPTIONS: Dict[str, Dict[str, Dict[str, str]]] = {
         # for the false-positive measurement that drove the arm removal, and this
         # module's own docstring (L106) for the decision to retain the class name
         # as an empty BLOCKING slot rather than delete it outright.
-        # the two REPO_DOE_CLAUDE entries formerly here
+        # the two REPO_CONTENT_ROOT entries formerly here
         # (coordinator/bin/stable-suite-run.py,
         # coordinator/tests/test_cc_root_source_guard.py) exempted a class
         # that can no longer fire in ANY repo: C1 dropped path_separator's
         # three detection arms unconditionally (not scoped to
-        # claude-klabauter), so _scan_python_file never calls
+        # agent-klabauter), so _scan_python_file never calls
         # _record("path_separator", ...) for any repo_key, coordinator-content-repo
         # included -- the identical dead-letter rationale C2's own comment
         # above used to strike the 148 REPO_PROJECT_MAKIMA rows. Struck by
         # the same rationale rather than left for coordinator-content-repo's own test
         # tier to notice, since check_no_stale_exemptions is repo-scoped
-        # and a claude-klabauter gate run can never flag another repo's
+        # and a agent-klabauter gate run can never flag another repo's
         # entries (see that function's own docstring).
     },
     "posix_mode_bits": {
@@ -1485,9 +1485,9 @@ EXEMPT_PREFIXES: Dict[str, Dict[str, str]] = {
         "coordinator_core/publish/tests/fixtures/golden-tree/sub/": _FROZEN_FIXTURE_BYTES_REASON,
         "coordinator_core/publish/tests/fixtures/input-tree/sub/": _FROZEN_FIXTURE_BYTES_REASON,
     },
-    REPO_DOE_CLAUDE: {
+    REPO_CONTENT_ROOT: {
         "state/review-trail/diffs/m8-baseline/": _M8_REVIEW_TRAIL_SNAPSHOT_REASON,
-        "coordinator/bin/": _MIRRORED_CLAUDE_KLABAUTER_BIN_REASON,
+        "coordinator/bin/": _MIRRORED_AGENT_KLABAUTER_BIN_REASON,
     },
 }
 
@@ -1594,7 +1594,7 @@ def _file_exempt_prefixes(root) -> Dict[str, str]:
     because one module instance serves every fleet repo from a single
     in-code dict, this file needs no repo key of its own: `scan()` always
     reads it from the SAME `root` being scanned, so it is already correctly
-    scoped to that repo and no other -- a file living in claude-klabauter's
+    scoped to that repo and no other -- a file living in agent-klabauter's
     tree can never be read while scanning a sibling's.
 
     Malformed or absent input degrades to "no additional exclusions" rather
@@ -2977,7 +2977,7 @@ def check_no_stale_exemptions(
     (per-FILE instead of per-directory) and `test_no_parity_exemption_is_
     stale`'s "empty the exemption set and see if it's still an offender"
     check in `coordinator_core/test_bin_launcher_parity.py`. Necessary
-    counterpart to `test_real_tree_every_claude_klabauter_exemption_is_actually_
+    counterpart to `test_real_tree_every_agent_klabauter_exemption_is_actually_
     subtracted`, which asserts the OPPOSITE direction (an exempted file
     stays invisible) -- that test alone would keep passing forever on a
     grant whose underlying violation was long since fixed, because

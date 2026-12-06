@@ -2,7 +2,7 @@
 commit params handed to `dispatch.land_run` on a tmp_path git repo.
 
 Shapes: example-game-repo f1d188 (a review wave BLOCKED on an owned failing test), example-game-repo b4dcfa (ledger rows
-not_met with concrete `remaining`, every id rulable), claude-klabauter c04f17 (reds outside the run's write set). The
+not_met with concrete `remaining`, every id rulable), agent-klabauter c04f17 (reds outside the run's write set). The
 recorded shapes are inline dicts; no live run record is read and no live agent runs."""
 
 from __future__ import annotations
@@ -357,7 +357,7 @@ def test_b4dcfa_a_row_with_progress_but_work_left_gets_both_attempts(monkeypatch
     assert loop._record(out)["chunks"]["C1"]["status"] == "exhausted"
 
 
-# --- Shape 3: claude-klabauter c04f17 ---------------------------------------------------------------------------------
+# --- Shape 3: agent-klabauter c04f17 ---------------------------------------------------------------------------------
 
 _SLOT, _SLOT_TEST = "pkg/slot.py", "tests/test_slot.py"
 _C04_DISK = {

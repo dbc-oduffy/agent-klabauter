@@ -59,7 +59,7 @@ def test_the_emitted_gate_prompt_carries_exactly_one_invoke(monkeypatch: pytest.
 
 
 def test_the_rulings_alias_stays_off_the_gate_type() -> None:
-    assert ask_compose._RULINGS_AGENT_TYPE == ask_compose._MECHANICAL_AGENT_TYPE != ask_compose._GATE_AGENT_TYPE
+    assert ask_compose._RULINGS_AGENT_TYPE == ask_compose._PLAN_AUTHOR_AGENT_TYPE != ask_compose._GATE_AGENT_TYPE
 
 
 def ask_compose_script_presized() -> str:

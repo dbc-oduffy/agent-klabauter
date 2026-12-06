@@ -21,7 +21,7 @@ pytestmark = pytest.mark.complete
 CORE = Path(__file__).resolve().parents[3]
 DISPATCH_EMIT = CORE / "ops" / "dispatch_emit"
 SCAN_ROOTS = (CORE / "ops", CORE / "bash_guards")
-_NOT_A_KIND_SUFFIXES = ("_FIELD", "_FIELDS", "_TRAILER", "_UNCLOSED_REASON", "_RULE", "_PLACEHOLDER", "_ALTERNATIVE")
+_NOT_A_KIND_SUFFIXES = ("_FIELD", "_FIELDS", "_TRAILER", "_UNCLOSED_REASON", "_RULE", "_PLACEHOLDER", "_ALTERNATIVE", "_KEY", "_TEXT")
 REMEDY_CALL = "remedy_or_halt"
 
 # Pseudo-kinds have no constant: a marker is a substring of the message a site emits for that condition.
@@ -162,15 +162,45 @@ _REMEDY_CARRIED_IN_THE_RECORD = {
     ("dependents_unstarted", "ops/dispatch_emit/emit.py", "_held_halt_record_js"),
     ("parked", "ops/dispatch_emit/ask_compose.py", "blitz_stage_read"),
     ("parked", "ops/dispatch_emit/ask_contract.py", "parked_refire_next_action"),
+    ("parked", "ops/dispatch_emit/halted_run.py", "_parked_envelope"),
+    ("no_dispatchable_executor", "ops/dispatch_emit/ask_compose.py", "_halt_next_action_text_helper_js"),
+    ("review_scope_empty", "ops/dispatch_emit/ask_compose.py", "_review_test_infra_halt_js"),
+    ("halt-no-cause", "ops/dispatch_emit/halted_record_commit.py", "_commit_halted_record"),
+    ("run-ended-unrecorded", "ops/dispatch_emit/halted_run.py", "_unrecorded_halt_kind"),
+    ("run_failed", "ops/dispatch_emit/failed_fire_halt.py", "commit_written_halt"),
+    ("run_failed", "ops/dispatch_emit/requirements_ledger.py", "_failed_run_refusal"),
+    ("premise_widened", "ops/dispatch_emit/halt_refire.py", "replan_halt_kind"),
+    ("premise_widened", "ops/dispatch_emit/halt_refire.py", "_replan_js"),
+    ("outside_footprint", "ops/dispatch_emit/halt_refire.py", "replan_halt_kind"),
+    ("outside_footprint", "ops/dispatch_emit/halt_refire.py", "_replan_js"),
+}
+#: Pauses the engine resumes itself: the run ends `halted`, and `unlanded_ask.tick` spools its resume once the
+#: kind's `CAUSE_CLEARED` predicate holds (`pause_resume.auto_resume`). The EM is never the remedy's owner.
+_PAUSE_THE_ENGINE_RESUMES = {
+    ("co_tenant_dependency", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
+    ("co_tenant_wait", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
+    ("co_tenant_wait", "ops/dispatch_emit/ask_compose.py", "_review_recover_js"),
+    ("test_infra_failure", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
+    ("test_infra_failure", "ops/dispatch_emit/clean_overlay_verify.py", "verify"),
+    ("test_infra_failure", "ops/dispatch_emit/retest_targeted.py", "_zero_run_cause"),
+    ("test_infra_failure", "ops/dispatch_emit/retest_targeted.py", "_isolated_body"),
+    ("run_owned_collection_failure", "ops/dispatch_emit/ask_compose.py", "_test_instruction_js"),
+    ("run_owned_collection_failure", "ops/dispatch_emit/ask_compose.py", "_review_test_infra_halt_js"),
+    ("run_owned_collection_failure", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
+    ("run_owned_collection_failure", "ops/dispatch_emit/clean_overlay_verify.py", "verify"),
+    ("uncommitted_foreign_dependency", "ops/dispatch_emit/ask_compose.py", "_review_test_infra_halt_js"),
+    ("uncommitted_foreign_dependency", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
 }
 _SAME_WORD_UNRELATED_VALUE = {
+    ("cancelled", "ops/dispatch_emit/unlanded_ask.py", "_fresh_stop"),
     ("refusal", "ops/dispatch_emit/land_run.py", "_land_inner"),
     ("refusal", "ops/dispatch_emit/terminal_commit.py", "_terminal_commit_inner"),
+    ("parked", "ops/dispatch_emit/clean_overlay_verify.py", "verify"),
     ("indeterminate", "ops/fleet/_findings_reap.py", "_is_tracked"),
     ("indeterminate", "ops/introspect/verify_shipped.py", "_compute_verdict"),
     ("indeterminate", "ops/introspect/verify_shipped.py", "verify_shipped"),
 }
-_NOT_A_REMEDY_SITE = _REMEDY_CARRIED_IN_THE_RECORD | _SAME_WORD_UNRELATED_VALUE
+_NOT_A_REMEDY_SITE = _REMEDY_CARRIED_IN_THE_RECORD | _PAUSE_THE_ENGINE_RESUMES | _SAME_WORD_UNRELATED_VALUE
 
 
 def _enclosing_function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> str:
@@ -232,3 +262,8 @@ def test_no_mechanical_halt_kind_reaches_the_em() -> None:
     assert not bad, "mechanical halt kinds still reaching the EM outside remedy_or_halt: " + "; ".join(
         f"{k} at {', '.join(v[:6])}" for k, v in sorted(bad.items())
     )
+
+
+def test_every_pause_the_engine_resumes_has_a_cleared_cause_predicate() -> None:
+    unbacked = sorted({kind for kind, _, _ in _PAUSE_THE_ENGINE_RESUMES if kind not in hrc.CAUSE_CLEARED})
+    assert not unbacked, f"allowlisted as engine-resumed but no CAUSE_CLEARED predicate resumes them: {unbacked}"

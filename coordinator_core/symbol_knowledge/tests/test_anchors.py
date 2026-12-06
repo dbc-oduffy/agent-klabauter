@@ -8,7 +8,7 @@ from pathlib import Path
 
 from coordinator_core.symbol_knowledge import anchors, freshness
 
-PREFIX = "scip-python python claude-klabauter 0.1 "
+PREFIX = "scip-python python agent-klabauter 0.1 "
 FLAG_SCIP = PREFIX + "`coordinator_core.symbol_knowledge.flag`/flag_symbols()."
 FLAG_PATH = "coordinator_core/symbol_knowledge/flag.py"
 FLAG_QN = FLAG_SCIP

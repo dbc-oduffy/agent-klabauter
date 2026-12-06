@@ -137,6 +137,7 @@ const running = executeWorkflow(fs.readFileSync(input.script, 'utf8'), (p, o) =>
   engineOp: async (op, params) => {
     calls.push({op, params});
     if (op === 'dispatch.emit' && input.deferred) return input.actual;
+    if (op === 'sizing.assemble_scouted') return input.replies.shift();
     if (op === 'gate.host_run') {
       gateEntered(); await paused;
       calls.push({verdict:input.verdict});
@@ -173,7 +174,7 @@ HALT = {"arm": None, "halt": {"kind": "refusal", "reason": "ACTUAL-HOST-REFUSAL"
         "resume_plan": None, "resume_rows": None}
 
 
-@pytest.mark.parametrize("case", ["xs", "unknown", "retry", "values-retry", "reword", "reword-disk-proof", "disk-proof", "failed", "unproven", "spoofed-arm"])
+@pytest.mark.parametrize("case", ["xs", "unknown", "retry", "values-assemble", "reword", "reword-disk-proof", "disk-proof", "failed", "unproven", "spoofed-arm"])
 def test_native_raw_gate_matrix(emitted, tmp_path, case):
     reply = assembled()
     replies = [reply]
@@ -181,7 +182,7 @@ def test_native_raw_gate_matrix(emitted, tmp_path, case):
         replies = [assembled(arm=None, route=None, tshirt=None)]
     elif case == "retry":
         replies = [{}, reply]
-    elif case == "values-retry":
+    elif case == "values-assemble":
         replies = [{"tshirt": "XS", "intent": "offline fixture", "name": "fixture",
                     "premise_provenance": "read", "premise_evidence": "offline", "exit_criterion": "observable",
                     "writes": ["fixture.txt"], "gated": []}, reply]
@@ -200,11 +201,15 @@ def test_native_raw_gate_matrix(emitted, tmp_path, case):
         replies = [assembled(stdout="not run")] * 2
     out = observe(emitted, tmp_path, replies, HALT)
     gates = [c for c in out["calls"] if c.get("op") == "gate.host_run"]
+    if case == "values-assemble":
+        sizing_calls = [c for c in out["calls"] if c.get("op") == "sizing.assemble_scouted"]
+        assert [c["params"]["fields"]["name"] for c in sizing_calls] == ["fixture"]
     success = case not in {"failed", "unproven", "spoofed-arm"}
     assert len(gates) == int(success), out
     if success:
         assert gates[0]["params"]["require_live_token"] is True
-        assert gates[0]["params"]["sizing_path"] == "state/sizings/fixture.yaml"
+        sizing_path = sizing_calls[0]["params"]["write"] if case == "values-assemble" else "state/sizings/fixture.yaml"
+        assert gates[0]["params"]["sizing_path"] == sizing_path
         assert [c.get("agent") for c in out["before"] if "agent" in c] == [b["label"] for b in out["briefs"]]
         assert out["calls"][len(out["before"])]["verdict"] == HALT
         assert any("ACTUAL-HOST-REFUSAL" in c.get("prompt", "") for c in out["calls"])
@@ -237,6 +242,8 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
     from types import SimpleNamespace
 
     from coordinator_core.hooks import submit_engine_ask
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt"}), encoding="utf-8")
     root, submission, emit_params = submitted
     run_id = submission["run_id"]
     root_script = root / "scratch" / "warp" / (run_id + ".workflow.mjs")
@@ -279,13 +286,14 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
     monkeypatch.setattr("coordinator_core.warm.skew.compute_client_token", lambda *a: "offline-source-stamp")
 
     def run(argv, **kwargs):
-        if argv[0] == "offline-claude":
-            assert argv[1:] == ["auth", "status", "--json"]
-            return SimpleNamespace(returncode=0, stdout=b'{"loggedIn":true}')
+        assert argv[0] != "offline-claude", "host gate invoked the Claude CLI"
         if "coordinator_core.ops.workflow_fire.cold_operation" not in argv:
             return original_run(argv, **kwargs)
         request_path, response_path = map(Path, argv[-2:])
         request = json.loads(request_path.read_text())
+        if request["op"] == "dispatch.stage_rag_gate":
+            response_path.write_text(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"halted_by": None}}))
+            return SimpleNamespace(returncode=0)
         assert request["op"] == "dispatch.ask_gate"
         requests.append(request)
         assert request["params"]["run_id"] == run_id
@@ -309,7 +317,7 @@ def test_emitted_root_consumes_authenticated_broker_before_dependents(submitted,
         binding = {**current, **current.get("emitted_root", {})}
         receipt = headless._read_host_gate_receipt(receipt_path, binding, digest)
         assert receipt["artifacts"]["response"]["result"] == verdict
-        assert receipt["loggedIn"] is True
+        assert "loggedIn" not in receipt
         if verdict.get("resume_plan"):
             assert verdict["resume_plan"] in prompt and "SCOUT-DECOY" not in prompt
         else:

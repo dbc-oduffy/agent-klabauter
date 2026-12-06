@@ -41,7 +41,7 @@ def _repo(tmp_path):
 
 def test_stage_stores_the_classifier_rows_and_hands_it_the_ungated_plan_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen = {}
-    row = {"id": "T8", "owner_repo": "claude-klabauter", "owner_root": "R", "root_class": "c", "engine": True}
+    row = {"id": "T8", "owner_repo": "agent-klabauter", "owner_root": "R", "root_class": "c", "engine": True}
 
     def fake(plan_rows, register, evidence, cwd):
         seen.update(ids=[r["id"] for r in plan_rows], cwd=cwd)
@@ -63,7 +63,7 @@ def test_stage_without_engine_rows_stores_none(tmp_path: Path, monkeypatch: pyte
 
 
 def test_manifest_round_trips_and_an_absent_key_reads_empty() -> None:
-    row = {"id": "T8", "owner_repo": "claude-klabauter", "owner_root": "R", "root_class": "c", "engine": True}
+    row = {"id": "T8", "owner_repo": "agent-klabauter", "owner_root": "R", "root_class": "c", "engine": True}
     base = ask_stage.StageManifest(run_dir="d", rows=(), review_declared_paths=(), marker_path="m", engine_rows=(row,))
     assert StageManifest.from_json(base.to_json()).engine_rows == (row,)
     data = base.to_json()

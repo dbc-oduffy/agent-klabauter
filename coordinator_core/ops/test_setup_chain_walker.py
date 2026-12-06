@@ -520,28 +520,28 @@ def test_dep_probe_nested_manifest_shape_normalizes(tmp_path, capsys):
     assert "unknown probe kind" not in capsys.readouterr().err
 
 
-def test_dep_probe_claude_klabauter_seam_resolvable_bypasses_sibling_gate(tmp_path):
+def test_dep_probe_agent_klabauter_seam_resolvable_bypasses_sibling_gate(tmp_path):
     dep = {
-        "id": "claude-klabauter",
+        "id": "agent-klabauter",
         "severity": "hard",
         "sibling_dir_name": "does-not-exist-anywhere",
-        "functional_probe": {"kind": "claude_klabauter_seam_resolvable"},
+        "functional_probe": {"kind": "agent_klabauter_seam_resolvable"},
     }
     repo_root, manifest_path = _repo_with_manifest(tmp_path, dep)
 
-    assert scw.dep_probe("claude-klabauter", manifest_path, repo_root) == "present"
+    assert scw.dep_probe("agent-klabauter", manifest_path, repo_root) == "present"
 
 
-def test_dep_probe_claude_klabauter_seam_resolvable_bypasses_sibling_gate(tmp_path, capsys):
+def test_dep_probe_agent_klabauter_seam_resolvable_bypasses_sibling_gate(tmp_path, capsys):
     dep = {
-        "id": "claude-klabauter",
+        "id": "agent-klabauter",
         "severity": "hard",
         "sibling_dir_name": "does-not-exist-anywhere",
-        "functional_probe_kind": "claude_klabauter_seam_resolvable",
+        "functional_probe_kind": "agent_klabauter_seam_resolvable",
     }
     repo_root, manifest_path = _repo_with_manifest(tmp_path, dep)
 
-    assert scw.dep_probe("claude-klabauter", manifest_path, repo_root) == "present"
+    assert scw.dep_probe("agent-klabauter", manifest_path, repo_root) == "present"
     assert "unknown probe kind" not in capsys.readouterr().err
 
 
@@ -676,23 +676,23 @@ def test_pf_emit_row_present_maps_ndjson_status_pass(capsys):
 
 
 # ---------------------------------------------------------------------------
-# Fresh-install-shape smoke test (FAMILY-I: CLAUDE_KLABAUTER_ROOT may be unresolvable).
-# Exercises the real DoE-side trampoline end-to-end with CLAUDE_KLABAUTER_ROOT
+# Fresh-install-shape smoke test (FAMILY-I: AGENT_KLABAUTER_ROOT may be unresolvable).
+# Exercises the real DoE-side trampoline end-to-end with AGENT_KLABAUTER_ROOT
 # forced-unresolvable, asserting the dedicated transport-failure exit code
 # (95) and an actionable remediation message — not a bare traceback.
 #
 # Not circular: this test probes the transport-failure arm exclusively —
-# claude-klabauter's own coordinator_core code is never imported/reached on this path
+# agent-klabauter's own coordinator_core code is never imported/reached on this path
 # (the trampoline raises and exits at the RuntimeError catch in setup.py's
 # main() before op_main() is ever looked up). Isolation is layered across
-# every _resolve_claude_klabauter_root rung, not just the env-var one: env.pop(
-# "CLAUDE_KLABAUTER_ROOT") clears rung 1, COORDINATOR_SETTINGS_HOME redirected to an
+# every _resolve_agent_klabauter_root rung, not just the env-var one: env.pop(
+# "AGENT_KLABAUTER_ROOT") clears rung 1, COORDINATOR_SETTINGS_HOME redirected to an
 # empty temp dir clears the rung-1.5 machine-local pointer file, and HOME
 # redirected to a fake temp dir clears rung 2 (cc_invoke._claude_home() falls
 # back to os.path.expanduser("~"), i.e. $HOME, when CLAUDE_HOME is unset —
 # see coordinator-content-repo coordinator/bin/lib/cc_invoke.py:148-158 — so this also
 # starves _machine_local_get's bin/_machine_local.py lookup). Popping
-# CLAUDE_KLABAUTER_ROOT alone is NOT sufficient (_resolve_claude_klabauter_root falls through to
+# AGENT_KLABAUTER_ROOT alone is NOT sufficient (_resolve_agent_klabauter_root falls through to
 # the machine-local registry rung); the COORDINATOR_SETTINGS_HOME + HOME
 # redirection is load-bearing for the no-circularity guarantee this test
 # relies on.
@@ -707,7 +707,7 @@ _DOE_SETUP_PY = Path(resolve_content_root() or "/content-root-unresolved") / "co
 )
 def test_trampoline_transport_failure_has_dedicated_exit_code_and_remediation(tmp_path):
     env = dict(os.environ)
-    env.pop("CLAUDE_KLABAUTER_ROOT", None)
+    env.pop("AGENT_KLABAUTER_ROOT", None)
     env["COORDINATOR_SETTINGS_HOME"] = str(tmp_path / "no-settings-home")
     env["HOME"] = str(tmp_path / "fake-home")
     res = subprocess.run(
@@ -721,12 +721,12 @@ def test_trampoline_transport_failure_has_dedicated_exit_code_and_remediation(tm
     )
     if res.returncode == 0:
         pytest.skip(
-            "CLAUDE_KLABAUTER_ROOT resolved via a rung this sandbox couldn't suppress "
+            "AGENT_KLABAUTER_ROOT resolved via a rung this sandbox couldn't suppress "
             "(e.g. sibling dir found) — not a fresh-install shape here"
         )
     assert res.returncode == 95
-    assert "CLAUDE_KLABAUTER_ROOT resolution failed" in res.stderr
-    assert "remediation" in res.stderr.lower()
+    assert "engine route: chain-walk.py did not run" in res.stderr
+    assert "COORDINATOR_ENGINE_ROOT" in res.stderr
 
 
 def test_resolve_manifest_path_remediation_has_no_dead_publish_sh_command(tmp_path, capsys):
@@ -737,8 +737,8 @@ def test_resolve_manifest_path_remediation_has_no_dead_publish_sh_command(tmp_pa
     captured = capsys.readouterr()
     assert "setup/publish.sh" not in captured.err
     assert "bash " not in captured.err
-    assert "python3 coordinator/bin/publish.py coordinator-claude-toplevel-install" in captured.err
-    assert "python3 coordinator/bin/publish.py coordinator-claude" in captured.err
+    assert "python3 coordinator/bin/publish.py agent-coordinator-toplevel-install" in captured.err
+    assert "python3 coordinator/bin/publish.py agent-coordinator" in captured.err
 
 
 def _dep_clone(peers: Path, name: str) -> Path:

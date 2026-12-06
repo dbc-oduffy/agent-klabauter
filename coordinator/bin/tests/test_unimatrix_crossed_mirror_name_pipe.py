@@ -71,7 +71,7 @@ def listed_mirrors(roster):
 def crossed_state(roster, sessions):
     put_mirror(roster, sessions, "60.json", NEAR, "group-em-54.machine-a.local", "group-em-54", SID_A, PIPE_B, 55)
     put_mirror(roster, sessions, "61.json", TWIN, "group-em-54.machine-a-lan", "group-em-54", SID_A, PIPE_A, 55)
-    rows = {PIPE_A: far_row("group-em-54", 55, PIPE_A, SID_A), PIPE_B: far_row("claude-klabauter-07", 77, PIPE_B)}
+    rows = {PIPE_A: far_row("group-em-54", 55, PIPE_A, SID_A), PIPE_B: far_row("agent-klabauter-07", 77, PIPE_B)}
     return {PIPE_B: FakeProc(60)}, rows
 
 
@@ -92,18 +92,18 @@ def test_one_sync_retires_the_mirror_named_for_a_to_bs_pipe_and_leaves_one_mirro
 def test_a_far_row_that_reregisters_cannot_rebind_the_mirrors_name_to_its_pipe(env):
     roster, sessions, killed, built, cfg = env
     put_mirror(roster, sessions, "60.json", NEAR, "group-em-54.machine-a.local", "group-em-54", SID_A, PIPE_B, 55)
-    roster.rename_live_mirror(60, PIPE_B, far_row("claude-klabauter-07", 77, PIPE_B), cfg, lambda m: None)
+    roster.rename_live_mirror(60, PIPE_B, far_row("agent-klabauter-07", 77, PIPE_B), cfg, lambda m: None)
     d = json.loads((sessions / "60.json").read_text())
     assert d["name"] == "group-em-54.machine-a.local" and d["unimatrixFarName"] == "group-em-54"
-    assert roster.far_identity_crossed(d, far_row("claude-klabauter-07", 77, PIPE_B), PIPE_B)
+    assert roster.far_identity_crossed(d, far_row("agent-klabauter-07", 77, PIPE_B), PIPE_B)
 
 
 def test_a_mirror_bridged_under_another_far_socket_than_it_records_is_crossed(env):
     roster, sessions, killed, built, cfg = env
-    put_mirror(roster, sessions, "60.json", NEAR, "claude-klabauter-07.machine-a.local", "claude-klabauter-07", SID_B, PIPE_A, 77)
+    put_mirror(roster, sessions, "60.json", NEAR, "agent-klabauter-07.machine-a.local", "agent-klabauter-07", SID_B, PIPE_A, 77)
     d = json.loads((sessions / "60.json").read_text())
-    assert roster.far_identity_crossed(d, far_row("claude-klabauter-07", 77, PIPE_B, SID_B), PIPE_B)
-    assert not roster.far_identity_crossed(d, far_row("claude-klabauter-07", 77, PIPE_A, SID_B), PIPE_A)
+    assert roster.far_identity_crossed(d, far_row("agent-klabauter-07", 77, PIPE_B, SID_B), PIPE_B)
+    assert not roster.far_identity_crossed(d, far_row("agent-klabauter-07", 77, PIPE_A, SID_B), PIPE_A)
 
 
 def test_a_rename_the_far_session_id_vouches_for_still_follows_and_is_not_crossed(env):
@@ -117,9 +117,9 @@ def test_a_rename_the_far_session_id_vouches_for_still_follows_and_is_not_crosse
 
 def test_a_mirror_whose_name_and_row_agree_is_left_alone(env):
     roster, sessions, killed, built, cfg = env
-    put_mirror(roster, sessions, "60.json", NEAR, "claude-klabauter-07.machine-a.local", "claude-klabauter-07", SID_B, PIPE_B, 77)
+    put_mirror(roster, sessions, "60.json", NEAR, "agent-klabauter-07.machine-a.local", "agent-klabauter-07", SID_B, PIPE_B, 77)
     lines = []
-    roster.sync({PIPE_B: FakeProc(60)}, {PIPE_B: far_row("claude-klabauter-07", 77, PIPE_B, SID_B)}, cfg, lines.append)
+    roster.sync({PIPE_B: FakeProc(60)}, {PIPE_B: far_row("agent-klabauter-07", 77, PIPE_B, SID_B)}, cfg, lines.append)
     assert killed == [] and not any("MISROUTE" in m for m in lines)
 
 

@@ -32,7 +32,7 @@ of this op called it with one fixed cwd (this op's own repo) for every
 project-slug directory it swept — which reads EVERY session in EVERY OTHER
 project tree as dead, live ones included, since no sdir exists in this repo's
 registry for a foreign session. Confirmed empirically: a session live in
-Example-retrieval-repo read dead when queried with cwd=claude-klabauter. The age gate
+Example-retrieval-repo read dead when queried with cwd=agent-klabauter. The age gate
 alone cannot cover this — any TTL short enough to reclaim anything is short
 enough to delete a live peer's working set once liveness itself is wrong for
 22 of 23 project trees.

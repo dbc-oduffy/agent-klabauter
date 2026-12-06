@@ -5,7 +5,7 @@ import re
 import sys
 
 
-def _resolve_claude_klabauter_root_silent() -> "str | None":
+def _resolve_agent_klabauter_root_silent() -> "str | None":
     try:
         lib_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
         if lib_dir not in sys.path:
@@ -21,11 +21,11 @@ def _resolve_state_root(*args: str):
     import contextlib
     import io
 
-    claude_klabauter_root = _resolve_claude_klabauter_root_silent()
-    if not claude_klabauter_root:
+    agent_klabauter_root = _resolve_agent_klabauter_root_silent()
+    if not agent_klabauter_root:
         return None, 2
-    if claude_klabauter_root not in sys.path:
-        sys.path.insert(0, claude_klabauter_root)
+    if agent_klabauter_root not in sys.path:
+        sys.path.insert(0, agent_klabauter_root)
 
     from coordinator_core.state_root import main as _state_root_main
 

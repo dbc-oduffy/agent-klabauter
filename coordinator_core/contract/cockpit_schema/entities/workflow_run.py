@@ -1,6 +1,6 @@
 """
 WorkflowRun — one dispatch-emit run's progress, projected from its
-`run-stage.json` (CONTRACT_VERSION 4.16.0).
+`run-stage.json` (CONTRACT_VERSION 4.17.0).
 
 `status` is derived from `stage`: landed -> closed, halted -> halted, else live.
 """
@@ -24,6 +24,12 @@ class WorkflowRun(BaseModel):
     status: WorkflowRunStatus
     sizing_rel: str | None
     session_id: str | None
+    fire_id: str | None = None
+    """Optional; the fire that started this run. Absent on rows written before 4.17.0."""
+    parent_run_id: str | None = None
+    """Optional; the run that dispatched this one. Absent on rows written before 4.17.0."""
+    worker_session_id: str | None = None
+    """Optional; the worker session executing this run, distinct from `session_id`."""
     started_at: IsoDateTime
     last_activity_at: IsoDateTime
     steps_planned: int | None

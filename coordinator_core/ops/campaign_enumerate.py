@@ -6,7 +6,7 @@ queue entries, decisions, reviews, ...) carrying a given ``origin_plan_id``
 frontmatter value, across every non-synthetic record type
 ``records_query._TYPE_TO_GLOB`` knows about, in a single call.
 
-Spec backlink: docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-doe-thread.md (C21,
+Spec backlink: docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-doe-thread.md (C21,
 Item 22).
 
 Re-verify performed before writing this module (per the spec row's own first

@@ -30,9 +30,10 @@ Independently of any alias, a dead per-box `unimatrix-peer-router.py` is started
 `UNIMATRIX_AUTOLINK_NO_ROUTER=1` turns that step off.
 
 Each link pass first replays what an absent host CLI deferred: `<settings home>/unimatrix/deferred-hosts.json`
-names hosts staged without their CLI; a host whose CLI is now on PATH gets its Codex hook trust or agy plugin
-install run once and its entry cleared (`replay_deferred_hosts`). No marker or no arrived CLI means no import of
-unimatrix-install and no spawn.
+names hosts staged without their CLI; a foreign host (host_registry) holding `runtime-enroll` or a legacy action
+whose CLI now resolves (PATH plus the dirs a login agent omits) gets `unimatrix-install --enroll-runtime --hosts
+<id>` run in process and its entry cleared; an operator skip is honoured and a failure keeps the entry
+(`replay_deferred_hosts`). No marker or no arrived CLI means no import of unimatrix-install and no spawn.
 
 When no alias is listed (or the registry is unreadable) it appends one reason line to the log and exits 0:
 a receive-only box reads "no unimatrix.far_boxes configured; no supervisors started". An alias with no
@@ -222,13 +223,13 @@ def installed_copy_drift(src_bin, dest):
 
 def _clone_bin(home):
     """`<clone>/coordinator/bin` of the box's klabauter clone, else None."""
-    ladder = Path(home) / "bin" / "_resolve_claude_klabauter.py"
+    ladder = Path(home) / "bin" / "_resolve_agent_klabauter.py"
     if not ladder.is_file():
         return None
     spec = importlib.util.spec_from_file_location("_al_resolve_klabauter", ladder)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    root, _cls = mod.resolve_claude_klabauter_root_with_class()
+    root, _cls = mod.resolve_agent_klabauter_root_with_class()
     src = Path(root) / "coordinator" / "bin" if root else None
     return src if src is not None and (src / "unimatrix-install.py").is_file() else None
 
@@ -957,7 +958,7 @@ def resolve_key(roster, alias, local_fn=None, ssh_fn=None, via=None) -> str:
 
     `via` is a callable giving other aliases of the same box (`matching_aliases`); their machine-local keys
     and ssh-config IdentityFiles are tried after `alias`'s own and before the shared default, so a key set
-    under any matching alias (e.g. `macmini-lan` for `example-operator@Mac-mini.local`) is found.
+    under any matching alias (e.g. `box-a-lan` for `user@box-a.local`) is found.
     A source that names the hands-on `unimatrix-01` key is skipped for the next one."""
     local = local_fn or machine_local_key
     ssh_lookup = ssh_fn or ssh_identity_file
@@ -1858,8 +1859,54 @@ def run(roster=None, boxes=None, spawn=detached, probe_fn=probe, key_fn=None, st
 
 
 DEFERRED_HOSTS_FILE = "deferred-hosts.json"  # mirrors unimatrix-install.py DEFERRED_HOSTS_FILE; read here without importing it
+RUNTIME_ENROLL_ACTION = "runtime-enroll"
 HOST_REPLAYS = {"codex-hook-trust": "codex", "agy-plugin-install": "agy"}
-_REPLAY_TRIED = set()
+HOST_SKIPS_FILE = "skipped-hosts.json"
+REPLAY_RETRY_SECONDS = 300
+_REPLAY_TRIED = {}
+_CLI_DIR_HINTS = (".local/bin", ".grok/bin", ".npm-global/bin", ".bun/bin", ".volta/bin", ".cargo/bin")
+_CLI_SYSTEM_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
+
+
+def _host_registry() -> object:
+    """The host declaration by file path, from the install copy beside this script, else the klabauter clone."""
+    for path in (HERE / "lib" / "host_registry.py", HERE.parent.parent / "coordinator_core" / "install" / "host_registry.py"):
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("_al_host_registry", path)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = mod  # dataclass resolution needs the module registered
+            spec.loader.exec_module(mod)
+            return mod
+    raise RuntimeError("host_registry.py found neither beside the installed scripts nor in the clone")
+
+
+def _cli_search_path(home) -> str:
+    """PATH extended with the dirs installs find host CLIs in (a login agent's PATH omits them)."""
+    dirs = [Path(home) / d for d in _CLI_DIR_HINTS]
+    if sys.platform == "win32":
+        dirs.append(Path(os.environ.get("APPDATA") or Path(home) / "AppData" / "Roaming") / "npm")
+    else:
+        dirs += [Path(d) for d in _CLI_SYSTEM_DIRS]
+    return os.pathsep.join([os.environ.get("PATH", ""), *(str(d) for d in dirs)])
+
+
+def _cli_arrived(spec, which, home) -> bool:
+    """True when one of the host's registry binaries resolves on PATH or on the augmented search path."""
+    aug = _cli_search_path(home)
+    for name in spec.binaries:
+        if which(name) or which(name, path=aug):
+            return True
+    return False
+
+
+def _skipped_hosts(sdir) -> set:
+    """Hosts the operator recorded as skipped; empty when the record is absent or unreadable."""
+    try:
+        data = json.loads((Path(sdir) / HOST_SKIPS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    names = data.get("hosts", data.get("skipped")) if isinstance(data, dict) else data
+    return {n for n in names if isinstance(n, str)} if isinstance(names, list) else set()
 
 
 def _deferred_marker(sdir) -> dict:
@@ -1875,51 +1922,66 @@ def _load_install() -> object:
     return mod
 
 
-def replay_deferred_hosts(roster, which=None, load_install=None, clone_bin=_clone_bin, say=print) -> list:
-    """Run the install work a host's absent CLI deferred, once its CLI is on PATH; returns the hosts cleared.
+def _replayable(host, entry, foreign) -> bool:
+    """True when the marker entry owes `host` an enrolment: a `runtime-enroll` action, or its own legacy action."""
+    if host not in foreign:
+        return False
+    return any(a == RUNTIME_ENROLL_ACTION or HOST_REPLAYS.get(a) == host for a in entry.get("actions", []))
 
-    The common path (no marker, or no deferred CLI arrived) is one file read and one `which` per deferred
-    host, never an import of unimatrix-install or a spawn. A host is tried at most once per process (a
-    `--boot` run repeats link passes). Codex replays `trust_codex_hook`; agy replays the strict agy
-    enrollment with consent given, since the install that staged it already had the operator's consent. A
-    failure leaves the marker entry for the next login and prints one stderr line. Never raises."""
+
+def replay_deferred_hosts(roster, which=None, load_install=None, say=print, clock=time.monotonic) -> list:
+    """Enrol each staged host whose CLI has since appeared, via `unimatrix-install --enroll-runtime --hosts <id>`
+    run in process; returns the hosts cleared.
+
+    Covers every foreign host in host_registry that holds `runtime-enroll` or a legacy action in the marker,
+    except recorded operator skips. The CLI is found by the registry's binaries over PATH plus the dirs a
+    login agent's PATH omits. The common path (no marker, no replayable host, no arrived CLI) is one file
+    read and never imports unimatrix-install or spawns. An attempted host waits REPLAY_RETRY_SECONDS before
+    the next attempt in one process. A failure keeps the marker entry, prints one stderr line, and never stops
+    the next host. Never raises."""
+    import io
     import shutil
     which = which or shutil.which
     sdir = state_dir(roster)
     try:
         marker = _deferred_marker(sdir)
-        arrived = {}
+        if not marker:
+            return []
+        specs = {s.id: s for s in _host_registry().REGISTRY if s.foreign}
+        skipped = _skipped_hosts(sdir)
+        now, home = clock(), _home(roster)
+        arrived = []
         for host, entry in marker.items():
-            acts = [a for a in entry.get("actions", []) if HOST_REPLAYS.get(a) == host]
-            if acts and host not in _REPLAY_TRIED and which(host):
-                arrived[host] = acts
+            if not _replayable(host, entry, specs) or host in skipped:
+                continue
+            if now - _REPLAY_TRIED.get(host, -REPLAY_RETRY_SECONDS) < REPLAY_RETRY_SECONDS:
+                continue
+            if _cli_arrived(specs[host], which, home):
+                arrived.append(host)
         if not arrived:
             return []
-        _REPLAY_TRIED.update(arrived)
+        for host in arrived:
+            _REPLAY_TRIED[host] = now
         mod = (load_install or _load_install)()
     except Exception as ex:
         print(f"autolink: deferred-host replay failed: {type(ex).__name__}: {str(ex)[:200]}", file=sys.stderr)
         return []
     cleared = []
-    for host, acts in arrived.items():
+    for host in arrived:
         try:
-            if "codex-hook-trust" in acts:
-                ok, note = mod.trust_codex_hook(mod.codex_hooks_path(), dest_dir=sdir)
-            else:
-                bin_dir = clone_bin(_home(roster))
-                if bin_dir is None:
-                    raise RuntimeError("no klabauter clone resolves for the agy plugin install")
-                import io
-                buf = io.StringIO()
-                ok = mod.enroll_agy_runtime(bin_dir.parent.parent, consent=True, dest_dir=sdir, out=buf) == 0
-                note = (buf.getvalue().strip().splitlines() or ["agy enrollment refused"])[-1]
-            if not ok:
-                raise RuntimeError(note)
+            buf = io.StringIO()
+            try:
+                rc = mod.main(["--enroll-runtime", "--hosts", host], dest_dir=sdir, out=buf)
+            except SystemExit as ex:
+                rc = ex.code if isinstance(ex.code, int) else 2
+            note = (buf.getvalue().strip().splitlines() or [f"{host} enrollment refused"])[-1]
+            if rc:
+                raise RuntimeError(f"rc {rc}: {note}")
             mod.record_deferred_hosts(sdir, [], [host])
             cleared.append(host)
             say(f"autolink: {host} CLI arrived; deferred install replayed ({note})")
         except Exception as ex:
-            print(f"autolink: {host} deferred install replay failed, retried next login: "
+            print(f"autolink: {host} deferred install replay failed, retried next pass: "
                   f"{type(ex).__name__}: {str(ex)[:200]}", file=sys.stderr)
     return cleared
 

@@ -8,6 +8,7 @@ returns the typed cause when no live run holds the path. In-process reads only: 
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path, PurePosixPath
@@ -19,6 +20,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 PARKED = "co-tenant-wait"
 CAUSE_TYPED = "co_tenant_dependency"
 CAUSE_CYCLE = co_tenant_cycle.CAUSE_CYCLE
+CAUSE_OWN_DELTA = "own_delta"
 _INDEX_DEADLINE_MS = 150.0
 
 
@@ -27,10 +29,51 @@ def _norm(path: str) -> str:
 
 
 def _live_footprints(root: Path, exclude_run_id: str) -> Mapping[str, Optional[frozenset]]:
+    from coordinator_core.git import call_io_scope
+
+    return call_io_scope.memo("live-footprints", f"{root}\0{exclude_run_id}", lambda: _snapshotted(root, lambda: _read_live_footprints(root, exclude_run_id)))
+
+
+def _snapshotted(root: Path, read: Callable[[], object]) -> object:
+    """Run `read` with the token listing shared across every co-tenant read of this call (one listing per root)."""
+    from coordinator_core.git import call_io_scope
+
+    with run_token.listing_snapshot(call_io_scope.memo("token-listing", str(root), dict)):
+        return read()
+
+
+def _read_live_footprints(root: Path, exclude_run_id: str) -> Mapping[str, Optional[frozenset]]:
     index = live_run_index.read(root, _INDEX_DEADLINE_MS, exclude_run_id=exclude_run_id)
     if index is live_run_index.MISSING or index is live_run_index.STALLED:
         return live_run_writes.live_footprints(root, exclude_run_id=exclude_run_id)
     return index
+
+
+def _resumed_footprints(root: Path, exclude_run_id: str, known: Mapping[str, Optional[frozenset]]) -> dict:
+    """trap: `live_footprints` drops a run whose marker reads `resumed`, yet a fresh token under that id is the run executing again with its writes uncommitted. `{run_id: footprint}` of those runs."""
+    from coordinator_core.git import call_io_scope
+
+    every = call_io_scope.memo("resumed-footprints", str(root), lambda: _snapshotted(root, lambda: _all_resumed_footprints(root)))
+    return {rid: fp for rid, fp in every.items() if rid != exclude_run_id and rid not in known}
+
+
+def _all_resumed_footprints(root: Path) -> dict:
+    """`{run_id: footprint}` of every live-token run whose marker reads `resumed`; one token listing and one marker/manifest read per run."""
+    out: dict = {}
+    for record in run_token.live_records(root):
+        rid = record["run_id"]
+        try:
+            marker = halted_run.read_strict(record_dir(root, rid))
+        except (ValueError, OSError):
+            continue
+        if marker and marker.get("status") == halted_run.STATUS_RESUMED:
+            try:
+                manifest = json.loads((record_dir(root, rid) / "manifest.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(manifest, dict):
+                out[rid] = live_run_writes.manifest_footprint(manifest)
+    return out
 
 
 def _halted_marker(root: Path, run_id: str) -> Optional[dict]:
@@ -147,18 +190,65 @@ def _names(path: str, held: tuple) -> bool:
     return bool(live_run_writes.overlaps([path], {"_": frozenset(held)}))
 
 
+class _PathSet:
+    """A path set indexed so `names(path)` answers `live_run_writes.overlaps([path], {"_": paths})` (equal, containing or contained) in O(depth)."""
+
+    __slots__ = ("members", "ancestors")
+
+    def __init__(self, paths) -> None:
+        self.members = frozenset(_norm(p) for p in paths if isinstance(p, str) and p)
+        self.ancestors = frozenset(a for m in self.members for a in live_run_writes._ancestors_s(m))
+
+    def names(self, path: str) -> bool:
+        return path in self.members or path in self.ancestors or any(a in self.members for a in live_run_writes._ancestors_s(path))
+
+
+class _PeerState:
+    """One landing's reads for `peer_hunk_runs`: live footprints, the halted index, kept sets, liveness and kin, each read once."""
+
+    def __init__(self, root: Path, exclude_run_id: str) -> None:
+        self.root = root
+        self.exclude = exclude_run_id
+        self.live = {rid: _PathSet(fp) for rid, fp in _live_footprints(root, exclude_run_id).items() if fp is not None}
+        self.halted = [
+            (rid, _PathSet(entry.paths), _PathSet((*entry.paths, *entry.declared)))
+            for rid, entry in halted_withheld_index.entries(root).items()
+            if rid != exclude_run_id
+        ]
+        self._kept: dict = {}
+        self._alive: dict = {}
+        self._kin: dict = {}
+
+    def kept(self, rid: str) -> _PathSet:
+        if rid not in self._kept:
+            self._kept[rid] = _PathSet(co_tenant_kept.kept_paths(self.root, rid))
+        return self._kept[rid]
+
+    def alive(self, rid: str) -> bool:
+        if rid not in self._alive:
+            self._alive[rid] = run_token.is_live(self.root, rid)
+        return self._alive[rid]
+
+    def kin_of(self, named: set) -> set:
+        fresh = sorted(rid for rid in named if rid not in self._kin)
+        if fresh:
+            kin = run_lineage.chain_kin(self.root, self.exclude, fresh)
+            self._kin.update({rid: rid in kin for rid in fresh})
+        return {rid for rid in named if self._kin[rid]}
+
+
 def peer_hunk_runs(root: Path, path: str, *, exclude_run_id: str) -> tuple:
-    """Other runs (live footprint, halted withheld or kept paths) whose records name `path`, chain kin dropped; attribution only, never a hold."""
+    """Other runs (live footprint, halted withheld or kept paths) whose records name `path`, chain kin dropped; attribution only, never a hold. Inside an open `call_io_scope` the live footprints, halted index, kept sets and kin are read once per landing, not per path."""
+    from coordinator_core.git import call_io_scope
+
     root = Path(root)
     path = _norm(path)
-    live = live_run_writes.overlaps([path], _live_footprints(root, exclude_run_id))
-    named = {rid for rid in live if rid != exclude_run_id and run_token.is_live(root, rid)}
-    for rid, entry in halted_withheld_index.entries(root).items():
-        if rid == exclude_run_id or not _names(path, (*entry.paths, *entry.declared)):
-            continue
-        if _names(path, entry.paths) or _names(path, tuple(co_tenant_kept.kept_paths(root, rid))):
+    state = call_io_scope.memo("peer-hunk-state", f"{root}\0{exclude_run_id}", lambda: _snapshotted(root, lambda: _PeerState(root, exclude_run_id)))
+    named = {rid for rid, held in state.live.items() if rid != exclude_run_id and held.names(path) and state.alive(rid)}
+    for rid, withheld, declared in state.halted:
+        if declared.names(path) and (withheld.names(path) or state.kept(rid).names(path)):
             named.add(rid)
-    kin = run_lineage.chain_kin(root, exclude_run_id, sorted(named))
+    kin = state.kin_of(named)
     return tuple(sorted(rid for rid in named if rid not in kin))
 
 
@@ -169,8 +259,15 @@ def owner_of(root: Path, path: str, *, exclude_run_id: str, include_waiting: boo
     `exclude_run_id` are never the owner, unless `include_waiting`: `resolve` keeps that run so the two-run
     wait cycle is named instead of read as no owner."""
     root = Path(root)
+    return _snapshotted(root, lambda: _owner_of(root, path, exclude_run_id, include_waiting))  # type: ignore[return-value]
+
+
+def _owner_of(root: Path, path: str, exclude_run_id: str, include_waiting: bool) -> dict:
     path = _norm(path)
-    live = live_run_writes.overlaps([path], _live_footprints(root, exclude_run_id))
+    footprints = _live_footprints(root, exclude_run_id)
+    live = live_run_writes.overlaps([path], footprints)
+    if not live:
+        live = live_run_writes.overlaps([path], _resumed_footprints(root, exclude_run_id, footprints))
     skipped = _proceeded_without(root, exclude_run_id)
     candidates = sorted(
         rid for rid in live
@@ -220,8 +317,76 @@ _ACTION_TEXT = {
 }
 
 
+def _chain_run_ids(root: Path, run_id: str) -> list:
+    from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
+
+    try:
+        kin = [*_resumed_chain(root, run_id), *run_lineage.lineage_kin(root, run_id)]
+    except Exception:  # noqa: BLE001 -- unreadable lineage: the run alone
+        kin = []
+    return [run_id, *dict.fromkeys(k for k in kin if k and k != run_id)]
+
+
+def _record_blobs(root: Path, rid: str) -> dict:
+    """`{path: frozenset(blobs)}` of `rid`'s kept.json and evicted.json; empty on any unreadable record."""
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict, kept_work
+
+    out: dict = {}
+    try:
+        home = record_dir(root, rid)
+        for path, blobs in kept_work.kept_fingerprints(home).items():
+            out.setdefault(_norm(path), set()).update(blobs)
+        for path, entry in halt_tree_evict._load(home).items():
+            out.setdefault(_norm(path), set()).add(entry["blob"])
+    except Exception:  # noqa: BLE001 -- unreadable record: it names no own path
+        return {}
+    return {p: frozenset(b) for p, b in out.items()}
+
+
+def _own_chain(root: Path, run_id: str) -> dict:
+    out: dict = {}
+    for rid in _chain_run_ids(root, run_id):
+        for path, blobs in _record_blobs(root, rid).items():
+            out.setdefault(path, (rid, blobs))
+    return out
+
+
+def own_chain_paths(root: Path, run_id: str) -> dict:
+    """`{path: (run id, blob)}` over kept.json and evicted.json of `run_id` and its `resumed_from` and same-sizing
+    predecessors; the nearest run naming a path wins. A path kept under several blobs maps to the least one."""
+    return {p: (rid, min(blobs)) for p, (rid, blobs) in _own_chain(Path(root), run_id).items() if blobs}
+
+
+def _own_bytes_hold(root: Path, path: str, blobs: frozenset) -> bool:
+    """True when `path` is absent, holds a recorded blob, or holds HEAD's blob; an unreadable file or HEAD is False."""
+    from coordinator_core.git import git_state
+    from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+
+    try:
+        data = (root / path).read_bytes()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    live = blob_sha(data)
+    if live in blobs:
+        return True
+    try:
+        head = git_state.head_blobs(root, [path]).get(path)
+    except Exception:  # noqa: BLE001 -- unreadable HEAD proves nothing: foreign stays the closed answer
+        return False
+    return head is not None and head[1] == live
+
+
+def _own_run_of(root: Path, run_id: str, peer: str) -> Optional[str]:
+    held = _own_chain(root, run_id).get(_norm(peer))
+    return held[0] if held and _own_bytes_hold(root, _norm(peer), held[1]) else None
+
+
 def resolve(root: Path, run_id: str, exc) -> dict:
-    """Park `run_id` behind the live owner of `exc.peer` -> `{parked: "co-tenant-wait", owner, module,
+    """An `exc.peer` in the own chain's kept or evicted set (`own_chain_paths`) whose live bytes are absent, a
+    recorded blob or HEAD's blob -> `{cause: "own_delta", owner: None, own_run, ...}` and no park. Otherwise
+    park `run_id` behind the live owner of `exc.peer` -> `{parked: "co-tenant-wait", owner, module,
     symbol, importer}`; no live owner (a halted run's record only, or none) -> `{cause:
     "co_tenant_dependency", owner: None, peer_runs: [halted or other runs naming the path], ...}` and no
     park record. An owner whose own needs lead back to `run_id` ->
@@ -231,6 +396,9 @@ def resolve(root: Path, run_id: str, exc) -> dict:
     root = Path(root)
     module = getattr(exc, "module", "") or (exc.symbol if getattr(exc, "missing", "") == "module" else "")
     named = {"module": module, "symbol": exc.symbol, "importer": exc.importer}
+    own_run = _own_run_of(root, run_id, exc.peer)
+    if own_run:
+        return {"cause": CAUSE_OWN_DELTA, "owner": None, "own_run": own_run, **named}
     for _ in range(2):
         found = owner_of(root, exc.peer, exclude_run_id=run_id, include_waiting=True)
         cycle = co_tenant_cycle.cycle_through(root, run_id, found["run_id"]) if found["run_id"] else None

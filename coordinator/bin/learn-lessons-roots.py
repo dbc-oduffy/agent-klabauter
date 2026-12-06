@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-learn-lessons-roots — CLI trampoline over claude-klabauter coordinator_core.ops.learn_lessons_roots.
+learn-lessons-roots — CLI trampoline over agent-klabauter coordinator_core.ops.learn_lessons_roots.
 
 Finish-strangler port: the bash implementation (emit every on-disk repo root that
 learn-lessons should process on this machine — $CLAUDE_HOME + machine-local
@@ -8,8 +8,8 @@ learn-lessons should process on this machine — $CLAUDE_HOME + machine-local
 supplemental-roots sentinel) has been fully ported to
 coordinator_core/ops/learn_lessons_roots.py (co-located test:
 coordinator_core/ops/test_learn_lessons_roots.py, 10 tests). This file is now a
-thin DoE-side (contract) trampoline over that claude-klabauter (engine) module, per DR-047
-(DoE owns contract/generator, claude-klabauter owns engine).
+thin DoE-side (contract) trampoline over that agent-klabauter (engine) module, per DR-047
+(DoE owns contract/generator, agent-klabauter owns engine).
 
 Shebang note: the SHEBANG line above is `#!/usr/bin/env python3`, generator-
 owned by `gen-launcher-shim.py --ensure-unix`, and correct for this shape. On
@@ -60,7 +60,7 @@ def _import_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main
@@ -68,7 +68,7 @@ def _import_run_op_main():
 
 def _fallback_claude_home() -> str:
     """Best-effort local re-derivation of just the $CLAUDE_HOME line — used ONLY
-    when the claude-klabauter module itself is unreachable, so this never-block helper still
+    when the agent-klabauter module itself is unreachable, so this never-block helper still
     emits its one unconditional guarantee (contract rule 1) instead of nothing."""
     base = (
         os.environ.get("CLAUDE_HOME")
@@ -83,7 +83,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_run_op_main()
     except RuntimeError as exc:
-        print(f"learn-lessons-roots.sh: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"learn-lessons-roots.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         print(_fallback_claude_home())
         return 0
     except ImportError as exc:

@@ -102,14 +102,14 @@ def _content_root_error(pointed_root: str) -> Optional[str]:
         return None
     return (
         "ERROR: ~/.claude/.coordinator-content-root missing/invalid — re-run "
-        "python3 <claude-klabauter>/scripts/setup.py"
+        "python3 <agent-klabauter>/scripts/setup.py"
     )
 
 
 def _trust_error(plugin_root: str) -> str:
     return (
         f"ERROR: {_SITE_LABEL} '{plugin_root}' outside trusted prefix — refusing to "
-        "source; re-run python3 <claude-klabauter>/scripts/setup.py (or set "
+        "source; re-run python3 <agent-klabauter>/scripts/setup.py (or set "
         "COORDINATOR_PLUGIN_ROOT_TRUSTED=1 for a sanctioned --plugin-dir spike)"
     )
 

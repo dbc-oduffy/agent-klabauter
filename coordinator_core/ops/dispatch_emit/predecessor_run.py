@@ -1,0 +1,91 @@
+"""Resolve a predecessor plan to the live or parked run that will land it.
+
+`ask_stage` uses the answer to park a dependent run on `run_landed` of that run instead of dropping
+its rows behind an uncoded `depends_on_plan` predecessor.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Optional
+
+from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
+from coordinator_core.ops._path_guard import contained_path
+from coordinator_core.ops.dispatch_emit import run_token, stage_wait
+
+
+def plan_sizing_object(root: Path, plan_rel: str) -> Optional[str]:
+    """The `sizing_object` frontmatter value of the repo plan at `plan_rel`, or None."""
+    path = contained_path(root / plan_rel, [root])
+    if path is None or not path.is_file():
+        return None
+    try:
+        split = split_frontmatter(path.read_text(encoding="utf-8"))
+    except OSError:
+        return None
+    if split is None:
+        return None
+    value = read_fm_field_unquoted(split.fm_text, "sizing_object")
+    return value if value and value != "null" else None
+
+
+def live_predecessor_run(
+    root: Path, plan_rel: str, held_records: Optional[list[dict]] = None
+) -> Optional[str]:
+    """Run id of the held run whose bound sizing is the predecessor plan's `sizing_object` and which
+    is live (`run_token.is_live`) or parked (has a `stage_wait` record); None when the plan names no
+    sizing or no such run exists. A record with no `sizing_rel` (a raw ask not yet bound) never
+    matches. Pass `held_records` to share one `run_token.held_records(root)` read across calls."""
+    sizing = plan_sizing_object(root, plan_rel)
+    if not sizing:
+        return None
+    want = run_token.normalize_sizing_rel(root, sizing)
+    records = run_token.held_records(root) if held_records is None else held_records
+    for record in records:
+        run_id = record.get("run_id")
+        bound = record.get("sizing_rel")
+        if not isinstance(run_id, str) or not run_id or not isinstance(bound, str) or not bound:
+            continue
+        if run_token.normalize_sizing_rel(root, bound) != want:
+            continue
+        if run_token.is_live(root, run_id) or stage_wait.read(root, run_id) is not None:
+            return run_id
+    return None
+
+
+def queued_predecessor_ask(root: Path, plan_rel: str, exclude_run_id: Optional[str] = None) -> Optional[str]:
+    """`spool:<id>` of the oldest held, pending or claimed ask-spool entry whose payload sizing is the
+    predecessor plan's `sizing_object` (the run it will mint is the one that lands the plan); None when
+    the plan names no sizing or no entry asks for it. A minted entry is a run, `live_predecessor_run`'s.
+    An entry whose header names `exclude_run_id` is the caller's own ask and never matches, so a
+    predecessor plan sharing the dependent's sizing cannot park the dependent on its own landing.
+    Reads the spool directory once."""
+    from coordinator_core.ask_spool import record
+    from coordinator_core.ops.dispatch_emit.blocker_check import SPOOL_REF_PREFIX
+
+    sizing = plan_sizing_object(root, plan_rel)
+    if not sizing:
+        return None
+    want = run_token.normalize_sizing_rel(root, sizing)
+    repo = str(root)
+    try:
+        names = sorted(os.listdir(record.spool_dir(repo)))
+    except OSError:
+        return None
+    for name in names:
+        suffix = next((s for s in (record.PENDING_SUFFIX, record.CLAIMED_SUFFIX) if name.endswith(s)), None)
+        if suffix is None:
+            continue
+        spool_id = name[: -len(suffix)]
+        try:
+            header, payload = record.read_entry(record.entry_path(repo, spool_id, suffix))
+            body = json.loads(payload)
+        except (OSError, ValueError):
+            continue
+        if exclude_run_id and header.get("run_id") == exclude_run_id:
+            continue
+        key = record.coalesce_key(body) if isinstance(body, dict) else None
+        if key and key.startswith("sizing:") and run_token.normalize_sizing_rel(root, key[len("sizing:"):]) == want:
+            return SPOOL_REF_PREFIX + spool_id
+    return None

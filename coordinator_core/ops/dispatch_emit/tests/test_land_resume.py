@@ -196,3 +196,22 @@ def test_a_waiting_entry_still_expires_by_age(root) -> None:
     lr.enqueue(root, "run-1", PARAMS, "step", delay_secs=30.0)
     assert lr.next_due(root, time.time() + lr.MAX_AGE_SECS + 5) is None
     assert (lr.queue_dir(root) / "run-1.done").exists()
+
+
+def test_completed_legs_persist_and_a_bump_merges_them(root) -> None:
+    assert lr.enqueue(root, "run-1", PARAMS, "land_run.integrity", 0.0, {"reach_gate": {"key": "k1", "summary": {"a": 1}}})
+    assert lr.load(root, "run-1")["completed_legs"] == {"reach_gate": {"key": "k1", "summary": {"a": 1}}}
+
+    assert lr.enqueue(root, "run-1", PARAMS, "land_run.commit", 0.0, {"other": {"x": 2}})
+    entry = lr.load(root, "run-1")
+
+    assert entry["attempts"] == 2
+    assert entry["completed_legs"] == {"reach_gate": {"key": "k1", "summary": {"a": 1}}, "other": {"x": 2}}
+
+
+def test_a_bump_without_legs_keeps_the_recorded_ones_and_a_plain_entry_has_none(root) -> None:
+    lr.enqueue(root, "run-1", PARAMS, "a")
+    assert "completed_legs" not in lr.load(root, "run-1")
+    lr.enqueue(root, "run-1", PARAMS, "a", 0.0, {"reach_gate": {"key": "k"}})
+    lr.enqueue(root, "run-1", PARAMS, "b")
+    assert lr.load(root, "run-1")["completed_legs"] == {"reach_gate": {"key": "k"}}

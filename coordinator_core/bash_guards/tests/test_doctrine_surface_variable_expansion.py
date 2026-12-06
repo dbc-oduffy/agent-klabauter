@@ -170,10 +170,12 @@ def test_the_engines_measured_rev_command_is_allowed(
 
 @pytest.mark.parametrize("powershell", [False, True], ids=["bash-form", "powershell-form"])
 def test_the_measured_rev_carve_out_does_not_extend_to_a_real_write(
-    monkeypatch: pytest.MonkeyPatch, powershell: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path, powershell: bool
 ) -> None:
     from coordinator_core.ops.dispatch_emit import ask_compose
 
+    (tmp_path / _GOVERNED).write_text("x")
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(ask_compose, "_VERIFIER_POWERSHELL", powershell)
     cmd = _measured_rev_command(powershell, [_GOVERNED], "some/repo")
     assert _check(cmd + " > " + _GOVERNED) is not None

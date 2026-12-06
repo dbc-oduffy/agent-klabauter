@@ -18,7 +18,7 @@ spawn of `coordinator/bin/plan-assemble.py`, no subcommand token).
 Shim arm: a bare spawn of `shim_prototype_forwarder.py`, which itself
 spawns `shim_prototype_dispatcher.py` as a child process; the dispatcher
 performs the IDENTICAL target work the baseline arm performs (resolve
-CLAUDE_KLABAUTER_ROOT, import `coordinator_core.plan_assemble`, call `main([])`).
+AGENT_KLABAUTER_ROOT, import `coordinator_core.plan_assemble`, call `main([])`).
 The only axis of difference between the two arms is process-spawn shape
 (one spawn vs. a forwarder spawning a dispatcher spawn) -- both arms
 reach the same underlying `plan-assemble` behaviour, per

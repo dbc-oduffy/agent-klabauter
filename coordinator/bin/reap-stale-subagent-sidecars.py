@@ -25,7 +25,7 @@ alone (the hard rule this op and its DoE-side test
   1. LIVENESS (per session directory, not per file). Each top-level child of
      ``state/subagent-share/`` is named for the REQUESTING lead session that
      spawned the sidecar(s) inside it (provision_report's
-     ``sanitized_session_id`` directory leaf — see claude-klabauter
+     ``sanitized_session_id`` directory leaf — see agent-klabauter
      coordinator_core/subagent_sandbox/provision_report.py). If that session
      is still LIVE (coordinator_core.session.liveness.session_live), EVERY
      sidecar under that directory is preserved regardless of status or age —
@@ -153,7 +153,7 @@ def _resolve_session_live():
     In-process import (no subprocess, no bash).
     """
     _bootstrap_imports()
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.session.liveness import session_live
     return session_live
 

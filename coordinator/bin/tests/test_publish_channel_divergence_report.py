@@ -7,7 +7,7 @@ round lands, for every property the plan body names:
 
   - quiet skip when no candidate branch exists yet (today's live state —
     the machine-local klabauter mirror repo is still on `main`, C4
-    unexecuted, path via `machine-local get repos.claude_klabauter`);  # abs-path-ok: docstring citation, no live path use
+    unexecuted, path via `machine-local get repos.agent_klabauter`);  # abs-path-ok: docstring citation, no live path use
   - quiet skip for a dest whose declared `track_ref` is the default
     `origin/main` (no candidate channel to diverge) or is unregistered;
   - below-threshold divergence stays silent (no per-round nagging);
@@ -73,7 +73,7 @@ def _git_out(*args: str, cwd: Path) -> str:
 def _init_git_repo(root: Path, *, branch: str = "main") -> None:
     root.mkdir(parents=True, exist_ok=True)
     _git("init", "-b", branch, cwd=root)
-    _git("config", "user.email", "publish-channel-divergence-test@claude-klabauter.test", cwd=root)
+    _git("config", "user.email", "publish-channel-divergence-test@agent-klabauter.test", cwd=root)
     _git("config", "user.name", "Publish Channel Divergence Test", cwd=root)
     _git("config", "commit.gpgsign", "false", cwd=root)
     keeper = root / ".gitkeep"

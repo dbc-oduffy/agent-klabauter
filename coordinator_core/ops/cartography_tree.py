@@ -34,7 +34,7 @@ Consumption status: registered and reachable via dispatch (see
 Coordinator-content-repo's frozen contract (`coordinator/docs/contracts/arch-engine-scripts.md`) names
 this op under its `arch-census` lane, but the survey's Workflow script does
 not call it; only `cartography.chunk_table` and `cartography.churn` have
-call sites (docs/plans/2026-08-06-claude-klabauter-ize-the-survey-census.md § "The
+call sites (docs/plans/2026-08-06-agent-klabauter-ize-the-survey-census.md § "The
 survey calls two of nine cartography op names").
 
 Reply fields (result object in JSON-RPC response):
@@ -71,7 +71,7 @@ checklist — carried into authz/classification.py, which now holds the
        common_dir; it accesses no repo-specific *implicit* state (mirrors
        "ping" / "percolate.run" scope="none" precedent, ipc.py OP_KEY_SCOPE table).
 
-Spec backlink: pln-claude-klabauter-cartography-substrate-a-26eb2e § C2
+Spec backlink: pln-agent-klabauter-cartography-substrate-a-26eb2e § C2
 """
 
 from __future__ import annotations

@@ -137,7 +137,8 @@ Negative-spec:
       failure of that file.
     - Do NOT pass `_scoped_commit`/`git add`/`git commit` anything but the
       RESOLVED `artifact["path"]` `brief()`'s own `resolve_artifact` computed
-      (2026-07-26 defect fix) — never re-derive a path from the raw,
+      (2026-07-26 defect fix) plus the files a landed directive's own result
+      reports it wrote (`_WRITTEN_PATH_KEYS`) — never re-derive a path from the raw,
       possibly-bare-basename `artifact_path` argument a second time in this
       module; there is exactly one resolver
       (`pickup_brief.resolve_artifact`) and `apply()` threads its output
@@ -159,7 +160,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from coordinator_core.ceremony_common.json_payload_flag import (
     detect_conflicting_payload_channels,
@@ -622,11 +623,16 @@ def _dispatch_coordinator_tasks_mirror(args: list[str], repo_root: Path) -> dict
         raise NoResolvableSessionId("coordinator-tasks-mirror init: no session id in scope")
     module = _load_tasks_mirror_module()
     _, mirror_file = module._mirror_paths(str(repo_root), session_id, basename)
-    _assert_in_repo_root(Path(mirror_file), repo_root)
+    mirror_resolved = _assert_in_repo_root(Path(mirror_file), repo_root)
     ok = _normalize_primitive_result(module.cmd_init(str(repo_root), session_id, basename, [assertion]))
     if not ok:
         raise RuntimeError(f"coordinator-tasks-mirror init {basename}: failed")
-    return {"cli": "coordinator-tasks-mirror", "verb": "init", "basename": basename}
+    return {
+        "cli": "coordinator-tasks-mirror",
+        "verb": "init",
+        "basename": basename,
+        "mirror_path": mirror_resolved.relative_to(repo_root.resolve()).as_posix(),
+    }
 
 
 #: C4 discriminator decision (docs/plans/2026-08-19-directives-name-an-op-not-
@@ -933,15 +939,115 @@ def _execute_directives(
 
 # ---------------------------------------------------------------------------
 # Scoped commit (AC10) — the ONE commit apply ever makes, pathspec-limited to
-# the artifact `apply` itself just mutated. `apply` is invoked in a shared
-# concurrent-EM working tree where a sibling session's own edits may already
-# sit staged in the same index — `git add -A`/`git commit` with no pathspec
-# would sweep those peer files into this run's commit. Every git call below
-# instead names the one resolved artifact path explicitly, both on `add` and
-# on `commit`: `git commit -- <path>` composes a partial commit of exactly
-# that path's staged+worktree state regardless of what else is staged,
-# leaving any pre-existing staged peer files exactly as they were.
+# the artifact `apply` itself just mutated plus every tracked file a landed
+# directive's own result names as written (`_WRITTEN_PATH_KEYS`). `apply` is
+# invoked in a shared concurrent-EM working tree where a sibling session's own
+# edits may already sit staged in the same index — `git add -A`/`git commit`
+# with no pathspec would sweep those peer files into this run's commit. Every
+# git call below instead names the resolved paths explicitly, both on `add`
+# and on `commit`: `git commit -- <paths>` composes a partial commit of
+# exactly those paths' staged+worktree state regardless of what else is
+# staged, leaving any pre-existing staged peer files exactly as they were.
 # ---------------------------------------------------------------------------
+
+#: Keys of a directive result's `detail` that name a repo-relative file the
+#: handler wrote. `memo_path` is absent on purpose: memo directives commit
+#: their own write (DR-273).
+_WRITTEN_PATH_KEYS = ("handoff_path", "target_path", "mirror_path")
+
+
+def _landed_write_paths(report: dict[str, Any]) -> dict[str, list[str]]:
+    """Maps each directive id that dispatched this run to the repo-relative
+    files its result reports it wrote. `already_satisfied` directives did no
+    work this run and carry none."""
+    written: dict[str, list[str]] = {}
+    for result in report.get("results", []) or []:
+        detail = result.get("detail")
+        if result.get("already_satisfied") or not isinstance(detail, dict):
+            continue
+        paths = [
+            detail[key] for key in _WRITTEN_PATH_KEYS if isinstance(detail.get(key), str) and detail[key]
+        ]
+        if paths:
+            written[result["id"]] = paths
+    return written
+
+
+def _dirty_unignored(repo_root: Path, rel_paths: list[str]) -> list[str]:
+    """The subset of `rel_paths` git reports as modified or untracked — one
+    `status` spawn for the whole set. A path git ignores or finds clean has
+    nothing to commit, and naming an ignored path makes `git add` refuse the
+    entire pathspec. A failed probe returns every path unfiltered."""
+    if not rel_paths:
+        return []
+    proc = _run_git(["status", "--porcelain", "-z", "-uall", "--", *rel_paths], repo_root)
+    if proc.returncode != 0:
+        return list(rel_paths)
+    dirty = {
+        (repo_root / entry[3:]).resolve()
+        for entry in proc.stdout.split("\0")
+        if len(entry) > 3
+    }
+    return [p for p in rel_paths if (repo_root / p).resolve() in dirty]
+
+
+def _commit_run_writes(
+    repo_root: Path,
+    artifact_path_value: str,
+    class_: str,
+    basename: str,
+    exit_code: int,
+    report: dict[str, Any],
+) -> int:
+    """Commits the artifact (every exit but partial-mutation) and every file a
+    landed directive wrote, in one scoped commit, and sets
+    `report["commit_sha"]`. A commit that raises (git failure, carry gate)
+    moves each directive whose write is left uncommitted out of
+    `report["landed"]` into `report["uncommitted_landed"]` and returns
+    `APPLY_EXIT_PARTIAL_MUTATION`; the written files stay in the worktree."""
+    written = _landed_write_paths(report)
+    extras: list[str] = []
+    seen: set[Path] = set()
+    if exit_code != APPLY_EXIT_PARTIAL_MUTATION and artifact_path_value:
+        seen.add((repo_root / artifact_path_value).resolve())
+    for paths in written.values():
+        for p in paths:
+            resolved = (repo_root / p).resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                extras.append(p)
+    extras = _dirty_unignored(repo_root, extras)
+    artifact_for_commit = "" if exit_code == APPLY_EXIT_PARTIAL_MUTATION else artifact_path_value
+    attempted = {(repo_root / p).resolve() for p in extras}
+    if artifact_for_commit:
+        attempted.add((repo_root / artifact_for_commit).resolve())
+
+    try:
+        scoped_sha = _scoped_commit(
+            repo_root,
+            artifact_for_commit,
+            class_,
+            basename,
+            report.get("landed", []),
+            extra_paths=extras,
+        )
+    except RuntimeError as exc:
+        stranded = {
+            directive_id: paths
+            for directive_id, paths in written.items()
+            if any((repo_root / p).resolve() in attempted for p in paths)
+        }
+        report["landed"] = [d for d in report.get("landed", []) if d not in stranded]
+        report["uncommitted_landed"] = stranded
+        report["error"] = f"scoped commit failed: {exc}"
+        report["commit_sha"] = None
+        return APPLY_EXIT_PARTIAL_MUTATION
+
+    # C13/DR-273 — a `None` is ambiguous between "nothing landed" and "the
+    # dispatched op (memo.transition) already committed its own path";
+    # `_op_commit_sha_from_results` reads the SHA that op reported.
+    report["commit_sha"] = scoped_sha if scoped_sha is not None else _op_commit_sha_from_results(report)
+    return exit_code
 
 def _compute_commit_message(class_: str, basename: str, landed: list[str]) -> str:
     """Composes apply's own commit message — never author-supplied, never a
@@ -958,17 +1064,19 @@ def _scoped_commit(
     class_: str,
     basename: str,
     landed: list[str],
+    *,
+    extra_paths: Sequence[str] = (),
 ) -> Optional[str]:
-    """Stages then commits ONLY `artifact_rel_path`, via an explicit pathspec
-    on both the `add` and the `commit` (AC10). Returns the new commit's SHA,
-    or `None` when there was nothing to commit for this path (a clean run
-    whose directives were all `already_satisfied`, or an artifact path this
-    run never actually wrote to) — a no-op, not a failure.
+    """Stages then commits ONLY `artifact_rel_path` and `extra_paths` (the
+    files this run's landed directives wrote), via an explicit pathspec on
+    both the `add` and the `commit` (AC10). Returns the new commit's SHA,
+    or `None` when there was nothing to commit for those paths (a clean run
+    whose directives were all `already_satisfied`, or paths this run never
+    actually wrote to) — a no-op, not a failure.
 
     Never resolves `_run_git`'s `cwd` from anything but the caller-supplied
-    `repo_root`, and never widens the pathspec beyond the one resolved path —
-    there is no seam here through which a second path could be added to this
-    commit.
+    `repo_root`, and never widens the pathspec beyond the paths the caller
+    names; the carry gate covers every one of them.
 
     Thin wrapper binding `apply_base.scoped_commit`'s generic `message`/
     `run_git` parameters to this module's own `_compute_commit_message`
@@ -981,12 +1089,17 @@ def _scoped_commit(
     # as a git failure here.
     from coordinator_core.ops.ceremony.commit_gates import carry_gate
 
-    outcome = carry_gate(repo_root, [artifact_rel_path])
+    named = [p for p in (artifact_rel_path, *extra_paths) if p]
+    if not named:
+        return None
+    outcome = carry_gate(repo_root, named)
     if not outcome.passed:
         raise RuntimeError(
-            f"carry_gate refused {artifact_rel_path}: " + "; ".join(outcome.diagnostics)
+            f"carry_gate refused {', '.join(named)}: " + "; ".join(outcome.diagnostics)
         )
-    return apply_base.scoped_commit(repo_root, artifact_rel_path, message, _run_git)
+    return apply_base.scoped_commit(
+        repo_root, artifact_rel_path, message, _run_git, extra_paths=extra_paths
+    )
 
 
 def _op_commit_sha_from_results(report: dict[str, Any]) -> Optional[str]:
@@ -1047,13 +1160,19 @@ def apply(
     audit surface — an explicit value always wins over the file, never merged
     with it.
 
-    A clean run (`APPLY_EXIT_OK`) composes the scoped commit (AC10) on top:
-    the mutated artifact is staged and committed via an explicit pathspec,
-    never touching any other path a sibling session may already have staged
-    in the same shared index. `report["commit_sha"]` is the new commit's SHA,
-    or `None` when the run landed nothing to commit (e.g. every directive was
-    `already_satisfied`). Any OTHER exit code (halted-at-judgment,
-    claim-denied, transport-failure, partial-mutation) commits nothing.
+    A clean (`APPLY_EXIT_OK`) or halted-at-judgment run composes the scoped
+    commit (AC10) on top: the mutated artifact and every file a landed
+    directive's result names as written (the d-stamp plan, a gate-recheck
+    handoff, a non-ignored tasks mirror) are staged and committed in one
+    explicit pathspec, never touching any other path a sibling session may
+    already have staged in the same shared index. A partial-mutation run
+    commits only the files its landed directives wrote. `report["commit_sha"]`
+    is the new commit's SHA, or `None` when the run landed nothing to commit
+    (e.g. every directive was `already_satisfied`). A commit that fails or is
+    refused returns `APPLY_EXIT_PARTIAL_MUTATION`, drops the directives whose
+    writes stayed uncommitted from `report["landed"]` and names them in
+    `report["uncommitted_landed"]`. Claim-denied and transport-failure exits
+    commit nothing.
     """
     root = repo_root or _resolve_repo_root_for_apply()
     if root is None:
@@ -1255,17 +1374,19 @@ def apply(
         # to commit yet (its one artifact-mutating directive, `d2`, is
         # exactly what stayed gated), so this widening does not fabricate a
         # commit where the halted run landed nothing.
-        if exit_code in (APPLY_EXIT_OK, APPLY_EXIT_HALTED_AT_JUDGMENT):
-            scoped_sha = _scoped_commit(
-                root, artifact_path_value, class_, basename, report.get("landed", [])
+        #
+        # A partial-mutation exit commits too, but only the files its landed
+        # directives wrote: every directive in `report["landed"]` has its
+        # tracked writes committed on every exit, or leaves `landed`.
+        dispatched_before_commit = list(report.get("landed") or [])
+        if exit_code in (
+            APPLY_EXIT_OK,
+            APPLY_EXIT_HALTED_AT_JUDGMENT,
+            APPLY_EXIT_PARTIAL_MUTATION,
+        ):
+            exit_code = _commit_run_writes(
+                root, artifact_path_value, class_, basename, exit_code, report
             )
-            # C13/DR-273 — a `None` here is ambiguous between "nothing landed"
-            # and "the dispatched op (memo.transition) already committed this
-            # exact path itself". `_op_commit_sha_from_results` resolves the
-            # ambiguity by reading the SHA a committing directive's own
-            # `detail` reported, and correctly falls through to `None` again
-            # when nothing did.
-            report["commit_sha"] = scoped_sha if scoped_sha is not None else _op_commit_sha_from_results(report)
 
         # Hand the lease back when this run stamped NOTHING (state/bug-backlog/
         # 2026-08-26-a-halted-pickup-leaves-a-live-ledger-claim-on-a-peers-
@@ -1323,9 +1444,7 @@ def apply(
         # deliberately unread, exactly as `mark_claim_stamped`'s is, since a
         # ledger-hygiene write must never change what an otherwise-complete
         # apply run reports.
-        _banked_beyond_reservation = [
-            d for d in (report.get("landed") or []) if d != "d1"
-        ]
+        _banked_beyond_reservation = [d for d in dispatched_before_commit if d != "d1"]
         if class_ == "handoff" and not _banked_beyond_reservation:
             try:
                 _common_dir = git_common_dir(root)

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 UE = "example-game-repo-control:ue-editor"
-MCP = "mcp__example_game_repo-control__"
+MCP = "mcp__holodeck-control__"
 PLAN_REL = "docs/plans/2026-10-01-route-source.md"
 
 PLAN = """---
@@ -53,7 +53,7 @@ def _staged(tmp_path, monkeypatch):
     (content / "agents").mkdir(parents=True)
     (content / "agents" / "executor.md").write_text(_agent_md("executor", "Read, Edit, Write"), encoding="utf-8")
     home = tmp_path / "home"
-    plug = home / ".claude" / "plugins" / "example-game-repo-control" / "agents"
+    plug = home / ".claude" / "plugins" / "holodeck-control" / "agents"
     plug.mkdir(parents=True)
     (plug / "ue-editor.md").write_text(_agent_md("ue-editor", f"Read, {MCP}inspect"), encoding="utf-8")
     monkeypatch.setattr(bua, "read_content_root", lambda: str(content))

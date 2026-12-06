@@ -125,7 +125,7 @@ def test_parse_mode_send_to() -> None:
 def test_matching_digest_delivers_batched_replies(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], written, kind) -> None:
     path = endpoint(kind, tmp_path)
     serve(monkeypatch, kind, path, tmp_path)
-    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"a":1}\n\n{"b":2}\n'))
+    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"message":{"a":1}}\n\n{"message":{"b":2}}\n'))
     R.send_batch(7, digest(path))
     replies = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
     assert [r["ok"] for r in replies] == [True, False, True]
@@ -136,7 +136,7 @@ def test_matching_digest_delivers_batched_replies(monkeypatch: pytest.MonkeyPatc
 def test_mismatched_digest_exits_before_reading_or_writing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, written, kind) -> None:
     path = endpoint(kind, tmp_path)
     serve(monkeypatch, kind, path, tmp_path)
-    stdin = _Stdin(b'{"a":1}\n')
+    stdin = _Stdin(b'{"message":{"a":1}}\n')
     monkeypatch.setattr(R.sys, "stdin", stdin)
     with pytest.raises(SystemExit) as exc:
         R.send_batch(7, digest(PIPE_B if kind == "pipe" else path + "x"))
@@ -147,9 +147,9 @@ def test_mismatched_digest_exits_before_reading_or_writing(monkeypatch: pytest.M
 
 def test_send_batch_without_digest_still_serves_by_pid(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], written) -> None:
     serve(monkeypatch, "pipe", PIPE_A, tmp_path)
-    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"a":1}\n'))
+    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"message":{"a":1}}\n'))
     R.send_batch(7)
-    assert json.loads(capsys.readouterr().out) == {"ok": True, "written": True}
+    assert json.loads(capsys.readouterr().out) == {"ok": True, "written": True, "injected": False}
 
 
 def test_main_dispatches_send_to_with_the_digest(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -197,21 +197,21 @@ def test_send_named_matching_name_delivers(monkeypatch: pytest.MonkeyPatch, tmp_
     a, b = paths(kind, tmp_path)
     serve_many(monkeypatch, kind, [(7, {"messagingSocketPath": a, "name": "g"}),
                                    (8, {"messagingSocketPath": b, "name": "other"})], tmp_path)
-    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"a":1}\n'))
+    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"message":{"a":1}}\n'))
     R.send_batch(7, digest(a), ndigest("g"))
-    assert json.loads(capsys.readouterr().out) == {"ok": True, "written": True}
+    assert json.loads(capsys.readouterr().out) == {"ok": True, "written": True, "injected": False}
     assert [p for p, _ in written] == [a]
 
 
 @pytest.mark.parametrize("kind", ["pipe", "socket"])
 def test_send_named_wrong_name_is_refused_before_reading(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, written, kind) -> None:
     a, b = paths(kind, tmp_path)
-    serve_many(monkeypatch, kind, [(7, {"messagingSocketPath": a, "name": "claude-klabauter-c6"})], tmp_path)
-    stdin = _Stdin(b'{"a":1}\n')
+    serve_many(monkeypatch, kind, [(7, {"messagingSocketPath": a, "name": "agent-klabauter-c6"})], tmp_path)
+    stdin = _Stdin(b'{"message":{"a":1}}\n')
     monkeypatch.setattr(R.sys, "stdin", stdin)
     with pytest.raises(SystemExit) as exc:
         R.send_batch(7, digest(a), ndigest("group-em-ad"))
-    assert str(exc.value) == "target mismatch: pid 7 holds claude-klabauter-c6, not the addressed session"
+    assert str(exc.value) == "target mismatch: pid 7 holds agent-klabauter-c6, not the addressed session"
     assert stdin.buffer.tell() == 0
     assert written == []
 
@@ -223,7 +223,7 @@ def test_send_named_ambiguous_name_is_refused_but_mirrors_do_not_count(monkeypat
             (8, {"messagingSocketPath": b, "name": "dup"}),
             (9, {"messagingSocketPath": a + "m", "name": "dup", "unimatrixMirror": True})]
     serve_many(monkeypatch, kind, rows, tmp_path)
-    stdin = _Stdin(b'{"a":1}\n')
+    stdin = _Stdin(b'{"message":{"a":1}}\n')
     monkeypatch.setattr(R.sys, "stdin", stdin)
     with pytest.raises(SystemExit) as exc:
         R.send_batch(7, digest(a), ndigest("dup"))
@@ -231,7 +231,7 @@ def test_send_named_ambiguous_name_is_refused_but_mirrors_do_not_count(monkeypat
     assert stdin.buffer.tell() == 0
     assert written == []
     serve_many(monkeypatch, kind, [rows[0], rows[2]], tmp_path)
-    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"a":1}\n'))
+    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"message":{"a":1}}\n'))
     R.send_batch(7, digest(a), ndigest("dup"))
     assert [p for p, _ in written] == [a]
 
@@ -277,7 +277,7 @@ def test_parse_mode_send_session() -> None:
 def test_send_session_matching_session_delivers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], written, kind) -> None:
     a, b = paths(kind, tmp_path)
     serve_many(monkeypatch, kind, [(7, {"messagingSocketPath": a, "name": "g", "sessionId": "sid-g"})], tmp_path)
-    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"a":1}\n'))
+    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"message":{"a":1}}\n'))
     R.send_batch(7, digest(a), ndigest("g"), "sid-g")
     reply = json.loads(capsys.readouterr().out)
     assert reply["ok"] is True and (reply["reached"], reply["reached_session"], reply["reached_pid"]) == ("g", "sid-g", 7)
@@ -293,7 +293,7 @@ def test_send_session_mismatch_or_absent_session_is_refused_before_reading(
     if held is not None:
         entry["sessionId"] = held
     serve_many(monkeypatch, kind, [(7, entry)], tmp_path)
-    stdin = _Stdin(b'{"a":1}\n')
+    stdin = _Stdin(b'{"message":{"a":1}}\n')
     monkeypatch.setattr(R.sys, "stdin", stdin)
     with pytest.raises(SystemExit) as exc:
         R.send_batch(7, digest(a), ndigest("g"), "sid-g")
@@ -305,11 +305,11 @@ def test_send_session_mismatch_or_absent_session_is_refused_before_reading(
 @pytest.mark.parametrize("kind", ["pipe", "socket"])
 def test_send_session_still_refuses_wrong_name_and_ambiguity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, written, kind) -> None:
     a, b = paths(kind, tmp_path)
-    serve_many(monkeypatch, kind, [(7, {"messagingSocketPath": a, "name": "claude-klabauter-c6", "sessionId": "s"})], tmp_path)
-    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"a":1}\n'))
+    serve_many(monkeypatch, kind, [(7, {"messagingSocketPath": a, "name": "agent-klabauter-c6", "sessionId": "s"})], tmp_path)
+    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"message":{"a":1}}\n'))
     with pytest.raises(SystemExit) as exc:
         R.send_batch(7, digest(a), ndigest("group-em-ad"), "s")
-    assert str(exc.value) == "target mismatch: pid 7 holds claude-klabauter-c6, not the addressed session"
+    assert str(exc.value) == "target mismatch: pid 7 holds agent-klabauter-c6, not the addressed session"
     serve_many(monkeypatch, kind, [(7, {"messagingSocketPath": a, "name": "dup", "sessionId": "s"}),
                                    (8, {"messagingSocketPath": b, "name": "dup", "sessionId": "t"})], tmp_path)
     with pytest.raises(SystemExit) as exc:
@@ -332,7 +332,7 @@ def test_send_session_on_a_mux_pid_picks_the_entry_by_session_before_name(monkey
     mux = [(7, {"messagingSocketPath": a, "name": "g", "sessionId": "sid-g"}),
            (7, {"messagingSocketPath": b, "name": "h", "sessionId": "sid-h"})]
     serve_many(monkeypatch, kind, mux, tmp_path)
-    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"a":1}\n'))
+    monkeypatch.setattr(R.sys, "stdin", _Stdin(b'{"message":{"a":1}}\n'))
     R.send_batch(7, None, None, "sid-h")
     assert json.loads(capsys.readouterr().out)["reached_session"] == "sid-h"
     assert [p for p, _ in written] == [b]
@@ -344,7 +344,7 @@ def test_send_session_on_a_mux_pid_holding_no_such_session_is_refused_naming_bot
     mux = [(7, {"messagingSocketPath": a, "name": "g", "sessionId": "sid-g"}),
            (7, {"messagingSocketPath": b, "name": "h", "sessionId": "sid-h"})]
     serve_many(monkeypatch, kind, mux, tmp_path)
-    stdin = _Stdin(b'{"a":1}\n')
+    stdin = _Stdin(b'{"message":{"a":1}}\n')
     monkeypatch.setattr(R.sys, "stdin", stdin)
     with pytest.raises(SystemExit) as exc:
         R.send_batch(7, digest(a), ndigest("g"), "sid-stale")

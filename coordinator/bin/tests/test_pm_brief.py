@@ -365,7 +365,7 @@ def test_render_cli_resolves_relative_plan_against_callers_repo(
     tmp_path: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A relative plan path typed in a consumer repo resolves there, never against the
-    engine checkout the CLI file lives in (DoE: FileNotFoundError under claude-klabauter)."""
+    engine checkout the CLI file lives in (DoE: FileNotFoundError under agent-klabauter)."""
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(

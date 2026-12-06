@@ -56,7 +56,7 @@ chokepoint.
 
 Roots (AC5): `resolve_operator_config()` from
 `coordinator_core.resolution.facade` is called directly rather than
-re-deriving `settings_home`/`claude_klabauter_bin`/`claude_klabauter_root`/`content_root` locally
+re-deriving `settings_home`/`agent_klabauter_bin`/`agent_klabauter_root`/`content_root` locally
 — this module defines no `_settings_home`/`_resolve_settings_home` helper
 of its own.
 
@@ -254,7 +254,7 @@ def brief(
     Raises `ValueError` for a `cadence` outside `CADENCES`. Read-only
     (AC2): performs no disk mutation and no git mutation. Calls
     `resolve_operator_config()` (AC5) rather than re-deriving
-    `settings_home`/`claude_klabauter_bin`/`claude_klabauter_root`/`content_root` locally — the
+    `settings_home`/`agent_klabauter_bin`/`agent_klabauter_root`/`content_root` locally — the
     resolved config is not currently consumed further by this thin seam,
     but the call itself is the AC5 contract (proven by a spy test), and
     keeps roots resolved through one chokepoint for any future reader that

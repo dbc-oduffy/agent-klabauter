@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -115,6 +116,20 @@ def test_launch_writes_payload_and_spawns_once(tmp_path):
 def test_launch_reports_spawn_failure(tmp_path):
     detail = agent_batches.launch_batches(tmp_path, "r1", _flagged(), {}, sha=SHA, spawn=lambda *a, **k: False)
     assert "not spawned" in detail
+    assert not agent_batches.job_path(tmp_path, "r1").exists()
+
+
+def test_launch_starts_no_second_job_while_the_first_is_live(tmp_path):
+    spawned = []
+    spawn = lambda *a, **k: spawned.append(a) or True  # noqa: E731
+    agent_batches.launch_batches(tmp_path, "r1", _flagged(), {}, sha=SHA, spawn=spawn)
+    detail = agent_batches.launch_batches(tmp_path, "r1", _flagged(), {}, sha=SHA, spawn=spawn)
+    assert len(spawned) == 1 and "already running" in detail
+    path = agent_batches.job_path(tmp_path, "r1")
+    old = path.stat().st_mtime - 2 * agent_batches.RUNNER_TIMEOUT_S - 1
+    os.utime(path, (old, old))
+    agent_batches.launch_batches(tmp_path, "r1", _flagged(), {}, sha=SHA, spawn=spawn)
+    assert len(spawned) == 2
 
 
 def test_main_amends_leg_outcome_and_removes_payload(tmp_path, monkeypatch):

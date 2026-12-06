@@ -277,6 +277,71 @@ def test_relay_pubs_refuses_empty_non_ed25519_duplicate_or_file_pub_clash(keys, 
         M._validate_member({**base, "relay_pubs": bad})
 
 
+def test_update_replaces_relay_pubs_in_one_epoch(keys):
+    s1 = M.next_snapshot(None, {"op": "join", "member": member(keys)})
+    updated = {**member(keys), "relay_pubs": {"beta": PAIR_A}}
+    s2 = M.next_snapshot(s1, {"op": "update", "member": updated})
+    assert s2["epoch"] == s1["epoch"] + 1 and s2["prev_digest"] == M.digest(s1)
+    assert s2["members"] == [updated]
+    s3 = M.next_snapshot(s2, {"op": "update", "member": {**updated, "relay_pubs": {"beta": PAIR_B}}})
+    assert s3["members"][0]["relay_pubs"] == {"beta": PAIR_B}
+
+
+def test_update_refuses_unknown_box_noop_and_invalid_member(keys):
+    s1 = M.next_snapshot(None, {"op": "join", "member": member(keys)})
+    with pytest.raises(M.MembershipError, match="not a member"):
+        M.next_snapshot(s1, {"op": "update", "member": member(keys, box="ghost")})
+    with pytest.raises(M.MembershipError, match="no-op"):
+        M.next_snapshot(s1, {"op": "update", "member": member(keys)})
+    with pytest.raises(M.MembershipError):
+        M.next_snapshot(s1, {"op": "update", "member": {**member(keys), "relay_pubs": {}}})
+    with pytest.raises(M.MembershipError):
+        M.next_snapshot(None, {"op": "update", "member": member(keys)})
+
+
+def test_box_id_is_optional_validated_unique_and_resolves(keys):
+    a = {**member(keys, cidrs=()), "box_id": "box-931c698e"}
+    b = member(keys, box="beta", cidrs=())
+    M._validate_member(a)
+    for bad in ("", "bad id!", 7, None):
+        with pytest.raises(M.MembershipError):
+            M._validate_member({**a, "box_id": bad})
+    snap = lambda ms: {"collective": "c", "epoch": 1, "prev_digest": M.GENESIS_DIGEST, "members": ms}
+    M._validate_shape(snap([a, b]))
+    with pytest.raises(M.MembershipError, match="duplicate box_id"):
+        M._validate_shape(snap([a, {**b, "box_id": "BOX-931C698E-lan"}]))
+    for box_id in ("ALPHA-lan", "Beta-lan"):
+        with pytest.raises(M.MembershipError, match="collides with a member box name"):
+            M._validate_shape(snap([a, {**b, "box_id": box_id}]))
+    assert M.member_for_box_id([a, b], "box-931c698e") is a
+    assert M.member_for_box_id([a, b], "BOX-931C698E") is a
+    assert M.member_for_box_id([a, b], "beta") is b
+    assert M.member_for_box_id([a, b], "box-evil") is None
+    assert M.member_for_box_id([b], "box-931c698e") is None
+    assert "box_id" not in M.canonical_bytes(snap([b])).decode()
+
+
+@pytest.mark.parametrize("box_id", ["_opaque", "-opaque", "échange", "x" * 64])
+def test_signed_snapshot_accepts_registry_box_ids(keys, box_id):
+    row = {**member(keys), "box_id": box_id}
+    snap, sig = signed(keys, None, {"op": "join", "member": row})
+    assert M.verify_snapshot(snap, sig, keys["signer"][1]) == [row]
+
+
+FOLD_SAMPLES = [
+    "Alpha", "alpha.local", "ALPHA.LOCAL", "alpha-lan", "alpha.local-lan", ".local", "-lan",
+    "box-931C698E", "box-931c698e.local", "box-931c698e-lan", "x.local.local", "",
+]
+
+
+def test_inlined_folds_equal_box_registry_fold():
+    from coordinator_core.group_em import box_registry
+    relay = load("unimatrix-relay")
+    for name in FOLD_SAMPLES:
+        assert M._fold(name) == box_registry.fold_box_id(name)
+        assert relay.fold_box_id(name) == box_registry.fold_box_id(name)
+
+
 def test_file_pub_is_optional_must_be_a_distinct_ed25519_key_and_gets_its_own_line(keys):
     relay = lambda body, box: f"relay {box} {body}"
     file_ = lambda body, box: f"file {box} {body}"

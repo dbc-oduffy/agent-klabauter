@@ -304,7 +304,7 @@ _REVIEWED_DISPOSITIONS: dict[str, str] = {
         "pytest helper, not a CLI entry point: the engine import is wrapped in "
         "`except Exception` and falls back to a sibling-checkout probe"
     ),
-    "test_cross_repo_memo_roundtrip.py:_resolve_test_claude_klabauter_root": (
+    "test_cross_repo_memo_roundtrip.py:_resolve_test_agent_klabauter_root": (
         "pytest helper, not a CLI entry point: it puts coordinator/bin/lib on "
         "sys.path itself before the cc_invoke import"
     ),

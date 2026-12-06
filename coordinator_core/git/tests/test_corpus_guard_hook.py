@@ -8,7 +8,7 @@ from pathlib import Path
 
 DOE_STUB = (
     "#!/usr/bin/env python3\n"
-    "# engine-owned; forwards to the resolved engine root. Edit in claude-klabauter.\n"
+    "# engine-owned; forwards to the resolved engine root. Edit in agent-klabauter.\n"
     "import sys, os\n"
     "sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'lib'))\n"
     "from _engine_forward import forward\n"
@@ -19,11 +19,11 @@ def test_stub_predicate_both_sides() -> None:
     assert cgh.is_forwarder_stub(DOE_STUB)
     assert not cgh.is_forwarder_stub("#!/bin/sh\nexit 0\n")
     assert not cgh.is_forwarder_stub("from _engine_forward import forward\n")
-    assert not cgh.is_forwarder_stub("Edit in claude-klabauter\n")
+    assert not cgh.is_forwarder_stub("Edit in agent-klabauter\n")
 
 
 def test_hook_body_shape() -> None:
-    body = cgh.hook_body(["/a/claude-klabauter", "/b/mirror"])
+    body = cgh.hook_body(["/a/agent-klabauter", "/b/mirror"])
     assert body.startswith("#!/bin/sh\n")
     assert cgh.STAMP in body
     assert not cgh.is_forwarder_stub(body)
@@ -33,9 +33,9 @@ def test_hook_body_shape() -> None:
 
 
 def test_env_root_tried_before_baked_roots() -> None:
-    body = cgh.hook_body(["/a/claude-klabauter", "/b/mirror"])
+    body = cgh.hook_body(["/a/agent-klabauter", "/b/mirror"])
     env_at = body.index("COORDINATOR_ENGINE_ROOT:-")
-    assert env_at < body.index("'/a/claude-klabauter'") < body.index("'/b/mirror'")
+    assert env_at < body.index("'/a/agent-klabauter'") < body.index("'/b/mirror'")
 
 
 def test_no_root_fails_loud() -> None:
@@ -57,13 +57,13 @@ def test_hook_body_refuses_stub_output(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_candidate_engine_roots_filters_dedupes_and_orders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    engine_tree = tmp_path / "claude-klabauter"
+    engine_tree = tmp_path / "agent-klabauter"
     mirror = tmp_path / "mirror"
     engine_tree.mkdir()
     mirror.mkdir()
     monkeypatch.setattr(
         "coordinator_core.machine_resolver.merged_flat_registry",
-        lambda: {"repos.claude_klabauter": str(engine_tree)},
+        lambda: {"repos.agent_klabauter": str(engine_tree)},
     )
     monkeypatch.setattr(
         "coordinator_core.engine_root.published_engine_mirror_path", lambda: str(mirror)

@@ -5,16 +5,22 @@ Bare `vibe` is unchanged. `vibe-coordinator` and `coordinator-vibe` are the
 parent: they drop a leading `--coordinator`, add the coordinator EM defaults
 (frontier model and thinking level from `coordinator_core.agent_pipe.model_tiers`),
 and `os.execvp` straight into `vibe` on POSIX so TTY/child-process invariants
-hold. There is no `--dangerously-skip-permissions` equivalent: interactive runs
-get no permission override, and a headless turn adds `--auto-approve` because
-headless EM runs for agy/grok already bypass approvals.
+hold. Coordinator sessions default to auto-approval and the mistral EM effort
+(high; PM ruling 2026-12-02 — zai-glm reasoning levels are low/high/max).
+Explicit caller settings take precedence.
 
 Headless is one turn: `vibe -p TEXT` with `--output json` (flag name verified
 against `vibe -h`: `--output <OUTPUT>`, possible values text|json|streaming).
+
+The EM model is the engine id translated to a Vibe alias (ENGINE_ID_TO_VIBE_ALIAS).
+When the readable catalog under `$VIBE_HOME` (default `~/.vibe`) does not serve that
+alias for this plan, the shim prints one stderr line and passes `VIBE_COORDINATOR_MODEL`
+as `--model`, or no `--model` when that variable is unset.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -34,25 +40,73 @@ def strip_coordinator(argv: list[str]) -> list[str]:
     return [arg for arg in argv if arg != "--coordinator"]
 
 
+ENGINE_ID_TO_VIBE_ALIAS = {"mistral-large-4": "mistral-large-4-0"}
+
+
+def _catalog_serves(alias: str) -> bool:
+    """True unless a readable catalog lists `alias` as absent or plan-restricted. Never raises."""
+    try:
+        home = os.environ.get("VIBE_HOME") or str(Path.home() / ".vibe")
+        cache = json.loads((Path(home) / "model_catalog_cache.json").read_text(encoding="utf-8"))
+        newest = max(
+            (e for e in cache.values() if isinstance(e, dict)),
+            key=lambda e: e.get("stored_at_timestamp") or 0,
+        )
+        models = newest["payload"]["models"]
+        if not isinstance(models, list) or not models:
+            return True
+        matches = [
+            m for m in models
+            if isinstance(m, dict) and (m.get("id") == alias or alias in (m.get("aliases") or ()))
+        ]
+        if not matches:
+            return False
+        return any(not (m.get("requires") or {}).get("kind") for m in matches)
+    except Exception:
+        return True
+
+
+def _plan_model_flags() -> list[str]:
+    from coordinator_core.agent_pipe.model_tiers import resolve_mistral_model
+
+    # Catalog auto-upgrade (PM ruling 2026-12-02): newest non-flash zai-glm the vibe
+    # catalog serves, else the pin, which equals the mistral em tier cell in model-tiers.json.
+    engine_id = resolve_mistral_model()
+    alias = ENGINE_ID_TO_VIBE_ALIAS.get(engine_id, engine_id)
+    if _catalog_serves(alias):
+        return ["--model", alias]
+    override = os.environ.get("VIBE_COORDINATOR_MODEL")
+    print(
+        f"vibe-coordinator: {alias} is not served on this plan; "
+        + (f"using VIBE_COORDINATOR_MODEL={override}" if override else "passing no --model"),
+        file=sys.stderr,
+    )
+    return ["--model", override] if override else []
+
+
 def _plan_flags(extra: list[str]) -> list[str]:
     """Plan-role model and thinking level, unless the caller already set them.
 
     The catalogue lives in coordinator_core. A copy of this file launched outside the
     repo keeps the CLI default rather than inventing an id.
     """
-    root = Path(__file__).resolve().parents[2]
-    catalogue = root / "coordinator_core" / "agent_pipe" / "model_tiers.py"
-    if catalogue.is_file() and str(root) not in sys.path:
-        sys.path.insert(0, str(root))
     try:
-        from coordinator_core.agent_pipe.model_tiers import MISTRAL_EM_EFFORT, model_for_role
+        _lib = str(Path(__file__).resolve().parent / "lib")
+        if _lib not in sys.path:
+            sys.path.insert(0, _lib)
+        import cc_invoke
+
+        cc_invoke.ensure_engine_on_path(__file__)
+        from coordinator_core.agent_pipe import model_tiers  # noqa: F401
     except Exception:
         return []
     flags: list[str] = []
     if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
-        flags += ["--model", model_for_role("mistral", "em")]
+        flags += _plan_model_flags()
     if not any(a == "--thinking" or a.startswith("--thinking=") for a in extra):
-        flags += ["--thinking", MISTRAL_EM_EFFORT]
+        from coordinator_core.agent_pipe.model_tiers import effort_for_role
+
+        flags += ["--thinking", effort_for_role("mistral", "em")]
     return flags
 
 
@@ -67,13 +121,8 @@ def _explicit_policy(extra: list[str]) -> bool:
     )
 
 
-def _permission_flags(extra: list[str], headless: bool) -> list[str]:
-    """`--auto-approve` on headless turns only; interactive runs stay default.
-
-    A caller's explicit `--approval-policy`/`--auto-approve`/`--smart-approve` replaces
-    it, never stacks on it.
-    """
-    if not headless or _explicit_policy(extra):
+def _permission_flags(extra: list[str]) -> list[str]:
+    if _explicit_policy(extra):
         return []
     return [AUTO_APPROVE]
 
@@ -82,9 +131,17 @@ def _without_auto_approve(extra: list[str]) -> list[str]:
     return [a for a in extra if a not in (AUTO_APPROVE, "--yolo")]
 
 
+def _resumes(extra: list[str]) -> bool:
+    return any(a in ("-c", "--continue", "--resume") or a.startswith("--resume=") for a in extra)
+
+
 def interactive_argv(binary: str, extra: list[str]) -> list[str]:
-    """Interactive launch. Extra args are the caller's."""
-    return [binary, *_plan_flags(extra), *extra]
+    """Interactive launch. Extra args are the caller's.
+
+    external-constraint: Vibe refuses --model and --thinking on a resumed session.
+    """
+    plan = [] if _resumes(extra) else _plan_flags(extra)
+    return [binary, *_permission_flags(extra), *plan, *extra]
 
 
 def headless_argv(binary: str, text: str, extra: list[str] | None = None) -> list[str]:
@@ -94,14 +151,92 @@ def headless_argv(binary: str, text: str, extra: list[str] | None = None) -> lis
         [] if any(a == "--output" or a.startswith("--output=") for a in rest)
         else ["--output", "json"]
     )
-    return [binary, *_permission_flags(rest, headless=True), *_plan_flags(rest), "-p", text, *fmt_flags, *rest]
+    return [binary, *_permission_flags(rest), *_plan_flags(rest), "-p", text, *fmt_flags, *rest]
 
 
-def exec_vibe(argv: list[str]) -> int:
-    """Replace this process with vibe on POSIX; run synchronously on Windows."""
+def _redirected_streams() -> dict:
+    """Standard streams redirected to a real handle, keyed for subprocess; the rest are inherited."""
+    streams = {}
+    for name in ("stdin", "stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        try:
+            if stream is not None and not stream.isatty():
+                stream.fileno()
+                streams[name] = stream
+        except (ValueError, OSError, AttributeError):
+            continue
+    return streams
+
+
+def _on_terminal() -> bool:
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except (ValueError, AttributeError):
+        return False
+
+
+def start_status_follower() -> bool:
+    """Start the one detached status follower for this launch; False (and nothing started) without a terminal.
+
+    invariant: the follower is a sibling of Vibe, never its parent, and its failure never delays the launch.
+    """
+    if not _on_terminal():
+        return False
+    companion = os.path.join(os.path.dirname(os.path.realpath(__file__)), "vibe-status-companion.py")
+    kwargs: dict = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)  # popup-intentional-last-resort: the follower shares Vibe's console
+    else:
+        kwargs["process_group"] = 0
+    try:
+        subprocess.Popen(
+            [sys.executable, companion,"--owner-pid", str(os.getpid()), "--follow-tty"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            close_fds=True, **kwargs,
+        )
+    except Exception:
+        return False
+    return True
+
+
+def run_under_bar(argv: list[str]) -> int | None:
+    """Run vibe on the shared pty one row shorter than the terminal, the relay painting the companion's status line.
+
+    None (nothing started) on Windows, without a terminal, or when the helpers cannot load: the caller keeps today's path.
+    """
+    if os.name == "nt":
+        return None
+    try:
+        here = os.path.dirname(os.path.realpath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        from _unimatrix import pty_bar, status_bar_line
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("vibe_status_companion", os.path.join(here, "vibe-status-companion.py"))
+        companion = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(companion)
+    except (ImportError, OSError, AttributeError, SyntaxError):
+        return None
+
+    def line_for(pid: int) -> str:
+        return status_bar_line.line_for_pid("mistral", pid, render=companion.status_line)
+
+    pty_bar.drop_owned()
+    return pty_bar.run_with_bar(argv, line_for)
+
+
+def exec_vibe(argv: list[str], *, interactive: bool = False) -> int:
+    """Run vibe under the shared status bar when interactive on POSIX; otherwise replace this process with it
+    on POSIX, or run it synchronously on Windows."""
+    if interactive:
+        proxied = run_under_bar(argv)
+        if proxied is not None:
+            return proxied
+        start_status_follower()
     if os.name != "nt":
         os.execvp(argv[0], argv)
-    return subprocess.run(argv).returncode
+    return subprocess.run(argv, **_redirected_streams()).returncode
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -117,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
             prompt = arg[len("--prompt=") :]
             rest = args[:i] + args[i + 1 :]
             return exec_vibe(headless_argv(vibe_binary(), prompt, rest))
-    return exec_vibe(interactive_argv(vibe_binary(), args))
+    return exec_vibe(interactive_argv(vibe_binary(), args), interactive=True)
 
 
 if __name__ == "__main__":

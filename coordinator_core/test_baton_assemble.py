@@ -34,6 +34,7 @@ Run: python -m pytest coordinator_core/test_baton_assemble.py -q
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -60,7 +61,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 _FAKE_OPERATOR_CONFIG = {
     "settings_home": "/fake/settings-home",
-    "claude_klabauter_bin": "/fake/settings-home/bin",
+    "agent_klabauter_bin": "/fake/settings-home/bin",
     "content_root": "/fake/content-root",
 }
 
@@ -69,7 +70,7 @@ _FAKE_OPERATOR_CONFIG = {
 #: `coordinator_core` -- resolved off the test file's own location, never off a
 #: settings-home lookup, because this suite runs under a HOME quarantine that
 #: makes `resolve_operator_config()` fail loud by design.
-_REPO_CLAUDE_KLABAUTER_BIN = Path(__file__).resolve().parents[1] / "coordinator" / "bin"
+_REPO_AGENT_KLABAUTER_BIN = Path(__file__).resolve().parents[1] / "coordinator" / "bin"
 
 
 @pytest.fixture(autouse=True)
@@ -79,7 +80,7 @@ def _stub_operator_config(monkeypatch):
     resolve_operator_config() must never depend on THIS dev machine's real
     settings-home layout.
 
-    `_resolve_claude_klabauter_bin` is pinned to the REAL in-repo `coordinator/bin`
+    `_resolve_agent_klabauter_bin` is pinned to the REAL in-repo `coordinator/bin`
     rather than the fake, and that difference is load-bearing:
     `_is_pristine_generator_scaffold` decides whether to DELETE a file by
     re-rendering `coordinator-doc-new`'s own template, so pointing it at a
@@ -87,7 +88,7 @@ def _stub_operator_config(monkeypatch):
     (generator unavailable) and quietly assert nothing. Machine-independent
     either way -- the path is derived from this file's location, not HOME."""
     monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
-    monkeypatch.setattr(ba_apply, "_resolve_claude_klabauter_bin", lambda: _REPO_CLAUDE_KLABAUTER_BIN)
+    monkeypatch.setattr(ba_apply, "_resolve_agent_klabauter_bin", lambda: _REPO_AGENT_KLABAUTER_BIN)
 
 
 def _write_artifact(path: Path, fm_lines: list[str]) -> Path:
@@ -1200,6 +1201,7 @@ class TestSelfResolutionFromClaimLedger:
     def test_no_resolvable_session_id_raises(self, tmp_path, monkeypatch):
         _init_repo(tmp_path)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         with pytest.raises(ValueError, match="no current session id"):
@@ -2063,14 +2065,15 @@ class TestSuccessorDerivationSurvivesPredecessorArchival:
         env = dict(os.environ)
         env.pop("COORDINATOR_SESSION_ID", None)
         env.pop("CLAUDE_SESSION_ID", None)
+        env.pop("MUSE_SESSION_ID", None)
         env["CLAUDE_CODE_SESSION_ID"] = "test-session-successor-derivation"
-        # Rung-1-pin CLAUDE_KLABAUTER_ROOT (cc_invoke._resolve_claude_klabauter_root's cheapest,
+        # Rung-1-pin AGENT_KLABAUTER_ROOT (cc_invoke._resolve_agent_klabauter_root's cheapest,
         # highest-precedence rung): this module's own autouse
         # `_quarantine_real_home` fixture (conftest.py) redirects HOME to a
         # per-test throwaway dir for every test here, so the CLI subprocess's
         # own machine-local/settings-home ladder can never resolve
-        # repos.claude_klabauter on its own -- it would otherwise fail loud
-        # with "repos.claude_klabauter is not set" regardless of the real
+        # repos.agent_klabauter on its own -- it would otherwise fail loud
+        # with "repos.agent_klabauter is not set" regardless of the real
         # machine's actual registration.
         env["COORDINATOR_ENGINE_ROOT"] = str(repo_root_here)
         no_console = {"creationflags": getattr(sp, "CREATE_NO_WINDOW", 0)}
@@ -2521,7 +2524,7 @@ class TestCliSmoke:
         # brief's positional call surface indirectly by cwd'ing is overkill
         # here -- call brief() directly for the CLI's own arg-parse/dispatch
         # smoke via the module-level main() entrypoint, exercised against a
-        # real git worktree root (this claude-klabauter checkout itself is one)
+        # real git worktree root (this agent-klabauter checkout itself is one)
         # so resolve_repo_root() succeeds without extra fixture machinery.
         import os
 
@@ -2958,7 +2961,7 @@ class TestValidateDecisionsShapeIsPickupsOwnCopy:
 
 # ---------------------------------------------------------------------------
 # (e) resolve_operator_config spy -- brief() calls the shared B0 resolver,
-# never re-derives its own settings_home/claude_klabauter_root/content_root.
+# never re-derives its own settings_home/agent_klabauter_root/content_root.
 # ---------------------------------------------------------------------------
 
 
@@ -3251,7 +3254,7 @@ class TestHandoffAuthorForkRegressionLandsInsideTheRepo:
     contract fails this test."""
 
     def test_author_fork_writes_handoffs_dir_inside_the_repo_not_its_parent(self, tmp_path, monkeypatch):
-        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(key, raising=False)
 
         repo = tmp_path / "repo"
@@ -4529,7 +4532,7 @@ class TestHandoffSupersedePredecessorEndToEnd:
         _init_repo(repo)
 
     def test_continuation_supersedes_and_archives_predecessor_in_one_transaction(self, tmp_path, monkeypatch):
-        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
 
@@ -4590,7 +4593,7 @@ class TestHandoffSupersedePredecessorEndToEnd:
         stamp an already-archived target IN PLACE instead. This proves the
         full `_dispatch_handoff_supersede_predecessor` composition against a
         `predecessor_path` that already lives under archive/handoffs/."""
-        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
 
@@ -4648,7 +4651,7 @@ class TestHandoffSupersedePredecessorEndToEnd:
         This test pins the disk-level consequence: the origin handoff a
         spinoff forks from is byte-identical before and after `brief()`+the
         directive set is computed for kind="spinoff"."""
-        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
 
@@ -4853,7 +4856,7 @@ class TestCompensateD1Scaffold:
         assert target.exists()
 
     def test_an_unavailable_generator_declines_to_delete(self, tmp_path, monkeypatch):
-        """AC-2: the other uncertainty axis -- `claude_klabauter_bin` unresolvable (a
+        """AC-2: the other uncertainty axis -- `agent_klabauter_bin` unresolvable (a
         corrupt settings-home fails `resolve_operator_config()` loud). Without
         the generator there is no re-render to compare against, so there is no
         proof the file is disposable."""
@@ -4863,7 +4866,7 @@ class TestCompensateD1Scaffold:
         # the duration of this test or the resolution below is never consulted.
         monkeypatch.setattr(ba_apply, "_DOC_NEW_MODULE", {})
         monkeypatch.setattr(
-            ba_apply, "_resolve_claude_klabauter_bin", lambda: tmp_path / "does-not-exist"
+            ba_apply, "_resolve_agent_klabauter_bin", lambda: tmp_path / "does-not-exist"
         )
 
         ba_apply._compensate_d1_scaffold(self._d1_directive(rel), tmp_path, None)
@@ -5358,7 +5361,7 @@ class _ReplayHarness:
         self.repo = tmp_path / "repo"
         _init_repo(self.repo)
         self.monkeypatch = monkeypatch
-        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
 
@@ -6131,6 +6134,7 @@ class TestAdoptPriorAttemptScaffoldPathAuthorship:
         match," never coerce into a value that could coincidentally equal a
         candidate's own unset/placeholder field."""
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         self._pred(tmp_path)
@@ -6405,6 +6409,7 @@ class TestComputeDirtyTreeAttribution:
     def _clear_session_env(self, monkeypatch):
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
     def _touch_record_path(self, repo: Path, session_id: str) -> Path:
@@ -6514,6 +6519,7 @@ class TestDirtyTreeCaseCEndToEndViaBrief:
     def test_brief_emits_case_c_only_when_this_session_owns_dirty_paths(self, tmp_path, monkeypatch):
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.setenv("COORDINATOR_SESSION_ID", "sess-brief")
         _init_repo(tmp_path)
@@ -6535,6 +6541,7 @@ class TestDirtyTreeCaseCEndToEndViaBrief:
     def test_brief_omits_case_c_when_dirty_tree_is_not_this_sessions(self, tmp_path, monkeypatch):
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.setenv("COORDINATOR_SESSION_ID", "sess-brief-clean")
         _init_repo(tmp_path)
@@ -7210,7 +7217,7 @@ class TestStandaloneHandoffApplyEndToEnd:
 
         repo = tmp_path / "repo"
         _init_repo(repo)
-        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(key, raising=False)
 
         d1_calls: list[str] = []
@@ -7427,7 +7434,7 @@ class TestD7ApplyEndToEnd:
     and a predecessor carrying no `carried_items` at all (AC4)."""
 
     def _run(self, tmp_path, monkeypatch, predecessor_fm):
-        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        for key in ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
 
@@ -8840,6 +8847,47 @@ class TestBriefHandoffNamesTemplateAndApplyLine:
             exit_code = 0
 
         monkeypatch.setattr(ba, "brief", lambda *a, **k: _Result())
+
+    @pytest.fixture(autouse=True)
+    def _tmp_settings_home(self, tmp_path, monkeypatch):
+        home = tmp_path / "settings-home"
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+        return home
+
+    def test_apply_line_command_word_is_the_absolute_settings_home_launcher(
+        self, tmp_path, monkeypatch, capsys, _tmp_settings_home
+    ):
+        self._fake_brief(monkeypatch, ba._build_judgment_points("handoff"))
+        monkeypatch.setattr(ba, "resolve_repo_root", lambda *a, **k: tmp_path)
+        monkeypatch.setattr(ba, "_resolve_current_session_id", lambda: "sid-1")
+
+        ba.main(["brief", "handoff"])
+
+        line = [l for l in capsys.readouterr().err.splitlines() if "apply with:" in l][0]
+        launcher = str(_tmp_settings_home / "bin" / ("baton-assemble.exe" if os.name == "nt" else "baton-assemble"))
+        assert launcher in line
+        assert "apply with: baton-assemble " not in line and 'apply with: & "baton-assemble"' not in line
+
+    @pytest.mark.parametrize("host,suffix", [("nt", "baton-assemble.exe"), ("posix", "baton-assemble")])
+    def test_launcher_follows_host_and_lives_under_settings_home(self, host, suffix, _tmp_settings_home):
+        launcher = ba._baton_assemble_launcher(host)
+        assert launcher == str(_tmp_settings_home / "bin" / suffix)
+        rendered = ba._render_command_line([launcher, "apply", "handoff"], host)
+        if host == "nt":
+            assert rendered == f'& "{launcher}" apply handoff'
+        else:
+            assert rendered.split()[0] == launcher
+
+    def test_advice_data_carries_template_and_apply_command(self, tmp_path, _tmp_settings_home):
+        points = ba._build_judgment_points("handoff")
+        advice = ba.handoff_apply_advice(
+            {"judgment_points": points}, "state/handoffs/x.md", "T", root=tmp_path, session_id="sid-1"
+        )
+        template = tmp_path / ".coordinator-local" / "subagent-share" / "sid-1" / "handoff-decisions.json"
+        assert advice["decisions_template"] == str(template)
+        assert advice["decisions_template_written"] is True
+        assert str(_tmp_settings_home / "bin") in advice["apply_command"]
+        assert str(template) in advice["apply_command"]
 
     def test_main_brief_handoff_prints_template_path_and_apply_line(
         self, tmp_path, monkeypatch, capsys

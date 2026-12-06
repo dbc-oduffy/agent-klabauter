@@ -83,7 +83,7 @@ class TestDeniesLedgerEdit:
         payload = {
             "tool_name": "Write",
             "tool_input": {
-                "file_path": "/Users/someone/X/claude-klabauter/state/priority-ledger/hnd-abc123.yaml",
+                "file_path": "/Users/someone/X/agent-klabauter/state/priority-ledger/hnd-abc123.yaml",
                 "content": "priority: urgent\n",
             },
         }
@@ -97,7 +97,7 @@ class TestDeniesLedgerEdit:
         payload = {
             "tool_name": "Write",
             "tool_input": {
-                "file_path": r"C:\Users\someone\X\claude-klabauter\state\priority-ledger\hnd-abc123.yaml",
+                "file_path": r"C:\Users\someone\X\agent-klabauter\state\priority-ledger\hnd-abc123.yaml",
                 "content": "priority: urgent\n",
             },
         }

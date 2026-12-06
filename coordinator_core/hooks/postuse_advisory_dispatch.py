@@ -15,7 +15,7 @@ handler-level tool_name gate is applied to the universal three. The Workflow-run
 capture (`_capture_workflow_run_record_sync`) narrows itself the same way, on
 tool_name == "Workflow", but never contributes advisory text — see its own docstring.
 The Bash-commit claim-release leg (`_release_claims_on_bash_commit_sync`, R03 of
-docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md) narrows itself on
+docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md) narrows itself on
 tool_name == "Bash" plus a `git commit -- <paths>` match, also never contributing
 advisory text — see its own docstring. DORMANT IN PRODUCTION TODAY (traced
 2026-09-26, review-integration on this row): coordinator-content-repo's dispatcher stub
@@ -893,7 +893,7 @@ def _baton_affordance_clause(session_id: str) -> str:
     session's behalf, possibly hundreds of turns ago, and nothing has mentioned
     it since. An affordance nobody remembers is not an affordance -- so the
     informational advisory names the path and the op rather than assuming
-    recall. This is the same rule as claude-klabauter's cold-path remediation convention:
+    recall. This is the same rule as agent-klabauter's cold-path remediation convention:
     an advisory names a remedy that is actually available where it fires.
 
     Fail-open and silent: an advisory that cannot resolve a path still has a
@@ -1988,7 +1988,7 @@ def _check_group_em_watch_arm_sync(session_id: str, transcript_path: str) -> str
 # ---------------------------------------------------------------------------
 # _release_claims_on_bash_commit_sync
 #
-# Item 3 (docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md, row R03):
+# Item 3 (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md, row R03):
 # a sanctioned `git commit -- <paths>` run through the Bash tool (e.g.
 # `coordinator-safe-commit`, or an EM's own scoped commit) lands the named
 # paths, but nothing releases the committing session's `T`-claim on them --

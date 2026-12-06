@@ -77,7 +77,7 @@ def _no_console_kw() -> dict:
         import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
         from cc_invoke import require_dispatch_engine_on_path
 
-        claude_klabauter_root = require_dispatch_engine_on_path()
+        agent_klabauter_root = require_dispatch_engine_on_path()
         from coordinator_core.win_portability import no_console_creationflags
 
         return no_console_creationflags()
@@ -94,29 +94,29 @@ _FALLBACK_LOE = {
 
 _BOOTSTRAP_DONE = False
 
-_BOOTSTRAPPED_NAMES = ("_resolve_claude_klabauter_root",)
+_BOOTSTRAPPED_NAMES = ("_resolve_agent_klabauter_root",)
 
 
-def _bootstrap_claude_klabauter_root_resolver() -> None:
+def _bootstrap_agent_klabauter_root_resolver() -> None:
     global _BOOTSTRAP_DONE
     if _BOOTSTRAP_DONE:
         return
-    global _resolve_claude_klabauter_root
+    global _resolve_agent_klabauter_root
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
-    from cc_invoke import _resolve_claude_klabauter_root as _resolve
+    from cc_invoke import _resolve_agent_klabauter_root as _resolve
 
-    _resolve_claude_klabauter_root = _resolve
+    _resolve_agent_klabauter_root = _resolve
     _BOOTSTRAP_DONE = True
 
 
 def __getattr__(name: str):
-    """PEP 562 hook so a caller reading `_resolve_claude_klabauter_root` off this
-    module BEFORE `main()` has run -- a test calling `_mod._resolve_claude_klabauter_root()`
+    """PEP 562 hook so a caller reading `_resolve_agent_klabauter_root` off this
+    module BEFORE `main()` has run -- a test calling `_mod._resolve_agent_klabauter_root()`
     directly, or monkeypatching it -- gets the real function lazily instead
     of an AttributeError.
 
     NEGATIVE SPEC -- the forced re-run is not belt-and-braces.
-    `_bootstrap_claude_klabauter_root_resolver()` short-circuits on `_BOOTSTRAP_DONE`,
+    `_bootstrap_agent_klabauter_root_resolver()` short-circuits on `_BOOTSTRAP_DONE`,
     so a name that leaves `__dict__` AFTER the bootstrap has run is never
     rebound by a plain call. `mock.patch.object` does exactly that: it reads
     the name through this hook (so the value is not in `__dict__` at enter),
@@ -124,11 +124,11 @@ def __getattr__(name: str):
     probes `hasattr`, which lands here with the flag already set. Without
     the reset that probe raises KeyError instead of returning the name."""
     if name in _BOOTSTRAPPED_NAMES:
-        _bootstrap_claude_klabauter_root_resolver()
+        _bootstrap_agent_klabauter_root_resolver()
         if name not in globals():
             global _BOOTSTRAP_DONE
             _BOOTSTRAP_DONE = False
-            _bootstrap_claude_klabauter_root_resolver()
+            _bootstrap_agent_klabauter_root_resolver()
         try:
             return globals()[name]
         except KeyError:
@@ -148,13 +148,13 @@ def _load_session_loe_module() -> ModuleType:
     return module
 
 
-def _resolve_session_id_via_engine(claude_klabauter_root: str) -> str:
+def _resolve_session_id_via_engine(agent_klabauter_root: str) -> str:
     """Mirrors the bash block's
-    `PYTHONPATH="$_handoff_claude_klabauter_root" python3 -c "from
+    `PYTHONPATH="$_handoff_agent_klabauter_root" python3 -c "from
     coordinator_core.session.core import resolve_session_id; ..."` line, as
     a plain in-process call rather than a child `python3 -c` spawn."""
-    if claude_klabauter_root not in sys.path:
-        sys.path.insert(0, claude_klabauter_root)
+    if agent_klabauter_root not in sys.path:
+        sys.path.insert(0, agent_klabauter_root)
     from coordinator_core.session.core import resolve_session_id
 
     return resolve_session_id() or ""
@@ -212,17 +212,17 @@ _SUMMARY_PLACEHOLDER = "<one-line summary — fill in>"
 
 
 def _format_oneline_row(
-    claude_klabauter_root: str | None,
+    agent_klabauter_root: str | None,
     session_id: str,
     tshirt: str,
     agent_dispatches: int,
     opus_dispatches: int,
     created: str,
 ) -> str | None:
-    if not claude_klabauter_root:
+    if not agent_klabauter_root:
         return None
-    if claude_klabauter_root not in sys.path:
-        sys.path.insert(0, claude_klabauter_root)
+    if agent_klabauter_root not in sys.path:
+        sys.path.insert(0, agent_klabauter_root)
     try:
         from coordinator_core.session_ledger.aggregate_chain_loe import format_oneline_row
     except ImportError:
@@ -319,16 +319,16 @@ def main(argv: list[str]) -> int:
             return 1
 
     try:
-        _bootstrap_claude_klabauter_root_resolver()
-        claude_klabauter_root = _resolve_claude_klabauter_root()
+        _bootstrap_agent_klabauter_root_resolver()
+        agent_klabauter_root = _resolve_agent_klabauter_root()
     except RuntimeError:
-        claude_klabauter_root = None
+        agent_klabauter_root = None
 
     session_id = session_id_arg
     if not session_id:
-        if claude_klabauter_root is not None:
+        if agent_klabauter_root is not None:
             try:
-                session_id = _resolve_session_id_via_engine(claude_klabauter_root)
+                session_id = _resolve_session_id_via_engine(agent_klabauter_root)
             except (RuntimeError, ImportError):
                 session_id = ""
         else:
@@ -340,7 +340,7 @@ def main(argv: list[str]) -> int:
     created = _utc_now_iso()
 
     oneline_row = _format_oneline_row(
-        claude_klabauter_root, session_id, loe["tshirt"], loe["agent_dispatches"], loe["opus_dispatches"], created
+        agent_klabauter_root, session_id, loe["tshirt"], loe["agent_dispatches"], loe["opus_dispatches"], created
     )
 
     if row_only:

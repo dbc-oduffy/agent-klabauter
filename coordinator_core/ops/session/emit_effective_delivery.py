@@ -14,7 +14,7 @@ by this port: those readers still live DoE-side and still resolve that path
 relative to the DoE plugin content root, never this repo.
 
 WHAT CHANGED -- the cross-plane reads. DoE's source ran DoE-resident and
-needed `_engine_root.resolve_claude_klabauter_root()` to jump INTO this engine for
+needed `_engine_root.resolve_agent_klabauter_root()` to jump INTO this engine for
 `coordinator_core.write_guards.engine.discover_guard_names()` and
 `coordinator_core.bash_guards.guard_roster()`. This module now runs
 ENGINE-resident (same reasoning as `preuse_write_dispatch.py`'s own port
@@ -59,7 +59,7 @@ WHAT CHANGED -- emission provenance. `generated_from_sha` and
 never this engine's HEAD: the one consumer,
 `coordinator_core.ops.check_generator_output_staleness`'s `VENDORED_PAIRS`,
 compares that sha against the PEER (DoE) repo's history for commits
-touching `hooks.json`, so a claude-klabauter sha there would name a commit that repo
+touching `hooks.json`, so a agent-klabauter sha there would name a commit that repo
 does not have. Both come from one `git status --porcelain=v2 --branch`
 scoped to `hooks.json` (~10ms; an unscoped status walks the whole index,
 140-210ms). The source's `engine_source_*` triple and the port's
@@ -177,7 +177,7 @@ _RETIRED = (
     ),
     (
         "sessionend-auto-commit.py",
-        "SessionEnd registration retired 2026-08-27 per PM ruling: commits are EM-initiated. See cross-repo/inbox/2026-08-27-claude-klabauter-em-retire-sessionend-auto-commit.md. Script kept, unregistered.",
+        "SessionEnd registration retired 2026-08-27 per PM ruling: commits are EM-initiated. See cross-repo/inbox/2026-08-27-agent-klabauter-em-retire-sessionend-auto-commit.md. Script kept, unregistered.",
     ),
 )
 

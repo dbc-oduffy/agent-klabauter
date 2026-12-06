@@ -49,7 +49,7 @@ pytestmark = [
 ]
 
 _NAMES = ("handoff.schema.json", "plan.schema.json", "lesson.schema.json")
-_REVENDOR = Path(__file__).resolve().parents[3] / "bin" / "claude-klabauter-revendor-schema.py"
+_REVENDOR = Path(__file__).resolve().parents[3] / "bin" / "agent-klabauter-revendor-schema.py"
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -248,7 +248,7 @@ def test_doe_only_edit_against_recorded_base_says_re_vendor(fake_doe, vendored) 
 
     error = check_schema_drift_batch(_pairs(vendored), fake_doe)[0]
 
-    assert "Re-vendor: python3 bin/claude-klabauter-revendor-schema.py handoff.schema.json" in str(error)
+    assert "Re-vendor: python3 bin/agent-klabauter-revendor-schema.py handoff.schema.json" in str(error)
     assert "Both sides" not in str(error)
 
 
@@ -318,7 +318,7 @@ def test_scrubbed_local_with_moved_doe_says_re_vendor(fake_doe, vendored) -> Non
 
     error = check_schema_drift_batch(_pairs(vendored), fake_doe)[0]
 
-    assert "Re-vendor: python3 bin/claude-klabauter-revendor-schema.py handoff.schema.json" in str(error)
+    assert "Re-vendor: python3 bin/agent-klabauter-revendor-schema.py handoff.schema.json" in str(error)
     assert "Memo DoE" not in str(error)
 
 
@@ -342,7 +342,7 @@ def test_mirror_blob_without_base_blob_is_not_trusted(fake_doe, vendored) -> Non
 
 
 def _load_revendor():
-    spec = importlib.util.spec_from_file_location("claude_klabauter_revendor_schema", _REVENDOR)
+    spec = importlib.util.spec_from_file_location("agent_klabauter_revendor_schema", _REVENDOR)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module  # @dataclass resolves annotations through sys.modules
     spec.loader.exec_module(module)

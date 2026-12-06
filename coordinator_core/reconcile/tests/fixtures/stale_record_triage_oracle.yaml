@@ -3,7 +3,7 @@
 # sub-tables only). Purpose: coordinator_core/reconcile has no in-repo record of the
 # per-record verdicts a 2026-07-20 read-only triage agent reached against the daily
 # `handoff.reconcile_open` surfaced-record list, so AC7/AC10/AC11
-# (docs/plans/2026-08-25-reconcile-open-comes-back-under-the-bar.md, claude-klabauter)
+# (docs/plans/2026-08-25-reconcile-open-comes-back-under-the-bar.md, agent-klabauter)
 # could only be checked by re-reading a sibling repo mid-chunk. This fixture makes the
 # false-positive rate measurable here instead.
 #
@@ -49,14 +49,14 @@ rows:
 
   - id: "2026-07-04_125734_f3a5324e"
     detector: gate_eval
-    subject: "claude-klabauter doctrine excision"
+    subject: "agent-klabauter doctrine excision"
     audit_verdict: FLIP-TO-IMPLEMENTED
     is_false_positive: true
     evidence: >
       Gate already satisfied; prose is self-contradictory ("DONE" and "NOT
       arrived" in one string) and cites a stale macOS path. Scope formally
       ruled at dfe91627. Witness:
-      test $(ls claude-klabauter:skills | wc -l) -le 2 && test -d coordinator/skills
+      test $(ls agent-klabauter:skills | wc -l) -le 2 && test -d coordinator/skills
 
   - id: "2026-07-06_210200_strang-10-inject-anchor-archive-carveout"
     detector: gate_eval
@@ -269,7 +269,7 @@ rows:
     is_false_positive: false
     detector_bug: ambiguous_attribution_scope_breadth
     evidence: >
-      Attribution spurious. Decisive: claude-klabauter has no .github/workflows/ and no
+      Attribution spurious. Decisive: agent-klabauter has no .github/workflows/ and no
       .pre-commit-config.yaml -- 2 of the stub's 3 scope paths.
 
   - id: "2026-07-12_123218_workflow-skeleton-stamper"
@@ -284,7 +284,7 @@ rows:
     audit_verdict: FLIP-TO-IMPLEMENTED
     is_false_positive: true
     evidence: >
-      Both halves shipped -- claude-klabauter ops/workflow_{validate,scaffold}.py +
+      Both halves shipped -- agent-klabauter ops/workflow_{validate,scaffold}.py +
       _workflow_{contract,patterns}.py + 3 test files; DoE
       bin/coordinator-doc-new:84-85 delegates the workflow type.
 

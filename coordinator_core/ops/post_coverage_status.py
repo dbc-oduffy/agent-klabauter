@@ -358,7 +358,7 @@ def _post_status(
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
             "Content-Type": "application/json",
-            "User-Agent": "claude-klabauter-coverage-gate-poster",
+            "User-Agent": "agent-klabauter-coverage-gate-poster",
         },
     )
     try:

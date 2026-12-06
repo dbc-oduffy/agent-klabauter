@@ -242,5 +242,5 @@ def test_cached_verdict_follows_an_edit_and_a_corrupt_cache_reads_as_empty(tmp_p
     os.utime(plan, (old, old))
     assert compute_plan_prune_candidates(tmp_path).retained == ["docs/plans/2026-01-01-p.md"]
 
-    (tmp_path / ".git" / "claude-klabauter-updatedocs-plan-prune.json").write_text("{not json", encoding="utf-8")
+    (tmp_path / ".git" / "agent-klabauter-updatedocs-plan-prune.json").write_text("{not json", encoding="utf-8")
     assert compute_plan_prune_candidates(tmp_path).retained == ["docs/plans/2026-01-01-p.md"]

@@ -11,7 +11,7 @@ pytestmark = pytest.mark.complete
 
 BIN = Path(__file__).resolve().parents[1]
 HOST = "Machine-b"
-PEER = "claude-klabauter-codex-machine-b-lo-126"
+PEER = "agent-klabauter-codex-machine-b-lo-126"
 FROM_RE = re.compile(r'<cross-session-message from="([^"]*)"')
 
 

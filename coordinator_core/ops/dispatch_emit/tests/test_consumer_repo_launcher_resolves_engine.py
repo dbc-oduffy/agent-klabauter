@@ -56,7 +56,7 @@ def test_the_emitted_command_names_its_allow_list_and_targets(consumer_repo):
 
 
 def test_a_repo_holding_the_engine_launcher_keeps_the_pinned_module_form(tmp_path):
-    root = tmp_path / "claude_klabauter_like"
+    root = tmp_path / "agent_klabauter_like"
     launcher = root / "coordinator_core" / "testing"
     launcher.mkdir(parents=True)
     (launcher / "scoped_pytest.py").write_text("", encoding="utf-8")

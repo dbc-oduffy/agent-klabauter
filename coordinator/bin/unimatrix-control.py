@@ -37,7 +37,7 @@ SESS = "~/.claude/sessions"
 REPO_KEY_RE = re.compile(r"[A-Za-z0-9_]{1,56}")
 NAME_RE = re.compile(r"[A-Za-z0-9_-](?:[A-Za-z0-9_.-]{0,62}[A-Za-z0-9_-])?")
 SESSION_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
-LAUNCH_FAMILIES = ("claude", "codex", "agy", "grok")
+LAUNCH_FAMILIES = ("claude", "codex", "agy", "grok", "mistral", "muse")
 DEFAULT_LAUNCH_FAMILY = "claude"
 HERE = Path(__file__).resolve().parent
 

@@ -1,9 +1,9 @@
 """
 bin.tests.test_commit_anchors_failopen — Fail-open contract smoke tests for
-bin/claude-klabauter-commit-anchors.
+bin/agent-klabauter-commit-anchors.
 
-Ported from bin/claude-klabauter-commit-anchors.test.sh (bash) per
-docs/plans/2026-07-21-claude-klabauter-pure-python-shop-retire-all-bash.md § C8. Preserves the
+Ported from bin/agent-klabauter-commit-anchors.test.sh (bash) per
+docs/plans/2026-07-21-agent-klabauter-pure-python-shop-retire-all-bash.md § C8. Preserves the
 original's OBSERVABLE fail-open contract (print nothing, exit 0, on every error path) but
 re-targets the exercised failure paths at the current DR-215 command-entrypoint transport:
 the bash oracle's socket-bind/ECONNREFUSED cases and its `_candidate_sockets` probe tested
@@ -19,7 +19,7 @@ contract can actually be hit.
 These are isolation tests only (no live service required). Runtime integration (shim
 talking to a real commit.anchors op) is the EM's job at merge.
 
-Spec backlink: pln-claude-klabauter-commit-anchor-stamper-q-29b891 § C3-shim
+Spec backlink: pln-agent-klabauter-commit-anchor-stamper-q-29b891 § C3-shim
 Negative-spec: does NOT start a coordinator_core service — isolation-only.
 """
 
@@ -38,13 +38,13 @@ pytestmark = [
 ]
 
 _REPO_ROOT = Path(__file__).parent.parent.parent.resolve()
-_SHIM = _REPO_ROOT / "bin" / "claude-klabauter-commit-anchors.py"
+_SHIM = _REPO_ROOT / "bin" / "agent-klabauter-commit-anchors.py"
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _require_shim() -> None:
     if not _SHIM.exists():
-        pytest.skip("bin/claude-klabauter-commit-anchors.py not on disk")
+        pytest.skip("bin/agent-klabauter-commit-anchors.py not on disk")
 
 
 _UNIMPORTABLE_ENGINE: Path | None = None
@@ -112,7 +112,7 @@ def _init_tmp_repo(tmp_path: Path) -> Path:
 def test_no_session_id(tmp_path: Path) -> None:
     repo = _init_tmp_repo(tmp_path)
     result = _run(
-        env_overrides={"CLAUDE_KLABAUTER_COMMIT_NATURE": ""},
+        env_overrides={"AGENT_KLABAUTER_COMMIT_NATURE": ""},
         unset=("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"),
         cwd=repo,
     )
@@ -147,12 +147,12 @@ def test_nature_flag_no_service(tmp_path: Path) -> None:
 
 
 def test_nature_env_no_service(tmp_path: Path) -> None:
-    """Case 4: CLAUDE_KLABAUTER_COMMIT_NATURE env accepted, still fails open when the invoke call fails."""
+    """Case 4: AGENT_KLABAUTER_COMMIT_NATURE env accepted, still fails open when the invoke call fails."""
     repo = _init_tmp_repo(tmp_path)
     result = _run(
         env_overrides={
             "CLAUDE_SESSION_ID": "test-session-smoke",
-            "CLAUDE_KLABAUTER_COMMIT_NATURE": "fix",
+            "AGENT_KLABAUTER_COMMIT_NATURE": "fix",
         },
         cwd=repo,
     )

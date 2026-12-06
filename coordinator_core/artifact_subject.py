@@ -30,11 +30,11 @@ _CROSS_CUTTING_PATTERNS = (
 _ENGINE_PATTERNS = (
     re.compile(r"coordinator_core"),
     re.compile(r"pcore"),
-    re.compile(r"claude-klabauter.*install|claude-klabauter-install"),
+    re.compile(r"agent-klabauter.*install|agent-klabauter-install"),
     re.compile(r"resident-service"),
     re.compile(r"docs/research.*mcp[-_]server"),
     re.compile(r"docs/plans.*mcp[-_]server"),
-    re.compile(r"to-claude-klabauter|to-claude-klabauter"),
+    re.compile(r"to-agent-klabauter|to-agent-klabauter"),
 )
 
 _DOCTRINE_PREEMPT_PATTERNS = (

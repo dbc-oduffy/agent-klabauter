@@ -3,7 +3,7 @@
 
 Purpose: a `coordinator/bin/` CLI that imports `coordinator_core` (directly,
 or transitively via a helper it calls) without first putting the engine root
-on `sys.path` dies on the claude-klabauter mirror, where `coordinator_core`
+on `sys.path` dies on the agent-klabauter mirror, where `coordinator_core`
 is not pip-installed and the interpreter's `sys.path[0]` is `bin/`, not the
 checkout root. This has bitten five separate files one instance at a time
 (record-platform-outcome, queue-triage, coordinator-lesson-add,
@@ -338,14 +338,14 @@ def test_coordinator_initiative_create_imports_coordinator_core() -> None:
     than this checkout's own tree: `_resolve_initiatives_dir`'s `central=False`
     branch resolves the state root by walking UP from `cwd` to a git root
     (`coordinator_core.state_root.coordinator_state_root`), not from
-    `CLAUDE_KLABAUTER_ROOT`/`COORDINATOR_ENGINE_ROOT` -- run with cwd left at this
+    `AGENT_KLABAUTER_ROOT`/`COORDINATOR_ENGINE_ROOT` -- run with cwd left at this
     checkout's root, the probe git-resolves to it and actually writes
     `state/initiatives/regression-probe-xyz.yaml` into this real, shared repo
     tree instead of failing as intended. Pointing `cwd` at a fresh
     non-git tmp dir makes `git rev-parse --show-toplevel` fail cleanly,
     so `coordinator_state_root` raises `StateRootError` and
-    `_resolve_initiatives_dir` prints its "failed to resolve the invoking
-    repo's state root" message -- no `state/initiatives/` write is attempted
+    `_resolve_initiatives_dir` prints its "not inside a git project"
+    engine-failure message -- no `state/initiatives/` write is attempted
     anywhere.
     """
     script = os.path.join(_BIN_DIR, "coordinator-initiative.py")
@@ -384,7 +384,7 @@ def test_coordinator_initiative_create_imports_coordinator_core() -> None:
         f"sys.path[0]=bin/ and no PYTHONPATH set:\n{combined}"
     )
     assert "No module named 'coordinator_core'" not in combined
-    assert "failed to resolve the invoking repo's state root" in combined, (
+    assert "not inside a git project" in combined, (
         f"probe did not reach _resolve_initiatives_dir's subprocess call:\n{combined}"
     )
 
@@ -408,24 +408,24 @@ def test_ensure_engine_on_path_mirror_shaped_checkout() -> None:
     machine's real engine-repo checkout and mask the mirror shape being tested.
 
     Two sub-cases, both run as real subprocesses (not reasoned about):
-      1. No `CLAUDE_KLABAUTER_ROOT` set: every rung misses (self-location finds no
+      1. No `AGENT_KLABAUTER_ROOT` set: every rung misses (self-location finds no
          checkout, the pointer file doesn't exist, the registry is pointed
          at an empty dir). `ensure_engine_on_path` must return None and NOT
          raise -- its documented best-effort contract -- and a subsequent
          bare `import coordinator_core` in the same process must still fail
          with ModuleNotFoundError (proving the mirror shape genuinely has no
          coordinator_core reachable any other way).
-      2. `CLAUDE_KLABAUTER_ROOT` set to this real checkout's root: rung 1 hits
+      2. `AGENT_KLABAUTER_ROOT` set to this real checkout's root: rung 1 hits
          immediately, `ensure_engine_on_path` returns that root, and a
          subsequent `import coordinator_core` in the same process SUCCEEDS
          -- proving the seam actually threads sys.path correctly once an
-         operator has configured CLAUDE_KLABAUTER_ROOT, which is the shape every
+         operator has configured AGENT_KLABAUTER_ROOT, which is the shape every
          mirror install instructs the operator to do.
     """
     real_cc_invoke = os.path.join(_LIB_DIR, "cc_invoke.py")
     real_mlir = os.path.join(_LIB_DIR, "machine_local_impl_resolve.py")
     real_engine_bootstrap = os.path.join(_LIB_DIR, "engine_bootstrap.py")
-    real_claude_klabauter_root = os.path.dirname(os.path.dirname(_BIN_DIR))
+    real_agent_klabauter_root = os.path.dirname(os.path.dirname(_BIN_DIR))
 
     with tempfile.TemporaryDirectory() as mirror_root, tempfile.TemporaryDirectory() as empty_settings_home:
         mirror_lib = os.path.join(mirror_root, "coordinator", "bin", "lib")
@@ -455,9 +455,9 @@ def test_ensure_engine_on_path_mirror_shaped_checkout() -> None:
         base_env.pop("PYTHONPATH", None)
         base_env["COORDINATOR_SETTINGS_HOME"] = empty_settings_home
 
-        # Sub-case 1: no CLAUDE_KLABAUTER_ROOT -- best-effort None, no coordinator_core anywhere.
+        # Sub-case 1: no AGENT_KLABAUTER_ROOT -- best-effort None, no coordinator_core anywhere.
         env_no_root = dict(base_env)
-        env_no_root.pop("CLAUDE_KLABAUTER_ROOT", None)
+        env_no_root.pop("AGENT_KLABAUTER_ROOT", None)
         env_no_root.pop("COORDINATOR_ENGINE_ROOT", None)
         # `-S`: an editable `coordinator_core` install in site-packages is
         # importable from anywhere and would answer for the resolver.
@@ -474,15 +474,15 @@ def test_ensure_engine_on_path_mirror_shaped_checkout() -> None:
             f"ensure_engine_on_path raised instead of degrading gracefully:\n{proc.stdout}{proc.stderr}"
         )
         assert "RESOLVED_ROOT=None" in proc.stdout, (
-            f"mirror-shaped checkout with no CLAUDE_KLABAUTER_ROOT should resolve nothing:\n{proc.stdout}{proc.stderr}"
+            f"mirror-shaped checkout with no AGENT_KLABAUTER_ROOT should resolve nothing:\n{proc.stdout}{proc.stderr}"
         )
         assert "IMPORT_FAILED" in proc.stdout, (
             f"mirror shape should have no coordinator_core reachable:\n{proc.stdout}{proc.stderr}"
         )
 
-        # Sub-case 2: CLAUDE_KLABAUTER_ROOT set to the real checkout -- seam threads it onto sys.path.
+        # Sub-case 2: AGENT_KLABAUTER_ROOT set to the real checkout -- seam threads it onto sys.path.
         env_with_root = dict(base_env)
-        env_with_root["COORDINATOR_ENGINE_ROOT"] = real_claude_klabauter_root
+        env_with_root["COORDINATOR_ENGINE_ROOT"] = real_agent_klabauter_root
         proc2 = subprocess.run(
             [sys.executable, probe_script],
             capture_output=True,
@@ -493,11 +493,11 @@ def test_ensure_engine_on_path_mirror_shaped_checkout() -> None:
             **no_console_creationflags(),
         )
         assert "Traceback" not in proc2.stderr, f"unexpected failure:\n{proc2.stdout}{proc2.stderr}"
-        assert f"RESOLVED_ROOT={real_claude_klabauter_root!r}" in proc2.stdout, (
-            f"CLAUDE_KLABAUTER_ROOT-configured mirror checkout should resolve that root:\n{proc2.stdout}{proc2.stderr}"
+        assert f"RESOLVED_ROOT={real_agent_klabauter_root!r}" in proc2.stdout, (
+            f"AGENT_KLABAUTER_ROOT-configured mirror checkout should resolve that root:\n{proc2.stdout}{proc2.stderr}"
         )
         assert "IMPORT_OK" in proc2.stdout, (
-            f"CLAUDE_KLABAUTER_ROOT-configured mirror checkout should import coordinator_core:\n{proc2.stdout}{proc2.stderr}"
+            f"AGENT_KLABAUTER_ROOT-configured mirror checkout should import coordinator_core:\n{proc2.stdout}{proc2.stderr}"
         )
 
 
@@ -514,16 +514,16 @@ def test_ensure_hooks_fleet_and_gate_validate_invocable_mirror_shaped_checkout()
     Mirrors `test_ensure_engine_on_path_mirror_shaped_checkout`'s shape: a
     temp tree with `bin/` at its OWN root (not `coordinator/bin`), carrying
     verbatim copies of both fixed entrypoints plus their `lib/` dependencies
-    (`cc_invoke.py` for the shared `_resolve_claude_klabauter_root` resolver,
+    (`cc_invoke.py` for the shared `_resolve_agent_klabauter_root` resolver,
     `git_hook_install.py` for the fleet entrypoint's own import), with
-    `CLAUDE_KLABAUTER_ROOT` pointed at this real checkout — the shape every mirror
+    `AGENT_KLABAUTER_ROOT` pointed at this real checkout — the shape every mirror
     install instructs the operator to configure. Both entrypoints must
     report a successful bootstrap with NO `ModuleNotFoundError`, proving the
     fix is layout-independent rather than merely "still works in our tree".
     """
     real_lib_dir = _LIB_DIR
     real_bin_dir = _BIN_DIR
-    real_claude_klabauter_root = os.path.dirname(os.path.dirname(real_bin_dir))
+    real_agent_klabauter_root = os.path.dirname(os.path.dirname(real_bin_dir))
 
     with tempfile.TemporaryDirectory() as mirror_root:
         mirror_bin = os.path.join(mirror_root, "bin")
@@ -544,7 +544,7 @@ def test_ensure_hooks_fleet_and_gate_validate_invocable_mirror_shaped_checkout()
 
         env = dict(os.environ)
         env.pop("PYTHONPATH", None)
-        env["COORDINATOR_ENGINE_ROOT"] = real_claude_klabauter_root
+        env["COORDINATOR_ENGINE_ROOT"] = real_agent_klabauter_root
 
         fleet_script = os.path.join(mirror_bin, "coordinator-ensure-hooks-fleet.py")
         fleet_probe = (
@@ -728,7 +728,7 @@ _RESOLVER_FAMILY_BY_FILE = {
     "box-memory-snapshot.py": frozenset({"env_first"}),
     "cartography.py": frozenset({"self_location"}),
     "check-doctrine-status.py": frozenset({"env_first"}),
-    "check-claude-klabauter-doctor-sentinel.sh": frozenset({"self_location"}),
+    "check-agent-klabauter-doctor-sentinel.sh": frozenset({"self_location"}),
     "check-mcp-versions.py": frozenset({"self_location"}),
     "check-no-illegal-paths.py": frozenset({"env_first"}),
     "check-persona-slug-leak.py": frozenset({"self_location"}),
@@ -836,7 +836,7 @@ _RESOLVER_FAMILY_BY_FILE = {
     # FAMILY CHANGED 2026-09-22, deliberately, per this map's own contract: both
     # wrappers import `coordinator_core.testing.*` -- the test helper belonging to
     # the checkout they live in -- so self-location is the only ladder that can
-    # answer correctly. Env-first sent a run from the claude-klabauter checkout to whatever
+    # answer correctly. Env-first sent a run from the agent-klabauter checkout to whatever
     # COORDINATOR_ENGINE_ROOT named, which on a cloud box is a published mirror
     # pinned at clone time, and the import died on a helper not yet published there.
     "with-suite-mutex": frozenset({"self_location"}),
@@ -876,7 +876,6 @@ _RESOLVER_FAMILY_BY_FILE = {
     "sizing-link-baton.py": frozenset({"env_first"}),
     "agent-worker-launch.py": frozenset({"env_first"}),
     "agy-coordinator.py": frozenset({"env_first"}),
-    "box-saturation-contain.py": frozenset({"env_first"}),
     "break_glass.py": frozenset({"env_first"}),
     "census-recheck.py": frozenset({"env_first"}),
     "codex-exec-windows.py": frozenset({"env_first"}),
@@ -885,12 +884,18 @@ _RESOLVER_FAMILY_BY_FILE = {
     "coordinator-resolve-validation-cmd.py": frozenset({"env_first"}),
     "general-work-root.py": frozenset({"env_first"}),
     "lib/emit-lesson-summaries.py": frozenset({"env_first"}),
-    "lib/file_cache_trim.py": frozenset({"env_first"}),
     "red-set-report.py": frozenset({"env_first"}),
     "setup-chain-walker.py": frozenset({"env_first"}),
     "tests/test_unimatrix_install.py": frozenset({"env_first"}),
     "unimatrix-agy-hook-sessionstart.py": frozenset({"self_location"}),
     "unimatrix-doctor.py": frozenset({"env_first"}),
+    "check-project-type.py": frozenset({"env_first"}),
+    "publish-repo-bundle-at-ceremony.py": frozenset({"env_first"}),
+    "setup-verify.py": frozenset({"env_first"}),
+    "unimatrix-codex-hook-sessionstart.py": frozenset({"env_first"}),
+    "unimatrix-vibe-hook-sessionstart.py": frozenset({"env_first"}),
+    "vibe-coordinator.py": frozenset({"env_first"}),
+    "vibe-status-companion.py": frozenset({"env_first"}),
 }
 
 
@@ -945,7 +950,7 @@ def _assert_shim_never_self_locates() -> None:
         return
     with open(shim, encoding="utf-8") as fh:
         source = fh.read()
-    governed = {"require_colocated_engine_on_path", "resolve_colocated_claude_klabauter_root"}
+    governed = {"require_colocated_engine_on_path", "resolve_colocated_agent_klabauter_root"}
     for node in ast.walk(ast.parse(source)):
         if not isinstance(node, ast.Call):
             continue
@@ -967,7 +972,7 @@ def _assert_shim_never_self_locates() -> None:
 
 
 def test_no_self_location_family_call_below_top_level() -> None:
-    """AC4 (part 2): the depth trap is unrepresentable. `resolve_colocated_claude_klabauter_root`
+    """AC4 (part 2): the depth trap is unrepresentable. `resolve_colocated_agent_klabauter_root`
     / `require_colocated_engine_on_path` resolve via a fixed-depth `parents[2]` rung
     that is correct only at `coordinator/bin/X.py` -- one level deeper (`coordinator/
     bin/lib/`, `coordinator/bin/tests/`) it silently falls through to the registry
@@ -980,7 +985,7 @@ def test_no_self_location_family_call_below_top_level() -> None:
 
     - `coordinator/bin/lib/cc_invoke.py` DEFINES both names;
       `require_colocated_engine_on_path`'s own body calling
-      `resolve_colocated_claude_klabauter_root` is the implementation, not a caller that
+      `resolve_colocated_agent_klabauter_root` is the implementation, not a caller that
       forgot the depth rule.
     - anything under `coordinator/bin/tests/` calls these names as the
       subject-under-test (asserting the variant's own ladder behaviour), not to

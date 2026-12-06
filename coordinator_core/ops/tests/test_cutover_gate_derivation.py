@@ -164,11 +164,11 @@ def test_unmapped_non_foreign_repo_is_also_unscanned(repo_tree: Path) -> None:
         "kind": "value-vocabulary",
         "pattern": "closed",
         "paths": ["coordinator/lib"],
-        "repos": [{"repo": "claude-klabauter", "foreign": False}],
+        "repos": [{"repo": "agent-klabauter", "foreign": False}],
     }
     result = derive(gate_source, {"doe": repo_tree})
 
-    assert result["repos"] == [{"repo": "claude-klabauter", "foreign": False, "scanned": False}]
+    assert result["repos"] == [{"repo": "agent-klabauter", "foreign": False, "scanned": False}]
     assert result["derived_ids"] == []
     assert result["derived_count"] == 0
 

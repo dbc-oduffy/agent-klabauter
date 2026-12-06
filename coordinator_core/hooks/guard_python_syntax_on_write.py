@@ -4,7 +4,7 @@ unparseable Python on disk under `coordinator_core/`.
 
 Arrival note (W4-C7, docs/plans/2026-09-18-doe-holds-no-scripts.md): ported
 from coordinator-content-repo `coordinator/hooks/scripts/guard-python-syntax-on-write.py`.
-Two shape changes, both forced by DR-047 (claude-klabauter owns guard logic, DoE owns
+Two shape changes, both forced by DR-047 (agent-klabauter owns guard logic, DoE owns
 plumbing) plus this row's own op contract, neither a behaviour change:
 
   (a) `_SCOPE_DIR` moves from DoE's `"coordinator"` (that repo's own live,
@@ -18,7 +18,7 @@ plumbing) plus this row's own op contract, neither a behaviour change:
       _sentinel_write_guard` (the consolidated home this repo's own docstring
       there names THIS guard as one of the six DoE callers it anticipates)
       rather than a local hand-copy of `_reconstruct_after` — DoE's version
-      duplicated an idiom six of its guards each hand-copied; claude-klabauter already
+      duplicated an idiom six of its guards each hand-copied; agent-klabauter already
       has the one consolidated body. `extract_target_path` comes from the
       sibling `coordinator_core.hooks.support.sentinel_write_guard`.
       Composing the deny reason still goes through `coordinator_core.hooks.

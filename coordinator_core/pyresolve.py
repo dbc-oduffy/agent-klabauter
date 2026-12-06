@@ -12,7 +12,7 @@ importing Python caller already knows its own interpreter via ``sys.executable``
 needs no PATH mutation for itself).
 
 Two consumers:
-    1. In-process import (``resolve_python_bin()``) -- for any claude-klabauter Python module
+    1. In-process import (``resolve_python_bin()``) -- for any agent-klabauter Python module
        that itself needs to know the pinned/detected interpreter without a subprocess
        hop (rare; ``sys.executable`` already answers "what am I running under" for
        the overwhelmingly common case).
@@ -41,7 +41,7 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from coordinator_core._claude_klabauter_root import (
+from coordinator_core._agent_klabauter_root import (
     _machine_local_get,
     clear_machine_local_cache,
 )
@@ -92,7 +92,7 @@ _validate_cache: Dict[str, bool] = {}
 def clear_resolution_cache() -> None:
     """Reset both memoization caches -- the pin-validation cache here, and
     the shared ``_machine_local_get`` cache in
-    ``coordinator_core._claude_klabauter_root``. Tests that mutate
+    ``coordinator_core._agent_klabauter_root``. Tests that mutate
     ``COORDINATOR_PYTHON``, ``MACHINE_LOCAL_IMPL``, or ``CLAUDE_HOME`` between
     cases MUST call this in setup/teardown -- a stale entry would otherwise
     return a memoized result for a since-changed steering env, and the module
@@ -307,7 +307,9 @@ def resolve_machine_python_bin(prefer_windowless: bool = True) -> Tuple[str, Lis
 def pytest_python(root) -> str:
     """The interpreter every engine pytest leg runs under: the repo's pinned test-runner python, else the
     engine's own console interpreter, else the first discovered candidate that imports pytest; the engine's own
-    when none does. The one definition the clean-overlay gate and the review test leg share.
+    when none does. The one definition the clean-overlay gate and the review test leg share. A foreign root (no
+    `coordinator_core` package) never gets the engine's own: it yields its pin, or a PATH Python that imports pytest
+    when it declares none, or raises `InterpreterPinDefect`.
     Trap: under the pythonw engine `sys.executable` is windowless, and a windowless pytest hands its own
     children invalid std handles (WinError 6 on any test that spawns git), so the console sibling runs it."""
     from coordinator_core.ops.dispatch_emit import interpreter_pin as pin_mod
@@ -315,6 +317,8 @@ def pytest_python(root) -> str:
     pin = pin_mod.resolve_test_runner_python(root)
     if pin.command and pin.defect is None:
         return pin.command
+    if pin_mod.is_foreign(root):
+        raise pin_mod.InterpreterPinDefect(root, pin)
     own = _console_sibling(sys.executable) or sys.executable
     # An unpinned repo skips the pin's pytest probe; the engine's own interpreter may lack pytest.
     if pin_mod._imports_pytest(own):
@@ -328,13 +332,13 @@ ENGINE_ROOT_ENV = "COORDINATOR_ENGINE_ROOT"
 def engine_root_unresolved_message() -> str:
     """The named remedy for a launch that can resolve no engine root."""
     return ("coordinator engine root unresolved: COORDINATOR_ENGINE_ROOT is unset or invalid and "
-            "repos.claude_klabauter is not registered. Fetch claude-klabauter, then: machine-local set repos.claude_klabauter <its checkout>")
+            "repos.agent_klabauter is not registered. Fetch agent-klabauter, then: machine-local set repos.agent_klabauter <its checkout>")
 
 
 def engine_root(env=None) -> str:
     """The engine checkout a child launch must import `coordinator_core` from, never an inherited guess: a
     valid `COORDINATOR_ENGINE_ROOT` in `env` (default `os.environ`), else the checkout this running module lives
-    in (no spawn), else the machine-local `repos.claude_klabauter` entry (the published mirror; never a claude-klabauter tree). Raises `RuntimeError`
+    in (no spawn), else the machine-local `repos.agent_klabauter` entry (the published mirror; never a agent-klabauter tree). Raises `RuntimeError`
     (`engine_root_unresolved_message`) when none holds a `coordinator_core` package."""
     env = os.environ if env is None else env
 
@@ -344,7 +348,7 @@ def engine_root(env=None) -> str:
     for cand in ((env.get(ENGINE_ROOT_ENV) or "").strip(), str(Path(__file__).resolve().parent.parent)):
         if holds_engine(cand):
             return cand
-    registered = (_machine_local_get("repos.claude_klabauter") or "").strip()
+    registered = (_machine_local_get("repos.agent_klabauter") or "").strip()
     if holds_engine(registered):
         return registered
     raise RuntimeError(engine_root_unresolved_message())

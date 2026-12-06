@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Tuple
 
-CLAUDE_MD_RELPATHS = ("CLAUDE.md", ".claude/CLAUDE.md")
+CLAUDE_MD_RELPATHS = ("AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md")
 REMEDY = "replace with: run /handoff; handoffs live in state/handoffs/"
 RETIRED_PATH = re.compile(r"\.claude(?:/|\\)handoffs")
 MANUAL_WRITE = re.compile(

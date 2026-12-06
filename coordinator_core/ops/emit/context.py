@@ -14,7 +14,7 @@ IS a valid directory, the slug is ``local/<basename>`` (air-gapped / local-only 
 stay observable).  Only an UNDERIVABLE ``repo_root`` (None or non-existent directory)
 raises — that is the corruption/aliasing case.  ``coordinator_root`` is irrelevant for
 attribution — it resolves via ``resolve_coordinator_root()`` to the LIVE post-W4.2-cutover
-coordinator script/lib clone (``<claude-klabauter-live-root>/coordinator`` on a current install; the
+coordinator script/lib clone (``<agent-klabauter-live-root>/coordinator`` on a current install; the
 Coordinator-content-repo clone's ``coordinator/bin`` is empty post-migration and is never consulted, see
 ``resolvers.resolve_coordinator_root``'s docstring).
 
@@ -221,7 +221,7 @@ class EmitContext:
                              so linked-worktree emissions root at the shared main worktree.
         coordinator_root   — the live post-W4.2-cutover coordinator script/lib clone,
                              resolved via ``resolve_coordinator_root()`` (rung 2:
-                             ``<claude-klabauter-live-root>/coordinator`` on a current install; the
+                             ``<agent-klabauter-live-root>/coordinator`` on a current install; the
                              coordinator-content-repo clone's ``coordinator/bin`` is empty post-migration
                              and is never consulted — see that function's docstring).
                              NOT the emitting repo; do NOT use for slug attribution.
@@ -234,7 +234,7 @@ class EmitContext:
         git_sha_short      — first 8 chars of git_sha (bash: ${GIT_SHA:0:8}).
         observed_at        — ISO-8601 UTC wall-clock, ``date -u +%FT%TZ`` equivalent.
         hostname           — ``hostname`` ("unknown" on failure).
-        repo_name          — EMITTING REPO's own slug (e.g. ``dbc-oduffy/claude-klabauter``);
+        repo_name          — EMITTING REPO's own slug (e.g. ``dbc-oduffy/agent-klabauter``);
                              resolved from ``repo_root``'s git remote.  This is the ``repo``
                              field on every provenance row — the rag/cockpit ingest key.
         subprocess_root    — optional override for subprocess record-root resolution. When
@@ -320,7 +320,7 @@ class EmitContext:
         this method.
 
         This
-        method is NOT the sole provenance constructor in claude-klabauter; a future re-vendor
+        method is NOT the sole provenance constructor in agent-klabauter; a future re-vendor
         agent auditing entity_anchor conformance must ALSO check:
           - ``sections/coordinator_roots.py``'s hand-rolled ``_local_fs_provenance`` dict
             (the section's sole provenance constructor since the PM-ruled 2026-07-29

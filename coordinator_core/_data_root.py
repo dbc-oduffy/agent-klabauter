@@ -1,6 +1,6 @@
 """_data_root.py -- where this repo's machine-local engine caches live.
 
-``engine_data_root(env=None)`` returns ``<root>/claude-klabauter``, where ``<root>``
+``engine_data_root(env=None)`` returns ``<root>/agent-klabauter``, where ``<root>``
 is the first rung yielding an absolute path:
 
 1. ``env[ENV_OVERRIDE]`` (``env`` defaults to ``os.environ``).
@@ -31,7 +31,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 
 from coordinator_core import machine_resolver
 
-REPO_SEGMENT = "claude-klabauter"
+REPO_SEGMENT = "agent-klabauter"
 REGISTRY_KEY = "paths.engine_data_root"
 ENV_OVERRIDE = "MACHINE_LOCAL_PATHS_ENGINE_DATA_ROOT"
 
@@ -117,7 +117,7 @@ def _default_root(env: Mapping[str, str]) -> Optional[Path]:
 
 
 def engine_data_root(env: Optional[Mapping[str, str]] = None) -> Path:
-    """The machine-local engine data dir, ``<root>/claude-klabauter``.
+    """The machine-local engine data dir, ``<root>/agent-klabauter``.
 
     Raises ``EngineDataRootUnresolved`` when no rung yields an absolute path.
     """

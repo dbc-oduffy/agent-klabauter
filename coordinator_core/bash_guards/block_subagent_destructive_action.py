@@ -19,7 +19,7 @@ unaffected.
 
 TWO-LAYER CLASSIFIER:
   Layer 1 -- dangerous-surface detection. v2 scope (this change, item 23 of
-    docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-doe-thread.md, closing
+    docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-doe-thread.md, closing
     deferred D2 from cross-repo/archive/2026-09-23-coordinator-content-repo-em-destructive-
     action-v2-gap-still-open.md): git + rm + chmod/chown -R (v1, unchanged)
     PLUS three named v2 surfaces -- docker, kill/pkill, and a fixed set of
@@ -390,7 +390,7 @@ survey-analyst-friction-digest.md, ranked #2 and #3):
 
 DESTRUCTIVE-ACTION GUARD v2 -- DOCKER/KILL/DB-CLIENT MATCHER CLASSES
 (2026-09-26, this change, item 23 of docs/plans/2026-09-26-inbox-blitz-
-Claude-klabauter-fixes-doe-thread.md, closing deferred D2 from
+Agent-klabauter-fixes-doe-thread.md, closing deferred D2 from
 cross-repo/archive/2026-09-23-coordinator-content-repo-em-destructive-action-v2-gap-still-
 open.md, originally the Staff Engineer Finding 5 of
 2026-07-13-subagent-destructive-action-em-lock): the module docstring's own
@@ -473,7 +473,12 @@ from coordinator_core.bash_guards._helpers import (
     find_git_diff_family_write_flag,
     emit_kind_resolution_failure_signal,
 )
-from coordinator_core._settings_home import settings_home
+from coordinator_core._settings_home import (
+    LEGACY_SETTINGS_DIR_NAME,
+    SETTINGS_DIR_NAME,
+    settings_home,
+    settings_home_basename,
+)
 from coordinator_core.write_guards.block_subagent_plan_body_write import (
     _resolve_subagent_identity,
 )
@@ -669,7 +674,7 @@ _ARGV0_UNRESOLVED_RE = re.compile(r"^\$")
 # ruling -- this is a doctrine/guard-inconsistency fix, not a security
 # loosening). `coordinator/CLAUDE.md` mandates every skill/command/agent
 # fence invoke a settings-home CLI as literally
-# ``"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/<cli>"``
+# ``"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/<cli>"``
 # -- an unresolved-`$VAR`-in-argv0 shape that `_ARGV0_UNRESOLVED_RE` above
 # denies outright, so a subagent that follows the doctrine it was handed gets
 # blocked by this guard. Mirrors the sibling guard
@@ -684,7 +689,8 @@ _ARGV0_UNRESOLVED_RE = re.compile(r"^\$")
 #   - the var name must be EXACTLY `COORDINATOR_SETTINGS_HOME` (any other
 #     variable, e.g. `$FOO/bin/x`, is NOT exempt and still denies);
 #   - a `:-` default is permitted ONLY with the documented literal default
-#     `$HOME/.coordinator-claude-settings` / `${HOME}/.coordinator-claude-settings`
+#     `$HOME/<settings-dir>` / `${HOME}/<settings-dir>`, where `<settings-dir>`
+#     is the current or the legacy settings directory name
 #     -- `${COORDINATOR_SETTINGS_HOME:-/tmp/evil}/bin/x` is an
 #     attacker-choosable command via the `:-` fallback and is NOT exempt;
 #   - the tail after the resolved prefix must be exactly one `/bin/<name>`
@@ -702,7 +708,7 @@ _ARGV0_UNRESOLVED_RE = re.compile(r"^\$")
 _SETTINGS_HOME_DEFAULT_RE = (
     r"(?:\$(?:HOME|\{HOME\})"
     r"|\$\{CLAUDE_HOME:-\$(?:HOME|\{HOME\})\})"
-    r"/\.coordinator-claude-settings"
+    r"/(?:" + re.escape(SETTINGS_DIR_NAME) + r"|" + re.escape(LEGACY_SETTINGS_DIR_NAME) + r")"
 )
 _SETTINGS_HOME_BIN_EXEMPT_RE = re.compile(
     r"^\$(?:"
@@ -1187,10 +1193,32 @@ def _unwrap_and_classify(payload: str, depth: int) -> Optional[str]:
         if verdict is not None:
             return verdict
     if _RM_SURFACE_RE.search(payload) and _RM_DENY_RE.search(payload):
-        return "rm -r/-f (recursive or force)"
+        if not _payload_rms_all_in_scratch(payload):
+            return "rm -r/-f (recursive or force)"
     if _CHMOD_CHOWN_RE.search(payload) and _RECURSIVE_FLAG_RE.search(payload):
         return "chmod/chown -R (recursive)"
     return _evaluate_wrapper_indirection(payload, depth)
+
+
+# trap: `>` and `<` do not end the segment: a redirect target becomes an operand and fails the scratch check (deny).
+_PAYLOAD_RM_END_RE = re.compile(r"""['"`);&|\n]""")
+
+
+def _payload_rms_all_in_scratch(payload: str) -> bool:
+    """True when every `rm -r/-f` in an unwrapped `-c` payload deletes only scratch targets, judged
+    by the same per-operand resolver a top-level `rm` gets. Each `rm` is read up to the first
+    quote, `)` or command separator; an operand that cut leaves unresolvable stays denied."""
+    if _cd_precedes_delete(payload):
+        return False
+    found = False
+    for m in _RM_DENY_RE.finditer(payload):
+        start = payload.index("rm", m.start())
+        tail = payload[start:]
+        end = _PAYLOAD_RM_END_RE.search(tail)
+        if not _rm_operands_all(tail[: end.start()] if end else tail, _operand_is_in_repo_scratch):
+            return False
+        found = True
+    return found
 
 
 #: xargs options that consume a SEPARATE following argv token as their
@@ -3291,9 +3319,9 @@ def _rm_tracked_verdict(rm_segments: List[tuple], cwd: Optional[str]) -> Optiona
         return None
     ctx = _DECL_CTX.get()
     # A delete after cd cannot be resolved against the payload cwd, so it is denied.
-    # Trap: this deny departs from DR-394 rule 1 under its reopen clause (a bare rm of a tracked
-    # file loses uncommitted changes git cannot restore); the reopen awaits a PM ruling, and
-    # declining it makes this a DR-394 rule-3 advisory, never a silent allow.
+    # Trap: a bare rm of a tracked file loses uncommitted changes git cannot restore, so this
+    # denies; the reopen awaits a PM ruling, and declining it makes this an advisory, never a
+    # silent allow.
     if _cd_precedes_delete(_RAW_CMD.get()):
         return _UNRESOLVED_DENY_KIND
     for seg_text, operands in rm_segments:
@@ -4434,6 +4462,17 @@ def _operand_is_private_temp_index(operand: str) -> bool:
     return _PRIVATE_TEMP_INDEX_RE.fullmatch(parts[-1]) is not None
 
 
+def _msys_drive_operand(operand: str, windows: Optional[bool] = None) -> str:
+    """`/f/scratch/x` read as the Windows drive path `F:/scratch/x` when `windows`; any other
+    operand, or any host that is not Windows, comes back unchanged."""
+    if windows is None:
+        windows = os.name == "nt"
+    m = _MSYS_DRIVE_RE.match(operand) if windows else None
+    if m is None:
+        return operand
+    return f"{m.group(1).upper()}:/{m.group(2) or ''}"
+
+
 def _operand_is_in_repo_scratch(operand: str) -> bool:
     """`operand`, resolved through `..`, symlinks and junctions against the payload cwd, lies
     strictly below a `<repo>/scratch` directory. A glob is accepted in the last component only,
@@ -4442,6 +4481,7 @@ def _operand_is_in_repo_scratch(operand: str) -> bool:
     cwd = _RM_CWD.get()
     if operand.startswith("-") or any(c in operand for c in "$`~"):
         return False
+    operand = _msys_drive_operand(operand)
     if not cwd and not os.path.isabs(operand):
         return False
     if any(c in operand for c in "*?[]"):
@@ -4509,9 +4549,16 @@ def _rm_operands_all(cmd: str, operand_ok) -> bool:
 
 
 _VAR_COMMAND_POSITION_KIND = "unresolved $VAR/${VAR}/$(...) in command position"
-_INLINE_LAUNCHER_TEMPLATE = (
-    '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/<cli>" <args>'
-)
+
+
+def _inline_launcher_template() -> str:
+    try:
+        leaf = settings_home_basename()
+    except ValueError:
+        leaf = SETTINGS_DIR_NAME
+    return '"${COORDINATOR_SETTINGS_HOME:-$HOME/' + leaf + '}/bin/<cli>" <args>'
+
+
 #: A variable used as a directory in command position (`"$B/coordinator-invoke"`): the hoisted
 #: launcher shape, whose whole fix is the inline expansion. A bare `"$X"` names no directory and
 #: keeps its route to the EM.
@@ -4798,7 +4845,7 @@ def _build_reason(
             f"BLOCKED: {deny_kind}.\n\n"
             f"  Command:  {cmd_safe}\n\n"
             "Instead: inline the launcher at the call site, "
-            f"`{_INLINE_LAUNCHER_TEMPLATE}`, "
+            f"`{_inline_launcher_template()}`, "
             "no variable holding the path."
         )
     return (
@@ -4813,7 +4860,7 @@ def _build_reason(
 
 def _build_record(
     deny_kind: str, agent_id: str, effective_type: str, cmd_safe: str, cmd: str = ""
-):
+) -> Any:
     """The deny record for ``deny_kind``: the prose from `_build_reason`, the
     escalation route every subagent deny carries, and for `git mv` the
     rung-B `mv` replacement (a ready command when the operands parse, else an
@@ -4830,7 +4877,7 @@ def _build_record(
         adapt = (_MERGE_STAGE_TEMPLATE, "<repo-root>, <ref> and <why> to your own repo, branch and reason")
     var_launcher = _is_hoisted_launcher(deny_kind, cmd)
     if var_launcher:
-        adapt = (_INLINE_LAUNCHER_TEMPLATE, "<cli> and <args> to your own launcher and arguments")
+        adapt = (_inline_launcher_template(), "<cli> and <args> to your own launcher and arguments")
     return build_record(
         _GUARD_NAME,
         "deny",
@@ -5269,9 +5316,15 @@ def _evaluate_powershell_destructive(cmd_norm: str) -> Optional[str]:
 
 _PS_LEGACY_SEPARATOR_RE = re.compile(r"[;\n]|&&|\|\||\|")
 
+#: trap: `strip_powershell_prose_noise` deletes every quoted span, so a quoted `-C` operand vanishes
+#: and `-C` swallows the subcommand as its value; this substitutes a placeholder first.
+_PS_GIT_QUOTED_REPO_ARG_RE = re.compile(r"""(?<![\w-])(-C)(\s+)(?:"[^"\r\n]*"|'[^'\r\n]*')""")
 
-def _evaluate_legacy_powershell_git(text):
-    stripped = strip_powershell_prose_noise(text)
+
+def _evaluate_legacy_powershell_git(text) -> Optional[str]:
+    stripped = strip_powershell_prose_noise(
+        _PS_GIT_QUOTED_REPO_ARG_RE.sub(r"\1\2_repo_", text)
+    )
     for raw_segment in _PS_LEGACY_SEPARATOR_RE.split(stripped):
         seg = raw_segment.strip()
         if not seg:
@@ -5747,7 +5800,7 @@ def _check_unscoped(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 "it to the EM if genuinely destructive",
                 "the wrapped command",
                 adapt=(
-                    (_INLINE_LAUNCHER_TEMPLATE, "<cli> and <args> to your own launcher and arguments")
+                    (_inline_launcher_template(), "<cli> and <args> to your own launcher and arguments")
                     if var_launcher
                     else None
                 ),

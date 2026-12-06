@@ -20,19 +20,19 @@ def publish():
 
 
 _SIGILS = {
-    "claude-klabauter": "publish-mirror:claude_klabauter",
-    "claude-klabauter-bin": "publish-mirror:claude_klabauter",
-    "claude-klabauter-scripts": "publish-mirror:claude_klabauter",
-    "claude-other-bin": "publish-mirror:claude_other",
+    "agent-klabauter": "publish-mirror:agent_klabauter",
+    "agent-klabauter-bin": "publish-mirror:agent_klabauter",
+    "agent-klabauter-scripts": "publish-mirror:agent_klabauter",
+    "agent-other-bin": "publish-mirror:agent_other",
     "plain-row": "../plain-dest",
 }
 
 
-@pytest.mark.parametrize("alias", ["klabauter", "claude_klabauter", "klabauter-scripts"])
+@pytest.mark.parametrize("alias", ["klabauter", "agent_klabauter", "klabauter-scripts"])
 def test_alias_resolves_to_its_one_mirror(publish, alias):
-    assert publish._mirror_sigil_for_alias(alias, _SIGILS) == "publish-mirror:claude_klabauter"
+    assert publish._mirror_sigil_for_alias(alias, _SIGILS) == "publish-mirror:agent_klabauter"
 
 
-@pytest.mark.parametrize("alias", ["claude", "bin", "plain", "claude-klabautr", "", "-"])
+@pytest.mark.parametrize("alias", ["agent", "bin", "plain", "agent-klabautr", "", "-"])
 def test_alias_spanning_destinations_or_matching_nothing_is_refused(publish, alias):
     assert publish._mirror_sigil_for_alias(alias, _SIGILS) is None

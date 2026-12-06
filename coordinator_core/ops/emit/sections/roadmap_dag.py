@@ -5,7 +5,7 @@ Envelope keys: ``roadmap_dag_nodes`` (nodes) and ``roadmap_dag_edges`` (edges).
 Emits RoadmapDagNode and RoadmapDagEdge records per roadmap by calling
 ``ctx.assembler_dag(roadmap_id)`` for each roadmap with a non-null ``roadmap_id``.
 Enumerates the same roadmap set that ``sections/roadmaps.py`` uses — the
-``roadmap`` record type resolved against the claude-klabauter working tree
+``roadmap`` record type resolved against the agent-klabauter working tree
 (``ctx.subprocess_root`` when set, else ``ctx.central_state_root.parent``,
 mirroring the roadmaps porter's cwd/``--root`` resolution).
 

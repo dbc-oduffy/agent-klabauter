@@ -136,7 +136,7 @@ def _make_git_repo(tmp_path: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "plan-tasks-test@claude-klabauter.test")
+    _git("config", "user.email", "plan-tasks-test@agent-klabauter.test")
     _git("config", "user.name", "Plan Tasks Test")
     _git("config", "commit.gpgsign", "false")
 
@@ -1026,8 +1026,8 @@ def test_sequential_add_task_calls_both_land_in_final_spine(tmp_path: Path) -> N
 # ---------------------------------------------------------------------------
 
 
-def _invoke_cli(op: str, params: dict, repo: Path) -> subprocess.CompletedProcess:
-    """Run ``python -m coordinator_core.invoke <op> '<json-params>' --repo <repo>``.
+def _invoke_cli(op: str, params: dict | Path, repo: Path) -> subprocess.CompletedProcess:
+    """Run the invoke CLI with inline parameters or a JSON parameter file.
 
     ``--allow-unstamped-dispatch`` is required here for the same reason
     ``conftest.py``'s ``pytest_configure`` calls ``ipc.allow_unstamped_dispatch()``
@@ -1040,12 +1040,13 @@ def _invoke_cli(op: str, params: dict, repo: Path) -> subprocess.CompletedProces
     gate's own refusal message names.
     """
     env = {**os.environ}
+    params_args = ["--params-file", str(params)] if isinstance(params, Path) else [json.dumps(params)]
     return subprocess.run(
         [
             sys.executable,
             "-m", "coordinator_core.invoke",
             op,
-            json.dumps(params),
+            *params_args,
             "--repo", str(repo),
             "--allow-unstamped-dispatch",
         ],
@@ -1085,6 +1086,37 @@ def test_cli_seam_add_task_end_to_end(tmp_path: Path) -> None:
 
     text = plan.read_text(encoding="utf-8")
     assert "id: C-CLI" in text
+
+
+def test_cli_seam_add_task_description_names_body_and_leaves_plan_unchanged(tmp_path: Path) -> None:
+    repo = _make_git_repo(tmp_path)
+    plan = _seed_plan(repo, "cli-description.md", _PLAN_WITH_TASKS)
+    original = plan.read_bytes()
+    task = _valid_task("C5")
+    instructions = task.pop("body")
+    task["description"] = instructions
+    params = {"verb": "add-task", "plan_path": plan.relative_to(repo).as_posix(), "task": task}
+    params_file = tmp_path / "add-task.json"
+    params_file.write_text(json.dumps(params), encoding="utf-8")
+
+    refused = _invoke_cli("plan.tasks.mutate", params_file, repo)
+    reply = json.loads(refused.stdout)["result"]
+    assert reply["exit_code"] == 1, reply
+    assert reply["applied"] is False
+    assert "'task.description' is ignored" in reply["error"]
+    assert "Use 'task.body'" in reply["error"]
+    assert reply["error"] in refused.stderr
+    assert plan.read_bytes() == original
+
+    task["body"] = instructions
+    params_file.write_text(json.dumps(params), encoding="utf-8")
+    accepted = _invoke_cli("plan.tasks.mutate", params_file, repo)
+    reply = json.loads(accepted.stdout)["result"]
+    assert accepted.returncode == reply["exit_code"] == 0, reply
+    assert reply["applied"] is True
+    rows = _spine_rows(plan.read_text(encoding="utf-8"))
+    added = next(row for row in rows if row["id"] == task["id"])
+    assert added["body"] == instructions
 
 
 # ---------------------------------------------------------------------------
@@ -1783,7 +1815,7 @@ def test_stamp_refuses_disposition_ref_field_alone(tmp_path: Path) -> None:
 #
 # These tests fully fake the loaded coordinator-harvest-deferrals module (via
 # monkeypatching plan_tasks_mutate._load_harvest_module) rather than exercise
-# the real CLI subprocess/CLAUDE_KLABAUTER_ROOT resolution — that CLI has its own test
+# the real CLI subprocess/AGENT_KLABAUTER_ROOT resolution — that CLI has its own test
 # suite (coordinator/bin/tests/test_plan_tasks_spine_and_harvest.py et al.).
 # What's under test HERE is plan_tasks_mutate.py's OWN delegation logic:
 # the pm_approved-gate-before-dispatch ordering, the idempotency-key reuse,

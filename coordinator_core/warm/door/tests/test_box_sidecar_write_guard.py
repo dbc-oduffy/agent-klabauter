@@ -1,5 +1,5 @@
 """The box-wide door sidecar (`<settings-home>/bin/door.engine-root.txt`) may only name the
-registered installed engine (`repos.claude_klabauter`); a scratch build points its own
+registered installed engine (`repos.agent_klabauter`); a scratch build points its own
 processes at itself with COORDINATOR_DOOR_ENGINE_ROOT.
 
 Incident 2026-11-20 04:06: an install run from scratch/klabauter-1a-d25e8e9a wrote that root
@@ -15,14 +15,14 @@ import pytest
 from coordinator_core._settings_home import settings_home
 from coordinator_core.install import door_install
 from coordinator_core.warm.door import build as door_build
-from coordinator_core.warm.door.sidecar_guard import OVERRIDE_ENV, DoorSidecarRefused
+from coordinator_core.warm.door.sidecar_guard import OVERRIDE_ENV, DoorSidecarRefused, check_box_sidecar_write
 
 
 def _register(installed: Path) -> Path:
     ml = settings_home() / "machine-local"
     ml.mkdir(parents=True, exist_ok=True)
     (ml / "registry.local.toml").write_text(
-        f"schema = 1\n[repos]\nclaude_klabauter = '{installed.as_posix()}'\n", encoding="utf-8"
+        f"schema = 1\n[repos]\nagent_klabauter = '{installed.as_posix()}'\n", encoding="utf-8"
     )
     return installed
 
@@ -89,6 +89,32 @@ def test_override_writes_and_logs_durably(tmp_path: Path, box_bin: Path, monkeyp
     assert rows[-1]["registered"] == installed.as_posix()
 
 
+def test_nonexistent_registered_root_is_healed_and_logged(tmp_path: Path, box_bin: Path) -> None:
+    _register(tmp_path / "deleted-engine")
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    check_box_sidecar_write(box_bin, installed)
+    log = settings_home() / "door-sidecar-guard.jsonl"
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert rows[-1]["event"] == "heal" and rows[-1]["target"] == str(installed.resolve())
+
+
+def test_nonexistent_registered_root_still_refuses_scratch(tmp_path: Path, box_bin: Path) -> None:
+    _register(tmp_path / "deleted-engine")
+    scratch = tmp_path / "scratch" / "x"
+    scratch.mkdir(parents=True)
+    with pytest.raises(DoorSidecarRefused):
+        check_box_sidecar_write(box_bin, scratch)
+
+
+def test_existing_registered_root_still_refuses_retarget(tmp_path: Path, box_bin: Path) -> None:
+    _register(tmp_path / "installed").mkdir()
+    other = tmp_path / "other-engine"
+    other.mkdir()
+    with pytest.raises(DoorSidecarRefused):
+        check_box_sidecar_write(box_bin, other)
+
+
 def test_install_door_refuses_before_touching_the_box_bin(tmp_path: Path, box_bin: Path, monkeypatch) -> None:
     installed = _register(tmp_path / "installed")
     installed.mkdir()
@@ -98,3 +124,24 @@ def test_install_door_refuses_before_touching_the_box_bin(tmp_path: Path, box_bi
     with pytest.raises(door_install.DoorInstallError):
         door_install.install_door(box_bin, scratch)
     assert list(box_bin.iterdir()) == []
+
+
+class _PastTheGuard(Exception):
+    pass
+
+
+def test_install_door_heals_a_stale_registered_root_past_the_guard(tmp_path: Path, box_bin: Path, monkeypatch) -> None:
+    _register(tmp_path / "deleted-engine")
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    monkeypatch.setattr(door_install, "is_engine_root", lambda p: True)
+
+    def _stop(_bin) -> None:
+        raise _PastTheGuard
+
+    monkeypatch.setattr(door_install, "_refuse_live_bin_under_test", _stop)
+    with pytest.raises(_PastTheGuard):
+        door_install.install_door(box_bin, installed)
+    log = settings_home() / "door-sidecar-guard.jsonl"
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert rows[-1]["event"] == "heal" and rows[-1]["target"] == str(installed.resolve())

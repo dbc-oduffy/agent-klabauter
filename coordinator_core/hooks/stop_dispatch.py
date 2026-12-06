@@ -79,7 +79,7 @@ per leg:
      composes into the fold below.
 
   12. `guard_drive_root_new_dir` — PORTED from DoE's `guard-drive-root-new-dir.py`
-     (no claude-klabauter body existed): a new top-level directory on a drive root since
+     (no agent-klabauter body existed): a new top-level directory on a drive root since
      the baseline blocks the Stop. Composed after `guard_terminal_review`.
 
   11. `workflow_stall_resume` — COMPOSED, a foldable Stop leg
@@ -187,7 +187,7 @@ def _wrap_flat_op(op_fn) -> dict:
 
 # These three keys had no
 # registration, dispatch site, or cross-module caller (grepped across
-# claude-klabauter and coordinator-content-repo); DoE's own hook shims import
+# agent-klabauter and coordinator-content-repo); DoE's own hook shims import
 # `coordinator_core.hooks.<module>.op` directly and never go through
 # `_REGISTRY`. @register_op removed from all three; the plain functions
 # the fan-in below actually calls are unchanged.
@@ -508,6 +508,25 @@ def _research_drafting_stop_handler(params: dict, repo_root=None) -> dict:
         return no_advisory()
 
 
+def _paused_runs_stop_handler(params: dict, repo_root=None) -> dict:
+    """Advisory naming every unresolved paused run and its resume command; never a deny.
+
+    Repeats on every top-level Stop until the run is resumed (no dedupe window); silent on a subagent stop
+    and when no pause is open.
+    """
+    payload = payload_of(params)
+    if payload.get("agent_id"):
+        return no_advisory()
+    from coordinator_core.hooks.sessionstart_dispatch import _repo_root_of, paused_runs_block
+
+    cwd = payload.get("cwd")
+    root = _repo_root_of(cwd if isinstance(cwd, str) and cwd else None)
+    if root is None:
+        return no_advisory()
+    text = paused_runs_block(root)
+    return post_advisory(text) if text else no_advisory()
+
+
 # Folded guard legs in fan-in order; handlers resolve at call time so a test
 # can substitute one. The two producers run after the fold and are not listed.
 _FOLDED_LEGS = (
@@ -522,6 +541,7 @@ _FOLDED_LEGS = (
     ("workflow_stall_resume", lambda p: _workflow_stall_stop_handler(p)),
     ("deferred_release_drain", lambda p: _deferred_release_stop_handler(p)),
     ("pm_directive_unmapped", lambda p: _pm_directive_unmapped_handler(p)),
+    ("paused_runs", lambda p: _paused_runs_stop_handler(p)),
 )
 PRODUCER_LEG_NAMES = ("receiver_state_sensor", "group_em_park_spool")
 

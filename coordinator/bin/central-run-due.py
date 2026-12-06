@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-central-run-due.py — CLI trampoline over claude-klabauter coordinator_core.ops.central_run_due.
+central-run-due.py — CLI trampoline over agent-klabauter coordinator_core.ops.central_run_due.
 
 Surfaces a "central learn-lessons run due (by VOLUME)" nudge when [universal]
 entries accrued since the last COMPLETE central run exceed a threshold. Companion
@@ -26,7 +26,7 @@ See the carve-out in coordinator-content-repo's coordinator/docs/wiki/bash-on-wi
 § Carve-out (cross-repo — this wiki lives in the coordinator-content-repo repo, not here).
 
 Port source: this file's own pre-port bash body (109 lines).
-Ported logic + tests: coordinator_core/ops/central_run_due.py (claude-klabauter),
+Ported logic + tests: coordinator_core/ops/central_run_due.py (agent-klabauter),
     co-located coordinator_core/ops/test_central_run_due.py (pytest).
 Spec backlink: coordinator-content-repo:pln-bash-polyglot-clean-slate-full-5c71ee
 """
@@ -41,7 +41,7 @@ def _import_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
     return run_op_main
 
@@ -50,7 +50,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_run_op_main()
     except RuntimeError as exc:
-        print(f"central-run-due: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"central-run-due: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 0
     except ImportError as exc:
         print(f"central-run-due: coordinator_core.cli_entry not importable: {exc}", file=sys.stderr)

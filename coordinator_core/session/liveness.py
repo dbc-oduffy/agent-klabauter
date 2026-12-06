@@ -304,6 +304,8 @@ _NON_SESSION_DIR_NAMES = frozenset(
         # session id. Missed on the 2026-08-19 pass because the sink happened
         # to be empty at that moment and reappeared mid-run.
         "workflow-fires",
+        # invariant: `session/deferred_release.py`'s `_DIRNAME`, keyed by sid beneath it, never a session.
+        "deferred-release",
         # `commit_ledger/store.py`'s baton-chain sink -- a fixed directory name
         # that module owns outright (`LEDGER_DIRNAME`), holding one `.jsonl` per
         # `handoff_id` plus predecessor-pointer sidecars. Same class as
@@ -594,6 +596,8 @@ def _decide_session_live(
         ``stable_pid`` present but BOTH witnesses ABSENT (partial write /
         TOCTOU between the meta writes) is NOT treated as dead — fall
         through to Layer 2 to preserve the safety net (A-F1).
+      Host-gone (before Layer 2): ``external_registry.host_gone(sid)`` reads
+        DEAD (``"host-gone"``) outranking recency.
       Layer 2 (recency fallback): read ``pid`` + ``last_activity``, convert via
         ``core.iso_to_epoch``, ``elapsed = now - last`` clamped ``>= 0``,
         then ``is_session_live(pid, elapsed)``. When ``last_activity`` is
@@ -768,6 +772,9 @@ def _decide_session_live(
                     pass
                 return (True, "unknown", None)
         # Neither witness present — fall through to Layer 2.
+
+    if external_registry.host_gone(sid):
+        return (False, "host-gone", None)
 
     # Layer 2: recency fallback (stable_pid absent, legacy meta, or Guard-1 miss).
     pid = core.read_meta_field(sdir, "pid")
@@ -952,7 +959,11 @@ def _derived_relinquishment_evidence(
 
     try:
         sessions_dir_path = cdir.parent.parent
-        common_dir = sessions_dir_path.parent
+        hub_parent = sessions_dir_path.parent
+        if hub_parent.name == ".coordinator-local":
+            common_dir = hub_parent.parent / ".git"
+        else:
+            common_dir = hub_parent
         worktree = main_worktree_root(common_dir)
         if not worktree:
             return None
@@ -1156,6 +1167,11 @@ def claim_held_by_me(
 #:                              has ended under a surviving process. `live` is
 #:                              always False and `age_sec` is always ``None``.
 #:                              Never derived from staleness.
+#:   "host-gone"             — the external host registry holds a well-formed
+#:                              binding for this sid whose pid+start_epoch is
+#:                              not alive; it outranks the recency window.
+#:                              `live` is always False. Never derived from
+#:                              staleness, an absent row or a probe failure.
 #:   "stable-pid-shared"     — Layer 1 was consulted, but this `stable_pid` is
 #:                              carried by MORE THAN ONE session on this box,
 #:                              so it proves only that SOMETHING under that
@@ -1449,6 +1465,8 @@ def _verdict_for_sdir(
             return (live, basis, None)
         # stable_pid present, neither witness present -- session_live's
         # Layer-2 fallthrough (A-F1): CLAMPED elapsed.
+        if external_registry.host_gone(sid):
+            return (False, "host-gone", None)
         pid = core.read_meta_field(sdir, "pid")
         last_iso = core.read_meta_field(sdir, "last_activity")
         last_epoch = core.iso_to_epoch(last_iso)
@@ -1465,6 +1483,8 @@ def _verdict_for_sdir(
         return (is_session_live(pid, elapsed), basis, elapsed)
 
     # stable_pid absent -- Layer-2 arm, CLAMPED elapsed like the arm above.
+    if external_registry.host_gone(sid):
+        return (False, "host-gone", None)
     pid = core.read_meta_field(sdir, "pid")
     last_iso = core.read_meta_field(sdir, "last_activity")
     last_epoch = core.iso_to_epoch(last_iso)

@@ -11,6 +11,7 @@ append_never_launched_notice). The reader makes one
 stat, renames the file to
 <session_id>.<pid>.reading, then reads and unlinks it, so a drain appending
 meanwhile creates a fresh file rather than losing a line to truncation.
+Confirmed follows move from pending to delivered under the same lock the writer uses.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import json
 import os
 import re
 import time
+from pathlib import Path
 from typing import Optional
 
 from coordinator_core.ask_spool import record
@@ -116,11 +118,87 @@ def append_never_launched_notice(repo_root: str, session_id: str, run_id: str, a
     return True
 
 
+def halt_notice_unread(repo_root: str, session_id: str, run_id: str) -> bool:
+    """True when the session's notice file still holds a halted line for `run_id`; reads without consuming it."""
+    if not session_id or not run_id or _UNSAFE.search(session_id) is not None:
+        return False
+    try:
+        with open(notice_path(str(repo_root), session_id), "r", encoding="utf-8") as fh:
+            for raw in fh:
+                try:
+                    obj = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict) and obj.get("status") == "halted" and obj.get("run_id") == run_id:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _follow_dir(repo_root: str, session_id: str) -> Path:
+    return Path(notices_dir(repo_root)) / (session_id + ".follow")
+
+
+def append_follow_notice(repo_root: str, session_id: Optional[str], spool_id: str, run_id: str, fire_id: str) -> None:
+    """Publish an exact-pair notice once, including across a reader consume."""
+    import hashlib
+
+    from coordinator_core.atomic_replace import atomic_write_bytes
+    from coordinator_core.locked_write import held_lock
+
+    if not isinstance(session_id, str) or not session_id or _UNSAFE.search(session_id) is not None:
+        return
+    directory = _follow_dir(repo_root, session_id)
+    key = hashlib.sha256(json.dumps([spool_id, run_id, fire_id]).encode("utf-8")).hexdigest() + ".json"
+    pending = directory / "pending" / key
+    delivered = directory / "delivered" / key
+    with held_lock(directory, timeout=0.05):
+        if pending.exists() or delivered.exists():
+            return
+        pending.parent.mkdir(parents=True, mode=record.DIR_MODE, exist_ok=True)
+        item = {"status": "confirmed", "spool_id": spool_id, "run_id": run_id, "fire_id": fire_id}
+        atomic_write_bytes(pending, json.dumps(item).encode("utf-8"), preserve_mode=False)
+
+
+def _consume_follow_notices(repo_root: str, session_id: str) -> list[dict]:
+    directory = _follow_dir(repo_root, session_id)
+    pending = directory / "pending"
+    paths = list(pending.glob("*.json"))
+    if not paths:
+        return []
+    from coordinator_core.locked_write import LockTimeout, held_lock
+
+    delivered = directory / "delivered"
+    out: list[dict] = []
+    try:
+        with held_lock(directory, timeout=0.05):
+            for path in paths:
+                try:
+                    item = json.loads(path.read_text(encoding="utf-8"))
+                    if not isinstance(item, dict) or not all(item.get(key) for key in ("spool_id", "run_id", "fire_id")):
+                        continue
+                    delivered.mkdir(mode=record.DIR_MODE, exist_ok=True)
+                    os.replace(path, delivered / path.name)
+                    out.append(item)
+                except (OSError, ValueError):
+                    continue
+    except (OSError, LockTimeout):
+        pass
+    return out
+
+
 def consume_notices(repo_root: Optional[str], session_id: str) -> list[dict]:
-    """Return and delete the session's pending notices; [] when there are none."""
+    """Consume the session's pending notices."""
     if not repo_root or not session_id:
         return []
-    path = notice_path(str(repo_root), session_id)
+    notices = _consume_jsonl(notice_path(str(repo_root), session_id))
+    if _UNSAFE.search(session_id) is None:
+        notices.extend(_consume_follow_notices(str(repo_root), session_id))
+    return notices
+
+
+def _consume_jsonl(path: str) -> list[dict]:
     try:
         os.stat(path)
     except OSError:
@@ -156,8 +234,17 @@ def consume_notices(repo_root: Optional[str], session_id: str) -> list[dict]:
 
 
 def advisory_text(repo_root: Optional[str], session_id: str) -> str:
-    """One line per spooled-ask notice (a terminal run reads terminal, never minted), or "" when none."""
-    return "\n".join(_line(n, repo_root) for n in consume_notices(repo_root, session_id))
+    """Render actionable spooled-ask notices for this session."""
+    notices = consume_notices(repo_root, session_id)
+    confirmed = {n["spool_id"] for n in notices if n.get("status") == "confirmed"}
+    blocked = {n["spool_id"] for n in notices if n.get("status") == "fire_indeterminate"}
+    return "\n".join(
+        _line(n, repo_root) for n in notices
+        if not (
+            (n.get("status") == "queued" and n.get("spool_id") in confirmed | blocked)
+            or (n.get("status") == "fire_indeterminate" and n.get("spool_id") in confirmed)
+        )
+    )
 
 
 def run_disposition(repo_root: str, run_id: str, spool_id: Optional[str] = None) -> Optional[str]:
@@ -210,6 +297,17 @@ def _start_call(repo_root: Optional[str], run_id: str) -> Optional[str]:
 
 def _line(n: dict, repo_root: Optional[str] = None) -> str:
     status = n.get("status")
+    if status == "confirmed" and n.get("fire_id"):
+        follow = json.dumps({"fire_id": n["fire_id"]}, separators=(",", ":"))
+        return "Your spooled ask %s started run %s (fire %s). Follow: coordinator-invoke workflow.fire_status '%s'" % (
+            n["spool_id"], n["run_id"], n["fire_id"], follow,
+        )
+    if status == "queued":
+        return "Your spooled ask %s minted run %s. Launch confirmation pending." % (n["spool_id"], n["run_id"])
+    if status == "fire_indeterminate":
+        return "Launch confirmation is blocked for spooled ask %s, run %s. %s. Check the run's ownership records before retrying." % (
+            n["spool_id"], n["run_id"], n["error"],
+        )
     if status == "halted":
         return "Your run %s was halted (%s): %s" % (n["run_id"], n.get("halted"), n.get("reason"))
     if status == "never_launched":

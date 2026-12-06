@@ -56,7 +56,8 @@ from coordinator_core.git.git_dir import resolve_git_common_dir, resolve_git_dir
 from coordinator_core.git.git_index import (
     IndexFlaggedIdentity,
     IndexParseError,
-    parse_index_identity,
+    locate_selective,
+    scoped_index_identity,
 )
 from coordinator_core.git.git_objects import _read_object
 from coordinator_core.git.git_state import _parse_tree_entries, read_tree_spine
@@ -285,7 +286,9 @@ def _scoped(
     index_path = resolve_git_dir(root) / "index"
     index_mtime_ns = index_path.stat().st_mtime_ns
     prefixes = roots + globs + extras + [lit for lit in literals if not lit.startswith(roots_slash)]
-    entries = parse_index_identity(root, prefixes=prefixes, with_flags=True)
+    entries = locate_selective(root, prefixes=prefixes, with_flags=True)
+    if entries is None:
+        entries = scoped_index_identity(root, prefixes=prefixes, with_flags=True)
 
     scoped: Dict[str, IndexFlaggedIdentity] = {p: e for p, e in entries.items() if in_scope(p)}
     literal_dirs = tuple(lit + "/" for lit in literals if not lit.startswith(roots_slash))

@@ -505,6 +505,8 @@ def runner_unproven(
         record = next((r for r in _token_records(root) if r.get("run_id") == run_id), None)
         if record is None or not _stage_minted(root, run_id) or _holds_ended_marker(root, run_id):
             return False
+        if _fire_hosts_run(root, run_id):
+            return False
         submission = _read_json(_submission_path(root, run_id)) or {}
         session_id = submission.get("session_id") or record.get("session_id")
         script = submission.get("script_path") or record.get("script_path")
@@ -522,7 +524,42 @@ def runner_unproven(
         return False
 
 
+def _fire_hosts_run(repo_root: Path, run_id: str) -> bool:
+    """True when a pending or running headless fire with a live driver pid names `run_id`: the fire is
+    the runner of a headless-routed run, whatever the placeholder Workflow call reported. Registry reads
+    only; a read failure answers False (the harness verdicts stand)."""
+    try:
+        from coordinator_core.ops.dispatch_emit import halted_run
+
+        return bool(halted_run.fire_live(Path(repo_root), run_id))
+    except Exception:
+        return False
+
+
 def _run_ended(
+    session_id: object,
+    script_path: object,
+    transcript_path: object,
+    minted_at: float,
+    dirs: list[str],
+    tool_use_id: object = None,
+    snapshot: Optional[LaunchSnapshot] = None,
+    run_id: Optional[str] = None,
+    repo_root: Optional[Path] = None,
+    *,
+    records_only: bool = False,
+) -> Optional[str]:
+    """`_run_ended_by_harness`, except a run named by a live headless fire is never over: None."""
+    ended = _run_ended_by_harness(
+        session_id, script_path, transcript_path, minted_at, dirs, tool_use_id, snapshot, run_id, repo_root,
+        records_only=records_only,
+    )
+    if ended is not None and run_id and repo_root is not None and _fire_hosts_run(Path(repo_root), run_id):
+        return None
+    return ended
+
+
+def _run_ended_by_harness(
     session_id: object,
     script_path: object,
     transcript_path: object,
@@ -933,6 +970,8 @@ def run_ended_on_evidence(
     `record` is a token record (`run_id`, `minted_at`, `script_path`, `session_id`). Spends the
     token on an evidence end, as `_record_live` does."""
     dirs = snapshot.dirs if snapshot is not None else _launch_dirs(tmpdir)
+    if _unfired(Path(repo_root), record, dirs):
+        return False
     return _record_live(
         Path(repo_root), record, None, None, dirs, ended_on_evidence=True, snapshot=snapshot
     )

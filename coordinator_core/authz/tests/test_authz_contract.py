@@ -320,7 +320,7 @@ class TestMemoSendClassification:
 # Both the OP_CLASSIFICATION membership and the live _REGISTRY membership are asserted
 # explicitly — the drift-guard >= N floor is not weakened; these are additive assertions.
 #
-# Spec backlink: pln-claude-klabauter-deliverable-spine-fact--cd004e § C3
+# Spec backlink: pln-agent-klabauter-deliverable-spine-fact--cd004e § C3
 # ---------------------------------------------------------------------------
 
 class TestDeliverableRollupClassification:
@@ -362,7 +362,7 @@ class TestDeliverableRollupClassification:
 # adds a write-signal drift-guard so a future self-contradicting entry for
 # these two ops fails loud rather than silently regressing.
 #
-# Spec backlink: pln-memo-tool-rebuild-claude-klabauter-owns--bd5745 § C7
+# Spec backlink: pln-memo-tool-rebuild-agent-klabauter-owns--bd5745 § C7
 # Decision:      docs/decisions/DR-208-invoke-op-authz-model.md § 5 (fail-closed)
 # ---------------------------------------------------------------------------
 

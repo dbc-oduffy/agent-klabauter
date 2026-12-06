@@ -31,7 +31,7 @@ the same discipline `block_disarm_marker_sentinel_creation.py` (the Bash
 sibling) already applies, so the write leg and the Bash leg and
 `_blanket_disarm.py` itself can never independently drift on what string
 means "the disarm marker." (A DoE-side hook could not do this: it cannot
-import a claude-klabauter module, so if this guard had to live in DoE it would
+import a agent-klabauter module, so if this guard had to live in DoE it would
 need a hand-copied second string. It does not, because the write-guard fold
 already relocated this whole family into this repo -- see
 `docs/plans/2026-07-29-hook-fan-in-write-path.md` (coordinator-content-repo repo) and

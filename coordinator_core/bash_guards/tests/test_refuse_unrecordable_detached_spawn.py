@@ -94,6 +94,56 @@ def test_registered_as_box_degrading_and_wired_in_the_cold_chain():
     assert guard.GUARD_NAME not in cold_chain.shell_candidates("ls -la")
 
 
+_WRAPS = (
+    "{c}",
+    "$out = {c}",
+    "$out = ({c})",
+    "$({c})",
+    "$out = $({c})",
+    "out=$({c})",
+    "{c} | Select-Object -Last 5",
+    "$({c}) | Select-Object -Last 5",
+    "& {c}",
+)
+
+
+def _engine_commands():
+    from coordinator_core.ops.dispatch_emit.engine_command import engine_module_command
+
+    root = "/repo"
+    for shell in (None, "bash", "powershell"):
+        for portable in (False, True):
+            yield engine_module_command(
+                "coordinator_core.testing.clean_export_verify", root, "--sha abc123", portable=portable, shell=shell
+            )
+
+
+@pytest.mark.parametrize("wrap", _WRAPS)
+@pytest.mark.parametrize("background", [False, True])
+def test_engine_composed_clean_export_launch_is_not_opaque(wrap, background):
+    from coordinator_core.ops._spawn_ledger import detach_shape
+
+    for engine in _engine_commands():
+        if wrap == "& {c}" and engine.startswith("&"):
+            continue
+        command = wrap.format(c=engine)
+        assert detach_shape(command, background) != "opaque", command
+
+
+@pytest.mark.parametrize("command", [
+    "$out = $CMD",
+    "$out = ($CMD --flag)",
+    "$($CMD)",
+    "$out = $(eval 'x')",
+    "out=$($RUNNER --flag)",
+    "$CMD --flag",
+])
+def test_opaque_capture_wrap_still_opaque_in_background(command):
+    from coordinator_core.ops._spawn_ledger import detach_shape
+
+    assert detach_shape(command, True) == "opaque", command
+
+
 def _dispatch(command, tmp_path):
     from coordinator_core.bash_guards import dispatch
 
@@ -115,3 +165,29 @@ def test_dispatcher_denies_an_opaque_detach_and_passes_a_literal_one(tmp_path):
 
     out = _dispatch("sleep 1 &", tmp_path)
     assert (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") != "deny"
+
+
+@pytest.mark.parametrize("command", [
+    'python3 coordinator/bin/unimatrix-send.py peer "$MSG"',
+    'python3 coordinator/bin/unimatrix-send.py peer "a & b"',
+    "cat <<'EOF' | python3 coordinator/bin/unimatrix-send.py peer -\nit's a & b\nEOF",
+    'python3 coordinator/bin/unimatrix-send.py peer "$(cat <<\'EOF\'\nit\'s a & b\nEOF\n)"',
+])
+def test_dispatcher_passes_foreground_message_data(command, tmp_path):
+    out = _dispatch(command, tmp_path)
+    reason = (out or {}).get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+    assert guard.GUARD_NAME not in reason
+
+
+def test_dispatcher_still_denies_detach_after_a_heredoc(tmp_path):
+    out = _dispatch("cat <<'EOF'\na & b\nEOF\nnohup $CMD > out.log 2>&1 &", tmp_path)
+    spec = (out or {}).get("hookSpecificOutput", {})
+    assert spec.get("permissionDecision") == "deny"
+    assert f"`{guard.GUARD_NAME}`" in spec.get("permissionDecisionReason", "")
+
+
+def test_trailing_background_amp_after_empty_assignment_splits_stage():
+    from coordinator_core.ops import _spawn_ledger as ledger
+
+    assert ledger._stages_with_separator(["x=", "&"]) == [(["x="], "&")]
+    assert ledger._stages_with_separator(["out=$(", "&", "python3", "a.py", ")"])[0][0][1] == "&"

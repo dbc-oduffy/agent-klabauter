@@ -1,8 +1,8 @@
 r"""Every percolate commit subject names the SOURCE commit its bytes were cut from.
 
 The publish seam had a currency signal for neither party. A mirror consumer
-executing `C:\claude-klabauter` could not tell whether a fix it had been told
-was committed in `claude-klabauter` was live for it, and the publisher could not
+executing `C:\agent-klabauter` could not tell whether a fix it had been told
+was committed in `agent-klabauter` was live for it, and the publisher could not
 tell that "committed" would be read as "live" (example-retrieval-repo-ue-addon-em,
 2026-08-31: fix `40abe011d` stayed live as a crash for a mirror consumer whose
 only available currency check was a hand-rolled grep for the fix's own source
@@ -82,7 +82,7 @@ def test_round_leg_stamps_the_same_shape():
 
 
 def test_round_commit_subject_carries_the_stamp():
-    subject = round_mod._build_commit_subject("some-row", [], [])
+    subject = round_mod._build_commit_subject("some-row", [], [], source_sha=_PIN)
     assert _STAMP.search(subject), f"round subject carries no stamp: {subject!r}"
     # The stamp is appended, never a replacement: the pre-existing report is intact.
     assert subject.startswith("percolate publish: some-row")
@@ -97,12 +97,35 @@ def test_round_subject_stamps_the_round_start_pin_not_a_later_head():
     assert subject.endswith(" [source-head 434091831c56]")
 
 
+def test_round_subject_names_the_shipped_head_when_a_withheld_base_is_the_stamp():
+    """DoE 0.1.2 (dest f44b9a4) shipped 1bbede2bbe but its subject named only the withheld base ba98360bccd5."""
+    base, shipped = "ba98360bccd55eb6d5f04a17221897b84fffbdc2", "1bbede2bbec8a9e4d4b7cfa3ab2b563a7e4f324e"
+    subject = round_mod._build_commit_subject("some-row", [], [], source_sha=base, shipped_sha=shipped)
+    assert subject.endswith(" [shipped 1bbede2bbec8] [source-head ba98360bccd5]")
+    assert _STAMP.search(subject)
+    same = round_mod._build_commit_subject("some-row", [], [], source_sha=base, shipped_sha=base)
+    assert "[shipped" not in same
+
+
+def test_round_call_site_passes_the_manifest_shipped_head():
+    src = (_BIN_DIR / "percolate-round.py").read_text(encoding="utf-8")
+    assert "shipped_sha=manifest.stamp_shipped_head" in src
+
+
 def test_manifest_carries_the_pin_and_an_old_manifest_reads_empty():
     from coordinator_core.percolate.manifest import RoundManifest
 
     m = RoundManifest(round_id="r", source_sha="abc123")
     assert RoundManifest.from_dict(m.to_dict()).source_sha == "abc123"
     assert RoundManifest.from_dict({"round_id": "r"}).source_sha == ""
+
+
+def test_round_subject_without_a_stamp_head_carries_no_head_read(monkeypatch):
+    import coordinator_core.git.git_state as git_state
+
+    monkeypatch.setattr(git_state, "head_sha", lambda _repo: _PIN)
+    assert round_mod._source_sha_suffix("") == ""
+    assert "[source-head" not in round_mod._build_commit_subject("some-row", [], [])
 
 
 def test_stamp_degrades_to_empty_rather_than_raising(monkeypatch):
@@ -205,7 +228,7 @@ def test_commit_published_dests_stamps_the_round_pinned_sha_not_live_head(
     live_sha = "9999999999998888888888887777777777777666"
     monkeypatch.setattr(git_state, "head_sha", lambda _repo: live_sha)
 
-    repo_root = tmp_path / "claude-klabauter"
+    repo_root = tmp_path / "agent-klabauter"
     dest_dir = repo_root / "coordinator_core"
     dest_dir.mkdir(parents=True)
 
@@ -225,9 +248,9 @@ def test_commit_published_dests_stamps_the_round_pinned_sha_not_live_head(
     round_pinned_shas = {str(publish._REPO_ROOT): pinned_sha}
     ok = publish._commit_published_dests(
         {repo_root: {dest_dir}},
-        succeeded_row_names=["claude-klabauter"],
+        succeeded_row_names=["agent-klabauter"],
         round_pinned_shas=round_pinned_shas,
-        rows_feeding_root={repo_root: frozenset({"claude-klabauter"})},
+        rows_feeding_root={repo_root: frozenset({"agent-klabauter"})},
     )
     assert ok is True
 
@@ -258,7 +281,7 @@ def test_the_stamp_has_exactly_one_definition():
     assert "source_sha_suffix" in git_state.__all__
 
     body = (_BIN_DIR / "percolate-round.py").read_text(encoding="utf-8")
-    assert "from coordinator_core.git.git_state import source_sha_suffix" in body, (
+    assert "from coordinator_core.git.git_state import format_source_sha_suffix" in body, (
         "percolate-round.py must delegate to the engine's single definition"
     )
     assert 'f" [source-head {' not in body, (
@@ -297,9 +320,9 @@ def test_the_stamp_has_exactly_one_definition():
 
 
 def test_stamp_names_the_committing_roots_source_not_the_engine(monkeypatch):
-    """A DoE-sourced root must stamp DoE's pin: the engine key names claude-klabauter."""
+    """A DoE-sourced root must stamp DoE's pin: the engine key names agent-klabauter."""
     engine_tree, doe = "a" * 40, "b" * 40
-    monkeypatch.setattr(publish, "_engine_toplevel_key", lambda: "/claude-klabauter")
-    pins = {"/claude-klabauter": engine_tree, "/doe": doe}
+    monkeypatch.setattr(publish, "_engine_toplevel_key", lambda: "/agent-klabauter")
+    pins = {"/agent-klabauter": engine_tree, "/doe": doe}
     assert publish._source_sha_suffix(pins, source_head=doe) == f" [source-head {doe[:12]}]"
     assert publish._source_sha_suffix(pins) == f" [source-head {engine_tree[:12]}]"

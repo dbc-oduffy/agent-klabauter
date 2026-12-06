@@ -4,7 +4,7 @@ Covers the pieces that need no subprocess/network/venv to exercise:
 `parse_args` error paths, `derive_deps` against a fixture pyproject.toml, the
 `--skip-dep-check`/`--accept-missing-deps-risk` exit-93 flag-pair gate,
 `resolve_python`'s branch behavior with a monkeypatched `sys.version_info`,
-and the `--claude-klabauter-live-root`/`--coordinator-root` flag -> env -> default
+and the `--agent-klabauter-live-root`/`--coordinator-root` flag -> env -> default
 resolution ladders.
 
 This 689-line installer
@@ -28,9 +28,31 @@ from pathlib import Path
 
 import pytest
 
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from coordinator_core.testing import setup_test_guard  # noqa: E402
+
 pytestmark = pytest.mark.complete
 
 _SETUP_PY_PATH = Path(__file__).resolve().parent / "setup.py"
+
+
+# trap: the names equal the root conftest's fixtures so these override rather than stack; renaming one double-applies it.
+@pytest.fixture(autouse=True)
+def _real_home_tripwire(request):
+    yield from setup_test_guard.real_home_tripwire(request)
+
+
+@pytest.fixture(autouse=True)
+def _checkout_runtime_untrack_stub(request):
+    yield from setup_test_guard.checkout_runtime_untrack_stub(request, always=True)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_settings_home(request, tmp_path_factory):
+    yield from setup_test_guard.isolate_settings_home(request, tmp_path_factory, repoint_home=True)
 
 
 def _load_setup_module():
@@ -88,7 +110,7 @@ def test_parse_args_defaults(setup_mod, monkeypatch):
     assert args.check is False
     assert args.preflight is False
     assert args.help is False
-    assert args.claude_klabauter_root == ""
+    assert args.agent_klabauter_root == ""
     assert args.coordinator_root == ""
 
 
@@ -99,8 +121,8 @@ def test_parse_args_all_flags(setup_mod):
             "--skip-dep-check",
             "--accept-missing-deps-risk",
             "--register-only",
-            "--claude-klabauter-live-root",
-            "/tmp/claude-klabauter",
+            "--agent-klabauter-live-root",
+            "/tmp/agent-klabauter",
             "--coordinator-root",
             "/tmp/coord",
         ]
@@ -109,7 +131,7 @@ def test_parse_args_all_flags(setup_mod):
     assert args.skip_dep_check is True
     assert args.accept_risk is True
     assert args.register_only is True
-    assert args.claude_klabauter_root == "/tmp/claude-klabauter"
+    assert args.agent_klabauter_root == "/tmp/agent-klabauter"
     assert args.coordinator_root == "/tmp/coord"
 
 
@@ -139,14 +161,14 @@ def test_parse_args_unknown_flag_raises(setup_mod):
         setup_mod.parse_args(["--not-a-real-flag"])
 
 
-def test_parse_args_claude_klabauter_root_missing_value_raises(setup_mod):
-    with pytest.raises(setup_mod.ArgError, match="--claude-klabauter-live-root requires a path argument"):
-        setup_mod.parse_args(["--claude-klabauter-live-root"])
+def test_parse_args_agent_klabauter_root_missing_value_raises(setup_mod):
+    with pytest.raises(setup_mod.ArgError, match="--agent-klabauter-live-root requires a path argument"):
+        setup_mod.parse_args(["--agent-klabauter-live-root"])
 
 
-def test_parse_args_claude_klabauter_root_value_looks_like_flag_raises(setup_mod):
-    with pytest.raises(setup_mod.ArgError, match="--claude-klabauter-live-root requires a path argument"):
-        setup_mod.parse_args(["--claude-klabauter-live-root", "--check"])
+def test_parse_args_agent_klabauter_root_value_looks_like_flag_raises(setup_mod):
+    with pytest.raises(setup_mod.ArgError, match="--agent-klabauter-live-root requires a path argument"):
+        setup_mod.parse_args(["--agent-klabauter-live-root", "--check"])
 
 
 def test_parse_args_coordinator_root_missing_value_raises(setup_mod):
@@ -268,7 +290,7 @@ def _stub_candidates(setup_mod, monkeypatch, py, *extra):
 
 def test_provision_deps_machine_first_installs_editable_package(setup_mod, monkeypatch, tmp_path):
     """Machine-first: an unguarded, not-yet-provisioned candidate gets a
-    single `pip install <deps> -e <claude_klabauter_root>` -- the editable install is
+    single `pip install <deps> -e <agent_klabauter_root>` -- the editable install is
     what materializes [project.scripts] console entrypoints (C3's dep)."""
     pyproject_dir = tmp_path / "root"
     pyproject_dir.mkdir()
@@ -338,7 +360,7 @@ def _provision_fixture(setup_mod, monkeypatch, tmp_path):
 
 
 def test_provision_deps_dev_tree_never_editable_installs_itself(setup_mod, monkeypatch, tmp_path):
-    """PM ruling, regressed repeatedly: a claude-klabauter dev-tree run
+    """PM ruling, regressed repeatedly: a agent-klabauter dev-tree run
     provisions deps into the box's shared interpreters and NEVER `-e`s itself
     there — that would make the dev tree every bare `import coordinator_core`
     on the machine."""
@@ -375,15 +397,15 @@ def test_provision_deps_dev_tree_refuses_engine_pointed_at_itself(setup_mod, mon
 
     assert exc.value.code == setup_mod.EXIT_ENGINE_AT_DEV_TREE
     assert calls == []
-    assert "claude-klabauter" in capsys.readouterr().err
+    assert "agent-klabauter" in capsys.readouterr().err
 
 
 def test_provision_deps_published_checkout_repairs_engine_pointed_elsewhere(setup_mod, monkeypatch, tmp_path):
-    """The claude-klabauter run finding `coordinator_core` editable-installed
+    """The agent-klabauter run finding `coordinator_core` editable-installed
     from another checkout (the dev tree) reinstalls over it — repair, not the
     old presence-keyed no-op that left the dev tree serving."""
     root, calls, conversions = _provision_fixture(setup_mod, monkeypatch, tmp_path)
-    dev_tree = tmp_path / "claude-klabauter"
+    dev_tree = tmp_path / "agent-klabauter"
     state = {"root": dev_tree.resolve()}
     monkeypatch.setattr(setup_mod, "deps_importable", lambda interpreter, import_names: True)
     monkeypatch.setattr(setup_mod, "_installed_engine_root", lambda interpreter: state["root"])
@@ -415,7 +437,7 @@ def test_provision_deps_published_checkout_repairs_engine_pointed_elsewhere(setu
 def test_installed_engine_root_reads_only_an_editable_file_url(
     setup_mod, monkeypatch, tmp_path, record, returncode, found
 ):
-    target = tmp_path / "claude-klabauter"
+    target = tmp_path / "agent-klabauter"
     stdout = record if isinstance(record, str) else json.dumps(record).replace("{uri}", target.as_uri())
     monkeypatch.setattr(
         setup_mod.subprocess,
@@ -1049,7 +1071,7 @@ def test_flag_pair_violation_accept_only(setup_mod):
 
 
 def test_check_mode_returns_run_check_exit_code_before_flag_pair_gate(setup_mod, monkeypatch):
-    monkeypatch.setattr(setup_mod, "run_check", lambda root: 7)
+    monkeypatch.setattr(setup_mod, "run_check", lambda root, **kw: 7)
     assert setup_mod.main(["--check"]) == 7
 
 
@@ -1122,7 +1144,7 @@ def test_main_register_only_does_not_provision_dependencies(setup_mod, monkeypat
 
     The box you reach for this flag on is the one where an install cannot complete —
     no network, no write permission, a guarded interpreter. Running provisioning
-    anyway exits before `register_claude_klabauter_root`, so the registration the operator
+    anyway exits before `register_agent_klabauter_root`, so the registration the operator
     asked for silently does not happen. Measured live: a `files.pythonhosted.org`
     read timeout aborted a `--register-only` run on a container whose engine
     imported fine.
@@ -1138,7 +1160,7 @@ def test_main_register_only_does_not_provision_dependencies(setup_mod, monkeypat
     monkeypatch.setattr(setup_mod, "resolve_python", lambda: "/usr/bin/python3")
     monkeypatch.setattr(setup_mod, "derive_deps", lambda _p: (["dep==1"], ["dep"]))
     monkeypatch.setattr(
-        setup_mod, "register_claude_klabauter_root", lambda root, *a, **k: (calls.append("register"), root)[1]
+        setup_mod, "register_agent_klabauter_root", lambda root, *a, **k: (calls.append("register"), root)[1]
     )
     monkeypatch.setattr(setup_mod, "offer_warm_opt_in", lambda *a, **k: None)
     monkeypatch.setattr(
@@ -1161,7 +1183,7 @@ def _stub_deps_only(setup_mod, monkeypatch, tmp_path, engine_py):
     calls = []
     _stub_settings_home(setup_mod, monkeypatch, tmp_path)
     monkeypatch.setattr(setup_mod, "resolve_python", lambda: sys.executable)
-    monkeypatch.setattr(setup_mod, "resolve_claude_klabauter_root", lambda repo_root, args: (tmp_path, "test"))
+    monkeypatch.setattr(setup_mod, "resolve_agent_klabauter_root", lambda repo_root, args: (tmp_path, "test"))
     monkeypatch.setattr(setup_mod, "resolve_repo_identity", lambda root: setup_mod.IDENTITY_MIRROR)
     monkeypatch.setattr(
         setup_mod,
@@ -1177,7 +1199,7 @@ def _stub_deps_only(setup_mod, monkeypatch, tmp_path, engine_py):
         return _f
 
     monkeypatch.setattr(setup_mod, "_relaunch_under_provisioned_pin", _boom("relaunch"))
-    monkeypatch.setattr(setup_mod, "register_claude_klabauter_root", _boom("register"))
+    monkeypatch.setattr(setup_mod, "register_agent_klabauter_root", _boom("register"))
     monkeypatch.setattr(setup_mod, "verify_coordinator_core_importable", _boom("verify"))
     return calls
 
@@ -1259,7 +1281,7 @@ def _stub_main_beyond_provisioning(setup_mod, monkeypatch, tmp_path):
     monkeypatch.setattr(
         setup_mod, "check_governed_authoring_surfaces_manifest", lambda *a, **k: None
     )
-    monkeypatch.setattr(setup_mod, "register_claude_klabauter_root", lambda root, *a, **k: root)
+    monkeypatch.setattr(setup_mod, "register_agent_klabauter_root", lambda root, *a, **k: root)
     monkeypatch.setattr(setup_mod, "offer_warm_opt_in", lambda *a, **k: None)
     monkeypatch.setattr(setup_mod, "verify_coordinator_core_importable", lambda *a, **k: None)
     monkeypatch.setattr(setup_mod, "check_dialect_guard_armed", lambda *a, **k: None)
@@ -1277,12 +1299,14 @@ def _stub_main_beyond_provisioning(setup_mod, monkeypatch, tmp_path):
         "seed_gem_cross_repo_commit_default", "repair_status_lines",
         "refresh_group_em_home", "migrate_group_em_inbox",
         "apply_transcript_retention_default", "install_global_doctrine_files",
+        "apply_need_to_have_tools", "install_host_doctrine_slots",
         "install_precompiled_bytecode", "install_general_work_ensure", "install_box_capability",
         "install_box_identity",
         "install_repo_discovery", "install_record_receipt", "install_write_hook_plane_verdict",
     ):
         monkeypatch.setattr(setup_mod, name, lambda *a, **k: None)
     monkeypatch.setattr(setup_mod, "apply_settings_manifest_env", lambda *a, **k: True)
+    monkeypatch.setattr(setup_mod, "enroll_device_in_unimatrix", lambda *a, **k: True)
 
 
 _SETTINGS_ENV_CHECKER = """
@@ -1377,7 +1401,7 @@ def test_entry_guard_precedes_coordinator_core_imports_and_any_write():
 
 
 # ---------------------------------------------------------------------------
-# CLAUDE_KLABAUTER_ROOT / coordinator-claude root resolution ladders
+# AGENT_KLABAUTER_ROOT / coordinator-claude root resolution ladders
 # ---------------------------------------------------------------------------
 
 
@@ -1389,35 +1413,35 @@ def _stub_engine_ladder(setup_mod, monkeypatch, *, stamped, ladder):
     monkeypatch.setattr(er, "coordinator_engine_root_with_class", lambda: ladder)
 
 
-def test_resolve_claude_klabauter_root_flag_naming_a_stamped_engine_wins(
+def test_resolve_agent_klabauter_root_flag_naming_a_stamped_engine_wins(
     setup_mod, monkeypatch, tmp_path
 ):
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     _stub_engine_ladder(setup_mod, monkeypatch, stamped={tmp_path}, ladder=(None, "unresolved"))
     args = setup_mod.Args()
-    args.claude_klabauter_root = str(tmp_path)
-    root, source = setup_mod.resolve_claude_klabauter_root(Path("/repo"), args)
+    args.agent_klabauter_root = str(tmp_path)
+    root, source = setup_mod.resolve_agent_klabauter_root(Path("/repo"), args)
     assert root == tmp_path
-    assert source == "--claude-klabauter-live-root flag"
+    assert source == "--agent-klabauter-live-root flag"
 
 
-def test_resolve_claude_klabauter_root_flag_naming_an_unstamped_tree_is_refused(
+def test_resolve_agent_klabauter_root_flag_naming_an_unstamped_tree_is_refused(
     setup_mod, monkeypatch, capsys
 ):
-    """A claude-klabauter tree carries no engine stamp; the flag never names one."""
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    """A agent-klabauter tree carries no engine stamp; the flag never names one."""
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     _stub_engine_ladder(setup_mod, monkeypatch, stamped=set(), ladder=("/engine", "x"))
     args = setup_mod.Args()
-    args.claude_klabauter_root = "/flag/claude-klabauter-tree"
+    args.agent_klabauter_root = "/flag/agent-klabauter-tree"
     with pytest.raises(SystemExit) as exc:
-        setup_mod.resolve_claude_klabauter_root(Path("/repo"), args)
+        setup_mod.resolve_agent_klabauter_root(Path("/repo"), args)
     assert exc.value.code == 1
-    assert "claude-klabauter is never an engine" in capsys.readouterr().err
+    assert "agent-klabauter is never an engine" in capsys.readouterr().err
 
 
-def test_resolve_claude_klabauter_root_retired_env_never_answers(setup_mod, monkeypatch, capsys):
-    """CLAUDE_KLABAUTER_ROOT emits the retirement advisory once and never becomes the root."""
-    monkeypatch.setenv("CLAUDE_KLABAUTER_ROOT", "/env/path")
+def test_resolve_agent_klabauter_root_retired_env_never_answers(setup_mod, monkeypatch, capsys):
+    """AGENT_KLABAUTER_ROOT emits the retirement advisory once and never becomes the root."""
+    monkeypatch.setenv("AGENT_KLABAUTER_ROOT", "/env/path")
     monkeypatch.setattr(
         setup_mod.sys.modules["coordinator_core.engine_root"],
         "_ENGINE_ROOT_FALLBACK_EMITTED",
@@ -1428,40 +1452,40 @@ def test_resolve_claude_klabauter_root_retired_env_never_answers(setup_mod, monk
     )
     args = setup_mod.Args()
 
-    root, _source = setup_mod.resolve_claude_klabauter_root(Path("/repo"), args)
-    assert "CLAUDE_KLABAUTER_ROOT is set but is NO LONGER HONOURED" in capsys.readouterr().err
+    root, _source = setup_mod.resolve_agent_klabauter_root(Path("/repo"), args)
+    assert "AGENT_KLABAUTER_ROOT is set but is NO LONGER HONOURED" in capsys.readouterr().err
     assert root == Path("/published/engine")
     assert root != Path("/env/path")
 
-    setup_mod.resolve_claude_klabauter_root(Path("/repo"), args)
+    setup_mod.resolve_agent_klabauter_root(Path("/repo"), args)
     assert capsys.readouterr().err == ""
 
 
-def test_resolve_claude_klabauter_root_delegates_to_the_engine_ladder(setup_mod, monkeypatch):
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+def test_resolve_agent_klabauter_root_delegates_to_the_engine_ladder(setup_mod, monkeypatch):
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     _stub_engine_ladder(
         setup_mod, monkeypatch, stamped=set(), ladder=("/current/path", "env-literal")
     )
-    root, source = setup_mod.resolve_claude_klabauter_root(Path("/repo"), setup_mod.Args())
+    root, source = setup_mod.resolve_agent_klabauter_root(Path("/repo"), setup_mod.Args())
     assert root == Path("/current/path")
     assert source == "engine ladder (env-literal)"
 
 
-def test_resolve_claude_klabauter_root_ignores_retired_name_when_current_set(setup_mod, monkeypatch):
-    monkeypatch.setenv("CLAUDE_KLABAUTER_ROOT", "/stale/path")
+def test_resolve_agent_klabauter_root_ignores_retired_name_when_current_set(setup_mod, monkeypatch):
+    monkeypatch.setenv("AGENT_KLABAUTER_ROOT", "/stale/path")
     _stub_engine_ladder(setup_mod, monkeypatch, stamped=set(), ladder=("/current/path", "r"))
-    root, _source = setup_mod.resolve_claude_klabauter_root(Path("/repo"), setup_mod.Args())
+    root, _source = setup_mod.resolve_agent_klabauter_root(Path("/repo"), setup_mod.Args())
     assert root == Path("/current/path")
 
 
-def test_resolve_claude_klabauter_root_repo_root_is_never_the_default(
+def test_resolve_agent_klabauter_root_repo_root_is_never_the_default(
     setup_mod, monkeypatch, capsys
 ):
-    """No flag, no engine: the repo root (a claude-klabauter tree) is not a fallback."""
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    """No flag, no engine: the repo root (a agent-klabauter tree) is not a fallback."""
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     _stub_engine_ladder(setup_mod, monkeypatch, stamped=set(), ladder=(None, "unresolved"))
     with pytest.raises(SystemExit) as exc:
-        setup_mod.resolve_claude_klabauter_root(Path("/repo"), setup_mod.Args())
+        setup_mod.resolve_agent_klabauter_root(Path("/repo"), setup_mod.Args())
     assert exc.value.code == 1
     assert "/repo" not in capsys.readouterr().out
 
@@ -1485,11 +1509,11 @@ def test_resolve_coordinator_claude_root_sibling_default(setup_mod, monkeypatch)
     # machine, which is not a property a unit test may have.
     monkeypatch.setattr(setup_mod, "_coordinator_root_from_content_root", lambda: None)
     args = setup_mod.Args()
-    # /repo/coordinator-claude does not exist on any box running this test --
+    # /repo/agent-coordinator does not exist on any box running this test --
     # exercises the honesty-gated branch (C1Cc) alongside the rung-selection
     # itself, so the suffix is asserted rather than a bare source string.
-    root, source = setup_mod._resolve_coordinator_claude_root(Path("/repo/claude-klabauter"), args)
-    assert root == Path("/repo/coordinator-claude")
+    root, source = setup_mod._resolve_coordinator_claude_root(Path("/repo/agent-klabauter"), args)
+    assert root == Path("/repo/agent-coordinator")
     assert source.rung is setup_mod.CoordSourceRung.SIBLING_DIR_DEFAULT
     assert source.is_unresolved is True
     assert source.display == "sibling-dir default [UNRESOLVED -- PATH DOES NOT EXIST]"
@@ -1501,15 +1525,44 @@ def test_resolve_coordinator_claude_root_sibling_default_verified_exists(setup_m
     penalize a guess that happens to be correct."""
     monkeypatch.delenv("COORDINATOR_CLAUDE_ROOT", raising=False)
     monkeypatch.setattr(setup_mod, "_coordinator_root_from_content_root", lambda: None)
-    repo_root = tmp_path / "claude-klabauter"
+    repo_root = tmp_path / "agent-klabauter"
     repo_root.mkdir()
-    (tmp_path / "coordinator-claude").mkdir()
+    (tmp_path / "agent-coordinator").mkdir()
     args = setup_mod.Args()
     root, source = setup_mod._resolve_coordinator_claude_root(repo_root, args)
-    assert root == tmp_path / "coordinator-claude"
+    assert root == tmp_path / "agent-coordinator"
     assert source.rung is setup_mod.CoordSourceRung.SIBLING_DIR_DEFAULT
     assert source.is_unresolved is False
     assert source.display == "sibling-dir default"
+
+
+def test_sibling_default_ignores_lone_coordinator_claude_folder(setup_mod, monkeypatch, tmp_path):
+    monkeypatch.delenv("COORDINATOR_CLAUDE_ROOT", raising=False)
+    monkeypatch.setattr(setup_mod, "_coordinator_root_from_content_root", lambda: None)
+    repo_root = tmp_path / "agent-klabauter"
+    repo_root.mkdir()
+    (tmp_path / "coordinator-claude").mkdir()
+    root, source = setup_mod._resolve_coordinator_claude_root(repo_root, setup_mod.Args())
+    assert root == tmp_path / "agent-coordinator"
+    assert source.is_unresolved is True
+
+
+def test_unresolved_sibling_hint_clones_agent_coordinator(setup_mod, monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("COORDINATOR_CLAUDE_ROOT", raising=False)
+    monkeypatch.setattr(setup_mod, "_coordinator_root_from_content_root", lambda: None)
+    monkeypatch.setattr(
+        "coordinator_core.bash_guards._write_bump_applicability.target_is_publish_destination",
+        lambda target_root, env=None: False,
+    )
+    repo_root = tmp_path / "agent-klabauter"
+    repo_root.mkdir()
+    (tmp_path / "coordinator-claude").mkdir()
+    with pytest.raises(SystemExit) as exc_info:
+        setup_mod.check_coordinator_claude_dep(repo_root, setup_mod.Args())
+    assert exc_info.value.code == setup_mod.EXIT_HARD_DEP_MISSING
+    err = capsys.readouterr().err
+    assert f"git clone https://github.com/dbc-oduffy/agent-coordinator {tmp_path / 'agent-coordinator'}" in err
+    assert "dbc-oduffy/coordinator-claude" not in err
 
 
 # The two tests above only assert on
@@ -1533,7 +1586,7 @@ def test_check_coordinator_claude_dep_unresolved_sibling_default_prints_git_clon
     )
     args = setup_mod.Args()
     with pytest.raises(SystemExit) as exc_info:
-        setup_mod.check_coordinator_claude_dep(Path("/repo/claude-klabauter"), args)
+        setup_mod.check_coordinator_claude_dep(Path("/repo/agent-klabauter"), args)
     assert exc_info.value.code == setup_mod.EXIT_HARD_DEP_MISSING
     stderr = capsys.readouterr().err
     assert "git clone" in stderr
@@ -1582,7 +1635,7 @@ def test_check_coordinator_claude_dep_routes_on_rung_not_decorated_display(
 
     args = setup_mod.Args()
     with pytest.raises(SystemExit) as exc_info:
-        setup_mod.check_coordinator_claude_dep(Path("/repo/claude-klabauter"), args)
+        setup_mod.check_coordinator_claude_dep(Path("/repo/agent-klabauter"), args)
     assert exc_info.value.code == setup_mod.EXIT_HARD_DEP_MISSING
     stderr = capsys.readouterr().err
     assert "git clone" in stderr
@@ -1603,7 +1656,7 @@ def test_resolve_coordinator_claude_root_prefers_content_root_over_sibling(
     recorded.mkdir()
     monkeypatch.setattr(setup_mod, "_coordinator_root_from_content_root", lambda: recorded)
     args = setup_mod.Args()
-    root, source = setup_mod._resolve_coordinator_claude_root(Path("/repo/claude-klabauter"), args)
+    root, source = setup_mod._resolve_coordinator_claude_root(Path("/repo/agent-klabauter"), args)
     assert root == recorded
     assert source.rung is setup_mod.CoordSourceRung.CONTENT_ROOT
     assert source.display == "content root (repos.content_root)"
@@ -1618,7 +1671,7 @@ def test_explicit_override_still_outranks_content_root(setup_mod, monkeypatch, t
     )
     args = setup_mod.Args()
     args.coordinator_root = str(tmp_path / "explicit")
-    root, source = setup_mod._resolve_coordinator_claude_root(Path("/repo/claude-klabauter"), args)
+    root, source = setup_mod._resolve_coordinator_claude_root(Path("/repo/agent-klabauter"), args)
     assert root == tmp_path / "explicit"
     assert source.rung is setup_mod.CoordSourceRung.FLAG
     assert source.display == "--coordinator-root flag"
@@ -1757,11 +1810,11 @@ def test_check_coordinator_claude_dep_exits_hard_on_publish_mirror(setup_mod, mo
 
 
 def _publisher_box(setup_mod, monkeypatch, tmp_path, registry):
-    """Sibling default `<X>/coordinator-claude` is a registered mirror; `registry`
+    """Sibling default `<X>/agent-coordinator` is a registered mirror; `registry`
     is the fake flat registry served to `registry_get`."""
     x = tmp_path / "X"
-    repo = x / "claude-klabauter"
-    mirror = x / "coordinator-claude"
+    repo = x / "agent-klabauter"
+    mirror = x / "agent-coordinator"
     repo.mkdir(parents=True, exist_ok=True)
     mirror.mkdir(exist_ok=True)
     _add_source_evidence(mirror)
@@ -1806,7 +1859,7 @@ def test_content_root_key_wins_over_source_path_and_mirror_is_never_chosen(setup
     # content_root naming the mirror itself is skipped; source_path is used instead
     repo, mirror = _publisher_box(
         setup_mod, monkeypatch, tmp_path,
-        {"engine.working_repos.content_root": str(tmp_path / "X" / "coordinator-claude"),
+        {"engine.working_repos.content_root": str(tmp_path / "X" / "agent-coordinator"),
          "plugin.mirrors.coordinator-claude.source_path": str(b)},
     )
     assert setup_mod._resolve_coordinator_claude_root(repo, setup_mod.Args())[0] == b
@@ -1827,7 +1880,7 @@ def test_dead_content_root_is_skipped_with_advisory_and_falls_through(setup_mod,
     b = tmp_path / "b"
     b.mkdir()
     _add_source_evidence(b)
-    dead = tmp_path / "gone" / "coordinator-content-repo"
+    dead = tmp_path / "gone" / "DoE-claude"
     repo, _ = _publisher_box(
         setup_mod, monkeypatch, tmp_path,
         {"engine.working_repos.content_root": str(dead),
@@ -1981,8 +2034,8 @@ def _run_install_percolate_identity(setup_mod, tmp_path, monkeypatch, profile):
     monkeypatch.setattr(mp, "machine_profile", lambda: profile)
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    claude_klabauter_root = Path(setup_mod.__file__).resolve().parent.parent
-    setup_mod.install_percolate_identity(repo_root, claude_klabauter_root)
+    agent_klabauter_root = Path(setup_mod.__file__).resolve().parent.parent
+    setup_mod.install_percolate_identity(repo_root, agent_klabauter_root)
     return settings_home / ".percolate-identity"
 
 
@@ -2047,11 +2100,11 @@ def test_install_machine_identity_writes_resolved_values(setup_mod, tmp_path, mo
 
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
     args = setup_mod.Args()
 
-    setup_mod.install_machine_identity(repo_root, claude_klabauter_root, args)
+    setup_mod.install_machine_identity(repo_root, agent_klabauter_root, args)
 
     assert calls == [
         ["machine-local", "set", "coordinator.machine_slug", "testmachine"],
@@ -2077,11 +2130,11 @@ def test_install_machine_identity_skips_unresolved_values(setup_mod, tmp_path, m
 
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
     args = setup_mod.Args()
 
-    setup_mod.install_machine_identity(repo_root, claude_klabauter_root, args)
+    setup_mod.install_machine_identity(repo_root, agent_klabauter_root, args)
 
     assert calls == []
 
@@ -2096,11 +2149,11 @@ def test_install_machine_identity_advisory_when_machine_local_absent(setup_mod, 
 
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
     args = setup_mod.Args()
 
-    setup_mod.install_machine_identity(repo_root, claude_klabauter_root, args)
+    setup_mod.install_machine_identity(repo_root, agent_klabauter_root, args)
 
     assert called["n"] is False  # advisory return, no subprocess attempted
 
@@ -2143,12 +2196,12 @@ def test_install_machine_identity_idempotent_against_real_cli(setup_mod, tmp_pat
 
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
     args = setup_mod.Args()
 
-    setup_mod.install_machine_identity(repo_root, claude_klabauter_root, args)
-    setup_mod.install_machine_identity(repo_root, claude_klabauter_root, args)
+    setup_mod.install_machine_identity(repo_root, agent_klabauter_root, args)
+    setup_mod.install_machine_identity(repo_root, agent_klabauter_root, args)
 
     registry_path = registry_dir / "registry.local.toml"
     contents = registry_path.read_text(encoding="utf-8")
@@ -2182,12 +2235,12 @@ def test_install_machine_identity_idempotent_across_two_runs(setup_mod, tmp_path
 
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
     args = setup_mod.Args()
 
-    setup_mod.install_machine_identity(repo_root, claude_klabauter_root, args)
-    setup_mod.install_machine_identity(repo_root, claude_klabauter_root, args)
+    setup_mod.install_machine_identity(repo_root, agent_klabauter_root, args)
+    setup_mod.install_machine_identity(repo_root, agent_klabauter_root, args)
 
     # Two runs -> the SAME two `set` calls each time, no accumulation/duplication.
     assert calls == [
@@ -2220,11 +2273,11 @@ def test_install_machine_identity_continues_past_nonzero_returncode(setup_mod, t
 
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
     args = setup_mod.Args()
 
-    setup_mod.install_machine_identity(repo_root, claude_klabauter_root, args)  # must not raise
+    setup_mod.install_machine_identity(repo_root, agent_klabauter_root, args)  # must not raise
 
     assert calls == [
         ["machine-local", "set", "coordinator.machine_slug", "testmachine"],
@@ -2258,11 +2311,11 @@ def test_install_machine_identity_continues_past_launch_failure(setup_mod, tmp_p
 
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
     args = setup_mod.Args()
 
-    setup_mod.install_machine_identity(repo_root, claude_klabauter_root, args)  # must not raise
+    setup_mod.install_machine_identity(repo_root, agent_klabauter_root, args)  # must not raise
 
     assert calls == [
         ["machine-local", "set", "coordinator.machine_slug", "testmachine"],
@@ -2279,7 +2332,7 @@ def test_install_machine_identity_continues_past_launch_failure(setup_mod, tmp_p
 # is not a probe"). subprocess.run is faked (same idiom as
 # test_derive_identity_hints_falls_back_to_placeholders_without_git above)
 # so these exercise the parsing/return-value contract without a real
-# claude-klabauter-doctor-probe.py subprocess.
+# agent-klabauter-doctor-probe.py subprocess.
 # ---------------------------------------------------------------------------
 
 
@@ -2296,13 +2349,13 @@ def _fake_probe_run(ndjson_lines, returncode):
 
 
 def test_run_health_probe_returns_false_when_all_probes_pass(setup_mod, tmp_path, monkeypatch, capsys):
-    probe = tmp_path / "bin" / "claude-klabauter-doctor-probe.py"
+    probe = tmp_path / "bin" / "agent-klabauter-doctor-probe.py"
     probe.parent.mkdir(parents=True)
     probe.write_text("# fake probe\n")
     monkeypatch.setattr(
         setup_mod.subprocess, "run",
         _fake_probe_run(
-            ['{"name": "claude-klabauter.root.resolve", "status": "pass", "severity": "hard", "detail": "", "remediation": "—"}'],
+            ['{"name": "agent-klabauter.root.resolve", "status": "pass", "severity": "hard", "detail": "", "remediation": "—"}'],
             0,
         ),
     )
@@ -2312,13 +2365,13 @@ def test_run_health_probe_returns_false_when_all_probes_pass(setup_mod, tmp_path
 
 
 def test_run_health_probe_returns_false_on_advisory_only_failure(setup_mod, tmp_path, monkeypatch, capsys):
-    probe = tmp_path / "bin" / "claude-klabauter-doctor-probe.py"
+    probe = tmp_path / "bin" / "agent-klabauter-doctor-probe.py"
     probe.parent.mkdir(parents=True)
     probe.write_text("# fake probe\n")
     monkeypatch.setattr(
         setup_mod.subprocess, "run",
         _fake_probe_run(
-            ['{"name": "claude-klabauter.schema.vendor_drift", "status": "fail", "severity": "advisory", "detail": "", "remediation": "—"}'],
+            ['{"name": "agent-klabauter.schema.vendor_drift", "status": "fail", "severity": "advisory", "detail": "", "remediation": "—"}'],
             1,
         ),
     )
@@ -2330,13 +2383,13 @@ def test_run_health_probe_returns_false_on_advisory_only_failure(setup_mod, tmp_
 
 
 def test_run_health_probe_returns_true_on_hard_failure(setup_mod, tmp_path, monkeypatch, capsys):
-    probe = tmp_path / "bin" / "claude-klabauter-doctor-probe.py"
+    probe = tmp_path / "bin" / "agent-klabauter-doctor-probe.py"
     probe.parent.mkdir(parents=True)
     probe.write_text("# fake probe\n")
     monkeypatch.setattr(
         setup_mod.subprocess, "run",
         _fake_probe_run(
-            ['{"name": "claude-klabauter.root.resolve", "status": "fail", "severity": "hard", "detail": "boom", "remediation": "fix it"}'],
+            ['{"name": "agent-klabauter.root.resolve", "status": "fail", "severity": "hard", "detail": "boom", "remediation": "fix it"}'],
             1,
         ),
     )
@@ -2350,13 +2403,13 @@ def test_run_health_probe_returns_true_on_hard_failure(setup_mod, tmp_path, monk
 def test_run_health_probe_hard_failure_detected_in_agent_mode_too(setup_mod, tmp_path, monkeypatch, capsys):
     # agent_mode skips the human-readable per-line loop entirely -- hard-
     # failure detection must not depend on that loop having run.
-    probe = tmp_path / "bin" / "claude-klabauter-doctor-probe.py"
+    probe = tmp_path / "bin" / "agent-klabauter-doctor-probe.py"
     probe.parent.mkdir(parents=True)
     probe.write_text("# fake probe\n")
     monkeypatch.setattr(
         setup_mod.subprocess, "run",
         _fake_probe_run(
-            ['{"name": "claude-klabauter.root.resolve", "status": "fail", "severity": "hard", "detail": "boom", "remediation": "fix it"}'],
+            ['{"name": "agent-klabauter.root.resolve", "status": "fail", "severity": "hard", "detail": "boom", "remediation": "fix it"}'],
             1,
         ),
     )
@@ -2365,14 +2418,14 @@ def test_run_health_probe_hard_failure_detected_in_agent_mode_too(setup_mod, tmp
 
 
 def test_run_health_probe_missing_probe_file_returns_false(setup_mod, tmp_path):
-    # tmp_path has no bin/claude-klabauter-doctor-probe.py at all.
+    # tmp_path has no bin/agent-klabauter-doctor-probe.py at all.
     result = setup_mod.run_health_probe(tmp_path, sys.executable, agent_mode=False)
     assert result is False
 
 
 def test_run_health_probe_passes_required_only_flag(setup_mod, tmp_path, monkeypatch, capsys):
     """setup.py's argv to the probe contains --required-only (C4 spec)."""
-    probe = tmp_path / "bin" / "claude-klabauter-doctor-probe.py"
+    probe = tmp_path / "bin" / "agent-klabauter-doctor-probe.py"
     probe.parent.mkdir(parents=True)
     probe.write_text("# fake probe\n")
     captured_argv: list[str] = []
@@ -2380,7 +2433,7 @@ def test_run_health_probe_passes_required_only_flag(setup_mod, tmp_path, monkeyp
     def _capture(argv, *a, **k):
         captured_argv.extend(argv)
         return _FakeCompletedProcess(
-            '{"name": "claude-klabauter.root.resolve", "status": "pass", "severity": "hard", "detail": "", "remediation": "—"}\n',
+            '{"name": "agent-klabauter.root.resolve", "status": "pass", "severity": "hard", "detail": "", "remediation": "—"}\n',
             0,
         )
 
@@ -2396,13 +2449,13 @@ def test_run_health_probe_names_the_triage_command_for_the_advisory_set(
     """Output names the runnable --triage command for the advisory set this
     narrowed run skips — a script invocation, not a slash command (cold path).
     """
-    probe = tmp_path / "bin" / "claude-klabauter-doctor-probe.py"
+    probe = tmp_path / "bin" / "agent-klabauter-doctor-probe.py"
     probe.parent.mkdir(parents=True)
     probe.write_text("# fake probe\n")
     monkeypatch.setattr(
         setup_mod.subprocess, "run",
         _fake_probe_run(
-            ['{"name": "claude-klabauter.root.resolve", "status": "pass", "severity": "hard", "detail": "", "remediation": "—"}'],
+            ['{"name": "agent-klabauter.root.resolve", "status": "pass", "severity": "hard", "detail": "", "remediation": "—"}'],
             0,
         ),
     )
@@ -2413,12 +2466,12 @@ def test_run_health_probe_names_the_triage_command_for_the_advisory_set(
 
 
 # ---------------------------------------------------------------------------
-# resolve_repo_identity — this script is BOTH claude-klabauter's AND
-# claude-klabauter's standalone installer; register_claude_klabauter_root must know
+# resolve_repo_identity — this script is BOTH agent-klabauter's AND
+# agent-klabauter's standalone installer; register_agent_klabauter_root must know
 # which tree it is running from before deciding which machine-local key(s)
-# to write (dispatch context: scripts/setup.py is not only claude-klabauter's
-# installer but claude-klabauter's too — docs/plans/2026-07-31-claude-
-# klabauter-oss-release.md § 150/626).
+# to write (dispatch context: scripts/setup.py is not only agent-klabauter's
+# installer but agent-klabauter's too —
+# docs/plans/2026-07-31-claude-klabauter-oss-release.md § 150/626).
 # ---------------------------------------------------------------------------
 
 
@@ -2430,36 +2483,36 @@ def _write_manifest(root: Path, repo_id: str) -> None:
     )
 
 
-def test_resolve_repo_identity_claude_klabauter_manifest(setup_mod, tmp_path):
-    _write_manifest(tmp_path, "claude-klabauter")
+def test_resolve_repo_identity_agent_klabauter_manifest(setup_mod, tmp_path):
+    _write_manifest(tmp_path, "agent-klabauter")
     assert setup_mod.resolve_repo_identity(tmp_path) == setup_mod.IDENTITY_AUTHORING
 
 
 def test_resolve_repo_identity_klabauter_agents_md(setup_mod, tmp_path):
     (tmp_path / "AGENTS.md").write_text(
-        "# claude-klabauter — Agent Entry Point\n\nSome body text.\n"
+        "# agent-klabauter — Agent Entry Point\n\nSome body text.\n"
     )
     assert setup_mod.resolve_repo_identity(tmp_path) == setup_mod.IDENTITY_MIRROR
 
 
-def test_resolve_repo_identity_klabauter_wins_over_claude_klabauter_manifest(setup_mod, tmp_path):
+def test_resolve_repo_identity_klabauter_wins_over_agent_klabauter_manifest(setup_mod, tmp_path):
     # Both markers present (not a realistic tree today, but the klabauter
     # AGENTS.md check runs first and must not be starved by an also-present
-    # claude-klabauter manifest).
-    (tmp_path / "AGENTS.md").write_text("# claude-klabauter — Agent Entry Point\n")
-    _write_manifest(tmp_path, "claude-klabauter")
+    # agent-klabauter manifest).
+    (tmp_path / "AGENTS.md").write_text("# agent-klabauter — Agent Entry Point\n")
+    _write_manifest(tmp_path, "agent-klabauter")
     assert setup_mod.resolve_repo_identity(tmp_path) == setup_mod.IDENTITY_MIRROR
 
 
 def test_resolve_repo_identity_unrelated_agents_md_falls_through(setup_mod, tmp_path):
     # An AGENTS.md that isn't klabauter's must not false-positive — falls
-    # through to the claude-klabauter manifest check.
+    # through to the agent-klabauter manifest check.
     (tmp_path / "AGENTS.md").write_text("# some other project\n")
-    _write_manifest(tmp_path, "claude-klabauter")
+    _write_manifest(tmp_path, "agent-klabauter")
     assert setup_mod.resolve_repo_identity(tmp_path) == setup_mod.IDENTITY_AUTHORING
 
 
-def test_resolve_repo_identity_wrong_repo_id_is_not_claude_klabauter(setup_mod, tmp_path):
+def test_resolve_repo_identity_wrong_repo_id_is_not_agent_klabauter(setup_mod, tmp_path):
     _write_manifest(tmp_path, "some-other-repo")
     assert setup_mod.resolve_repo_identity(tmp_path) is None
 
@@ -2470,7 +2523,7 @@ def test_resolve_repo_identity_neither_marker_present(setup_mod, tmp_path):
 
 def test_resolve_repo_identity_empty_agents_md_falls_through(setup_mod, tmp_path):
     (tmp_path / "AGENTS.md").write_text("")
-    _write_manifest(tmp_path, "claude-klabauter")
+    _write_manifest(tmp_path, "agent-klabauter")
     assert setup_mod.resolve_repo_identity(tmp_path) == setup_mod.IDENTITY_AUTHORING
 
 
@@ -2482,7 +2535,7 @@ def test_resolve_repo_identity_malformed_manifest_json_is_unresolved(setup_mod, 
 
 
 # ---------------------------------------------------------------------------
-# register_claude_klabauter_root — identity-branched registration. Exercised via the
+# register_agent_klabauter_root — identity-branched registration. Exercised via the
 # machine-local-absent + override-pair-accepted degrade path (advisory, no
 # subprocess), matching this file's own convention (see
 # test_install_machine_identity_advisory_when_machine_local_absent) of not
@@ -2498,7 +2551,7 @@ def _override_args(setup_mod) -> "setup_mod.Args":
     return args
 
 
-def test_register_claude_klabauter_root_claude_klabauter_identity_writes_both_keys(setup_mod, tmp_path, monkeypatch, capsys):
+def test_register_agent_klabauter_root_agent_klabauter_identity_writes_both_keys(setup_mod, tmp_path, monkeypatch, capsys):
     from coordinator_core.install import _shared
 
     monkeypatch.setattr(_shared, "resolve_machine_local_cli", lambda plugin_root: None)
@@ -2507,69 +2560,69 @@ def test_register_claude_klabauter_root_claude_klabauter_identity_writes_both_ke
 
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    _write_manifest(repo_root, "claude-klabauter")
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    _write_manifest(repo_root, "agent-klabauter")
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
 
-    setup_mod.register_claude_klabauter_root(claude_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
+    setup_mod.register_agent_klabauter_root(agent_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
 
     assert called["n"] is False  # degrade path, no subprocess attempted
     out = capsys.readouterr().out
-    assert "repos.claude_klabauter" in out
-    assert "engine.working_repos.claude_klabauter" in out
+    assert "repos.agent_klabauter" in out
+    assert "engine.working_repos.agent_klabauter" in out
     # The publisher CLIs resolve the authoring checkout through this key; the engine root
-    # (claude_klabauter_root, the klabauter clone on a real box) holds none of them.
-    assert f"set repos.claude_klabauter {repo_root.resolve()}" in out
-    assert f"set repos.claude_klabauter {claude_klabauter_root}" not in out
+    # (agent_klabauter_root, the klabauter clone on a real box) holds none of them.
+    assert f"set repos.agent_klabauter {repo_root.resolve()}" in out
+    assert f"set repos.agent_klabauter {agent_klabauter_root}" not in out
 
 
-def test_register_claude_klabauter_root_klabauter_identity_writes_only_klabauter_key(setup_mod, tmp_path, monkeypatch, capsys):
+def test_register_agent_klabauter_root_klabauter_identity_writes_only_klabauter_key(setup_mod, tmp_path, monkeypatch, capsys):
     from coordinator_core.install import _shared
 
     monkeypatch.setattr(_shared, "resolve_machine_local_cli", lambda plugin_root: None)
-    monkeypatch.setattr(setup_mod, "_discover_claude_klabauter_checkout", lambda repo_root: None)
+    monkeypatch.setattr(setup_mod, "_discover_agent_klabauter_checkout", lambda repo_root: None)
     called = {"n": False}
     monkeypatch.setattr(setup_mod.subprocess, "run", lambda *a, **k: called.__setitem__("n", True))
 
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    (repo_root / "AGENTS.md").write_text("# claude-klabauter — Agent Entry Point\n")
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    (repo_root / "AGENTS.md").write_text("# agent-klabauter — Agent Entry Point\n")
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
 
-    setup_mod.register_claude_klabauter_root(claude_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
+    setup_mod.register_agent_klabauter_root(agent_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
 
     assert called["n"] is False  # degrade path, no subprocess attempted
     out = capsys.readouterr().out
-    assert "repos.claude_klabauter" in out
-    assert "repos.claude_klabauter" not in out
-    assert "engine.working_repos.claude_klabauter" not in out
+    assert "repos.agent_klabauter" in out
+    assert "repos.agent_klabauter" not in out
+    assert "engine.working_repos.agent_klabauter" not in out
 
 
-def test_register_claude_klabauter_root_unresolved_identity_fails_loud(setup_mod, tmp_path):
+def test_register_agent_klabauter_root_unresolved_identity_fails_loud(setup_mod, tmp_path):
     repo_root = tmp_path / "repo"
     repo_root.mkdir()  # no AGENTS.md, no docs/install manifest
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
 
     with pytest.raises(SystemExit) as exc_info:
-        setup_mod.register_claude_klabauter_root(claude_klabauter_root, "test-source", repo_root, setup_mod.Args())
+        setup_mod.register_agent_klabauter_root(agent_klabauter_root, "test-source", repo_root, setup_mod.Args())
 
     assert exc_info.value.code == setup_mod.EXIT_REPO_IDENTITY_UNRESOLVED
 
 
-def test_register_claude_klabauter_root_unresolved_identity_not_overridable(setup_mod, tmp_path):
+def test_register_agent_klabauter_root_unresolved_identity_not_overridable(setup_mod, tmp_path):
     # Unlike the machine-local-absent guard, identity resolution is NOT
     # degradable via --skip-dep-check/--accept-missing-deps-risk -- a wrong
     # guess here poisons the working-repo discriminant, so the override pair
     # must not bypass it.
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
 
     with pytest.raises(SystemExit) as exc_info:
-        setup_mod.register_claude_klabauter_root(claude_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
+        setup_mod.register_agent_klabauter_root(agent_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
 
     assert exc_info.value.code == setup_mod.EXIT_REPO_IDENTITY_UNRESOLVED
 
@@ -2582,14 +2635,14 @@ spec = importlib.util.spec_from_file_location("_hard_exit_driver", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = mod
 spec.loader.exec_module(mod)
-scenario, repo_root, claude_klabauter_root = sys.argv[2], sys.argv[3], sys.argv[4]
+scenario, repo_root, agent_klabauter_root = sys.argv[2], sys.argv[3], sys.argv[4]
 if scenario == "machine-local-absent":
     from coordinator_core.install import _shared
     _shared.resolve_machine_local_cli = lambda plugin_root: None
 print("STDOUT-BEFORE-EXIT")
 try:
     from pathlib import Path
-    mod.register_claude_klabauter_root(Path(claude_klabauter_root), "driver", Path(repo_root), mod.Args())
+    mod.register_agent_klabauter_root(Path(agent_klabauter_root), "driver", Path(repo_root), mod.Args())
 except SystemExit as exc:
     os._exit(exc.code)
 os._exit(0)
@@ -2625,14 +2678,14 @@ def test_hard_exit_error_block_survives_redirected_output(
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
     if agents_md:
-        (repo_root / "AGENTS.md").write_text("# claude-klabauter — Agent Entry Point\n", encoding="utf-8")
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+        (repo_root / "AGENTS.md").write_text("# agent-klabauter — Agent Entry Point\n", encoding="utf-8")
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
     log = tmp_path / "install.log"
 
     with log.open("wb") as fh:
         proc = subprocess.run(
-            [sys.executable, "-c", _HARD_EXIT_DRIVER, str(_SETUP_PY_PATH), scenario, str(repo_root), str(claude_klabauter_root)],
+            [sys.executable, "-c", _HARD_EXIT_DRIVER, str(_SETUP_PY_PATH), scenario, str(repo_root), str(agent_klabauter_root)],
             stdout=fh,
             stderr=subprocess.STDOUT,
             cwd=str(_SETUP_PY_PATH.parents[1]),
@@ -2649,18 +2702,18 @@ def test_hard_exit_error_block_survives_redirected_output(
 
 
 # ---------------------------------------------------------------------------
-# register_claude_klabauter_root / _discover_klabauter_root — dual-boot auto-arm.
-# docs/plans/2026-08-12-auto-arm-the-dual-boot-for-claude-klabauter-instal.md C1,
+# register_agent_klabauter_root / _discover_klabauter_root — dual-boot auto-arm.
+# docs/plans/2026-08-12-auto-arm-the-dual-boot-for-agent-klabauter-instal.md C1,
 # AC1-AC4 plus the discovery ladder's order and rejection guarantees that
 # back "AC2 over AC1" (never write a guessed or wrong path).
 # ---------------------------------------------------------------------------
 
 
-def test_register_claude_klabauter_root_claude_klabauter_seeds_klabauter_when_discoverable(
+def test_register_agent_klabauter_root_agent_klabauter_seeds_klabauter_when_discoverable(
     setup_mod, tmp_path, monkeypatch, capsys
 ):
     # AC1: a discoverable klabauter checkout is auto-armed with the
-    # DISCOVERED path, not the claude-klabauter root being installed.
+    # DISCOVERED path, not the agent-klabauter root being installed.
     from coordinator_core.install import _shared
 
     monkeypatch.setattr(_shared, "resolve_machine_local_cli", lambda plugin_root: None)
@@ -2669,9 +2722,9 @@ def test_register_claude_klabauter_root_claude_klabauter_seeds_klabauter_when_di
 
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    _write_manifest(repo_root, "claude-klabauter")
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    _write_manifest(repo_root, "agent-klabauter")
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
 
     discovered = tmp_path / "discovered-klabauter"
     discovered.mkdir()
@@ -2679,15 +2732,15 @@ def test_register_claude_klabauter_root_claude_klabauter_seeds_klabauter_when_di
         setup_mod, "_discover_klabauter_root", lambda repo_root, plugin_root: str(discovered)
     )
 
-    setup_mod.register_claude_klabauter_root(claude_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
+    setup_mod.register_agent_klabauter_root(agent_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
 
     assert called["n"] is False  # degrade path, no subprocess attempted
     out = capsys.readouterr().out
-    assert f"repos.claude_klabauter {discovered}" in out
-    assert f"repos.claude_klabauter {claude_klabauter_root}" not in out
+    assert f"repos.agent_klabauter {discovered}" in out
+    assert f"repos.agent_klabauter {agent_klabauter_root}" not in out
 
 
-def test_register_claude_klabauter_root_claude_klabauter_no_klabauter_key_when_undiscoverable(
+def test_register_agent_klabauter_root_agent_klabauter_no_klabauter_key_when_undiscoverable(
     setup_mod, tmp_path, monkeypatch, capsys
 ):
     # AC2: no discoverable klabauter checkout -> install completes normally
@@ -2700,28 +2753,28 @@ def test_register_claude_klabauter_root_claude_klabauter_no_klabauter_key_when_u
 
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    _write_manifest(repo_root, "claude-klabauter")
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    _write_manifest(repo_root, "agent-klabauter")
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
 
     monkeypatch.setattr(
         setup_mod, "_discover_klabauter_root", lambda repo_root, plugin_root: None
     )
 
-    setup_mod.register_claude_klabauter_root(claude_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
+    setup_mod.register_agent_klabauter_root(agent_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
 
     assert called["n"] is False
     out = capsys.readouterr().out
-    assert "repos.claude_klabauter" not in out
-    assert "repos.claude_klabauter" in out
-    assert "engine.working_repos.claude_klabauter" in out
+    assert "repos.agent_klabauter" not in out
+    assert "repos.agent_klabauter" in out
+    assert "engine.working_repos.agent_klabauter" in out
 
 
-def test_register_claude_klabauter_root_klabauter_identity_never_calls_discover(
+def test_register_agent_klabauter_root_klabauter_identity_never_calls_discover(
     setup_mod, tmp_path, monkeypatch, capsys
 ):
-    # AC3: the claude-klabauter branch is byte-identical -- exactly one key,
-    # neither claude_klabauter key, and _discover_klabauter_root is NEVER
+    # AC3: the agent-klabauter branch is byte-identical -- exactly one key,
+    # neither agent_klabauter key, and _discover_klabauter_root is NEVER
     # invoked on this path (the PM ruling that this user must never
     # encounter the dual-boot concept, asserted structurally).
     from coordinator_core.install import _shared
@@ -2737,32 +2790,32 @@ def test_register_claude_klabauter_root_klabauter_identity_never_calls_discover(
         return None
 
     monkeypatch.setattr(setup_mod, "_discover_klabauter_root", _spy_discover)
-    monkeypatch.setattr(setup_mod, "_discover_claude_klabauter_checkout", lambda repo_root: None)
+    monkeypatch.setattr(setup_mod, "_discover_agent_klabauter_checkout", lambda repo_root: None)
 
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    (repo_root / "AGENTS.md").write_text("# claude-klabauter — Agent Entry Point\n")
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    (repo_root / "AGENTS.md").write_text("# agent-klabauter — Agent Entry Point\n")
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
 
-    setup_mod.register_claude_klabauter_root(claude_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
+    setup_mod.register_agent_klabauter_root(agent_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
 
     assert called["n"] is False
     assert discover_called["n"] is False
     out = capsys.readouterr().out
     # Finding 5 (staff-eng C8 review): `engine.target` now precedes
-    # `repos.claude_klabauter` so a mid-loop failure leaves the safe
+    # `repos.agent_klabauter` so a mid-loop failure leaves the safe
     # target-without-mirror residue, not the false-positive
     # mirror-without-target one.
-    assert "--- Registration (engine-mirror): engine.target + repos.claude_klabauter ---" in out
-    assert "repos.claude_klabauter" not in out
-    assert "engine.working_repos.claude_klabauter" not in out
+    assert "--- Registration (engine-mirror): engine.target + repos.agent_klabauter ---" in out
+    assert "repos.agent_klabauter" not in out
+    assert "engine.working_repos.agent_klabauter" not in out
 
 
-def test_register_claude_klabauter_root_preserves_existing_valid_klabauter_value(
+def test_register_agent_klabauter_root_preserves_existing_valid_klabauter_value(
     setup_mod, tmp_path, monkeypatch, capsys
 ):
-    # AC4: an existing, valid repos.claude_klabauter value is preserved --
+    # AC4: an existing, valid repos.agent_klabauter value is preserved --
     # never replaced with a different (also valid) discovered path.
     from coordinator_core.install import _shared
 
@@ -2772,30 +2825,30 @@ def test_register_claude_klabauter_root_preserves_existing_valid_klabauter_value
 
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    _write_manifest(repo_root, "claude-klabauter")
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    _write_manifest(repo_root, "agent-klabauter")
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
 
     existing = tmp_path / "existing-klabauter"
     existing.mkdir()
     (existing / "coordinator_core").mkdir()
 
-    other_sibling = repo_root.parent / "claude-klabauter"
+    other_sibling = repo_root.parent / "agent-klabauter"
     other_sibling.mkdir()
     (other_sibling / "coordinator_core").mkdir()
 
     def _fake_ml_get(key, *, plugin_root=None, registry_dir=None):
-        if key == "repos.claude_klabauter":
+        if key == "repos.agent_klabauter":
             return str(existing)
         return ""
 
     monkeypatch.setattr(_shared, "ml_get", _fake_ml_get)
 
-    setup_mod.register_claude_klabauter_root(claude_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
+    setup_mod.register_agent_klabauter_root(agent_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
 
     assert called["n"] is False
     out = capsys.readouterr().out
-    assert f"repos.claude_klabauter {existing}" in out
+    assert f"repos.agent_klabauter {existing}" in out
     assert str(other_sibling) not in out
 
 
@@ -2814,46 +2867,46 @@ def _mirror_registration_run(setup_mod, tmp_path, monkeypatch, registry):
     monkeypatch.setattr(machine_resolver, "registry_get", lambda key, *a, **k: registry.get(key, ""))
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    _write_manifest(repo_root, "claude-klabauter")
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
-    clone = tmp_path / "claude-klabauter"
+    _write_manifest(repo_root, "agent-klabauter")
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
+    clone = tmp_path / "agent-klabauter"
     clone.mkdir()
     monkeypatch.setattr(setup_mod, "_discover_klabauter_root", lambda repo_root, plugin_root: str(clone))
     monkeypatch.setattr(setup_mod, "_git_current_branch", lambda path: "candidate")
-    setup_mod.register_claude_klabauter_root(claude_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
+    setup_mod.register_agent_klabauter_root(agent_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
     return clone, {a[2]: a[3] for a in sets if len(a) == 4 and a[1] == "set"}
 
 
-def test_register_claude_klabauter_root_registers_unset_publish_mirror(setup_mod, tmp_path, monkeypatch, capsys):
+def test_register_agent_klabauter_root_registers_unset_publish_mirror(setup_mod, tmp_path, monkeypatch, capsys):
     clone, written = _mirror_registration_run(setup_mod, tmp_path, monkeypatch, {})
-    assert written["publish.mirrors.claude_klabauter.path"] == str(clone)
-    assert written["publish.mirrors.claude_klabauter.track_ref"] == "origin/candidate"
-    assert written["publish.mirrors.claude_klabauter.owner"] == "claude-klabauter-em"
+    assert written["publish.mirrors.agent_klabauter.path"] == str(clone)
+    assert written["publish.mirrors.agent_klabauter.track_ref"] == "origin/candidate"
+    assert written["publish.mirrors.agent_klabauter.owner"] == "agent-klabauter-em"
 
 
-def test_register_claude_klabauter_root_leaves_differing_publish_mirror_with_advisory(
+def test_register_agent_klabauter_root_leaves_differing_publish_mirror_with_advisory(
     setup_mod, tmp_path, monkeypatch, capsys
 ):
     other = tmp_path / "elsewhere"
     other.mkdir()
     _, written = _mirror_registration_run(
-        setup_mod, tmp_path, monkeypatch, {"publish.mirrors.claude_klabauter.path": str(other)}
+        setup_mod, tmp_path, monkeypatch, {"publish.mirrors.agent_klabauter.path": str(other)}
     )
     out = capsys.readouterr().out
     assert not [k for k in written if k.startswith("publish.mirrors.")]
-    assert "[ADVISORY] publish.mirrors.claude_klabauter.path is" in out
+    assert "[ADVISORY] publish.mirrors.agent_klabauter.path is" in out
 
 
-def test_register_claude_klabauter_root_keeps_existing_mirror_owner(setup_mod, tmp_path, monkeypatch, capsys):
-    reg = {"publish.mirrors.claude_klabauter.owner": "someone-else"}
+def test_register_agent_klabauter_root_keeps_existing_mirror_owner(setup_mod, tmp_path, monkeypatch, capsys):
+    reg = {"publish.mirrors.agent_klabauter.owner": "someone-else"}
     clone, written = _mirror_registration_run(setup_mod, tmp_path, monkeypatch, reg)
-    assert written["publish.mirrors.claude_klabauter.path"] == str(clone)
-    assert "publish.mirrors.claude_klabauter.owner" not in written
+    assert written["publish.mirrors.agent_klabauter.path"] == str(clone)
+    assert "publish.mirrors.agent_klabauter.owner" not in written
 
 
 # ---------------------------------------------------------------------------
-# register_claude_klabauter_root / _unset_content_root_registration — persist the
+# register_agent_klabauter_root / _unset_content_root_registration — persist the
 # coordinator-claude root the run already resolved as `repos.content_root`,
 # last and only when unset (docs/reference/linux-cloud-dogfood-friction.md
 # F1). registry_get is patched on coordinator_core.machine_resolver via the
@@ -2862,7 +2915,7 @@ def test_register_claude_klabauter_root_keeps_existing_mirror_owner(setup_mod, t
 
 
 def _coordinator_claude_clone(tmp_path: Path) -> Path:
-    clone = tmp_path / "coordinator-claude"
+    clone = tmp_path / "agent-coordinator"
     (clone / ".claude-plugin").mkdir(parents=True)
     (clone / ".claude-plugin" / "plugin.json").write_text("{}", encoding="utf-8")
     (clone / "commands").mkdir()
@@ -2872,11 +2925,11 @@ def _coordinator_claude_clone(tmp_path: Path) -> Path:
 def _klabauter_repo(tmp_path: Path) -> Path:
     repo_root = tmp_path / "repo"
     repo_root.mkdir()
-    (repo_root / "AGENTS.md").write_text("# claude-klabauter — Agent Entry Point\n")
+    (repo_root / "AGENTS.md").write_text("# agent-klabauter — Agent Entry Point\n")
     return repo_root
 
 
-def test_register_claude_klabauter_root_appends_unset_content_root_anchor_last(
+def test_register_agent_klabauter_root_appends_unset_content_root_anchor_last(
     setup_mod, tmp_path, monkeypatch, capsys
 ):
     import coordinator_core.machine_resolver as mr
@@ -2884,42 +2937,42 @@ def test_register_claude_klabauter_root_appends_unset_content_root_anchor_last(
 
     monkeypatch.setattr(_shared, "resolve_machine_local_cli", lambda plugin_root: None)
     monkeypatch.setattr(mr, "registry_get", lambda key: None)
-    monkeypatch.setattr(setup_mod, "_discover_claude_klabauter_checkout", lambda repo_root: None)
+    monkeypatch.setattr(setup_mod, "_discover_agent_klabauter_checkout", lambda repo_root: None)
     clone = _coordinator_claude_clone(tmp_path)
     args = _override_args(setup_mod)
     args.coordinator_root = str(clone)
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
 
-    setup_mod.register_claude_klabauter_root(claude_klabauter_root, "test-source", _klabauter_repo(tmp_path), args)
+    setup_mod.register_agent_klabauter_root(agent_klabauter_root, "test-source", _klabauter_repo(tmp_path), args)
 
     out = capsys.readouterr().out
     assert (
         "--- Registration (engine-mirror): "
-        "engine.target + repos.claude_klabauter + repos.content_root ---"
+        "engine.target + repos.agent_klabauter + repos.content_root ---"
     ) in out
     assert f"machine-local set repos.content_root {clone}" in out
     assert "engine.working_repos" not in out.split("repos.content_root", 1)[1]
 
 
-def test_register_claude_klabauter_root_never_overwrites_a_set_content_root_anchor(
+def test_register_agent_klabauter_root_never_overwrites_a_set_content_root_anchor(
     setup_mod, tmp_path, monkeypatch, capsys
 ):
     import coordinator_core.machine_resolver as mr
     from coordinator_core.install import _shared
 
     monkeypatch.setattr(_shared, "resolve_machine_local_cli", lambda plugin_root: None)
-    monkeypatch.setattr(setup_mod, "_discover_claude_klabauter_checkout", lambda repo_root: None)
+    monkeypatch.setattr(setup_mod, "_discover_agent_klabauter_checkout", lambda repo_root: None)
     deliberate = str(tmp_path / "operator-chosen")
     monkeypatch.setattr(
         mr, "registry_get", lambda key: deliberate if key == "repos.content_root" else None
     )
     args = _override_args(setup_mod)
     args.coordinator_root = str(_coordinator_claude_clone(tmp_path))
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
 
-    setup_mod.register_claude_klabauter_root(claude_klabauter_root, "test-source", _klabauter_repo(tmp_path), args)
+    setup_mod.register_agent_klabauter_root(agent_klabauter_root, "test-source", _klabauter_repo(tmp_path), args)
 
     assert "repos.content_root" not in capsys.readouterr().out
 
@@ -3014,7 +3067,7 @@ def test_fresh_install_registers_the_resolved_root_as_content_root(
         pytest.fail(f"OperatorConfigError on a fresh install: {exc}")
 
 
-def test_upgrade_install_migrates_legacy_pointer_and_key_to_content_root(
+def test_upgrade_install_migrates_legacy_pointer_to_content_root(
     setup_mod, content_root_box, tmp_path, capsys
 ):
     from coordinator_core.content_root import CONTENT_ROOT_KEY, POINTER_NAME, read_content_root
@@ -3023,11 +3076,7 @@ def test_upgrade_install_migrates_legacy_pointer_and_key_to_content_root(
 
     clone = _coordinator_claude_clone(tmp_path)
     legacy_pointer = ".coordinator-content-root"  # private-name-ok: upgrade-box fixture
-    legacy_key = "repos.doe_claude"  # private-name-ok: upgrade-box fixture
     (content_root_box / legacy_pointer).write_text(str(clone) + "\n", encoding="utf-8")
-    (content_root_box / "registry.local.toml").write_text(
-        f"\"{legacy_key}\" = '{clone}'\n", encoding="utf-8"
-    )
     assert registry_get(CONTENT_ROOT_KEY) in ("", None)
 
     setup_mod.migrate_legacy_content_root()
@@ -3076,12 +3125,12 @@ def test_discover_klabauter_root_registry_value_wins_over_sibling(
     registry_hit.mkdir()
     (registry_hit / "coordinator_core").mkdir()
 
-    sibling = repo_root.parent / "claude-klabauter"
+    sibling = repo_root.parent / "agent-klabauter"
     sibling.mkdir()
     (sibling / "coordinator_core").mkdir()
 
     def _fake_ml_get(key, *, plugin_root=None, registry_dir=None):
-        if key == "repos.claude_klabauter":
+        if key == "repos.agent_klabauter":
             return str(registry_hit)
         return ""
 
@@ -3106,12 +3155,12 @@ def test_discover_klabauter_root_rejects_candidate_without_coordinator_core(
     bogus_registry_hit = tmp_path / "bogus-registry-hit"
     bogus_registry_hit.mkdir()  # exists, but no coordinator_core/ -- must be rejected
 
-    sibling = repo_root.parent / "claude-klabauter"
+    sibling = repo_root.parent / "agent-klabauter"
     sibling.mkdir()
     (sibling / "coordinator_core").mkdir()
 
     def _fake_ml_get(key, *, plugin_root=None, registry_dir=None):
-        if key == "repos.claude_klabauter":
+        if key == "repos.agent_klabauter":
             return str(bogus_registry_hit)
         return ""
 
@@ -3123,7 +3172,7 @@ def test_discover_klabauter_root_rejects_candidate_without_coordinator_core(
 
 
 def test_the_dev_clone_launcher_chain_is_gone_from_the_installer(setup_mod):
-    """The `claude-author` launcher chain and its flag are DoE's; claude-klabauter no
+    """The `claude-author` launcher chain and its flag are DoE's; agent-klabauter no
     longer installs or accepts them."""
     for name in ("install_claude_author_launcher_chain", "_CLAUDE_AUTHOR_CHAIN_STEPS"):
         assert not hasattr(setup_mod, name)
@@ -3137,19 +3186,19 @@ def test_run_health_probe_hard_inconclusive_does_not_gate_the_install(
 ):
     """A hard probe that could not MEASURE is not a failed install.
 
-    `claude-klabauter.warm.residency`'s reachability primitive is Windows-only, so on
+    `agent-klabauter.warm.residency`'s reachability primitive is Windows-only, so on
     every POSIX box running a warm server it is inconclusive by construction,
     with remediation "—". Treating that as a hard failure returned exit 94
     from a correct macOS install, permanently, for a reading nobody can make
     conclusive and nobody can act on.
     """
-    probe = tmp_path / "bin" / "claude-klabauter-doctor-probe.py"
+    probe = tmp_path / "bin" / "agent-klabauter-doctor-probe.py"
     probe.parent.mkdir(parents=True)
     probe.write_text("# fake probe\n")
     monkeypatch.setattr(
         setup_mod.subprocess, "run",
         _fake_probe_run(
-            ['{"name": "claude-klabauter.warm.residency", "status": "inconclusive", "severity": "hard",'
+            ['{"name": "agent-klabauter.warm.residency", "status": "inconclusive", "severity": "hard",'
              ' "detail": "reachability primitive is Windows-only", "remediation": "\\u2014"}'],
             1,
         ),
@@ -3158,7 +3207,7 @@ def test_run_health_probe_hard_inconclusive_does_not_gate_the_install(
 
     assert result is False
     err = capsys.readouterr().err
-    assert "claude-klabauter.warm.residency" in err
+    assert "agent-klabauter.warm.residency" in err
     assert "could not measure" in err
     assert "HARD-severity failure" not in err
 
@@ -3168,16 +3217,16 @@ def test_run_health_probe_hard_fail_still_gates_alongside_an_inconclusive(
 ):
     """Narrowing to "fail" must not swallow a real hard failure sitting
     beside an inconclusive one."""
-    probe = tmp_path / "bin" / "claude-klabauter-doctor-probe.py"
+    probe = tmp_path / "bin" / "agent-klabauter-doctor-probe.py"
     probe.parent.mkdir(parents=True)
     probe.write_text("# fake probe\n")
     monkeypatch.setattr(
         setup_mod.subprocess, "run",
         _fake_probe_run(
             [
-                '{"name": "claude-klabauter.warm.residency", "status": "inconclusive", "severity": "hard",'
+                '{"name": "agent-klabauter.warm.residency", "status": "inconclusive", "severity": "hard",'
                 ' "detail": "cannot tell", "remediation": "\\u2014"}',
-                '{"name": "claude-klabauter.root.resolve", "status": "fail", "severity": "hard",'
+                '{"name": "agent-klabauter.root.resolve", "status": "fail", "severity": "hard",'
                 ' "detail": "boom", "remediation": "fix it"}',
             ],
             1,
@@ -3587,8 +3636,8 @@ def test_install_warm_door_control_invocation_anchored_to_repo_root(setup_mod, t
 
     published = tmp_path / "published"
     published.mkdir()
-    claude_klabauter_checkout = tmp_path / "claude-klabauter-checkout"
-    claude_klabauter_checkout.mkdir()
+    agent_klabauter_checkout = tmp_path / "agent-klabauter-checkout"
+    agent_klabauter_checkout.mkdir()
     resolved = _FakeInstallEngineRoot("published", root=published)
     _patch_door_seams(
         monkeypatch, resolved=resolved, settings_home_dir=tmp_path / "settings-home",
@@ -3605,9 +3654,9 @@ def test_install_warm_door_control_invocation_anchored_to_repo_root(setup_mod, t
         ),
     )
 
-    setup_mod.install_warm_door(claude_klabauter_checkout, claude_klabauter_checkout, setup_mod.Args())
+    setup_mod.install_warm_door(agent_klabauter_checkout, agent_klabauter_checkout, setup_mod.Args())
 
-    assert seen_repo_roots == [claude_klabauter_checkout]
+    assert seen_repo_roots == [agent_klabauter_checkout]
 
 
 def test_install_warm_door_read_anchored_to_repo_root_not_engine_root(setup_mod, tmp_path, monkeypatch, capsys):
@@ -3615,7 +3664,7 @@ def test_install_warm_door_read_anchored_to_repo_root_not_engine_root(setup_mod,
     common dir (`op_latency._write_entry` resolves `repo_key` from the
     dispatch envelope's origin worktree), never to the engine root the
     dispatched op runs from. `read_door_route`'s `repo_root` kwarg must
-    therefore be THIS function's `repo_root` parameter (the claude-klabauter
+    therefore be THIS function's `repo_root` parameter (the agent-klabauter
     checkout) — never `engine_root` (the resolved, published mirror) —
     or the read lands in the wrong sink and a genuine PASS reports as
     `discriminator_unavailable`."""
@@ -3623,8 +3672,8 @@ def test_install_warm_door_read_anchored_to_repo_root_not_engine_root(setup_mod,
 
     published = tmp_path / "published"
     published.mkdir()
-    claude_klabauter_checkout = tmp_path / "claude-klabauter-checkout"
-    claude_klabauter_checkout.mkdir()
+    agent_klabauter_checkout = tmp_path / "agent-klabauter-checkout"
+    agent_klabauter_checkout.mkdir()
     resolved = _FakeInstallEngineRoot("published", root=published)
     _patch_door_seams(
         monkeypatch, resolved=resolved, settings_home_dir=tmp_path / "settings-home",
@@ -3640,9 +3689,9 @@ def test_install_warm_door_read_anchored_to_repo_root_not_engine_root(setup_mod,
         ),
     )
 
-    setup_mod.install_warm_door(claude_klabauter_checkout, claude_klabauter_checkout, setup_mod.Args())
+    setup_mod.install_warm_door(agent_klabauter_checkout, agent_klabauter_checkout, setup_mod.Args())
 
-    assert seen_repo_roots == [claude_klabauter_checkout]
+    assert seen_repo_roots == [agent_klabauter_checkout]
     assert seen_repo_roots != [published]
     out = capsys.readouterr().out
     assert "PASS [door]" in out
@@ -3699,7 +3748,7 @@ def test_install_warm_door_claims_the_bare_name(
 # does not gate another repo's release — DoE confirmed the manifest has
 # never once reached a published mirror, so a hard gate on it means every
 # coordinator-claude engine release can brick installs of a current-but-
-# older claude-klabauter checkout. If this is ever re-armed as a gate, it must gate on
+# older agent-klabauter checkout. If this is ever re-armed as a gate, it must gate on
 # a declared minimum plugin version, never on file presence/shape.
 # ---------------------------------------------------------------------------
 #
@@ -3737,7 +3786,7 @@ def test_check_governed_authoring_surfaces_manifest_well_formed_passes_and_names
     )
     _stub_coord_and_plugin_root(setup_mod, monkeypatch, plugin_root)
     args = setup_mod.Args()
-    setup_mod.check_governed_authoring_surfaces_manifest(Path("/repo/claude-klabauter"), args)  # must not raise
+    setup_mod.check_governed_authoring_surfaces_manifest(Path("/repo/agent-klabauter"), args)  # must not raise
     out = capsys.readouterr().out
     assert "PASS [soft] governed-authoring-surfaces manifest — 3 surface(s)" in out
 
@@ -3755,7 +3804,7 @@ def test_check_governed_authoring_surfaces_manifest_empty_list_is_a_real_answer_
     (plugin_root / "governed-authoring-surfaces.json").write_text("[]")
     _stub_coord_and_plugin_root(setup_mod, monkeypatch, plugin_root)
     args = setup_mod.Args()
-    setup_mod.check_governed_authoring_surfaces_manifest(Path("/repo/claude-klabauter"), args)  # must not raise
+    setup_mod.check_governed_authoring_surfaces_manifest(Path("/repo/agent-klabauter"), args)  # must not raise
     out = capsys.readouterr().out
     assert "PASS [soft] governed-authoring-surfaces manifest — 0 surface(s)" in out
 
@@ -3767,7 +3816,7 @@ def test_check_governed_authoring_surfaces_manifest_absent_warns_soft(
     plugin_root.mkdir()
     _stub_coord_and_plugin_root(setup_mod, monkeypatch, plugin_root)
     args = setup_mod.Args()
-    setup_mod.check_governed_authoring_surfaces_manifest(Path("/repo/claude-klabauter"), args)  # must not raise
+    setup_mod.check_governed_authoring_surfaces_manifest(Path("/repo/agent-klabauter"), args)  # must not raise
     out = capsys.readouterr().out
     assert "WARN [soft]" in out
     assert "absent at" in out
@@ -3783,7 +3832,7 @@ def test_check_governed_authoring_surfaces_manifest_unreadable_bad_json_warns_so
     (plugin_root / "governed-authoring-surfaces.json").write_text("{not valid json")
     _stub_coord_and_plugin_root(setup_mod, monkeypatch, plugin_root)
     args = setup_mod.Args()
-    setup_mod.check_governed_authoring_surfaces_manifest(Path("/repo/claude-klabauter"), args)  # must not raise
+    setup_mod.check_governed_authoring_surfaces_manifest(Path("/repo/agent-klabauter"), args)  # must not raise
     out = capsys.readouterr().out
     assert "WARN [soft]" in out
     assert "unreadable at" in out
@@ -3799,7 +3848,7 @@ def test_check_governed_authoring_surfaces_manifest_valid_json_not_a_list_warns_
     (plugin_root / "governed-authoring-surfaces.json").write_text(json.dumps({"a": "dict, not a list"}))
     _stub_coord_and_plugin_root(setup_mod, monkeypatch, plugin_root)
     args = setup_mod.Args()
-    setup_mod.check_governed_authoring_surfaces_manifest(Path("/repo/claude-klabauter"), args)  # must not raise
+    setup_mod.check_governed_authoring_surfaces_manifest(Path("/repo/agent-klabauter"), args)  # must not raise
     out = capsys.readouterr().out
     assert "WARN [soft]" in out
     assert "valid JSON but not a" in out
@@ -3815,7 +3864,7 @@ def test_check_governed_authoring_surfaces_manifest_list_with_non_string_entry_w
     (plugin_root / "governed-authoring-surfaces.json").write_text(json.dumps(["surface/one.md", 42]))
     _stub_coord_and_plugin_root(setup_mod, monkeypatch, plugin_root)
     args = setup_mod.Args()
-    setup_mod.check_governed_authoring_surfaces_manifest(Path("/repo/claude-klabauter"), args)  # must not raise
+    setup_mod.check_governed_authoring_surfaces_manifest(Path("/repo/agent-klabauter"), args)  # must not raise
     out = capsys.readouterr().out
     assert "WARN [soft]" in out
     assert "valid JSON but not a" in out
@@ -3828,7 +3877,7 @@ def test_check_governed_authoring_surfaces_manifest_unresolvable_plugin_root_war
 ):
     _stub_coord_and_plugin_root(setup_mod, monkeypatch, None)
     args = setup_mod.Args()
-    setup_mod.check_governed_authoring_surfaces_manifest(Path("/repo/claude-klabauter"), args)  # must not raise
+    setup_mod.check_governed_authoring_surfaces_manifest(Path("/repo/agent-klabauter"), args)  # must not raise
     out = capsys.readouterr().out
     assert "WARN [soft]" in out
     assert "could not resolve a plugin root" in out
@@ -3892,7 +3941,7 @@ def test_convert_editable_finder_converts_when_direct_url_names_the_root(
     finder-import line is rewritten to the plain absolute path."""
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
     site_packages = tmp_path / "site-packages"
-    package_root = tmp_path / "claude-klabauter"
+    package_root = tmp_path / "agent-klabauter"
     package_root.mkdir()
     pth = _make_editable_install(site_packages, package_root)
     _stub_purelib(setup_mod, monkeypatch, site_packages)
@@ -3966,7 +4015,7 @@ def test_convert_editable_finder_is_refused_by_the_machine_mutation_switch(
     kill switch set it stays byte-identical and the result names the skip."""
     monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
     site_packages = tmp_path / "site-packages"
-    package_root = tmp_path / "claude-klabauter"
+    package_root = tmp_path / "agent-klabauter"
     package_root.mkdir()
     pth = _make_editable_install(site_packages, package_root)
     before = pth.read_bytes()
@@ -3986,7 +4035,7 @@ def test_convert_editable_finder_refuses_a_root_the_dist_info_does_not_name(
     the installed one -- a pytest tmp dir -- the converter must leave the
     operator's `.pth` byte-identical and say why."""
     site_packages = tmp_path / "site-packages"
-    installed_root = tmp_path / "claude-klabauter"
+    installed_root = tmp_path / "agent-klabauter"
     installed_root.mkdir()
     pth = _make_editable_install(site_packages, installed_root)
     before = pth.read_bytes()
@@ -4007,7 +4056,7 @@ def test_convert_editable_finder_refuses_when_no_dist_info_is_present(
     """Fails closed: a finder `.pth` with no dist-info beside it is not an
     install this function can vouch for, so it is left alone."""
     site_packages = tmp_path / "site-packages"
-    package_root = tmp_path / "claude-klabauter"
+    package_root = tmp_path / "agent-klabauter"
     package_root.mkdir()
     pth = _make_editable_install(site_packages, package_root)
     import shutil as _shutil
@@ -4028,7 +4077,7 @@ def test_convert_editable_finder_is_idempotent_on_an_already_plain_pth(
     """A second install run reports `already plain-path` rather than
     rewriting the same bytes every time."""
     site_packages = tmp_path / "site-packages"
-    package_root = tmp_path / "claude-klabauter"
+    package_root = tmp_path / "agent-klabauter"
     package_root.mkdir()
     pth = _make_editable_install(site_packages, package_root)
     pth.write_text(str(package_root.resolve()) + "\n", encoding="utf-8")
@@ -4211,21 +4260,21 @@ def _no_engine_source(monkeypatch):
     monkeypatch.setattr(engine_root, "engine_source_root", lambda: None)
 
 
-def test_channel_is_main_without_claude_klabauter_or_doe(setup_mod, monkeypatch, tmp_path):
+def test_channel_is_main_without_agent_klabauter_or_doe(setup_mod, monkeypatch, tmp_path):
     _no_engine_source(monkeypatch)
     oss_coordinator = tmp_path / "coordinator-claude"
     (oss_coordinator / ".claude-plugin").mkdir(parents=True)
     assert setup_mod._authoring_tree_on_box(oss_coordinator) is None
 
 
-def test_channel_is_candidate_with_the_claude_klabauter_source_tree(setup_mod, monkeypatch, tmp_path):
+def test_channel_is_candidate_with_the_agent_klabauter_source_tree(setup_mod, monkeypatch, tmp_path):
     import coordinator_core.engine_root as engine_root
 
     monkeypatch.setattr(engine_root, "engine_source_root", lambda: str(tmp_path))
     assert "engine source tree" in setup_mod._authoring_tree_on_box(tmp_path / "absent")
 
 
-def test_a_registered_but_missing_claude_klabauter_tree_does_not_count(setup_mod, monkeypatch, tmp_path):
+def test_a_registered_but_missing_agent_klabauter_tree_does_not_count(setup_mod, monkeypatch, tmp_path):
     import coordinator_core.engine_root as engine_root
 
     monkeypatch.setattr(engine_root, "engine_source_root", lambda: str(tmp_path / "gone"))
@@ -4238,7 +4287,7 @@ def test_a_source_key_pointed_at_the_published_mirror_does_not_count(setup_mod, 
 
     import coordinator_core.engine_root as engine_root
 
-    mirror = tmp_path / "claude-klabauter"
+    mirror = tmp_path / "agent-klabauter"
     mirror.mkdir()
     fake_shim = types.SimpleNamespace(_ml_dir=lambda: None, _registry_value=lambda _dir, _key: str(mirror))
     monkeypatch.setattr(engine_root, "_load_shim", lambda: fake_shim)
@@ -4248,13 +4297,16 @@ def test_a_source_key_pointed_at_the_published_mirror_does_not_count(setup_mod, 
 
 def test_channel_is_candidate_with_the_doe_source_tree(setup_mod, monkeypatch, tmp_path):
     _no_engine_source(monkeypatch)
-    doe = tmp_path / "coordinator-content-repo"
+    doe = tmp_path / "DoE-claude"
     (doe / "coordinator" / "cockpit-contract").mkdir(parents=True)
     assert "DoE source tree" in setup_mod._authoring_tree_on_box(doe)
 
 
 class _CompleteReport:
     complete = True
+    forwarder_derivation_error = None
+    forwarder_missing: list = []
+    forwarder_unverified: list = []
 
 
 @pytest.mark.parametrize("forwarders_failed", [False, True])
@@ -4273,10 +4325,11 @@ def test_verify_settings_home_fails_when_the_forwarder_writer_failed(
     monkeypatch.setattr(settings_home_report, "format_report_lines", lambda _r: [])
     ensure_identity(tmp_path)
 
-    setup_mod.install_verify_settings_home(
+    failed = setup_mod.install_verify_settings_home(
         Path(__file__).resolve().parent.parent, forwarders_failed=forwarders_failed
     )
 
+    assert failed is forwarders_failed
     captured = capsys.readouterr()
     assert ("PASS [settings-home] complete" in captured.out) is not forwarders_failed
     assert ("FAIL bin/ forwarders" in captured.out) is forwarders_failed
@@ -4292,7 +4345,7 @@ def test_verify_settings_home_refuses_pass_without_box_identity(setup_mod, tmp_p
     monkeypatch.setattr(settings_home_report, "check_settings_home", lambda *_a: _CompleteReport())
     monkeypatch.setattr(settings_home_report, "format_report_lines", lambda _r: [])
 
-    setup_mod.install_verify_settings_home(Path(__file__).resolve().parent.parent)
+    assert setup_mod.install_verify_settings_home(Path(__file__).resolve().parent.parent) is False
 
     captured = capsys.readouterr()
     assert "PASS [settings-home] complete" not in captured.out
@@ -4300,40 +4353,129 @@ def test_verify_settings_home_refuses_pass_without_box_identity(setup_mod, tmp_p
     assert "is incomplete" in captured.err
 
 
-def _klabauter_setup_run(setup_mod, tmp_path, monkeypatch, capsys, with_claude_klabauter):
+_LEGACY_HOME = ".coordinator-claude-settings"
+_NEW_HOME = ".agent-coordinator-settings"
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _box_home(tmp_path, monkeypatch, *, legacy: bool, new: bool) -> Path:
+    home = tmp_path / "boxhome"
+    home.mkdir()
+    monkeypatch.setenv("CLAUDE_HOME", str(home))
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    for flag, name in ((legacy, _LEGACY_HOME), (new, _NEW_HOME)):
+        if flag:
+            (home / name).mkdir()
+            (home / name / "marker").write_text("x")
+    return home
+
+
+def _main_call_order() -> list:
+    tree = ast.parse(_SETUP_PY_PATH.read_text(encoding="utf-8"))
+    main_func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "main")
+    return [
+        n.func.id for n in ast.walk(main_func)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    ]
+
+
+def test_main_gives_a_fresh_box_the_legacy_directory_before_anything_writes_the_home():
+    calls = _main_call_order()
+    assert calls.index("ensure_settings_home_step_on_fresh_box") < calls.index("migrate_legacy_content_root")
+    assert calls.index("ensure_settings_home_step_on_fresh_box") < calls.index("register_agent_klabauter_root")
+
+
+def test_main_reports_the_unmoved_directory_after_the_install_steps():
+    calls = _main_call_order()
+    assert calls.index("report_unmoved_settings_home") > calls.index("install_verify_settings_home")
+
+
+def test_setup_gives_a_box_with_neither_directory_the_legacy_one(setup_mod, tmp_path, monkeypatch, capsys):
+    home = _box_home(tmp_path, monkeypatch, legacy=False, new=False)
+
+    setup_mod.ensure_settings_home_step_on_fresh_box(_AGENT_KLABAUTER_ROOT)
+
+    assert (home / _LEGACY_HOME).is_dir() and not (home / _NEW_HOME).exists()
+    assert f"CREATED [settings-home] {home / _LEGACY_HOME}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("legacy,new", [(True, False), (False, True)])
+def test_setup_creates_no_directory_on_a_box_that_holds_either(
+    setup_mod, tmp_path, monkeypatch, capsys, legacy, new
+):
+    home = _box_home(tmp_path, monkeypatch, legacy=legacy, new=new)
+
+    setup_mod.ensure_settings_home_step_on_fresh_box(_AGENT_KLABAUTER_ROOT)
+
+    assert (home / _LEGACY_HOME).exists() is legacy and (home / _NEW_HOME).exists() is new
+    assert "CREATED" not in capsys.readouterr().out
+
+
+def test_setup_reports_an_unmoved_directory_and_moves_nothing(setup_mod, tmp_path, monkeypatch, capsys):
+    from coordinator_core.install import install_root_scope
+
+    monkeypatch.setattr(install_root_scope, "redirected_install_reason", lambda: None)
+    home = _box_home(tmp_path, monkeypatch, legacy=True, new=False)
+
+    setup_mod.report_unmoved_settings_home(_AGENT_KLABAUTER_ROOT)
+
+    out = capsys.readouterr().out
+    assert "settings home not moved" in out and str(home / _LEGACY_HOME) in out
+    assert "settings_home_cutover check" in out and "settings_home_cutover apply" in out
+    assert (home / _LEGACY_HOME / "marker").is_file() and not (home / _NEW_HOME).exists()
+
+
+def test_setup_reports_nothing_for_a_redirected_install_or_a_moved_box(setup_mod, tmp_path, monkeypatch, capsys):
+    from coordinator_core.install import install_root_scope
+
+    home = _box_home(tmp_path, monkeypatch, legacy=True, new=False)
+    monkeypatch.setattr(install_root_scope, "redirected_install_reason", lambda: "sandbox")
+    setup_mod.report_unmoved_settings_home(_AGENT_KLABAUTER_ROOT)
+    assert "not moved" not in capsys.readouterr().out
+
+    monkeypatch.setattr(install_root_scope, "redirected_install_reason", lambda: None)
+    (home / _LEGACY_HOME / "marker").unlink()
+    (home / _LEGACY_HOME).rmdir()
+    (home / _NEW_HOME).mkdir()
+    (home / _NEW_HOME / "marker").write_text("x")
+    setup_mod.report_unmoved_settings_home(_AGENT_KLABAUTER_ROOT)
+    assert capsys.readouterr().out == ""
+
+
+def _klabauter_setup_run(setup_mod, tmp_path, monkeypatch, capsys, with_agent_klabauter):
     from coordinator_core.install import _shared
 
     monkeypatch.setattr(_shared, "resolve_machine_local_cli", lambda plugin_root: None)
     monkeypatch.setattr(setup_mod.subprocess, "run", lambda *a, **k: None)
-    repo_root = tmp_path / "claude-klabauter"
+    repo_root = tmp_path / "agent-klabauter"
     repo_root.mkdir()
-    (repo_root / "AGENTS.md").write_text("# claude-klabauter — Agent Entry Point\n")
-    if with_claude_klabauter:
-        mk = tmp_path / "claude-klabauter" / "docs" / "install"
+    (repo_root / "AGENTS.md").write_text("# agent-klabauter — Agent Entry Point\n")
+    if with_agent_klabauter:
+        mk = tmp_path / "agent-klabauter" / "docs" / "install"
         mk.mkdir(parents=True)
         (mk / "agent-install-manifest.json").write_text(
-            json.dumps({"repo_id": setup_mod._CLAUDE_KLABAUTER_MANIFEST_REPO_ID})
+            json.dumps({"repo_id": setup_mod._AGENT_KLABAUTER_MANIFEST_REPO_ID})
         )
-    setup_mod.register_claude_klabauter_root(repo_root, "test-source", repo_root, _override_args(setup_mod))
+    setup_mod.register_agent_klabauter_root(repo_root, "test-source", repo_root, _override_args(setup_mod))
     return capsys.readouterr().out
 
 
-def test_klabauter_install_registers_claude_klabauter_when_sibling_checkout(
+def test_klabauter_install_registers_agent_klabauter_when_sibling_checkout(
     setup_mod, tmp_path, monkeypatch, capsys
 ):
-    out = _klabauter_setup_run(setup_mod, tmp_path, monkeypatch, capsys, with_claude_klabauter=True)
-    assert "repos.claude_klabauter" in out
-    assert "engine.working_repos.claude_klabauter" not in out
+    out = _klabauter_setup_run(setup_mod, tmp_path, monkeypatch, capsys, with_agent_klabauter=True)
+    assert "repos.agent_klabauter" in out
+    assert "engine.working_repos.agent_klabauter" not in out
 
 
-def test_klabauter_install_without_claude_klabauter_checkout_skips_claude_klabauter(
+def test_klabauter_install_without_agent_klabauter_checkout_skips_agent_klabauter(
     setup_mod, tmp_path, monkeypatch, capsys
 ):
     import coordinator_core.engine_root as er
 
     monkeypatch.setattr(er, "engine_source_root", lambda *a, **k: None)
-    out = _klabauter_setup_run(setup_mod, tmp_path, monkeypatch, capsys, with_claude_klabauter=False)
-    assert "repos.claude_klabauter" not in out
+    out = _klabauter_setup_run(setup_mod, tmp_path, monkeypatch, capsys, with_agent_klabauter=False)
+    assert "repos.agent_klabauter" not in out
 
 
 def test_symbols_hint_prints_example_retrieval_repo_line_when_symbol_extract_absent(
@@ -4377,16 +4519,16 @@ def test_check_target_label_names_each_identity(setup_mod, tmp_path):
 
 def test_check_remediation_on_authoring_names_published_root_setup(setup_mod, tmp_path):
     msg = setup_mod.check_failure_remediation(
-        setup_mod.IDENTITY_AUTHORING, tmp_path, lambda key: "/pub/claude-klabauter"
+        setup_mod.IDENTITY_AUTHORING, tmp_path, lambda key: "/pub/agent-klabauter"
     )
-    assert str(Path("/pub/claude-klabauter") / "scripts" / "setup.py") in msg
+    assert str(Path("/pub/agent-klabauter") / "scripts" / "setup.py") in msg
     assert "clear at publication" in msg
     assert "re-run scripts/setup.py" not in msg
 
 
 def test_check_remediation_on_authoring_without_registered_published_root(setup_mod, tmp_path):
     msg = setup_mod.check_failure_remediation(setup_mod.IDENTITY_AUTHORING, tmp_path, lambda key: None)
-    assert "repos.claude_klabauter unset" in msg
+    assert "repos.agent_klabauter unset" in msg
     assert "re-run scripts/setup.py" not in msg
 
 
@@ -4417,7 +4559,7 @@ def test_run_check_prints_target_and_published_remediation_on_failure(
     assert failed and "re-run scripts/setup.py" not in failed[0]
 
 
-def _run_check_with_profile(setup_mod, monkeypatch, profile, fleet_items):
+def _run_check_with_profile(setup_mod, monkeypatch, profile, fleet_items, **run_check_kwargs):
     from coordinator_core import machine_profile as mp
     from coordinator_core.install import fleet_test_env, setup_check
 
@@ -4435,7 +4577,7 @@ def _run_check_with_profile(setup_mod, monkeypatch, profile, fleet_items):
 
     monkeypatch.setattr(fleet_test_env, "fleet_test_env_items", _fleet)
     root = Path(__file__).resolve().parent.parent
-    return setup_mod.run_check(root), calls, root
+    return setup_mod.run_check(root, **run_check_kwargs), calls, root
 
 
 def test_run_check_author_prints_fleet_fail_line_and_exits_1(setup_mod, monkeypatch, capsys):
@@ -4449,6 +4591,31 @@ def test_run_check_author_prints_fleet_fail_line_and_exits_1(setup_mod, monkeypa
     assert calls == [(root / "coordinator" / "bin", sys.executable, False)]
 
 
+def test_skip_fleet_test_env_flag_reaches_run_check_and_needs_check(setup_mod, monkeypatch, capsys):
+    from coordinator_core.install import setup_check
+
+    assert setup_mod.parse_args(["--i-am-agent", "--check", "--skip-fleet-test-env"]).skip_fleet_test_env is True
+    assert setup_mod.parse_args(["--i-am-agent", "--check"]).skip_fleet_test_env is False
+    for refused in (["--i-am-agent", "--skip-fleet-test-env"], ["--i-am-agent", "--register-only", "--skip-fleet-test-env"]):
+        with pytest.raises(setup_mod.ArgError, match="--skip-fleet-test-env requires --check"):
+            setup_mod.parse_args(refused)
+
+    seen = []
+    with monkeypatch.context() as patched:
+        patched.setattr(setup_mod, "run_check", lambda root, **kw: seen.append(kw) or 0)
+        patched.setattr(setup_mod, "install_foreign_hosts", lambda *a, **k: 0)
+        patched.setattr(setup_mod, "check_device_enrolment", lambda *a, **k: 0)
+        assert setup_mod.main(["--i-am-agent", "--check", "--skip-fleet-test-env"]) == 0
+        assert setup_mod.main(["--i-am-agent", "--check"]) == 0
+    assert seen == [{"skip_fleet_test_env": True}, {"skip_fleet_test_env": False}]
+
+    bad = setup_check.CheckItem("fleet-test-env:doe", False, "missing: yaml")
+    rc, calls, _root = _run_check_with_profile(setup_mod, monkeypatch, "author", [bad], skip_fleet_test_env=True)
+    assert rc == 0 and calls == [] and "fleet-test-env" not in capsys.readouterr().out
+    rc, calls, _root = _run_check_with_profile(setup_mod, monkeypatch, "author", [bad])
+    assert rc == 1 and len(calls) == 1 and "fleet-test-env:doe" in capsys.readouterr().out
+
+
 def test_run_check_consumer_prints_no_fleet_line_and_skips_the_walk(setup_mod, monkeypatch, capsys):
     from coordinator_core.install import setup_check
 
@@ -4460,7 +4627,7 @@ def test_run_check_consumer_prints_no_fleet_line_and_skips_the_walk(setup_mod, m
     assert calls == []
 
 
-def test_main_install_fails_on_author_fleet_fail_with_install_true(setup_mod, monkeypatch, tmp_path, capsys):
+def test_main_install_warns_never_fails_on_author_fleet_fail_with_install_true(setup_mod, monkeypatch, tmp_path, capsys):
     from coordinator_core import machine_profile as mp
     from coordinator_core.install import fleet_test_env, setup_check
 
@@ -4478,12 +4645,13 @@ def test_main_install_fails_on_author_fleet_fail_with_install_true(setup_mod, mo
 
     monkeypatch.setattr(fleet_test_env, "fleet_test_env_items", _fleet)
     order = []
-    monkeypatch.setattr(setup_mod, "register_claude_klabauter_root", lambda root, *a, **k: order.append("register") or root)
-    monkeypatch.setattr(setup_mod, "write_environment_import", lambda *a, **k: order.append("env"))
-    assert setup_mod.main(["--i-am-agent"]) == 1
-    assert order == ["register", "env"]
+    monkeypatch.setattr(setup_mod, "register_agent_klabauter_root", lambda root, *a, **k: order.append("register") or root)
+    assert setup_mod.main(["--i-am-agent"]) == 0
+    assert order == ["register"]
     assert calls == [(sys.executable, True)]
-    assert "FAIL [fleet-test-env:doe] missing: yaml" in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "WARN [fleet-test-env:doe] missing: yaml" in captured.out
+    assert "FAIL [fleet-test-env" not in captured.out + captured.err
 
 
 def test_statusline_absence_passes_but_a_stale_or_unresolvable_command_still_fails(setup_mod, tmp_path):
@@ -4506,7 +4674,7 @@ def test_main_register_only_exits_nonzero_when_forwarders_missing(setup_mod, mon
     monkeypatch.setattr(setup_mod, "provision_deps", lambda *a, **k: pytest.fail("provisioned"))
     monkeypatch.setattr(setup_mod, "resolve_python", lambda: "/usr/bin/python3")
     monkeypatch.setattr(setup_mod, "derive_deps", lambda _p: (["dep==1"], ["dep"]))
-    monkeypatch.setattr(setup_mod, "register_claude_klabauter_root", lambda root, *a, **k: root)
+    monkeypatch.setattr(setup_mod, "register_agent_klabauter_root", lambda root, *a, **k: root)
     monkeypatch.setattr(setup_mod, "offer_warm_opt_in", lambda *a, **k: None)
     monkeypatch.setattr(setup_mod, "verify_coordinator_core_importable", lambda *a, **k: None)
     monkeypatch.setattr(setup_mod, "check_dialect_guard_armed", lambda *a, **k: None)
@@ -4524,7 +4692,7 @@ def test_main_register_only_exits_nonzero_when_forwarders_missing(setup_mod, mon
 
 
 def _f20_box(setup_mod, monkeypatch, tmp_path, *, evidence=True):
-    """A DoE box: sentinel-bearing DoE tree plus a sibling OSS `coordinator-claude` clone."""
+    """A DoE box: sentinel-bearing DoE tree plus a sibling OSS `agent-coordinator` clone."""
     doe = tmp_path / "DoE-tree"
     (doe / "coordinator").mkdir(parents=True)
     (doe / ".coordinator-dev-repo").write_text("", encoding="utf-8")
@@ -4613,13 +4781,13 @@ def test_f20_no_flag_install_keeps_candidate_and_registers_the_doe_tree(
     _no_engine_source(monkeypatch)
     monkeypatch.setattr(_shared, "resolve_machine_local_cli", lambda plugin_root: None)
     monkeypatch.setattr(mr, "registry_get", lambda key: None)
-    monkeypatch.setattr(setup_mod, "_discover_claude_klabauter_checkout", lambda repo_root: None)
+    monkeypatch.setattr(setup_mod, "_discover_agent_klabauter_checkout", lambda repo_root: None)
     repo_root, doe, oss = _f20_box(setup_mod, monkeypatch, tmp_path)
-    (repo_root / "AGENTS.md").write_text("# claude-klabauter — Agent Entry Point\n")
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    claude_klabauter_root.mkdir()
+    (repo_root / "AGENTS.md").write_text("# agent-klabauter — Agent Entry Point\n")
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    agent_klabauter_root.mkdir()
 
-    setup_mod.register_claude_klabauter_root(claude_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
+    setup_mod.register_agent_klabauter_root(agent_klabauter_root, "test-source", repo_root, _override_args(setup_mod))
 
     out = capsys.readouterr().out
     assert "engine channel: candidate" in out
@@ -4681,13 +4849,11 @@ def test_f21_stale_repair_leaves_deliberate_values_alone(setup_mod, monkeypatch,
 
 def test_refresh_group_em_home_states_arming_is_post_install(setup_mod, monkeypatch, tmp_path, capsys):
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
-    hooks = tmp_path / "plugin" / "hooks" / "scripts"
-    hooks.mkdir(parents=True)
-    (hooks / "_gem_home.py").write_text(
-        "def ensure_home(refresh=False):\n    return 'HOME'\n", encoding="utf-8"
+    from coordinator_core.group_em import gem_home
+
+    monkeypatch.setattr(
+        gem_home, "ensure_home_report", lambda refresh=False: {"home": "HOME", "seed": "refreshed"}
     )
-    monkeypatch.setattr(setup_mod, "_resolve_coordinator_claude_root", lambda *a, **k: (tmp_path, None))
-    monkeypatch.setattr(setup_mod, "_resolve_plugin_root_for_machine_local", lambda *a, **k: tmp_path / "plugin")
 
     setup_mod.refresh_group_em_home(tmp_path, None)
 
@@ -4745,13 +4911,13 @@ def test_install_box_identity_mints_once_and_never_rewrites(setup_mod, tmp_path,
     from coordinator_core.group_em.box_registry import local_box_id
 
     monkeypatch.setattr(box_registry, "settings_home", lambda: tmp_path)
-    claude_klabauter_root = Path(__file__).resolve().parent.parent
-    setup_mod.install_box_identity(claude_klabauter_root)
+    agent_klabauter_root = Path(__file__).resolve().parent.parent
+    setup_mod.install_box_identity(agent_klabauter_root)
     minted = local_box_id(tmp_path)
     assert minted.startswith("box-")
     assert minted in capsys.readouterr().out
 
-    setup_mod.install_box_identity(claude_klabauter_root)
+    setup_mod.install_box_identity(agent_klabauter_root)
     assert local_box_id(tmp_path) == minted
 
 
@@ -4801,7 +4967,7 @@ def test_content_root_naming_a_coordinator_dir_is_not_stripped(setup_mod, monkey
 
 
 def _discovery_box(setup_mod, monkeypatch, tmp_path, merged):
-    engine_tree = tmp_path / "claude-klabauter"
+    engine_tree = tmp_path / "agent-klabauter"
     engine_tree.mkdir()
     monkeypatch.setattr("coordinator_core.machine_resolver.merged_flat_registry", lambda: dict(merged))
     monkeypatch.setattr(setup_mod, "resolve_repo_identity", lambda _r: setup_mod.IDENTITY_AUTHORING)
@@ -4809,13 +4975,13 @@ def _discovery_box(setup_mod, monkeypatch, tmp_path, merged):
     return engine_tree, writes
 
 
-def test_install_repo_discovery_seeds_unset_claude_klabauter_source_path(setup_mod, monkeypatch, tmp_path):
+def test_install_repo_discovery_seeds_unset_agent_klabauter_source_path(setup_mod, monkeypatch, tmp_path):
     engine_tree, writes = _discovery_box(setup_mod, monkeypatch, tmp_path, {})
     setup_mod.install_repo_discovery(engine_tree, engine_tree, setup_mod.Args(), write=writes.__setitem__)
     assert writes.get("plugin.mirrors.project-makima.source_path") == str(engine_tree)
 
 
-def test_install_repo_discovery_never_overwrites_set_claude_klabauter_source_path(setup_mod, monkeypatch, tmp_path):
+def test_install_repo_discovery_never_overwrites_set_agent_klabauter_source_path(setup_mod, monkeypatch, tmp_path):
     engine_tree, writes = _discovery_box(
         setup_mod, monkeypatch, tmp_path,
         {"plugin.mirrors.project-makima.source_path": str(tmp_path / "elsewhere")},
@@ -4824,7 +4990,7 @@ def test_install_repo_discovery_never_overwrites_set_claude_klabauter_source_pat
     assert "plugin.mirrors.project-makima.source_path" not in writes
 
 
-def test_install_repo_discovery_does_not_seed_claude_klabauter_source_path_from_a_mirror_clone(setup_mod, monkeypatch, tmp_path):
+def test_install_repo_discovery_does_not_seed_agent_klabauter_source_path_from_a_mirror_clone(setup_mod, monkeypatch, tmp_path):
     engine_tree, writes = _discovery_box(setup_mod, monkeypatch, tmp_path, {})
     monkeypatch.setattr(setup_mod, "resolve_repo_identity", lambda _r: setup_mod.IDENTITY_MIRROR)
     setup_mod.install_repo_discovery(engine_tree, engine_tree, setup_mod.Args(), write=writes.__setitem__)
@@ -4855,3 +5021,47 @@ def test_deps_only_does_not_install_an_invocation_local_engine(setup_mod, monkey
     assert setup_mod.main(["--deps-only", "--i-am-agent"]) == 1
     assert calls == []
     assert "shared editable package" in capsys.readouterr().err
+
+
+def test_device_check_reports_a_timeout_as_timeout_and_a_failed_exit_as_fail(monkeypatch, capsys):
+    import subprocess
+
+    setup_mod = _load_setup_module()
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    monkeypatch.setattr(setup_mod, "_device_child_env", lambda *a, **k: {})
+
+    def expired(*a, **k):
+        raise subprocess.TimeoutExpired(cmd="x", timeout=k["timeout"])
+
+    monkeypatch.setattr(setup_mod.subprocess, "run", expired)
+    assert setup_mod.check_device_enrolment(Path("/nonexistent"), "py") == 1
+    err = capsys.readouterr().err
+    assert "TIMEOUT [unimatrix-device]" in err and f"{setup_mod.DEVICE_CHECK_TIMEOUT_S}s" in err
+    assert "FAIL [unimatrix-device]" not in err and "PASS" not in err
+
+    monkeypatch.setattr(setup_mod.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=7))
+    assert setup_mod.check_device_enrolment(Path("/nonexistent"), "py") == 1
+    err = capsys.readouterr().err
+    assert "FAIL [unimatrix-device]" in err and "TIMEOUT" not in err
+
+
+def test_device_enrol_reports_a_timeout_as_timeout_and_a_failed_exit_as_fail(monkeypatch, capsys):
+    import subprocess
+
+    setup_mod = _load_setup_module()
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    monkeypatch.setattr(setup_mod, "_device_child_env", lambda *a, **k: {})
+
+    def expired(*a, **k):
+        raise subprocess.TimeoutExpired(cmd="x", timeout=k["timeout"])
+
+    monkeypatch.setattr(setup_mod.subprocess, "run", expired)
+    assert setup_mod.enroll_device_in_unimatrix(Path("/nonexistent"), "py") is False
+    err = capsys.readouterr().err
+    assert "TIMEOUT [unimatrix-device]" in err and f"{setup_mod.DEVICE_ENROLL_TIMEOUT_S}s" in err
+    assert "FAIL [unimatrix-device]" not in err
+
+    monkeypatch.setattr(setup_mod.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=7))
+    assert setup_mod.enroll_device_in_unimatrix(Path("/nonexistent"), "py") is False
+    err = capsys.readouterr().err
+    assert "FAIL [unimatrix-device]" in err and "TIMEOUT" not in err

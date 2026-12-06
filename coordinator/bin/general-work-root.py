@@ -4,7 +4,7 @@
 Verbs: `path`, `ensure` (creates the root, converges the coordinator-repo tree, commits only the
 paths it seeded); `--json` emits {"root", "exists", "git"}. Exit 3 on a refused root (prints the
 conflict and names the override key), exit 2 when the `_general_work` implementation is unresolvable.
-Authored in claude-klabauter; DoE consumes it. `coordinator_core.install.general_work_ensure` loads this file
+Authored in agent-klabauter; DoE consumes it. `coordinator_core.install.general_work_ensure` loads this file
 and calls `main(["ensure", "--json"])`.
 """
 import argparse

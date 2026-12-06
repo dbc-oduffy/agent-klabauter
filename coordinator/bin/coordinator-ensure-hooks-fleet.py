@@ -46,7 +46,7 @@ if _LIB_DIR not in sys.path:
 # published-mirror consumer puts bin/ at the repo root (not
 # <root>/coordinator/bin, as our tree and klabauter's do), so a fixed
 # "two dirname() hops up" walk resolves one level ABOVE the mirror root and
-# finds nothing there. Reuses cc_invoke._resolve_claude_klabauter_root -- the same
+# finds nothing there. Reuses cc_invoke._resolve_agent_klabauter_root -- the same
 # idiom coordinator-invoke.py already uses (env/pointer-file/registry
 # ladder, terminal self-location fallback) -- rather than a third
 # root-resolution scheme.

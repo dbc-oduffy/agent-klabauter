@@ -104,6 +104,22 @@ def test_attach_engine_fills_each_span_from_one_read(monkeypatch, tmp_path):
     assert [c.engine_s for c in out] == [0.1, 0.4]
 
 
+def test_attach_engine_reads_the_serving_mirrors_telemetry(monkeypatch, tmp_path):
+    from coordinator_core import engine_root
+    from coordinator_core.warm import telemetry
+
+    mirror = tmp_path / "mirror"
+    path = tmp_path / "request-telemetry.jsonl"
+    rows = [_row("mine", 10.0, 11.0, 100.0), _row("peer", 20.0, 21.0, 1.0)]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    monkeypatch.setattr(engine_root, "published_engine_mirror_path", lambda: str(mirror))
+    monkeypatch.setattr(telemetry, "flush_requests", lambda engine_root=None: None)
+    monkeypatch.setattr(telemetry, "request_telemetry_path",
+                        lambda engine_root=None: path if engine_root == mirror else tmp_path / "absent.jsonl")
+    [out] = pa.attach_engine([_cost(t_start=9.0, t_end=12.0)], "mine")
+    assert out.engine_s == 0.1
+
+
 def test_the_unattributed_line_is_total_minus_the_listed_spans():
     line = pa.unattributed_line("round", _cost(cpu_total=10.0, spawns=20), 4.0, 5, True)
     assert line == "  [timing] round: unattributed cpu_total=6.000s spawns=15"

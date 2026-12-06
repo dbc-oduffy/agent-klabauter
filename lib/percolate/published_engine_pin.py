@@ -1,10 +1,8 @@
 """Resolve the engine commit a DoE plugin round pins from the last published stamp.
 
-The newest `[source-head <sha>]`-stamped commit reachable from the engine
-mirror's published ref names the engine commit that klabauter round ran
-from. Trust premise: the stamp is honest only once
-docs/plans/2026-09-30-publish-round-stamps-the-tree-it-copied.md lands and
-percolate-round stamps its round-start pin.
+The newest commit reachable from the engine mirror's published ref carrying a
+round-written stamp (`published_stamp`) names the engine commit that klabauter
+round ran from; a subject-only stamp is skipped.
 
 Never reads the mirror's HEAD, never fetches, never falls back to the
 engine's working HEAD. At most two read-only git spawns per call.
@@ -15,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from coordinator_core.git.git_state import parse_source_sha_suffix
+from coordinator_core.git.git_state import published_stamp
 from coordinator_core.git.run import GitResult, run_git
 
 _STAMP_WALK_LIMIT = 50
@@ -49,7 +47,7 @@ def resolve_published_engine_pin(
         mirror_root,
         "log",
         f"--max-count={_STAMP_WALK_LIMIT}",
-        "--format=%H%x00%s",
+        "--format=%x1e%H%x00%B",
         published_ref,
         "--",
     )
@@ -58,13 +56,14 @@ def resolve_published_engine_pin(
             f"{published_ref} does not resolve in mirror {mirror_root}; "
             "fetch or push the engine mirror's release channel."
         )
-    for line in log.stdout.splitlines():
-        commit, sep, subject = line.partition("\x00")
+    for record in log.stdout.split("\x1e"):
+        commit, sep, message = record.strip().partition("\x00")
         if not sep:
             continue
-        hex_sha = parse_source_sha_suffix(subject)
-        if hex_sha is None:
+        stamp = published_stamp(message)
+        if stamp is None:
             continue
+        hex_sha = stamp.source_head
         check = _git(
             engine_toplevel,
             "rev-parse",

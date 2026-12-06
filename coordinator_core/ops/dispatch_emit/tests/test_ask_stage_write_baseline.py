@@ -259,13 +259,26 @@ def test_env_injected_autocrlf_takes_the_spawn_path(tmp_path: Path, git_spawns, 
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_filter_and_text_auto_paths_share_one_spawn_and_never_refuse(tmp_path: Path, git_spawns) -> None:
-    root, base, _ = _real_repo(tmp_path, attrs="f.txt filter=nothing\ng.txt text=auto\n")
-    assert ask_stage._run_base_blobs(root, base, ["f.txt", "g.txt"]) == {
-        "f.txt": blob_sha(b"a\nb\n"),
-        "g.txt": blob_sha(b"a\nb\n"),
+@pytest.mark.parametrize("autocrlf", ["false", "true"])
+def test_filter_and_text_auto_paths_share_one_spawn_and_never_refuse(
+    tmp_path: Path, git_spawns, autocrlf: str,
+) -> None:
+    root, base, git = _real_repo(tmp_path, attrs="f.txt filter=nothing\ng.txt text=auto\n")
+    git("config", "core.autocrlf", autocrlf)
+    paths = ["f.txt", "g.txt"]
+    expected = {
+        path: blob_sha(subprocess.run(
+            ["git", "cat-file", "--filters", f"{base}:{path}"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout)
+        for path in paths
     }
-    assert len(git_spawns) == 1
+    assert git_spawns == []
+    assert ask_stage._run_base_blobs(root, base, paths) == expected
+    assert git_spawns == [["cat-file", "--batch", "--filters"]]
 
 
 def test_refire_whose_run_base_cannot_be_read_refuses_by_name(tmp_path: Path) -> None:
@@ -344,6 +357,36 @@ def test_stage_of_a_halted_run_keeps_the_prior_baseline(tmp_path: Path, base_rep
     m = stage(tmp_path, run_id="r3", sizing_rel=SIZING_REL, writes=["pkg/a.py", "pkg/new.py"])
     assert m.write_baseline["pkg/a.py"] == "0" * 40
     assert m.write_baseline["pkg/new.py"] is None
+
+
+@pytest.mark.parametrize("damaged", ["source", "prior"])
+def test_refire_refuses_owned_drift_with_a_damaged_manifest(tmp_path: Path, damaged: str) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_withheld_index
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_stage_kept_review_hunks import (
+        HUNKS, KEPT_RUN, _halt_holding, _plan, _record, _stage,
+    )
+
+    _plan(tmp_path)
+    recorded = _record(tmp_path, KEPT_RUN)
+    source = ask_stage.record_dir(tmp_path, KEPT_RUN)
+    prior = ask_stage.record_dir(tmp_path, "older-run")
+    prior.mkdir(parents=True)
+    (prior / "run.json").write_text("{}", encoding="utf-8")
+    damaged_record = source if damaged == "source" else prior
+    (damaged_record / "manifest.json").write_text('{"rows": null}', encoding="utf-8")
+    (source / "run.json").write_text('{"resumed_from": "older-run"}', encoding="utf-8")
+
+    owned = HUNKS[1]
+    _halt_holding(tmp_path, "halted-peer", owned)
+    halted_withheld_index.add_run(tmp_path, "halted-peer", [owned])
+    changed = b"unexplained owned edit\n"
+    (tmp_path / owned).write_bytes(changed)
+
+    reply = _stage(tmp_path)
+
+    assert reply["error"].startswith("kept-hunks-drifted:")
+    assert f"{owned} (recorded {recorded[owned]})" in reply["error"]
+    assert (tmp_path / owned).read_bytes() == changed
 
 
 @pytest.mark.spawns_process
@@ -426,3 +469,55 @@ def test_adopts_stranded_flag_is_deterministic() -> None:
     assert not f({"authorization": {"source": "pm", "rationale": "stranded"}})
     assert not f({"title": "adopt stranded work"})
     assert not f(None)
+
+
+def test_preimages_freeze_the_pre_mutation_view_for_fresh_paths(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("pre-mutation\n", encoding="utf-8", newline="\n")
+    frozen = ask_stage._freeze_write_preimages(tmp_path, None, None, ["a.py", "new.py"])
+    # stage-owned mutations after the freeze: a rewrite of a pre-existing path, a creation
+    (tmp_path / "a.py").write_text("stage rewrote it\n", encoding="utf-8", newline="\n")
+    (tmp_path / "new.py").write_text("stage created it\n", encoding="utf-8", newline="\n")
+    rows = [ManifestRow("C1", "executor", "sonnet", "b.md", ("a.py", "new.py"), 0)]
+    assert ask_stage._stage_write_baseline(tmp_path, rows, preimages=frozen) == {
+        "a.py": blob_sha(b"pre-mutation\n"), "new.py": None,
+    }
+
+
+def test_preimages_never_override_the_refire_run_base(tmp_path: Path, base_repo) -> None:
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "extra.py").write_text("first fire output\n", encoding="utf-8", newline="\n")
+    rec = _halt(tmp_path, "r1", {"pkg/a.py": None}, BASE)
+    rows = [ManifestRow("C1", "executor", "sonnet", "b.md", ("pkg/extra.py",), 0)]
+    preimages = {"pkg/extra.py": fingerprint(tmp_path, "pkg/extra.py")}  # the post-mutation view
+    assert ask_stage._stage_write_baseline(tmp_path, rows, rec, preimages=preimages) == {"pkg/extra.py": BASE_EXTRA}
+
+
+def test_preimages_never_override_a_taken_over_runs_recorded_baseline(tmp_path: Path) -> None:
+    rec = ask_stage.record_dir(tmp_path, "r1")
+    rec.mkdir(parents=True)
+    (rec / "manifest.json").write_text(json.dumps({"write_baseline": {"a.py": "0" * 40}}), encoding="utf-8")
+    (rec / "takeover.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "a.py").write_text("live tree\n", encoding="utf-8", newline="\n")
+    rows = [ManifestRow("C1", "executor", "sonnet", "b.md", ("a.py",), 0)]
+    preimages = {"a.py": fingerprint(tmp_path, "a.py")}
+    assert ask_stage._stage_write_baseline(tmp_path, rows, rec, preimages=preimages) == {"a.py": "0" * 40}
+
+
+def test_stage_freezes_the_preimage_of_a_path_the_stage_itself_creates(tmp_path: Path) -> None:
+    """The N1 seam: the stage's own brief write to a declared path must not become that path's
+    baseline. The manifest keeps the pre-freeze view (absent -> null) and carries the stage-created
+    state separately at work entry, so stage creation alone supplies zero worker credit."""
+    _sizing(tmp_path)
+    brief = "scratch/warp/r1/briefs/X1.md"
+    m = stage(tmp_path, run_id="r1", sizing_rel=SIZING_REL, writes=[brief])
+    assert m.write_baseline[brief] is None
+    assert (tmp_path / brief).is_file()  # the stage owned this creation
+    manifest = json.loads((tmp_path / "state" / "warp" / "r1" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["write_baseline"][brief] is None
+    assert manifest["write_entry_baseline"][brief] == fingerprint(tmp_path, brief)
+
+
+def test_stage_without_preimages_keeps_the_live_tree_capture(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("x\n", encoding="utf-8", newline="\n")
+    rows = [ManifestRow("C1", "executor", "sonnet", "b.md", ("a.py",), 0)]
+    assert ask_stage._stage_write_baseline(tmp_path, rows, preimages=None) == {"a.py": fingerprint(tmp_path, "a.py")}

@@ -28,7 +28,7 @@ def _compose() -> str:
 
 
 def test_scout_prompt_holds_the_clause() -> None:
-    assert ACCEPTANCE_ROWS_CLAUSE in _compose()
+    assert ACCEPTANCE_ROWS_CLAUSE in _compose().replace("\\`", "`")
 
 
 def test_assemble_command_holds_the_helper_expression() -> None:

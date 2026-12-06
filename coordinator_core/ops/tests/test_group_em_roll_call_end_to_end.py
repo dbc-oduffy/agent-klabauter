@@ -105,6 +105,7 @@ def boxes(monkeypatch, tmp_path):
         )
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(fleet.homes[ISSUER]))
     monkeypatch.setattr(gem_home, "resolve_home", fleet.gem)
+    monkeypatch.setattr(gem_home, "gem_holder", lambda: {"session_id": CALLER, "live": True})
 
     issuer_dir = box_registry._group_em_dir(fleet.homes[ISSUER])
     box_registry.register(fleet.homes[FAR], {}, directory=issuer_dir, box_id=FAR)
@@ -167,7 +168,8 @@ def _open_roll_call(fleet: _Boxes) -> dict:
         return _dispatch("groupem.roll_call", {"caller_session_id": CALLER})
 
 
-def _deliver_on_issuer(fleet: _Boxes, record_path: str):
+def _deliver_on_issuer(fleet: _Boxes, record_path: str, receipts=None):
+    """One worker pass; ``receipts`` is the inbox-receipt seam (default: no claude message drained)."""
     appended: list = []
     routed: list = []
 
@@ -181,8 +183,14 @@ def _deliver_on_issuer(fleet: _Boxes, record_path: str):
             append=appended.append,
             route=route,
             resolve=lambda name: {"kind": "codex", "name": name},
+            receipts=receipts or (lambda rc_id: {}),
         )
     return result, appended, routed
+
+
+@pytest.fixture(autouse=True)
+def _no_confirm_wait(monkeypatch):
+    monkeypatch.setattr(roll_call_deliver, "CONFIRM_WAIT_S", 0.0)
 
 
 def test_default_call_addresses_every_live_session_and_launches_one_worker(boxes):
@@ -203,20 +211,29 @@ def test_ask_names_the_issuing_box_so_a_far_reply_can_route_home(boxes):
     assert "origin_box" in out["text"] and ISSUER in out["text"]
 
 
+def _status(fleet: _Boxes, roll_call_id: str) -> dict:
+    with fleet.as_box(ISSUER):
+        return _dispatch("groupem.roll_call_status", {"roll_call_id": roll_call_id})
+
+
 def test_one_deliveries_row_per_addressee_key_and_each_channel_is_used(boxes):
     out = _open_roll_call(boxes)
     result, appended, routed = _deliver_on_issuer(boxes, out["record_path"])
     assert result["ok"] is True
 
-    with boxes.as_box(ISSUER):
-        status = _dispatch("groupem.roll_call_status", {"roll_call_id": out["roll_call_id"]})
-    rows = status["deliveries"]
+    rows = _status(boxes, out["roll_call_id"])["deliveries"]
     assert set(rows) == ADDRESSEE_KEYS
-    assert all(set(row) == {"ok", "reason", "at"} for row in rows.values())
-    assert rows[CLAUDE_SID]["ok"] is True
-    assert rows[CODEX_SID]["ok"] is True
-    assert rows[FAR_KEY]["ok"] is True
-    assert rows[DOWN_KEY] == {"ok": False, "reason": "box_unreachable", "at": rows[DOWN_KEY]["at"]}
+    assert all({"ok", "reason", "state", "at"} <= set(row) for row in rows.values())
+    assert rows[CLAUDE_SID]["ok"] is False and rows[CLAUDE_SID]["reason"] == "not_picked_up"
+    assert rows[CLAUDE_SID]["message_id"] == appended[0].id
+    assert rows[CODEX_SID]["ok"] is True and rows[CODEX_SID]["state"] == "confirmed"
+    assert rows[FAR_KEY]["ok"] is False and rows[FAR_KEY]["state"] == "unconfirmed"
+    assert rows[DOWN_KEY]["ok"] is False and rows[DOWN_KEY]["reason"] == "box_unreachable"
+    assert rows[DOWN_KEY]["state"] == "failed"
+
+    undelivered = {u["key"]: u for u in _status(boxes, out["roll_call_id"])["undelivered"]}
+    assert set(undelivered) == {CLAUDE_SID, FAR_KEY, DOWN_KEY}
+    assert undelivered[CLAUDE_SID]["reason"] == "not_picked_up"
 
     assert [m.to_session for m in appended] == [CLAUDE_SID]
     assert appended[0].content == out["text"]
@@ -226,11 +243,24 @@ def test_one_deliveries_row_per_addressee_key_and_each_channel_is_used(boxes):
     assert box_send.read_inbox(DOWN_SID, home=boxes.homes[FAR]) == []
 
 
-def test_rerun_of_the_worker_sends_nothing_again(boxes):
+def test_rerun_after_a_late_receipt_confirms_the_claude_row_and_sends_nothing_again(boxes):
+    out = _open_roll_call(boxes)
+    _, first, _ = _deliver_on_issuer(boxes, out["record_path"])
+    _, appended, routed = _deliver_on_issuer(
+        boxes, out["record_path"], receipts=lambda rc_id: {first[0].id: 1}
+    )
+    assert appended == [] and routed == []
+    assert len(box_send.read_inbox(FAR_SID, home=boxes.homes[FAR])) == 1
+    row = _status(boxes, out["roll_call_id"])["deliveries"][CLAUDE_SID]
+    assert row["ok"] is True and row["state"] == "confirmed"
+
+
+def test_rerun_of_a_never_drained_claude_row_resends_only_that_row(boxes):
     out = _open_roll_call(boxes)
     _deliver_on_issuer(boxes, out["record_path"])
     _, appended, routed = _deliver_on_issuer(boxes, out["record_path"])
-    assert appended == [] and routed == []
+    assert [m.to_session for m in appended] == [CLAUDE_SID]
+    assert routed == []
     assert len(box_send.read_inbox(FAR_SID, home=boxes.homes[FAR])) == 1
 
 
@@ -281,8 +311,8 @@ def test_far_reply_at_default_params_reaches_the_minting_store_with_origin_box(b
 
     with boxes.as_box(ISSUER):
         stored = json.loads(Path(out["record_path"]).read_text(encoding="utf-8"))
-    assert stored["replies"][FAR_KEY]["origin_box"] == ISSUER
-    assert stored["replies"][FAR_KEY]["forwarded_by"] == FAR
+    assert stored["replies"][FAR_KEY]["checkin"]["origin_box"] == ISSUER
+    assert stored["replies"][FAR_KEY]["checkin"]["forwarded_by"] == FAR
 
 
 def test_forwarded_reply_is_refused_for_a_non_far_key_and_an_unregistered_origin(boxes):
@@ -299,7 +329,9 @@ def test_forwarded_reply_is_refused_for_a_non_far_key_and_an_unregistered_origin
             "groupem.roll_call_reply", {**base, "session_key": FAR_KEY, "origin_box": "nowhere"}
         )
     assert local_key == {"ok": False, "reason": "not_an_addressee"}
-    assert unknown == {"ok": False, "reason": "unknown_origin_box"}
+    assert unknown["ok"] is True
+    assert unknown["stored_locally"] is True
+    assert unknown["forward_reason"] == "forward_unknown_origin_box"
     assert len(boxes.ssh_calls) == before_unknown
 
     with boxes.as_box(ISSUER):

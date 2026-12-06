@@ -58,7 +58,7 @@ def test_live_run_precedes_plan_claim_ambiguity_gate(hook, monkeypatch):
 
 
 def test_import_failure_degrades_to_empty(hook, monkeypatch):
-    monkeypatch.setattr(hook, "_ensure_claude_klabauter_on_syspath", lambda: "/x")
+    monkeypatch.setattr(hook, "_ensure_agent_klabauter_on_syspath", lambda: "/x")
     import builtins
 
     real_import = builtins.__import__
@@ -76,7 +76,7 @@ def test_hook_reaches_live_run_lookup_through_commit_trailers(hook, monkeypatch)
     import coordinator_core.git.commit_trailers as ct
 
     seen = []
-    monkeypatch.setattr(hook, "_ensure_claude_klabauter_on_syspath", lambda: "/x")
+    monkeypatch.setattr(hook, "_ensure_agent_klabauter_on_syspath", lambda: "/x")
     monkeypatch.setattr(
         ct, "resolve_deliverable_id_from_live_run", lambda c, s, p: seen.append((c, s, p)) or "dlv-run"
     )
@@ -85,6 +85,6 @@ def test_hook_reaches_live_run_lookup_through_commit_trailers(hook, monkeypatch)
 
 
 def test_no_paths_or_session_skips_import(hook, monkeypatch):
-    monkeypatch.setattr(hook, "_ensure_claude_klabauter_on_syspath", lambda: pytest.fail("bootstrap ran"))
+    monkeypatch.setattr(hook, "_ensure_agent_klabauter_on_syspath", lambda: pytest.fail("bootstrap ran"))
     assert hook._resolve_deliverable_id_from_live_run(".", SID, []) == ""
     assert hook._resolve_deliverable_id_from_live_run(".", "", ["a.py"]) == ""

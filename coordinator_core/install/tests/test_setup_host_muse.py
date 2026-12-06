@@ -59,8 +59,8 @@ def test_check_fails_on_drifted_settings(fake_home):
 
 def test_main_host_muse_check_returns_nonzero_without_settings(fake_home, monkeypatch):
     monkeypatch.setattr(setup_mod, "_relaunch_under_provisioned_pin", lambda argv: None)
-    monkeypatch.setattr(setup_mod, "run_check", lambda root: 0)
-    monkeypatch.setattr(setup_mod, "resolve_claude_klabauter_root", lambda repo_root, args: (REPO, "test"))
+    monkeypatch.setattr(setup_mod, "run_check", lambda root, **_kw: 0)
+    monkeypatch.setattr(setup_mod, "resolve_agent_klabauter_root", lambda repo_root, args: (REPO, "test"))
     assert setup_mod.main(["--i-am-agent", "--host", "muse", "--check"]) == 1
     assert setup_mod.main(["--i-am-agent", "--host", "muse"]) == 0
     assert fake_home.exists()

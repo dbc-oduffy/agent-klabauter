@@ -5,7 +5,7 @@ by any outside consumer without needing to reconstruct history from
 cross-repo archives.
 
 Purpose: a re-homing that changes owner repo AND runtime AND extension all at
-once (the `b644d5a9` coordinator-content-repo -> claude-klabauter executable-surface absorption) is
+once (the `b644d5a9` coordinator-content-repo -> agent-klabauter executable-surface absorption) is
 indistinguishable from a deletion to a consumer probing the old path. The
 2026-07-26 cockpit incident (spec backlink below) shows the cost: cockpit's
 own drift gate probed a dead `../coordinator-claude/bin/...` path,
@@ -27,11 +27,11 @@ bother to consult it.
 Sibling of `coordinator_core.plugin_health.fleet_reachability`, not an
 extension of it. That module answers a narrower question -- "does every
 `bin/<name>` coordinator-content-repo's OWN skills/commands/hooks/pipelines cite still have
-a surviving claude-klabauter oracle by normalized stem" -- via a live regex sweep of
+a surviving agent-klabauter oracle by normalized stem" -- via a live regex sweep of
 one specific consumer's tree. It has no way to help a *different* sibling
 repo (cockpit) that hardcodes a path into its own gate, because that repo's
-citation is never swept by anything living in claude-klabauter. This module answers
-the question fleet_reachability structurally cannot: "does claude-klabauter itself
+citation is never swept by anything living in agent-klabauter. This module answers
+the question fleet_reachability structurally cannot: "does agent-klabauter itself
 publish a queryable record of executables that moved, so ANY outside
 prober -- not just coordinator-content-repo's own fenced citations -- can resolve a stale
 path mechanically instead of guessing." The two modules solve adjacent but
@@ -42,7 +42,7 @@ Data file: `docs/install/relocation-ledger.json` (co-located with
 external consumers already know to look at). Plain JSON, not a Python
 module -- an outside consumer that does not import `coordinator_core` can
 still `jq` or `json.load` the file directly; the loader/query/integrity API
-in this module is a convenience for a Python-side consumer (or claude-klabauter's own
+in this module is a convenience for a Python-side consumer (or agent-klabauter's own
 tests), not the load-bearing contract itself.
 
 REPO ROOT RESOLUTION: `new_repo` in a ledger entry is a
@@ -52,7 +52,7 @@ checking reuses `coordinator_core.sibling_fact.resolve_leg` (kind
 `file_exists`) for that resolution -- never a fourth from-scratch sibling
 resolver (per that module's own docstring, and per this repo's dispatch
 brief which named `sibling_fact` explicitly as the primitive to consume).
-`claude_klabauter` (claude-klabauter's own registry id) resolves through the exact same
+`agent_klabauter` (agent-klabauter's own registry id) resolves through the exact same
 call; there is no special-cased "self" branch, because `sibling_fact`
 already treats any registered repo id uniformly, self included.
 
@@ -89,7 +89,7 @@ Negative-spec:
     - Does NOT write into a sibling repo. A stub at the OLD path would be a
       cross-repo code write (routes via memo + PM relay, never a direct
       write) -- see this repo's CLAUDE.md scope boundary. This module is
-      claude-klabauter's own side of the mechanism only: the ledger, the query, the
+      agent-klabauter's own side of the mechanism only: the ledger, the query, the
       integrity check.
 
 Spec backlink: cross-repo/archive/2026-07-26-example-cockpit-repo-em-guard-title-
@@ -183,9 +183,9 @@ class IntegrityResult:
 
 
 def default_ledger_path() -> Path:
-    """Resolve the tracked ledger file's on-disk path via claude-klabauter's own root
+    """Resolve the tracked ledger file's on-disk path via agent-klabauter's own root
     -- self-resolution, not sibling I/O, so this does not go through
-    `sibling_fact` (that module resolves OTHER repos' roots; claude-klabauter
+    `sibling_fact` (that module resolves OTHER repos' roots; agent-klabauter
     resolving its own tree is `coordinator_engine_root`'s job)."""
     root = Path(coordinator_engine_root())
     for part in _LEDGER_REL_PARTS:
@@ -326,7 +326,7 @@ def check_relocation_ledger_integrity(ledger_path: Optional[Path] = None) -> Int
     `reason`) is enforced at load time, not here.
 
     Resolution reuses `sibling_fact.resolve_leg` (kind `file_exists`)
-    uniformly for every `"moved"` entry, `claude_klabauter` (claude-klabauter's own
+    uniformly for every `"moved"` entry, `agent_klabauter` (agent-klabauter's own
     registry id) included -- see module docstring's "REPO ROOT RESOLUTION"
     section for why there is no special-cased self-repo branch.
 

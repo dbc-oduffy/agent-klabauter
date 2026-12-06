@@ -52,6 +52,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "engine_ask.submit":                     "common_dir",
     "workflow.fire_status":                  "common_dir",
     "workflow.fire_wait":                    "common_dir",
+    "headless.execute":                      "common_dir",  # Reads the same shared fire registry.
     "handoff.blocked_by_dependents":         "common_dir",
     "hooks.nudge_foreground_agent_dispatch": "common_dir",
     "hooks.nudge_em_code_dispatch":          "common_dir",
@@ -89,6 +90,9 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.nudge_em_turn_budget":            "none",
     "hooks.guard_em_prefire_survey":         "none",
     "hooks.submit_engine_ask":               "none",
+    # reconcile reads machine-local run-token records and candidate stage files:
+    # repo scope none, the same verdict as its minting sibling.
+    "hooks.submit_engine_ask_reconcile":    "none",
     "hooks.submit_bug_blitz":                "none",
     "hooks.preuse_workflow_args_inline":     "none",
     "hooks.taskstop_launch_recorder":        "none",
@@ -97,6 +101,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.record_askuserquestion_answer":   "none",
     "hooks.nudge_unauthorized_handoff":      "none",
     "hooks.idle_compact_advisory":           "none",
+    "hooks.holodeck_research_first_nag":     "none",
     "hooks.nudge_named_agent_report_delivery": "none",
     "hooks.workflow_step_dispatch":           "none",
     "hooks.postuse_advisory_dispatch":       "none",
@@ -235,7 +240,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # own dispatching tree). No repo-specific state is accessed via repo_root/
     # _origin_worktree — every handler ignores the repo_root argument entirely and
     # resolves solely from the caller-supplied target_root param (path-guarded).
-    # Spec: docs/plans/2026-07-12-claude-klabauter-cartography-substrate-strand-a.md § C2/C3/C4.
+    # Spec: docs/plans/2026-07-12-agent-klabauter-cartography-substrate-strand-a.md § C2/C3/C4.
     "cartography.tree":                      "none",
     "cartography.file_index":                "none",
     "cartography.symbols":                   "none",
@@ -255,7 +260,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # handler ignores the repo_root argument entirely and resolves solely
     # from the caller-supplied script_path (+ optional target_root),
     # path-guarded. Spec: docs/plans/2026-07-12-workflow-skeleton-stamper-
-    # claude-klabauter-engine.md § C2.
+    # agent-klabauter-engine.md § C2.
     "workflow.validate":                     "none",
     "workflow.bind_args":                    "none",
     "distill.curate_clusters":               "none",
@@ -267,7 +272,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # from caller-supplied name/description/phases/pattern params, no repo
     # state accessed at all (not even a path read) — the handler ignores
     # repo_root/_origin_worktree entirely. Spec: docs/plans/2026-07-12-
-    # workflow-skeleton-stamper-claude-klabauter-engine.md § C3.
+    # workflow-skeleton-stamper-agent-klabauter-engine.md § C3.
     "workflow.scaffold":                     "none",
     # compute_layer.scaffold — fleet-generic, COMPUTE_ONLY op with two modes,
     # neither of which touches repo state through repo_root/_origin_worktree:
@@ -295,7 +300,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # param, any repo, NOT the caller's own dispatching tree. No repo-specific
     # state is accessed via repo_root/_origin_worktree — the handler ignores
     # the repo_root argument entirely and resolves solely from the caller-
-    # supplied target_root, path-guarded. Spec: docs/plans/2026-07-11-claude-klabauter-
+    # supplied target_root, path-guarded. Spec: docs/plans/2026-07-11-agent-klabauter-
     # strategic-self-description-generation-leg.md § C1.
     "strategic.generate":                    "none",
     # strategic.emit — fleet-generic, MUTATING op (mirrors strategic.generate's target-
@@ -461,7 +466,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # scope class as memo.triage. Without this entry dispatch resolves repo_root=None
     # and the op raises rather than silently no-op'ing (this op is MUTATING, not
     # COMPUTE_ONLY — a resolved write target is mandatory).
-    # Spec: docs/plans/2026-07-23-claude-klabauter-driven-ceremony-redesign.md § C16
+    # Spec: docs/plans/2026-07-23-agent-klabauter-driven-ceremony-redesign.md § C16
     "memo.fate_partition":                    "common_dir",
     # memo.fate_backfill (2026-08-06, cross-repo ask item 1(a)) — keyed on
     # git_common_dir: handler resolves the caller's worktree via
@@ -477,6 +482,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "distill.stamp_disposal":                  "common_dir",
     "distill.write_curated_clusters":         "common_dir",
     "distill.apply_disposal":                  "common_dir",
+    "warp.consumed_cleanup":                   "common_dir",
     "distill.bookkeeping":                     "common_dir",
     "crossrepo.closure_status":               "common_dir",
     # ceremony.update_docs_worklist — keyed on git_common_dir: the handler scans the
@@ -652,6 +658,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "groupem.roll_call":                      "none",
     "groupem.roll_call_reply":                "none",
     "groupem.roll_call_status":               "none",
+    "groupem.roll_call_document":             "none",
+    "groupem.roll_call_start":                "none",
     "groupem.standing":                       "none",
     "groupem.box_hold":                       "none",
     "groupem.goal_board_refresh":             "none",
@@ -713,6 +721,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "criterion_evidence.record":             "common_dir",
     "rea_ledger.write":                      "common_dir",
     "plan.tasks.grouping_digest":             "common_dir",
+    "apm.consult":                            "show_top",
     "plan.signoff":                           "common_dir",
     "signoff.digest":                         "common_dir",
     "plan.narrow_criterion":                  "common_dir",
@@ -788,6 +797,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # OPERATOR's own machine-local registry, neither of which is the caller's own
     # dispatching tree; matches the plugin_health.* operator-machine-scoped class.
     "repo.clone_and_register":                "none",
+    "repo.induct":                            "none",
     # repo.provision_local — "show_top": reads the manifest from the invoking
     # worktree; the target is that worktree's parent's child.
     "repo.provision_local":                   "show_top",
@@ -900,10 +910,11 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # dispatch.land_verified_remainder — MUTATING: commits a halted run's verified remainder under its run id.
     "dispatch.land_verified_remainder":         "common_dir",
     # dispatch.write_receipt — MUTATING: one atomic stage receipt under state/warp/<run_id>/receipts.
-    "dispatch.write_receipt":                   "common_dir",
-    # dispatch.run_terminality — COMPUTE_ONLY, but "common_dir": run_dir is repo-relative, read in the CALLING
-    # repo's state/warp (as fleet.handoffs_for_plan), so the warm engine must resolve the caller's worktree.
-    "dispatch.run_terminality":                 "common_dir",
+    "dispatch.write_receipt":                   "show_top",
+    # dispatch.research_belt_gate — MUTATING: the run dir state/warp/<run_id> under the CALLING repo's root.
+    "dispatch.research_belt_gate":              "common_dir",
+    # dispatch.run_terminality — COMPUTE_ONLY: run_dir is relative to the calling worktree.
+    "dispatch.run_terminality":                 "show_top",
     # dispatch.docs_check_rag_gate — COMPUTE_ONLY, "common_dir": detects UE and example-retrieval-repo in the CALLING
     # repo (`repo_root`), so the warm engine must resolve the caller's worktree.
     "dispatch.docs_check_rag_gate":             "common_dir",
@@ -929,6 +940,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.ask_fanout":                      "common_dir",
     # dispatch.sibling_status — reads the same parent record and status files under the caller's own worktree.
     "dispatch.sibling_status":                  "common_dir",
+    # dispatch.fire_next_sibling — reads the same parent record and fires a slice under the caller's own worktree.
+    "dispatch.fire_next_sibling":               "common_dir",
     "dispatch.stage_wait_status":               "common_dir",
     "dispatch.reap_abandoned_runs":             "common_dir",
     # dispatch.minted_run — starts or abandons one minted-only run under the caller's own worktree's state/warp/.
@@ -937,9 +950,13 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.reemit":                          "common_dir",
     "dispatch.commit_halted_rows":              "common_dir",
     "dispatch.restore_evicted":                "show_top",
+    "dispatch.review_conformance":             "show_top",
+    "sizing.assemble_scouted":                 "show_top",
     "dispatch.commit_merge":                    "common_dir",
     "dispatch.supersede_slice":                 "common_dir",
     "dispatch.record_halted_run_landed":        "common_dir",
+    "dispatch.paused_runs":                     "common_dir",
+    "dispatch.resume_paused":                   "common_dir",
     "dispatch.close_halted_run_superseded":     "common_dir",
     "dispatch.close_halted_run_rejected":       "common_dir",
     "dispatch.rebind_plan_base":                "common_dir",
@@ -947,6 +964,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.close_plan_checkpoints":          "common_dir",
     "dispatch.land_combined_index":             "common_dir",
     "dispatch.release_run_token":               "common_dir",
+    "dispatch.restore_retired_mint":               "common_dir",
     "dispatch.release_halted_path":             "common_dir",
     # dispatch.checkpoint_reds — MUTATING: writes state/bug-backlog rows under the caller's own worktree.
     "dispatch.checkpoint_reds":                 "common_dir",
@@ -954,6 +972,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.adopt_orphaned_run":              "common_dir",
     # dispatch.retract_staged_stall — MUTATING: lifts a false staged_stall halt in the caller's own record dir.
     "dispatch.retract_staged_stall":            "common_dir",
+    "dispatch.live_measure":               "common_dir",
     # workflow.revise — appends to a warp run's ledger under the caller's own worktree's run dir.
     "workflow.revise":                          "common_dir",
     # workflow.cancel — marks a warp run cancelled in the caller's own worktree's record dir and live-run index.

@@ -15,7 +15,7 @@ Coverage:
 
 Retired 2026-07-29: snippet-sync-sweep coverage removed along with the
 subcommand — see update-docs-probes.py's module docstring for the retirement
-rationale (dead code, verifiers retired fleet-wide, claude-klabauter's last
+rationale (dead code, verifiers retired fleet-wide, agent-klabauter's last
 unsanctioned bash dependency).
 """
 from __future__ import annotations
@@ -485,7 +485,7 @@ def test_retired_snippet_sync_sweep_verb_is_still_accepted(tmp_path):
 def test_retired_snippet_sync_sweep_spawns_no_shell():
     """No `bash`/`sh` spawn survives anywhere in this module.
 
-    The sweep's Windows-side interpreter resolution was claude-klabauter's last
+    The sweep's Windows-side interpreter resolution was agent-klabauter's last
     unsanctioned bash dependency (CLAUDE.md § Runtime conventions enumerates
     the sanctioned sites; this was not among them). Pinned as a test because
     the retirement shim keeps the VERB alive, and a future reader restoring a

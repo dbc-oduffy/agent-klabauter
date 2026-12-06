@@ -83,11 +83,11 @@ def test_unset_scratch_root_is_typed_refusal_naming_key(monkeypatch):
 
 def test_mirror_dest_only_inside_open_round(scratch):
     with pytest.raises(publish_round.RoundNotOpenError):
-        publish_round.mirror_dest("claude_klabauter")
+        publish_round.mirror_dest("agent_klabauter")
     with publish_round.round_dir() as rnd:
-        assert publish_round.mirror_dest("claude_klabauter") == rnd / "mirror-claude_klabauter"
+        assert publish_round.mirror_dest("agent_klabauter") == rnd / "mirror-agent_klabauter"
     with pytest.raises(publish_round.RoundNotOpenError):
-        publish_round.mirror_dest("claude_klabauter")
+        publish_round.mirror_dest("agent_klabauter")
 
 
 def test_current_round_ignores_env_naming_a_missing_dir(scratch, monkeypatch):

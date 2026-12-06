@@ -112,7 +112,7 @@ def _make_git_repo(root: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "locked-write-test@claude-klabauter.test")
+    _git("config", "user.email", "locked-write-test@agent-klabauter.test")
     _git("config", "user.name", "Locked Write Test")
     _git("config", "commit.gpgsign", "false")
     # Need at least one commit so git_common_dir works correctly.

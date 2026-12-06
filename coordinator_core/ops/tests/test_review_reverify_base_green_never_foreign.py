@@ -27,6 +27,11 @@ def _call(root, nodes, **kw):
     )
 
 
+@pytest.fixture(autouse=True)
+def _reds_stay_red(monkeypatch):
+    monkeypatch.setattr(rr, "_rerun_alone", lambda *_a, **_k: [])
+
+
 @pytest.fixture
 def foreign_file(world, monkeypatch):
     real = rr._created

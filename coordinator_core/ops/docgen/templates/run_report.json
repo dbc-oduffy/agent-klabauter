@@ -28,7 +28,7 @@
       "<!-- Run-report lifecycle: dispatched → in_flight → complete | blocked | thrashing.",
       "     Lives at .coordinator-local/subagent-share/<session-id>/<key>.md",
       "     (applies_to: .coordinator-local/subagent-share/*/*.md), path owned and",
-      "     computed by claude-klabauter's",
+      "     computed by agent-klabauter's",
       "     provision_report engine at spawn time (see CONTRACT.md). This scaffold's",
       "     --out path is caller-supplied; there is no default path.",
       "     Swept at /workstream-complete: complete entries are folded-and-deleted.",

@@ -12,7 +12,7 @@ The module docstring's reference to `coordinator/hooks/scripts/_engine_root.py` 
 names a coordinator-content-repo file (that hook lands with Wave 4, not this chunk) -- kept as prose evidence
 for the zero-spawn scoping claim, not a runtime import.
 
-Purpose: claude-klabauter's agreed instrument (structural counters -- `len(sys.modules)`, its
+Purpose: agent-klabauter's agreed instrument (structural counters -- `len(sys.modules)`, its
 `coordinator_core.*` subset, file opens, spawn count, adopted here via `_hook_cost_probe.py`,
 same fresh-interpreter-subprocess discipline as their own `coordinator_core.benchmarks.
 import_budget`) is right about everything except the http-transport round trip, which has no
@@ -31,10 +31,10 @@ Guard-rails (AC3) are enforced here, not merely documented: `guard_wall_clock_re
 let a wall-clock figure out when N differs across arms, when the arms were not measured
 interleaved within one load window, when the concurrent-session count is absent, or when the two
 arms' structural counters are indistinguishable -- a failed control, measurement void. Precedent
-for the last one, cited in the refusal message: claude-klabauter's own d450109ab, where a confirmed
+for the last one, cited in the refusal message: agent-klabauter's own d450109ab, where a confirmed
 warm hit measured no faster than cold (221ms vs 224ms CLI ping) because the two arms were not yet
 structurally distinguishable -- the module-count delta is what exposed the regression wall-clock
-alone called a wash. Claude-klabauter's own prior harness reported COLD at n=8 against WARM at
+alone called a wash. Agent-klabauter's own prior harness reported COLD at n=8 against WARM at
 n=200 in one table; this module's N-equality refusal is what stops this plan inheriting that.
 
 Zero-spawn does NOT apply to this script. Per `coordinator/hooks/scripts/_engine_root.py`'s

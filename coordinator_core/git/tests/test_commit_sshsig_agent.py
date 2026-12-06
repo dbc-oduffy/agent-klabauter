@@ -321,7 +321,7 @@ def test_agent_path_signs_verifies_and_spawns_nothing(tmp_path: Path, key, monke
 def test_agent_path_over_windows_named_pipe(tmp_path: Path, key, monkeypatch: pytest.MonkeyPatch) -> None:
     keyfile, private, pub_text, blob = key
     agent = FakeAgent(private, blob)
-    name = "\\\\.\\pipe\\claude-klabauter-test-agent-" + uuid.uuid4().hex
+    name = "\\\\.\\pipe\\agent-klabauter-test-agent-" + uuid.uuid4().hex
     server = PipeServer(name, agent)
     try:
         repo = _repo(tmp_path, keyfile, pub_text)
@@ -560,7 +560,7 @@ def test_relative_signingkey_goes_to_git(tmp_path: Path, key, monkeypatch: pytes
 def test_absent_pipe_fails_fast() -> None:
     import time
 
-    name = "\\\\.\\pipe\\claude-klabauter-test-absent-" + uuid.uuid4().hex
+    name = "\\\\.\\pipe\\agent-klabauter-test-absent-" + uuid.uuid4().hex
     sshsig._kernel32()
     start = time.perf_counter()
     with pytest.raises(sshsig.AgentUnavailable, match="win32 error 2"):

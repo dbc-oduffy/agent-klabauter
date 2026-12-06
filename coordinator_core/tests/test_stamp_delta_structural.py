@@ -9,7 +9,7 @@ than diffing lines. An UNANCHORED artifact keeps the original line-shape
 
 Spec: docs/plans/2026-09-22-spawn-budget-and-census.md (P153-C5).
 
-Run: cd claude-klabauter && python3 -m pytest coordinator_core/tests/test_stamp_delta_structural.py -q
+Run: cd agent-klabauter && python3 -m pytest coordinator_core/tests/test_stamp_delta_structural.py -q
 """
 from __future__ import annotations
 

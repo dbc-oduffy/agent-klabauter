@@ -16,7 +16,7 @@ Why not ``coordinator_core.cache``:
     last-modified-at is derived from git HISTORY, not from any file's current bytes: the
     working-tree body of ``docs/plans/x.md`` says nothing about when it was last committed,
     and a content-hash key would both miss (an untouched file whose history moved) and
-    falsely hit. The cache also has to survive across processes, because claude-klabauter is a
+    falsely hit. The cache also has to survive across processes, because agent-klabauter is a
     spawn-per-call engine (DR-215) — every emit is a fresh interpreter, so a module-level
     dict caches nothing. Different key, different lifetime; deliberately a separate seam
     rather than a second shape bolted onto ``cache.py``.
@@ -76,7 +76,7 @@ a stale answer and never to an aborted emission.
 Cache location: ``<engine_data_root()>/emit-lma-cache/<slug>.json``, the machine-local
 engine data root (docs/reference/boundary-and-data-planes.md), never the settings home.
 Deliberately NOT in-repo: ``repo_root`` here is the EMITTING repo, which is routinely a
-sibling clone (claude-klabauter emits for coordinator-content-repo), and a cache write must not dirty another
+sibling clone (agent-klabauter emits for coordinator-content-repo), and a cache write must not dirty another
 repo's working tree. An unresolvable data root (``EngineDataRootUnresolved``, an
 ``OSError``) means no cache: the answer is derived fresh and nothing is stored. Paths are
 pathlib-only, so the layout is identical on Windows and macOS.
@@ -106,7 +106,7 @@ _CACHE_SUBDIR = "emit-lma-cache"
 
 # Generator-provenance: writes only to the machine-local cache file under
 # engine_data_root()/emit-lma-cache/<slug>.json -- deliberately not in-repo
-# (see module docstring "Cache location") -- never into claude-klabauter's own tracked tree.
+# (see module docstring "Cache location") -- never into agent-klabauter's own tracked tree.
 GENERATES = []
 
 

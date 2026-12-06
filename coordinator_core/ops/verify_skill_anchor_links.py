@@ -171,10 +171,10 @@ def _plugin_root() -> str:
     <content_root>/coordinator.
 
     This does NOT derive from this module's own __file__ location. This
-    module migrated from coordinator-content-repo to claude-klabauter (DOE-PORT R2-R6,
+    module migrated from coordinator-content-repo to agent-klabauter (DOE-PORT R2-R6,
     commit b644d5a9 there / 8a28a6ca here) while coordinator/skills/ stayed
     in coordinator-content-repo — self-location now resolves to
-    <claude-klabauter>/coordinator_core/ops/, a directory with no skills/ at all,
+    <agent-klabauter>/coordinator_core/ops/, a directory with no skills/ at all,
     which previously produced a false "CLAUDE.md not found" error instead of
     a loud, correctly-diagnosed resolution failure. `read_content_root()`
     is the correct authority for "where is the content checkout," independent

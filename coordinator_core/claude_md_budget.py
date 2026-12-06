@@ -4,12 +4,12 @@ size budget and the GOVERNED-SURFACE discriminant.
 
 Purpose: unify the two independent, drifting literals this module replaces:
     - coordinator-content-repo `coordinator/hooks/scripts/check-claude-md-size.py`: 39900 hard / 39000 soft
-    - claude-klabauter `coordinator_core.bash_guards.dispatch_checks.check_validate_commit`
+    - agent-klabauter `coordinator_core.bash_guards.dispatch_checks.check_validate_commit`
       ("Check 7"): 40000 hard / 38000 soft
 Both gates measured the SAME external constraint independently and had quietly
 drifted to different safety margins under it. Consumed by both call sites —
-this repo is the claude-klabauter-owned SSOT per the C1 re-siting (engine-subject: a
-constant consumed by claude-klabauter's own Check 7 cannot live in a DoE hook script).
+this repo is the agent-klabauter-owned SSOT per the C1 re-siting (engine-subject: a
+constant consumed by agent-klabauter's own Check 7 cannot live in a DoE hook script).
 
 Derivation (2026-07-27, plan `docs/plans/2026-07-27-doctrine-envelope-allocation.md`
 chunk C1, per the Director of Engineering F10 review-integration finding):
@@ -21,7 +21,7 @@ otherwise) that crossing 40KB causes a CLAUDE.md to load incompletely or fail
 to load; "silent truncation breaking every session" is folklore this module
 explicitly does NOT reproduce. The two prior literals never actually disagreed
 about what the ceiling protects against — only about how much headroom to
-leave under it (DoE's hook: 100-byte margin; claude-klabauter's Check 7: 2000-byte
+leave under it (DoE's hook: 100-byte margin; agent-klabauter's Check 7: 2000-byte
 margin). This SSOT keeps the Check-7 pair (40000 hard / 38000 soft) because it
 is the Claude-Code-documented number verbatim rather than an inward-adjusted
 variant, and because a wider soft-warning margin gives an editor more room to
@@ -88,7 +88,7 @@ its own PreToolUse admission gate. This module does NOT import that DoE
 module -- `check_claude_md_size.py`'s own docstring already rules out this
 engine resolving "the DoE repo" and reading its working data, and that
 ruling stands: a cross-repo Python import would invert the coordinator-
-claude-depends-on-claude-klabauter direction. What this module does instead
+claude-depends-on-agent-klabauter direction. What this module does instead
 is READ THE SAME REPO-LOCAL LEDGER FILE the write/commit already concerns --
 exactly as it already reads the governed CLAUDE.md-class file's own bytes
 from that same working tree -- via the identical path/grammar convention, so
@@ -109,7 +109,7 @@ is the single source instead: explicit, reasoned, and read once per check
 the same way the byte budget already is.
 
 RECONCILIATION: an earlier resolution record for this same constant family
-(a roadmap-dir file under `claude-klabauter state/roadmap/boot-envelope/`,
+(a roadmap-dir file under `agent-klabauter state/roadmap/boot-envelope/`,
 absent at this module's 2026-07-31 execution time -- not re-created here)
 chose a one-time recorded derivation ("one derivation, recorded, consumed")
 for a retiring workstream. This module diverges deliberately: the ratchet
@@ -124,9 +124,9 @@ DoE-resident. This module never grows an admission predicate of its own; it
 only re-implements the WATERMARK GRAMMAR (a byte total plus a reason) that
 same ledger file already carries, read as plain text with no cross-repo
 Python import (see REJECTED above). Hosting the admission predicate itself
-engine-side (here) would invert that direction -- claude-klabauter would then depend
+engine-side (here) would invert that direction -- agent-klabauter would then depend
 on DoE-authored working data as an input to a control-plane decision, the
-opposite of the tri-plane's DoE-authors/claude-klabauter-consumes layering.
+opposite of the tri-plane's DoE-authors/agent-klabauter-consumes layering.
 """
 
 from __future__ import annotations
@@ -138,7 +138,7 @@ import re
 from typing import Callable, Iterable, List, Optional, Tuple, Union
 
 #: Unified byte thresholds — see "Derivation" above. Both DoE's hook and
-#: claude-klabauter's Check 7 import these rather than carrying independent literals.
+#: agent-klabauter's Check 7 import these rather than carrying independent literals.
 SOFT_LIMIT_BYTES: int = 38000
 HARD_LIMIT_BYTES: int = 40000
 
@@ -148,6 +148,18 @@ HARD_LIMIT_BYTES: int = 40000
 #: `coordinator/docs/wiki/claude-md-surfaces.md` for the discriminant this
 #: sentinel exists to support.
 DEV_REPO_SENTINEL: str = ".coordinator-dev-repo"
+
+DOCTRINE_FILENAMES: Tuple[str, ...] = ("CLAUDE.md", "AGENTS.md")
+DOCTRINE_TEMPLATE_NAMES: Tuple[str, ...] = ("CLAUDE.md.tmpl", "AGENTS.md.tmpl")
+_DOCTRINE_PATH_RE = re.compile(r"(^|/)(CLAUDE|AGENTS)\.md$")
+
+
+def doctrine_surface_name(surface: str) -> str:
+    """Map a repo-relative `.../AGENTS.md` onto its `.../CLAUDE.md` sibling so both names
+    share one ledger and one watermark; any other path comes back unchanged."""
+    if surface == "AGENTS.md" or surface.endswith("/AGENTS.md"):
+        return surface[: -len("AGENTS.md")] + "CLAUDE.md"
+    return surface
 
 
 #: Conventional per-repo file (repo-root-relative) a consuming repo may
@@ -188,7 +200,7 @@ def is_governed_claude_md(
     Purpose: replaces a bare `os.path.basename(path) == "CLAUDE.md"` match
     (the shape `check-claude-md-size.py` used before this module existed),
     which fires on ANY file named CLAUDE.md — including a repo-scoped copy
-    (coordinator-content-repo's own repo-root CLAUDE.md, claude-klabauter's, any sibling
+    (coordinator-content-repo's own repo-root CLAUDE.md, agent-klabauter's, any sibling
     repo's) that is not fleet-loaded and must not share this budget. See
     `coordinator/docs/wiki/claude-md-surfaces.md` for the enumerated surface
     table this function encodes.
@@ -236,10 +248,10 @@ def is_governed_claude_md(
     resolved = Path(path).resolve()
     home_dir = (home or Path.home()).resolve()
 
-    if resolved == (home_dir / ".claude" / "CLAUDE.md").resolve():
+    if any(resolved == (home_dir / ".claude" / n).resolve() for n in DOCTRINE_FILENAMES):
         return True
 
-    if resolved.name == "CLAUDE.md" and resolved.parent.name == "coordinator":
+    if resolved.name in DOCTRINE_FILENAMES and resolved.parent.name == "coordinator":
         repo_root_for_sentinel = resolved.parent.parent
         if (repo_root_for_sentinel / DEV_REPO_SENTINEL).is_file():
             return True
@@ -305,10 +317,10 @@ def is_claude_md_class(path: Union[str, Path]) -> bool:
     """
     resolved = Path(path).resolve()
 
-    if resolved.name == "CLAUDE.md":
+    if resolved.name in DOCTRINE_FILENAMES:
         return True
 
-    if resolved.name == "CLAUDE.md.tmpl" and resolved.parent.name == "templates":
+    if resolved.name in DOCTRINE_TEMPLATE_NAMES and resolved.parent.name == "templates":
         return True
 
     return False
@@ -406,11 +418,15 @@ def governed_surface_paths(
     """
     home_dir = home or Path.home()
     paths: List[Path] = [home_dir / ".claude" / "CLAUDE.md"]
+    if (home_dir / ".claude" / "AGENTS.md").is_file():
+        paths.append(home_dir / ".claude" / "AGENTS.md")
 
     if repo_root is not None:
         root = Path(repo_root)
         if (root / DEV_REPO_SENTINEL).is_file():
             paths.append(root / "coordinator" / "CLAUDE.md")
+            if (root / "coordinator" / "AGENTS.md").is_file():
+                paths.append(root / "coordinator" / "AGENTS.md")
 
         manifest = (
             list(audience_manifest)
@@ -589,7 +605,7 @@ def budget_verdict(
     reads under `repo_root`. Override handling is the caller's."""
     root = str(repo_root) if repo_root else ""
     manifest = load_audience_manifest(root) if root else []
-    named = [f for f in candidate_paths if re.search(r"(^|/)CLAUDE\.md$", f)]
+    named = [f for f in candidate_paths if _DOCTRINE_PATH_RE.search(f)]
     manifested = [f for f in candidate_paths if f in manifest]
     governed = [
         cf
@@ -627,7 +643,7 @@ def budget_verdict(
 
         if root:
             try:
-                watermark = parse_watermark(resolve_ledger_path(root, cf))
+                watermark = parse_watermark(resolve_ledger_path(root, doctrine_surface_name(cf)))
             except RatchetWatermarkError as exc:
                 hard.append("\n  %s: %s" % (cf, exc))
                 continue

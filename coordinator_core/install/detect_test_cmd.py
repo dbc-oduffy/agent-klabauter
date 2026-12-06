@@ -86,8 +86,8 @@ from coordinator_core.install.write_surface import (
 
 # Generator-provenance declaration (generator_provenance.py). Upserts
 # fast_test_cmd/full_test_cmd into `root / "coordinator.local.md"` where
-# `root` is the caller-named TARGET repo (a parameter, not fixed to claude-klabauter's
-# own tree) -- never a fixed claude-klabauter artifact.
+# `root` is the caller-named TARGET repo (a parameter, not fixed to agent-klabauter's
+# own tree) -- never a fixed agent-klabauter artifact.
 GENERATES = []
 
 _PROG = "setup-detect-test-cmd"
@@ -121,7 +121,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
         # caller-named target repo's coordinator.local.md. SHAPED — the
         # target repo root is a caller-supplied argument (`repo_root`),
         # not enumerable in source, and this writer is explicitly NOT
-        # scoped to the claude-klabauter repo itself (see module docstring: it
+        # scoped to the agent-klabauter repo itself (see module docstring: it
         # inspects "a target repo").
         ShapedClause(
             discovered_by="upsert_frontmatter_key",

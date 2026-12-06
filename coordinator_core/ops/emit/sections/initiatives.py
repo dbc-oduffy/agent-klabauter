@@ -29,7 +29,7 @@ This section MUST NOT read ``goals-log.*.jsonl`` itself; that derivation lives e
 once, in the shared context-free reader ``coordinator_core/goals/wire_read.py``
 (``read_and_collapse``) — not duplicated as a second glob/parse/collapse loop here or
 anywhere else.
-Spec backlink: pln-claude-klabauter-artifact-emit-2-13-0-go-e1f844 § C3
+Spec backlink: pln-agent-klabauter-artifact-emit-2-13-0-go-e1f844 § C3
 """
 
 from __future__ import annotations

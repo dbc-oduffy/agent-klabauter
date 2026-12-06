@@ -6,15 +6,15 @@ Registered op: ``install.write_shell_rc_guard_block``
 Contract (state/audits/2026-07-22-command-payload-inventory/op-classification.tsv,
 row ``install-shell-rc-guard-block``): ``params: {check_only: bool} ->
 {rc_path: str, already_present: bool, modified: bool}`` for the legacy
-single-file/CLAUDE_KLABAUTER_CLONE call shape (see § Two calling shapes below).
+single-file/AGENT_KLABAUTER_CLONE call shape (see § Two calling shapes below).
 
 Purpose: appends a sentinel-delimited block to one or more POSIX shell rc /
 login-profile files, idempotently, no-op on native Windows. Originally a
-single-purpose ``CLAUDE_KLABAUTER_CLONE``-export writer; generalized
+single-purpose ``AGENT_KLABAUTER_CLONE``-export writer; generalized
 (`docs/plans/2026-07-25-posix-bareword-path-provisioning.md` C1) into the
 fleet's one rc-mutation surface so a future PATH-provisioning consumer never
 has to hand-roll a second, independently-buggy sentinel-block implementation
-(the Director of Engineering F2). Every consumer — the ``CLAUDE_KLABAUTER_CLONE`` export, the claude-CLI PATH
+(the Director of Engineering F2). Every consumer — the ``AGENT_KLABAUTER_CLONE`` export, the claude-CLI PATH
 block, and the settings-home ``bin/`` PATH block — now routes through
 ``write_shell_rc_guard_block`` / ``write_path_entry_guard_blocks``, and all
 per-file read/strip/write logic lives exactly once, in
@@ -22,7 +22,7 @@ per-file read/strip/write logic lives exactly once, in
 
 § Two calling shapes:
   1. **Legacy single-file** (``rc_files`` omitted): resolves exactly one rc
-     file via ``$SHELL`` (mirrors the original ``CLAUDE_KLABAUTER_CLONE``-only writer;
+     file via ``$SHELL`` (mirrors the original ``AGENT_KLABAUTER_CLONE``-only writer;
      see ``_resolve_rc_path``) and returns the flat
      ``{rc_path, already_present, modified}`` dict the
      ``install.write_shell_rc_guard_block`` op contract and the existing
@@ -36,8 +36,8 @@ per-file read/strip/write logic lives exactly once, in
 
 Bakes the resolved value into the written block at install time rather than
 re-resolving it every shell start — a deliberate, oracle-preserved design
-choice for the ``CLAUDE_KLABAUTER_CLONE`` case (`distinct-ops-new.tsv` row
-`install-shell-rc-guard-block`: "Bakes CLAUDE_KLABAUTER_CLONE path into the written
+choice for the ``AGENT_KLABAUTER_CLONE`` case (`distinct-ops-new.tsv` row
+`install-shell-rc-guard-block`: "Bakes AGENT_KLABAUTER_CLONE path into the written
 block rather than re-resolving at eval time — preserve that design choice
 when porting"). A stale bake is recovered the same way a relocated PATH
 entry is (see § Relocation self-heal below): rerun the writer.
@@ -83,9 +83,9 @@ recorded note for medium-or-high in EITHER column):
     a documented no-op — never guessing a POSIX path or trusting `$SHELL`
     (frequently unset/irrelevant on native Windows).
 
-Mandated resolver used (legacy CLAUDE_KLABAUTER_CLONE default body only):
+Mandated resolver used (legacy AGENT_KLABAUTER_CLONE default body only):
 `coordinator_core.engine_root.coordinator_engine_root()` (this op's ONE
-cross-repo-shaped fact — the claude-klabauter clone's own root — per the plan's
+cross-repo-shaped fact — the agent-klabauter clone's own root — per the plan's
 § Mandated resolvers; never a `parents[n]` guess).
 
 § Shared internal surface (Review: code-reviewer, Finding 4, nit): three
@@ -167,7 +167,7 @@ def _markers_for_stem(stem: str, sentinel_id: str) -> Tuple[str, str]:
 
 def _sentinel_markers(sentinel_id: str) -> Tuple[str, str]:
     """Derive the BEGIN/END sentinel pair for `sentinel_id`. For
-    `sentinel_id="CLAUDE_KLABAUTER_CLONE"` this reproduces the pre-generalization
+    `sentinel_id="AGENT_KLABAUTER_CLONE"` this reproduces the pre-generalization
     literal exactly, byte-for-byte — see the module-level `SENTINEL_BEGIN`/
     `SENTINEL_END` constants below, which are DERIVED from this function
     rather than hand-duplicated, so the two can never drift apart."""
@@ -182,7 +182,7 @@ def superseded_marker_pairs(sentinel_id: str) -> List[Tuple[str, str]]:
     return [_markers_for_stem(stem, sentinel_id) for stem in _SUPERSEDED_STEMS]
 
 
-SENTINEL_BEGIN, SENTINEL_END = _sentinel_markers("CLAUDE_KLABAUTER_CLONE")
+SENTINEL_BEGIN, SENTINEL_END = _sentinel_markers("AGENT_KLABAUTER_CLONE")
 
 
 def _resolve_rc_path() -> Path:
@@ -197,7 +197,7 @@ def _resolve_rc_path() -> Path:
     `"bash"`. Under Git-Bash/MSYS on Windows `$SHELL` basenames to
     `bash.exe`, an exact-match miss that silently returned `.zshrc` — a
     file that shell never sources, so the guard block landed where it
-    could not take effect and `uninstall_legs`' CLAUDE_KLABAUTER_CLONE strip leg
+    could not take effect and `uninstall_legs`' AGENT_KLABAUTER_CLONE strip leg
     (the resolver's other live caller) looked for it in the wrong file.
     The `.exe`-tolerant suffix match plus the `MSYSTEM` precedence below
     mirror `ops/gen_claude_author_shim.py`'s resolver, which got this right
@@ -244,7 +244,7 @@ def _shell_dquote_escape(value: str) -> str:
     order, so escaping backslash first never double-escapes the characters
     escaped after it. Review: code-reviewer (Finding 2, P1) — every value
     this module interpolates into a written rc-file block (a PATH
-    directory via `_build_path_entry_body`, and the legacy CLAUDE_KLABAUTER_CLONE
+    directory via `_build_path_entry_body`, and the legacy AGENT_KLABAUTER_CLONE
     default body) is operator/environment-controlled (e.g. `bin_dst`
     traces to `COORDINATOR_SETTINGS_HOME`) and was previously interpolated
     unescaped — an unescaped `$(...)` or backtick becomes command
@@ -406,7 +406,7 @@ def _write_block_to_file(rc_path: Path, begin: str, end: str, body: str, check_o
 
 def write_shell_rc_guard_block(
     body: Optional[str] = None,
-    sentinel_id: str = "CLAUDE_KLABAUTER_CLONE",
+    sentinel_id: str = "AGENT_KLABAUTER_CLONE",
     rc_files: Optional[Iterable[Path]] = None,
     position: str = "append",
     check_only: bool = False,
@@ -421,9 +421,9 @@ def write_shell_rc_guard_block(
     Args:
         body: literal block content (excluding sentinels). Ignored if
             `path_entry` is given. If both `body` and `path_entry` are
-            omitted and `sentinel_id == "CLAUDE_KLABAUTER_CLONE"`, the legacy
-            default body (`export CLAUDE_KLABAUTER_CLONE="<resolved clone root>"`)
-            is auto-resolved via `coordinator_claude_klabauter_root()`.
+            omitted and `sentinel_id == "AGENT_KLABAUTER_CLONE"`, the legacy
+            default body (`export AGENT_KLABAUTER_CLONE="<resolved clone root>"`)
+            is auto-resolved via `coordinator_agent_klabauter_root()`.
         sentinel_id: identity keying the derived BEGIN/END markers (see
             `_sentinel_markers`).
         rc_files: target files. Omitted (`None`) selects the LEGACY
@@ -456,18 +456,18 @@ def write_shell_rc_guard_block(
     if path_entry is not None:
         body = _build_path_entry_body(path_entry, position)
     elif body is None:
-        if sentinel_id != "CLAUDE_KLABAUTER_CLONE":
+        if sentinel_id != "AGENT_KLABAUTER_CLONE":
             raise ValueError(
                 "write_shell_rc_guard_block: body or path_entry is required "
                 f"for sentinel_id={sentinel_id!r}"
             )
         try:
-            claude_klabauter_clone, _resolution_class = coordinator_engine_root_with_class()
-            if not claude_klabauter_clone:
+            agent_klabauter_clone, _resolution_class = coordinator_engine_root_with_class()
+            if not agent_klabauter_clone:
                 raise RuntimeError(_load_shim().unresolved_engine_message())
         except RuntimeError as exc:
-            print(f"[shell-rc-guard] skip: could not resolve claude-klabauter clone root: {exc}", file=sys.stderr)
-            # Discovery (the claude-klabauter clone root) came up empty — resolved
+            print(f"[shell-rc-guard] skip: could not resolve agent-klabauter clone root: {exc}", file=sys.stderr)
+            # Discovery (the agent-klabauter clone root) came up empty — resolved
             # to nothing this run, same reasoning as the native-Windows
             # branch above.
             if not check_only:
@@ -477,7 +477,7 @@ def write_shell_rc_guard_block(
             if legacy_single_file:
                 return {"rc_path": str(_resolve_rc_path()), "already_present": False, "modified": False}
             return {"results": {}, "modified": False, "already_present": False}
-        body = f'export CLAUDE_KLABAUTER_CLONE="{_shell_dquote_escape(claude_klabauter_clone)}"'
+        body = f'export AGENT_KLABAUTER_CLONE="{_shell_dquote_escape(agent_klabauter_clone)}"'
 
     begin, end = _sentinel_markers(sentinel_id)
     files = [_resolve_rc_path()] if legacy_single_file else list(rc_files)
@@ -553,7 +553,7 @@ async def _handler(params: dict, repo_root=None) -> dict:
     `coordinator_core.ipc.register_op`'s contract) but unused, matching the
     op-classification manifest's scope-verdict ("writes to the operator's
     $HOME shell rc file, not the caller's repo"). Always the legacy
-    single-file CLAUDE_KLABAUTER_CLONE shape — the op contract is unchanged by this
+    single-file AGENT_KLABAUTER_CLONE shape — the op contract is unchanged by this
     module's generalization.
     """
     del repo_root
@@ -589,7 +589,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
         #   - WHICH sentinel/marker pair: `sentinel_id` (and `position`) are
         #     parameters of `write_shell_rc_guard_block` /
         #     `write_path_entry_guard_blocks`, not a closed enum owned by
-        #     this module — today's two known callers pass "CLAUDE_KLABAUTER_CLONE"
+        #     this module — today's two known callers pass "AGENT_KLABAUTER_CLONE"
         #     (`substrate.py`'s predecessor / the legacy default body) and
         #     "SETTINGS_HOME_BIN" / "CLAUDE_CLI_PATH" (`substrate.py`'s two
         #     PATH legs), but a third caller passing a third `sentinel_id`

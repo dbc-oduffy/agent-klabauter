@@ -5129,7 +5129,7 @@ _HOST_CLEAN = ("git clean -f untracked.txt", "git clean -fd", "git clean -fdx")
 # --- read-only git beside a test command is never denied; a destructive segment still is ---
 
 _PYTEST = "python -m pytest coordinator_core/x/tests/test_y.py -q"
-_REPO = "D:/claude-klabauter"
+_REPO = "D:/agent-klabauter"
 
 
 def _compound_verdict(command: str, agent_type: str = "coordinator:executor") -> str:

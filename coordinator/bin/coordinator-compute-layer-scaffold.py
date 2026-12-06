@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""coordinator-compute-layer-scaffold.py — sibling-repo veneer over the claude-klabauter
+"""coordinator-compute-layer-scaffold.py — sibling-repo veneer over the agent-klabauter
 compute_layer.scaffold op.
 
 Builds the compute_layer.scaffold params object (mode, skill_name, verbs,
@@ -9,7 +9,7 @@ returned text (module_text for --emit, report for --check) to --out or
 stdout. Does not implement the emitter or check-mode scorer itself — thin
 transport veneer only, same idiom as coordinator-workflow-scaffold.py.
 
-Frozen op contract (producer-side, claude-klabauter):
+Frozen op contract (producer-side, agent-klabauter):
   Op: compute_layer.scaffold — COMPUTE_ONLY, returns text, does NOT write to
       disk (either mode).
   Params (mode=emit): {"mode": "emit", "skill_name": "<skill>",
@@ -111,7 +111,7 @@ def _cc_invoke(op: str, params: dict, repo_root: str) -> dict:
         if (
             "engine will not import/start" in msg
             or "engine timeout" in msg
-            or "CLAUDE_KLABAUTER_ROOT" in msg
+            or "AGENT_KLABAUTER_ROOT" in msg
             or "empty stdout" in msg
             or "not valid JSON" in msg
         ):

@@ -86,7 +86,7 @@ class TestDeriveRepoKey(unittest.TestCase):
         self.assertEqual(_cli.derive_repo_key("MyRepo"), "myrepo")
 
     def test_dashes_collapse_to_underscore(self):
-        self.assertEqual(_cli.derive_repo_key("claude-klabauter"), "claude_klabauter")
+        self.assertEqual(_cli.derive_repo_key("agent-klabauter"), "agent_klabauter")
 
     def test_runs_of_non_alnum_collapse_to_single_underscore(self):
         self.assertEqual(_cli.derive_repo_key("My-Repo Name!!Test"), "my_repo_name_test")
@@ -157,24 +157,24 @@ class TestResolveExecSummaryGenerator(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(buf[0], str(gen))
 
-    def test_falls_back_to_claude_klabauter_sibling_copy(self):
-        with tempfile.TemporaryDirectory() as coord_tmp, tempfile.TemporaryDirectory() as claude_klabauter_tmp:
-            claude_klabauter_gen_dir = Path(claude_klabauter_tmp) / "coordinator" / "bin"
-            claude_klabauter_gen_dir.mkdir(parents=True)
-            claude_klabauter_gen = claude_klabauter_gen_dir / "generate-exec-summary.py"
-            claude_klabauter_gen.write_text("# stub\n")
+    def test_falls_back_to_agent_klabauter_sibling_copy(self):
+        with tempfile.TemporaryDirectory() as coord_tmp, tempfile.TemporaryDirectory() as agent_klabauter_tmp:
+            agent_klabauter_gen_dir = Path(agent_klabauter_tmp) / "coordinator" / "bin"
+            agent_klabauter_gen_dir.mkdir(parents=True)
+            agent_klabauter_gen = agent_klabauter_gen_dir / "generate-exec-summary.py"
+            agent_klabauter_gen.write_text("# stub\n")
             parser = _cli.build_parser()
             args = parser.parse_args(
                 ["resolve-exec-summary-generator", "--coordinator-root", coord_tmp]
             )
-            with mock.patch.dict(os.environ, {"REPO_PROJECT_MAKIMA": claude_klabauter_tmp}, clear=False):
+            with mock.patch.dict(os.environ, {"REPO_PROJECT_MAKIMA": agent_klabauter_tmp}, clear=False):
                 buf = []
                 with mock.patch(
                     "builtins.print", side_effect=lambda *a, **k: buf.append(" ".join(str(x) for x in a))
                 ):
                     rc = args.func(args)
             self.assertEqual(rc, 0)
-            self.assertEqual(buf[0], str(claude_klabauter_gen))
+            self.assertEqual(buf[0], str(agent_klabauter_gen))
 
     def test_exits_1_when_unresolvable(self):
         with tempfile.TemporaryDirectory() as coord_tmp, tempfile.TemporaryDirectory() as home_tmp, tempfile.TemporaryDirectory() as settings_tmp:
@@ -194,7 +194,7 @@ class TestResolveExecSummaryGenerator(unittest.TestCase):
                 _er, "_self_located_root", lambda: None
             ), mock.patch.object(_er.shutil, "which", lambda _n: None):
                 os.environ.pop("REPO_PROJECT_MAKIMA", None)
-                os.environ.pop("CLAUDE_KLABAUTER_ROOT", None)
+                os.environ.pop("AGENT_KLABAUTER_ROOT", None)
                 os.environ.pop("COORDINATOR_ENGINE_ROOT", None)
                 _er._reset_root_memo()
                 rc = args.func(args)

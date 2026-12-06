@@ -10,14 +10,14 @@ def _resolve_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     import coordinator_core
 
     resolved_file = getattr(coordinator_core, "__file__", None) or ""
-    if not os.path.abspath(resolved_file).startswith(os.path.abspath(claude_klabauter_root) + os.sep):
+    if not os.path.abspath(resolved_file).startswith(os.path.abspath(agent_klabauter_root) + os.sep):
         raise ImportError(
             f"coordinator_core resolved from {resolved_file!r}, not under "
-            f"the engine root {claude_klabauter_root!r}"
+            f"the engine root {agent_klabauter_root!r}"
         )
 
     from coordinator_core.cli_entry import run_op_main

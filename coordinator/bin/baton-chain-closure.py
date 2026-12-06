@@ -94,7 +94,7 @@ _SPINE_FENCE = re.compile(r"```ya?ml\s+plan-tasks\s*\n(.*?)\n```", re.DOTALL)
 
 def git_root_walk(start: Optional[str] = None) -> Optional[str]:
     """`_git_root_walk.git_root_walk`, imported on first call so a bare import leaves
-    `sys.path` untouched. A bare claude-klabauter checkout (hooks/scripts absent) falls back to this
+    `sys.path` untouched. A bare agent-klabauter checkout (hooks/scripts absent) falls back to this
     file's own repo root."""
     lib_dir_walk = str(Path(__file__).resolve().parents[1] / "lib")
     if lib_dir_walk not in sys.path:

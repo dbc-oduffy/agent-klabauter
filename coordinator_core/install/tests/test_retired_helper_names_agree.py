@@ -1,8 +1,8 @@
-"""`_resolve_claude_klabauter.RETIRED_HELPER_STEMS` must not drift from
+"""`_resolve_agent_klabauter.RETIRED_HELPER_STEMS` must not drift from
 `substrate._KILLED_OP_ORPHAN_NAMES`.
 
 The two sets name the same thing -- helper stems this engine deleted on
-purpose -- and are duplicated rather than shared because `_resolve_claude_klabauter.py`
+purpose -- and are duplicated rather than shared because `_resolve_agent_klabauter.py`
 is copied verbatim into settings-home and runs with no `coordinator_core` on
 `sys.path`. Duplication is the correct call there; unpinned duplication is
 not, because the two failure modes are opposite and both silent:
@@ -24,12 +24,12 @@ from coordinator_core.install import substrate
 
 _RESOLVER = (
     Path(__file__).resolve().parents[3]
-    / "coordinator" / "lib" / "resolve-claude-klabauter" / "_resolve_claude_klabauter.py"
+    / "coordinator" / "lib" / "resolve-agent-klabauter" / "_resolve_agent_klabauter.py"
 )
 
 
 def _load_resolver():
-    spec = importlib.util.spec_from_file_location("_resolve_claude_klabauter_for_test", _RESOLVER)
+    spec = importlib.util.spec_from_file_location("_resolve_agent_klabauter_for_test", _RESOLVER)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
@@ -40,7 +40,7 @@ def _load_resolver():
 def test_retired_helper_stems_match_the_sweep_set() -> None:
     resolver = _load_resolver()
     assert resolver.RETIRED_HELPER_STEMS == substrate._KILLED_OP_ORPHAN_NAMES, (
-        "_resolve_claude_klabauter.RETIRED_HELPER_STEMS and substrate._KILLED_OP_ORPHAN_NAMES "
+        "_resolve_agent_klabauter.RETIRED_HELPER_STEMS and substrate._KILLED_OP_ORPHAN_NAMES "
         "have drifted — retire a helper in both, or in neither"
     )
 
@@ -54,4 +54,4 @@ def test_resolver_does_not_import_coordinator_core() -> None:
         for line in text.splitlines()
         if line.strip().startswith(("import coordinator_core", "from coordinator_core"))
     ]
-    assert not offenders, f"_resolve_claude_klabauter.py must stay coordinator_core-free: {offenders}"
+    assert not offenders, f"_resolve_agent_klabauter.py must stay coordinator_core-free: {offenders}"

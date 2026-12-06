@@ -24,14 +24,14 @@ exception, as of DR-077 below — see that section for why the reference hook's
 fragment-scoped extraction was replaced rather than ported.
 
 Async-seam note (migration-specific, not present in the reference hook): the
-reference hook's tail section backgrounds an ``advisory_call`` to claude-klabauter
+reference hook's tail section backgrounds an ``advisory_call`` to agent-klabauter
 (``hooks.nudge_windows_subprocess_popup``) via ``spawn-hidden.sh`` ->
-``coordinator_core.client``, gated behind ``COORDINATOR_CLAUDE_KLABAUTER_DENY_AUTHORITATIVE``.
+``coordinator_core.client``, gated behind ``COORDINATOR_AGENT_KLABAUTER_DENY_AUTHORITATIVE``.
 That re-dispatch existed so DoE's bash shim could optionally defer its decision
-to a claude-klabauter-side evaluation. Since this module now RUNS INSIDE claude-klabauter's own
-engine, re-dispatching to claude-klabauter from here would be a self-call — it is
+to a agent-klabauter-side evaluation. Since this module now RUNS INSIDE agent-klabauter's own
+engine, re-dispatching to agent-klabauter from here would be a self-call — it is
 deliberately NOT ported. The reference hook does not delegate its DECISION
-logic to any other pre-existing claude-klabauter engine function (no such function
+logic to any other pre-existing agent-klabauter engine function (no such function
 existed prior to this module); this module IS that decision logic, computed
 in-process and returned directly.
 
@@ -128,7 +128,7 @@ Negative-spec:
     attempt anywhere else, and widening the spawn-name universe (b) cannot
     close a hole whose defect is upstream of spawn-call recognition entirely.
     Not fixed here — considered and left open on that basis; see DR-345.
-  - Does NOT replicate the reference hook's claude-klabauter fast-path re-dispatch —
+  - Does NOT replicate the reference hook's agent-klabauter fast-path re-dispatch —
     see the async-seam note above.
   - The git exemption (reference hook code-reviewer F3: "git always spawns
     with DETACHED_PROCESS semantics on Windows and does not call

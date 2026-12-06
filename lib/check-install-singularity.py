@@ -1,19 +1,19 @@
-# check-install-singularity.py — CLI trampoline over claude-klabauter
+# check-install-singularity.py — CLI trampoline over agent-klabauter
 # coordinator_core.install.check_install_singularity.
 #
 # Finish-strangler port: the bash implementation (canonical-install-locus
 # invariant probe — detects accidental coordinator install splits) has been
 # fully ported to coordinator_core/install/check_install_singularity.py, with
 # tests in the co-located test_check_install_singularity.py. This file is now
-# a thin DoE-side (contract) trampoline over that claude-klabauter (engine) module, per
-# DR-047 (DoE owns contract/generator, claude-klabauter owns engine).
+# a thin DoE-side (contract) trampoline over that agent-klabauter (engine) module, per
+# DR-047 (DoE owns contract/generator, agent-klabauter owns engine).
 #
 # Exit convention: this is a fail-loud gate/validator script (install.md
 # Step 7.5 "canonical-locus integrity gate", a `run_required` step; also a
 # doctor-sentinel P-18 probe treated as red-on-nonzero) — codes:
 #   0 — install singularity confirmed, or consented dev-loop override active
 #   1 — accidental split detected (remediation printed to stderr)
-#   2 — the claude-klabauter module's OWN internal-error floor (an unhandled exception
+#   2 — the agent-klabauter module's OWN internal-error floor (an unhandled exception
 #       inside check_install_singularity.py's run()) — reserved exclusively
 #       for that case; never used by this trampoline.
 #   3 — this trampoline's OWN transport failure: engine-root resolution
@@ -46,8 +46,24 @@ if _LIB_DIR not in sys.path:
 from cc_invoke import require_dispatch_engine_on_path  # noqa: E402
 
 
-def _import_main():
-    claude_klabauter_root = require_dispatch_engine_on_path()
+def _stamped_self_root() -> "str | None":
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    try:
+        with open(os.path.join(root, "coordinator_core", "_engine_stamp"), encoding="utf-8") as fh:
+            return root if fh.read().strip() else None
+    except OSError:
+        return None
+
+
+def _import_main() -> object:
+    try:
+        require_dispatch_engine_on_path()
+    except RuntimeError:
+        # invariant: after a full uninstall no registry names the engine; the stamped clone this runs from still checks.
+        root = _stamped_self_root()
+        if root is None:
+            raise
+        sys.path.insert(0, root)
     from coordinator_core.install.check_install_singularity import main as _op_main
 
     return _op_main
@@ -57,7 +73,7 @@ def main() -> None:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"check-install-singularity: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"check-install-singularity: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         sys.exit(3)
     except ImportError as exc:
         print(

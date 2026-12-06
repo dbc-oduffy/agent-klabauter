@@ -39,7 +39,7 @@ from coordinator_core.ops.check_posix_exec_assumptions import (  # noqa: E402
     EXEMPTIONS,
     IMPLICIT_ENCODING_CLASSES,
     PREFIX_EXCLUDABLE_CLASSES,
-    REPO_DOE_CLAUDE,
+    REPO_CONTENT_ROOT,
     REPO_PROJECT_MAKIMA,
     REPORT_ONLY_CLASSES,
     TIER_A_CLASSES,
@@ -1741,7 +1741,7 @@ def test_assert_baseline_not_grown_passes_when_baseline_file_absent(tmp_path: Pa
 # genuinely-defective file at, e.g., `coordinator/scripts/setup.py`.
 # ---------------------------------------------------------------------------
 
-_EXEMPTED_IN_CLAUDE_KLABAUTER = "coordinator/bin/plan-tasks-resolve"
+_EXEMPTED_IN_AGENT_KLABAUTER = "coordinator/bin/plan-tasks-resolve"
 
 
 def _seed_identity(repo: Path, identity: "str | None") -> None:
@@ -1753,7 +1753,7 @@ def _seed_identity(repo: Path, identity: "str | None") -> None:
 def _repo_named(tmp_path: Path, dir_name: str, identity: "str | None" = None) -> Path:
     """A git repo in a caller-chosen folder whose `origin` remote names the
     repo identity (default: the folder name; `""` seeds no remote), seeded with
-    two identical env-shebang mode-755 files: one at a relpath claude-klabauter
+    two identical env-shebang mode-755 files: one at a relpath agent-klabauter
     holds an exemption for, one at a relpath no repo holds an exemption for
     (the in-fixture control)."""
     repo = tmp_path / dir_name
@@ -1763,7 +1763,7 @@ def _repo_named(tmp_path: Path, dir_name: str, identity: "str | None" = None) ->
     _seed_identity(repo, dir_name if identity is None else identity)
     _git(repo, "config", "user.email", "test@example.com")
     _git(repo, "config", "user.name", "Test")
-    exec_paths = (_EXEMPTED_IN_CLAUDE_KLABAUTER, "coordinator/scripts/control.py")
+    exec_paths = (_EXEMPTED_IN_AGENT_KLABAUTER, "coordinator/scripts/control.py")
     for relpath in exec_paths:
         (repo / relpath).write_text("#!/usr/bin/env python3\nprint('hi')\n")
     _commit_all(repo, exec_paths=exec_paths)
@@ -1772,25 +1772,25 @@ def _repo_named(tmp_path: Path, dir_name: str, identity: "str | None" = None) ->
 
 def test_exemption_granted_for_one_repo_does_not_exempt_that_relpath_in_another(tmp_path: Path) -> None:
     """The break-class case: a sibling repo's own defective file at a relpath
-    claude-klabauter happens to hold an exemption for must still be REPORTED."""
+    agent-klabauter happens to hold an exemption for must still be REPORTED."""
     sibling = _repo_named(tmp_path, "some-unrelated-sibling")
 
     result = scan(sibling)
 
     assert repo_key_for_root(sibling) == "some_unrelated_sibling"
-    assert _EXEMPTED_IN_CLAUDE_KLABAUTER in result["env_shebang"]
-    assert _EXEMPTED_IN_CLAUDE_KLABAUTER in result["mode_100755"]
+    assert _EXEMPTED_IN_AGENT_KLABAUTER in result["env_shebang"]
+    assert _EXEMPTED_IN_AGENT_KLABAUTER in result["mode_100755"]
 
 
 def test_renamed_clone_scans_identically_to_the_canonically_named_one(tmp_path: Path) -> None:
     """The key is the repo's remote identity, never its folder name: the same
-    claude-klabauter repo under an unrelated folder keeps every exemption."""
-    canonical = _repo_named(tmp_path, "claude-klabauter")
-    renamed = _repo_named(tmp_path, "clV", identity="claude-klabauter")
+    agent-klabauter repo under an unrelated folder keeps every exemption."""
+    canonical = _repo_named(tmp_path, "agent-klabauter")
+    renamed = _repo_named(tmp_path, "clV", identity="agent-klabauter")
 
     assert repo_key_for_root(renamed) == REPO_PROJECT_MAKIMA
     assert scan(renamed) == scan(canonical)
-    assert _EXEMPTED_IN_CLAUDE_KLABAUTER not in scan(renamed)["env_shebang"]
+    assert _EXEMPTED_IN_AGENT_KLABAUTER not in scan(renamed)["env_shebang"]
     assert _exempt_prefixes_for(renamed) == _exempt_prefixes_for(canonical)
 
 
@@ -1799,30 +1799,30 @@ def _exempt_prefixes_for(repo: Path) -> dict[str, str]:
 
 
 def test_folder_named_like_a_repo_without_that_identity_gets_no_grants(tmp_path: Path) -> None:
-    """Both sides of the decision: a folder called claude-klabauter whose remote
-    is another repo is not claude-klabauter."""
-    impostor = _repo_named(tmp_path, "claude-klabauter", identity="some-unrelated-sibling")
+    """Both sides of the decision: a folder called agent-klabauter whose remote
+    is another repo is not agent-klabauter."""
+    impostor = _repo_named(tmp_path, "agent-klabauter", identity="some-unrelated-sibling")
 
     assert repo_key_for_root(impostor) == "some_unrelated_sibling"
-    assert _EXEMPTED_IN_CLAUDE_KLABAUTER in scan(impostor)["env_shebang"]
+    assert _EXEMPTED_IN_AGENT_KLABAUTER in scan(impostor)["env_shebang"]
 
 
 def test_no_remote_falls_back_to_the_empty_key_and_over_reports(tmp_path: Path) -> None:
     """No remote, no identity: the documented fallback is the grant-less empty
     key, so the guard over-reports rather than silently exempting."""
-    bare = _repo_named(tmp_path, "claude-klabauter", identity="")
+    bare = _repo_named(tmp_path, "agent-klabauter", identity="")
 
     assert repo_key_for_root(bare) == ""
-    assert _EXEMPTED_IN_CLAUDE_KLABAUTER in scan(bare)["env_shebang"]
+    assert _EXEMPTED_IN_AGENT_KLABAUTER in scan(bare)["env_shebang"]
 
 
 @pytest.mark.parametrize(
     "url",
     [
-        "git@github.com:dbc-oduffy/claude-klabauter.git",
-        "https://github.com/dbc-oduffy/claude-klabauter",
-        "https://github.com/dbc-oduffy/Project-Claude-Klabauter.git/",
-        "..\\repos\\claude-klabauter.git",
+        "git@github.com:dbc-oduffy/agent-klabauter.git",
+        "https://github.com/dbc-oduffy/agent-klabauter",
+        "https://github.com/dbc-oduffy/Project-Agent-Klabauter.git/",
+        "..\\repos\\agent-klabauter.git",
     ],
 )
 def test_remote_url_shapes_all_derive_the_same_key(tmp_path: Path, url) -> None:
@@ -1839,7 +1839,7 @@ def test_origin_wins_over_other_remotes(tmp_path: Path) -> None:
     repo.mkdir()
     _git(repo, "init", "-q")
     _git(repo, "remote", "add", "upstream", "git@github.com:x/other.git")
-    _git(repo, "remote", "add", "origin", "git@github.com:x/claude-klabauter.git")
+    _git(repo, "remote", "add", "origin", "git@github.com:x/agent-klabauter.git")
 
     assert repo_key_for_root(repo) == REPO_PROJECT_MAKIMA
 
@@ -1848,27 +1848,27 @@ def test_scan_both_matches_two_independent_scans_on_both_sides_of_the_exemption(
     """`scan_both` shares one walk between the exempted and un-exempted
     views: the exempted view hides the grant, the raw view shows it, and each
     equals the standalone `scan` call."""
-    claude_klabauter_like = _repo_named(tmp_path, "claude-klabauter")
+    agent_klabauter_like = _repo_named(tmp_path, "agent-klabauter")
 
-    exempted, raw = check_posix_exec_assumptions.scan_both(claude_klabauter_like)
+    exempted, raw = check_posix_exec_assumptions.scan_both(agent_klabauter_like)
 
-    assert exempted == scan(claude_klabauter_like)
-    assert raw == scan(claude_klabauter_like, apply_exemptions=False)
-    assert _EXEMPTED_IN_CLAUDE_KLABAUTER not in exempted["env_shebang"]
-    assert _EXEMPTED_IN_CLAUDE_KLABAUTER in raw["env_shebang"]
+    assert exempted == scan(agent_klabauter_like)
+    assert raw == scan(agent_klabauter_like, apply_exemptions=False)
+    assert _EXEMPTED_IN_AGENT_KLABAUTER not in exempted["env_shebang"]
+    assert _EXEMPTED_IN_AGENT_KLABAUTER in raw["env_shebang"]
 
 
 def test_exemption_granted_for_one_repo_still_applies_in_that_repo(tmp_path: Path) -> None:
     """The other half of the pair: repo-scoping must not silently revoke the
     grant in the repo it was actually granted for. The control file at a
     non-exempted relpath proves the detector still fires in this fixture."""
-    claude_klabauter_like = _repo_named(tmp_path, "claude-klabauter")
+    agent_klabauter_like = _repo_named(tmp_path, "agent-klabauter")
 
-    result = scan(claude_klabauter_like)
+    result = scan(agent_klabauter_like)
 
-    assert repo_key_for_root(claude_klabauter_like) == REPO_PROJECT_MAKIMA
-    assert _EXEMPTED_IN_CLAUDE_KLABAUTER not in result["env_shebang"]
-    assert _EXEMPTED_IN_CLAUDE_KLABAUTER not in result["mode_100755"]
+    assert repo_key_for_root(agent_klabauter_like) == REPO_PROJECT_MAKIMA
+    assert _EXEMPTED_IN_AGENT_KLABAUTER not in result["env_shebang"]
+    assert _EXEMPTED_IN_AGENT_KLABAUTER not in result["mode_100755"]
     assert "coordinator/scripts/control.py" in result["env_shebang"]
     assert "coordinator/scripts/control.py" in result["mode_100755"]
 
@@ -1920,9 +1920,9 @@ def real_tree_scans() -> tuple[dict[str, list[str]], dict[str, list[str]]]:
     return check_posix_exec_assumptions.scan_both(_REPO_ROOT)
 
 
-def test_real_tree_every_claude_klabauter_exemption_is_actually_subtracted(real_tree_scans) -> None:
-    """Repo-scoping must leave claude-klabauter's OWN scan result unchanged:
-    every relpath exempted under the claude_klabauter key is still invisible in
+def test_real_tree_every_agent_klabauter_exemption_is_actually_subtracted(real_tree_scans) -> None:
+    """Repo-scoping must leave agent-klabauter's OWN scan result unchanged:
+    every relpath exempted under the agent_klabauter key is still invisible in
     a real-tree scan of this repo. Guards the ratchet from the other side to
     `test_real_tree_ratchets_clean_against_committed_baseline` -- that test
     would also catch a lost exemption, but only as an opaque 'new violation'
@@ -1932,7 +1932,7 @@ def test_real_tree_every_claude_klabauter_exemption_is_actually_subtracted(real_
     for cls, per_repo in EXEMPTIONS.items():
         for relpath in per_repo.get(REPO_PROJECT_MAKIMA, {}):
             assert relpath not in result[cls], (
-                f"{relpath} is exempted for claude_klabauter in class {cls} but "
+                f"{relpath} is exempted for agent_klabauter in class {cls} but "
                 "appears in this repo's own scan -- the exemption was lost"
             )
 
@@ -1942,7 +1942,7 @@ def test_real_tree_every_claude_klabauter_exemption_is_actually_subtracted(real_
 # ---------------------------------------------------------------------------
 
 def test_real_tree_ratchets_clean_against_committed_baseline(real_tree_scans) -> None:
-    """Wiring proof for claude-klabauter's own test tier: scanning THIS repo
+    """Wiring proof for agent-klabauter's own test tier: scanning THIS repo
     against its own committed state/posix-exec-baseline.json must currently
     pass (no new violations beyond what the baseline enumerates) and the
     baseline itself must not have grown relative to HEAD.
@@ -1976,7 +1976,7 @@ def test_real_tree_ratchets_clean_against_committed_baseline(real_tree_scans) ->
 # to hand-listing one snapshot file at a time.
 # ---------------------------------------------------------------------------
 
-_CLAUDE_KLABAUTER_PREFIX = "dist/mirror-native/"
+_AGENT_KLABAUTER_PREFIX = "dist/mirror-native/"
 _DOE_PREFIX = "state/review-trail/diffs/m8-baseline/"
 
 #: A file that trips several PREFIX_EXCLUDABLE classes at once (env_shebang,
@@ -2021,8 +2021,8 @@ def test_prefix_exclusion_hides_a_preserved_tree_from_every_non_tier_a_class(tmp
     env_shebang (and path_separator, and implicit_encoding) in files nobody
     here may edit. One prefix must cover all of it -- that wholesale property
     is the whole point over hand-listing per file per class."""
-    repo = _repo_with_preserved_tree(tmp_path, "claude-klabauter", _CLAUDE_KLABAUTER_PREFIX)
-    inside = f"{_CLAUDE_KLABAUTER_PREFIX}nested/check-thing.py"
+    repo = _repo_with_preserved_tree(tmp_path, "agent-klabauter", _AGENT_KLABAUTER_PREFIX)
+    inside = f"{_AGENT_KLABAUTER_PREFIX}nested/check-thing.py"
 
     result = scan(repo)
 
@@ -2036,8 +2036,8 @@ def test_prefix_exclusion_does_not_swallow_a_similarly_named_sibling_path(tmp_pa
     non-snapshot file one character outside the preserved tree
     (`...-scratch/`) is ordinary live code and stays fully visible. Without
     the trailing slash a bare `startswith` would swallow it silently."""
-    repo = _repo_with_preserved_tree(tmp_path, "claude-klabauter", _CLAUDE_KLABAUTER_PREFIX)
-    outside = f"{_CLAUDE_KLABAUTER_PREFIX.rstrip('/')}-scratch/check-thing.py"
+    repo = _repo_with_preserved_tree(tmp_path, "agent-klabauter", _AGENT_KLABAUTER_PREFIX)
+    outside = f"{_AGENT_KLABAUTER_PREFIX.rstrip('/')}-scratch/check-thing.py"
 
     result = scan(repo)
 
@@ -2053,8 +2053,8 @@ def test_prefix_exclusion_never_suppresses_tier_a_checkout_breakers(tmp_path: Pa
     failure is about the repo, not about the file's own executability, so no
     argument about the content being un-editable evidence changes it -- Tier A
     is outside PREFIX_EXCLUDABLE_CLASSES."""
-    repo = _repo_with_preserved_tree(tmp_path, "claude-klabauter", _CLAUDE_KLABAUTER_PREFIX)
-    long_rel = _CLAUDE_KLABAUTER_PREFIX + "/".join(["preserved-deep-directory-segment"] * 7) + ".txt"
+    repo = _repo_with_preserved_tree(tmp_path, "agent-klabauter", _AGENT_KLABAUTER_PREFIX)
+    long_rel = _AGENT_KLABAUTER_PREFIX + "/".join(["preserved-deep-directory-segment"] * 7) + ".txt"
     assert len(long_rel) > 200
     _stage_by_name(repo, long_rel, "snapshot\n")
     _git(repo, "commit", "-q", "-m", "deep snapshot path")
@@ -2069,8 +2069,8 @@ def test_prefix_exclusion_is_repo_scoped(tmp_path: Path) -> None:
     """Same repo-scoping contract as EXEMPTIONS: `state/review-trail/` and
     `state/` paths generally exist in more than one fleet repo, so a grant to
     one must never silently cover a sibling's genuinely-live file."""
-    sibling = _repo_with_preserved_tree(tmp_path, "some-unrelated-sibling", _CLAUDE_KLABAUTER_PREFIX)
-    inside = f"{_CLAUDE_KLABAUTER_PREFIX}nested/check-thing.py"
+    sibling = _repo_with_preserved_tree(tmp_path, "some-unrelated-sibling", _AGENT_KLABAUTER_PREFIX)
+    inside = f"{_AGENT_KLABAUTER_PREFIX}nested/check-thing.py"
 
     result = scan(sibling)
 
@@ -2083,7 +2083,7 @@ def test_migrated_m8_snapshot_entries_are_still_excluded_after_migration(tmp_pat
     entries were deleted from EXEMPTIONS in favour of one prefix. The class
     they named must still be invisible -- migrating a carve-out must not
     quietly re-expose what it covered."""
-    repo = _repo_with_preserved_tree(tmp_path, "coordinator-content-repo", _DOE_PREFIX)
+    repo = _repo_with_preserved_tree(tmp_path, "DoE-claude", _DOE_PREFIX)
     for name in (
         "block_subagent_commit.py",
         "block_subagent_destructive_action.py",
@@ -2094,7 +2094,7 @@ def test_migrated_m8_snapshot_entries_are_still_excluded_after_migration(tmp_pat
 
     result = scan(repo)
 
-    assert repo_key_for_root(repo) == REPO_DOE_CLAUDE
+    assert repo_key_for_root(repo) == REPO_CONTENT_ROOT
     for name in (
         "block_subagent_commit.py",
         "block_subagent_destructive_action.py",
@@ -2125,19 +2125,19 @@ def _repo_with_mirrored_bin(tmp_path: Path, dir_name: str) -> Path:
     return repo
 
 
-def test_doe_scan_skips_the_mirrored_claude_klabauter_bin_but_still_sees_its_own_code(tmp_path: Path) -> None:
-    repo = _repo_with_mirrored_bin(tmp_path, "coordinator-content-repo")
+def test_doe_scan_skips_the_mirrored_agent_klabauter_bin_but_still_sees_its_own_code(tmp_path: Path) -> None:
+    repo = _repo_with_mirrored_bin(tmp_path, "DoE-claude")
 
     result = scan(repo)
 
-    assert repo_key_for_root(repo) == REPO_DOE_CLAUDE
-    assert is_prefix_excluded("coordinator/bin/lib/mirrored.py", REPO_DOE_CLAUDE)
+    assert repo_key_for_root(repo) == REPO_CONTENT_ROOT
+    assert is_prefix_excluded("coordinator/bin/lib/mirrored.py", REPO_CONTENT_ROOT)
     assert "coordinator/bin/lib/mirrored.py" not in result["posix_mode_bits"]
     assert "coordinator/lib/live.py" in result["posix_mode_bits"]
 
 
-def test_claude_klabauter_scan_still_covers_coordinator_bin(tmp_path: Path) -> None:
-    repo = _repo_with_mirrored_bin(tmp_path, "claude-klabauter")
+def test_agent_klabauter_scan_still_covers_coordinator_bin(tmp_path: Path) -> None:
+    repo = _repo_with_mirrored_bin(tmp_path, "agent-klabauter")
 
     result = scan(repo)
 
@@ -2147,9 +2147,9 @@ def test_claude_klabauter_scan_still_covers_coordinator_bin(tmp_path: Path) -> N
     assert "coordinator/bin/lib/mirrored.py" in result["posix_mode_bits"]
 
 
-def test_real_tree_mirrored_bin_files_are_judged_on_claude_klabauter_side(real_tree_scans) -> None:
+def test_real_tree_mirrored_bin_files_are_judged_on_agent_klabauter_side(real_tree_scans) -> None:
     """python_interp.py and unimatrix-install.py both trip posix_mode_bits in
-    claude-klabauter's own scan; each is covered by a live EXEMPTIONS grant, so neither
+    agent-klabauter's own scan; each is covered by a live EXEMPTIONS grant, so neither
     surfaces in the post-exemption result."""
     result, raw = real_tree_scans
     for relpath in (
@@ -2167,12 +2167,12 @@ def test_stale_exempt_prefix_is_red(tmp_path: Path) -> None:
     lands at that path next -- strictly worse for a directory-wide grant than
     for a one-file one, since the successor content need not resemble what the
     grant was written about at all. Fixture is a repo that derives the
-    claude_klabauter key but has no preserved tree."""
-    repo = tmp_path / "claude-klabauter"
+    agent_klabauter key but has no preserved tree."""
+    repo = tmp_path / "agent-klabauter"
     (repo / "coordinator").mkdir(parents=True)
     (repo / "coordinator" / "live.py").write_text("x = 1\n", encoding="utf-8")
     _git(repo, "init", "-q")
-    _seed_identity(repo, "claude-klabauter")
+    _seed_identity(repo, "agent-klabauter")
     _git(repo, "config", "user.email", "test@example.com")
     _git(repo, "config", "user.name", "Test")
     _commit_all(repo)
@@ -2180,7 +2180,7 @@ def test_stale_exempt_prefix_is_red(tmp_path: Path) -> None:
     ok, msg = check_no_stale_exempt_prefixes(repo)
 
     assert ok is False, msg
-    assert _CLAUDE_KLABAUTER_PREFIX in msg
+    assert _AGENT_KLABAUTER_PREFIX in msg
     assert "shrink-only" in msg
 
 
@@ -2189,18 +2189,18 @@ def test_stale_prefix_check_is_green_when_the_preserved_tree_exists(tmp_path: Pa
     because prefixes are declared. `check_no_stale_exempt_prefixes` checks
     EVERY prefix registered under the scanned repo's key, not just the one
     this fixture was originally built around -- so a repo claiming to BE
-    claude-klabauter must carry a matching tracked file under every
-    claude_klabauter-keyed EXEMPT_PREFIXES entry, not only `_CLAUDE_KLABAUTER_PREFIX`,
+    agent-klabauter must carry a matching tracked file under every
+    agent_klabauter-keyed EXEMPT_PREFIXES entry, not only `_AGENT_KLABAUTER_PREFIX`,
     or this positive control would false-fire the moment a second grant
     (e.g. the frozen-fixture-bytes prefixes) is added."""
-    repo = _repo_with_preserved_tree(tmp_path, "claude-klabauter", _CLAUDE_KLABAUTER_PREFIX)
+    repo = _repo_with_preserved_tree(tmp_path, "agent-klabauter", _AGENT_KLABAUTER_PREFIX)
     for prefix in EXEMPT_PREFIXES.get(REPO_PROJECT_MAKIMA, {}):
-        if prefix == _CLAUDE_KLABAUTER_PREFIX:
+        if prefix == _AGENT_KLABAUTER_PREFIX:
             continue
         target = repo / prefix / "specimen.py"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(_MULTI_CLASS_VIOLATOR, encoding="utf-8")
-    _commit_all(repo, "seed remaining claude_klabauter prefixes")
+    _commit_all(repo, "seed remaining agent_klabauter prefixes")
 
     ok, msg = check_no_stale_exempt_prefixes(repo)
 
@@ -2251,13 +2251,13 @@ def test_real_tree_mirror_native_files_are_prefix_excluded(real_tree_scans) -> N
     the working tree, so the result does not depend on which files a
     concurrent session happens to have checked out on disk."""
     tracked = subprocess.run(
-        ["git", "-C", str(_REPO_ROOT), "ls-files", _CLAUDE_KLABAUTER_PREFIX],
+        ["git", "-C", str(_REPO_ROOT), "ls-files", _AGENT_KLABAUTER_PREFIX],
         capture_output=True,
         text=True,
         check=True,
         creationflags=_NO_WINDOW,
     ).stdout.split()
-    assert tracked, f"{_CLAUDE_KLABAUTER_PREFIX} has no tracked files -- prefix is stale"
+    assert tracked, f"{_AGENT_KLABAUTER_PREFIX} has no tracked files -- prefix is stale"
 
     shebanged = [
         f
@@ -2941,7 +2941,7 @@ def test_no_third_test_exemption_entry_lacks_all_four_evidence_markers() -> None
 # AC13 (highest-value artifact in the plan): every surviving EXEMPTIONS
 # entry's file must still produce a hit for its class under a real-tree
 # scan with EXEMPTIONS disabled -- the staleness direction
-# test_real_tree_every_claude_klabauter_exemption_is_actually_subtracted does not
+# test_real_tree_every_agent_klabauter_exemption_is_actually_subtracted does not
 # cover (that test only proves an exempted file stays invisible, which is
 # exactly what a STALE grant also produces). Mirrors
 # check_no_stale_exempt_prefixes' discipline one mechanism down (per-file
@@ -3108,7 +3108,7 @@ def test_real_tree_no_stale_exemptions(real_tree_scans) -> None:
     test_real_tree_ratchets_clean_against_committed_baseline and
     test_check_no_stale_exempt_prefixes_flags_stale_file_based_prefix's
     sibling real-tree assertion: every EXEMPTIONS entry granted for
-    claude_klabauter in THIS repo must still produce a live hit for its
+    agent_klabauter in THIS repo must still produce a live hit for its
     class once EXEMPTIONS is disabled. This is the exact check that caught
     the two struck coordinator/scripts/lib/invoking-shell-bash4-probe.sh /
     coordinator/bin/tests/test-bin-sh-polyglot-direct-invocation.sh grants

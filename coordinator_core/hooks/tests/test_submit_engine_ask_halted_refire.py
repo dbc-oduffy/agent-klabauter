@@ -109,7 +109,7 @@ def _halted_repo(root: Path, tag: str) -> Halted:
 
 @pytest.fixture(scope="module")
 def engine_root(tmp_path_factory):
-    """A stamped copy of this checkout's engine: the claude-klabauter-shaped repo the door resolves."""
+    """A stamped copy of this checkout's engine: the agent-klabauter-shaped repo the door resolves."""
     dest = tmp_path_factory.mktemp("engine")
     skip = shutil.ignore_patterns("tests", "ceremony_tests", "__pycache__", "scratch", ".git", "*.pyc")
     for rel in ("coordinator_core", "coordinator/bin", "coordinator/lib"):
@@ -556,6 +556,23 @@ def test_sizing_with_an_unmarked_emitted_run_refires_through_the_launcher(tmp_pa
     env, spawned, emitted, launched = _refire(halted, monkeypatch)
     assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
     assert emitted == [] and spawned == [run_id] and launched == [[run_id]]
+
+
+def test_unmarked_refire_cannot_register_a_foreign_adopter(tmp_path, monkeypatch):
+    halted, run_id = _unmarked_run(tmp_path)
+    foreign = tmp_path / "other"
+    (foreign / ".git").mkdir(parents=True)
+    monkeypatch.setattr("coordinator_core.session.liveness.session_verdict",
+                        lambda sid, cwd: (True, "harness-registry-elsewhere", str(foreign)))
+
+    env, spawned, emitted, launched = _refire(halted, monkeypatch)
+
+    info = env["hookSpecificOutput"]
+    assert info["permissionDecision"] == "deny" and str(foreign) in info["permissionDecisionReason"], info
+    assert spawned == emitted == launched == []
+    rd = halted.repo / RECORD_DIR_ROOT / run_id
+    assert not (rd / "halted.json").exists()
+    assert json.loads((rd / "run-stage.json").read_text()) == {"stage": "halted"}
 
 
 @pytest.mark.parametrize("stage", ["landed", "minted"])

@@ -122,7 +122,7 @@ def _index_view(root: Path, *, exact: bool = False) -> _IndexView:
     return view
 
 
-def _tracked(root: Path) -> Collection[str]:
+def tracked_paths(root: Path) -> Collection[str]:
     """Tracked paths, reused while the index file's size and mtime are unchanged."""
     return _index_view(root).names
 
@@ -260,7 +260,7 @@ def reach_paths(root: Path | str, seeds: Iterable[str], depth: int = DEFAULT_DEP
 def seeds_for_landing(root: Path | str, landing: Iterable[str]) -> List[str]:
     """Test files a landing set verifies: a landed test file is its own seed; a landed module adds the
     tracked `test_<stem>.py` files beside it and in its sibling tests directory."""
-    tracked = _tracked(Path(root))
+    tracked = tracked_paths(Path(root))
     seeds: Set[str] = set()
     for raw in landing:
         rel = raw.replace("\\", "/")

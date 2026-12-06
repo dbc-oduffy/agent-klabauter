@@ -131,6 +131,48 @@ def test_relayed_is_honoured_whatever_the_log_holds(repo) -> None:
     assert out["ask_source"] == "relayed" and "pm_verification" not in out
 
 
+def _held_run(repo, monkeypatch: pytest.MonkeyPatch, held_source: str | None) -> str:
+    """One unfired minted run of the ask, its record dir stamped with `held_source` (None: no ask file)."""
+    import time
+
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    run_id = "ask-20261204T000000-aaaaaa"
+    script = repo / "scratch" / "warp" / "held.mjs"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("x", encoding="utf-8")
+    rec = record_dir(repo, run_id)
+    rec.mkdir(parents=True, exist_ok=True)
+    if held_source:
+        (rec / (RELAYED_ASK_FILE if held_source == "relayed" else ASK_TEXT_FILE)).write_text("add a thing", encoding="utf-8")
+    record = {
+        "run_id": run_id, "ask_sha256": op.ask_identity_hash("add a thing"),
+        "minted_at": time.time(), "script_path": str(script),
+    }
+    monkeypatch.setattr(run_token, "held_records", lambda root: [record])
+    monkeypatch.setattr(warp_live, "_launch_dirs", lambda *a, **k: [])
+    monkeypatch.setattr(warp_live, "_unfired", lambda *a, **k: True)
+    return run_id
+
+
+@pytest.mark.parametrize("held,stated", [("relayed", "pm"), ("pm", "relayed")])
+def test_a_resend_stating_the_other_source_folds_into_no_run(repo, monkeypatch, held: str, stated: str) -> None:
+    _held_run(repo, monkeypatch, held)
+    assert op._resend_holder(repo, None, "add a thing", None, {}, stated) is None
+
+
+@pytest.mark.parametrize("source", ["pm", "relayed"])
+def test_a_resend_stating_the_same_source_still_folds_into_its_run(repo, monkeypatch, source: str) -> None:
+    run_id = _held_run(repo, monkeypatch, source)
+    assert op._resend_holder(repo, None, "add a thing", None, {}, source) == run_id
+
+
+def test_a_holder_stamping_no_source_still_folds(repo, monkeypatch) -> None:
+    run_id = _held_run(repo, monkeypatch, None)
+    assert op._resend_holder(repo, None, "add a thing", None, {}, "pm") == run_id
+
+
 def test_relayed_beside_a_sizing_path_is_still_refused(repo) -> None:
     with pytest.raises(ValueError, match="relayed"):
         op._dispatch_emit(

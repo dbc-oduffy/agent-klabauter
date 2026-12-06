@@ -161,3 +161,44 @@ def test_guard_without_the_flag_stays_loud_on_method_not_found(hook_run, monkeyp
     body = json.loads(stdout)
     assert "guard did not run" in body["systemMessage"]
     assert "did not run" in body["hookSpecificOutput"]["additionalContext"]
+
+
+_ROUTING_KEY_ERROR = "Missing required routing key: op hooks.x scope=common_dir requires _origin_worktree"
+
+
+@pytest.mark.parametrize("event", ["Stop", "SubagentStop"])
+@pytest.mark.parametrize(
+    "code_name, message, phrase",
+    [
+        ("INVALID_PARAMS", _ROUTING_KEY_ERROR, "not inside a git project"),
+        ("METHOD_NOT_FOUND", "Method not found", "broken or too old"),
+    ],
+)
+def test_guard_error_on_a_continuation_event_never_feeds_context(
+    hook_run, monkeypatch, tmp_path, event, code_name, message, phrase
+):
+    import coordinator_core.ipc as ipc
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+
+    def _raise(op, params, origin_worktree=None):
+        raise ipc.HookDispatchError(op, getattr(ipc, code_name), message)
+
+    monkeypatch.setattr(ipc, "dispatch_from_hook", _raise)
+
+    code, stdout = _run(
+        hook_run,
+        monkeypatch,
+        {**_EVENT, "hook_event_name": event, "session_id": "s1"},
+        ["hook-run", "hooks.preuse_bash_dispatch"],
+    )
+
+    assert code == 0
+    body = json.loads(stdout)
+    assert "additionalContext" not in stdout
+    assert "decision" not in body
+    assert "guard did not run" in body["systemMessage"]
+    assert phrase in body["systemMessage"]
+    assert "routing key" not in body["systemMessage"]
+    assert "_origin_worktree" not in body["systemMessage"]
+    assert message in (tmp_path / "state" / "door-fail-open.log").read_text()

@@ -131,8 +131,13 @@ print(json.dumps({"pair_up": True, "mode": "per-process" if per_process else "sh
 """
 
 
-def _git_out(args: list, **kwargs) -> bytes:
-    return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, check=True, creationflags=NO_WINDOW, **kwargs).stdout
+def _git_out(args: list, bulk: bool = False) -> bytes:
+    from coordinator_core.git.run import run_git
+
+    done = run_git(["-C", str(REPO), *args], binary=True, bulk=bulk)
+    if done.returncode != 0:
+        raise subprocess.CalledProcessError(done.returncode, ["git", "-C", str(REPO), *args], done.stderr)
+    return done.stdout_bytes
 
 
 def _copy_worktree(dest: Path) -> str:
@@ -179,14 +184,22 @@ def _build(sha: str, work: Path) -> Path:
     if sha == WORKTREE:
         stamp = _copy_worktree(dest)
     else:
-        tar = _git_out(["archive", "--format=tar", sha, "coordinator_core"])
+        tar = _git_out(["archive", "--format=tar", sha, "coordinator_core"], bulk=True)
         with tarfile.open(fileobj=io.BytesIO(tar)) as archive:
             archive.extractall(dest, filter="data")
         stamp = sha
     (dest / "coordinator_core" / "_engine_stamp").write_text(f"sha:{stamp}\n", encoding="utf-8")
-    for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["-c", "user.name=c", "-c", "user.email=c@c", "commit", "-q", "-m", "canary"]):
-        # core.longpaths: a deep `tmp_path` plus a vendored corpus path exceeds MAX_PATH under a quarantined HOME.
-        subprocess.run(["git", "-c", "core.longpaths=true", "-C", str(dest), *args], check=True, capture_output=True, creationflags=NO_WINDOW)
+    # core.longpaths: a deep `tmp_path` plus a vendored corpus path exceeds MAX_PATH under a quarantined HOME.
+    from coordinator_core.git.run import run_git
+
+    for argv, bulk in (
+        (["-c", "core.longpaths=true", "-C", str(dest), "init", "-q", "-b", "main"], False),
+        (["-c", "core.longpaths=true", "-C", str(dest), "add", "-A"], True),
+        (["-c", "core.longpaths=true", "-C", str(dest), "-c", "user.name=c", "-c", "user.email=c@c", "commit", "-q", "-m", "canary"], True),
+    ):
+        done = run_git(argv, bulk=bulk)
+        if done.returncode != 0:
+            raise subprocess.CalledProcessError(done.returncode, ["git", *argv], done.stderr)
     (work / "settings").mkdir()
     return dest
 

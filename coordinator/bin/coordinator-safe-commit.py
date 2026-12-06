@@ -6,7 +6,7 @@ Port of the bash `coordinator-safe-commit` (Phase 3, scoped-safety-commits
 plan) onto `coordinator_core.session` (core/liveness/scope/claims), in-process
 imported via the `cc_invoke.resolve_engine_root` seam (self-location-first —
 engine-root env (COORDINATOR_ENGINE_ROOT, or its legacy spelling
-CLAUDE_KLABAUTER_ROOT) -> walk-up to this script's own enclosing checkout -> the
+AGENT_KLABAUTER_ROOT) -> walk-up to this script's own enclosing checkout -> the
 pointer-file/registry ladder) — the DR-047
 Python-caller-shape ruling (the Director of Engineering, 2026-07-22; see
 docs/plans/2026-07-22-coordinator-session-family-repoint-and-delete.md
@@ -322,8 +322,19 @@ class MissingSeparatorError(UsageError):
         return "\n".join(lines)
 
 
-def _import_session():
-    """Resolve claude-klabauter root (cc_invoke.require_engine_on_path seam, wrapping
+def _engine_reason(exc: BaseException) -> str:
+    """One-line `engine_failure.message` for a session lookup the engine could not serve; plain words when the helper is unimportable."""
+    try:
+        _bootstrap_engine()
+        from engine_failure import message
+
+        return " ".join(message("coordinator-safe-commit", exc, effect="The session lookup was skipped.").split())
+    except Exception:
+        return "session module unavailable because the coordinator engine is broken or too old"
+
+
+def _import_session() -> tuple:
+    """Resolve agent-klabauter root (cc_invoke.require_engine_on_path seam, wrapping
     resolve_engine_root's ladder, DR-047) and import the four
     coordinator_core.session submodules this port needs.
     Mirrors the refresh-queries.py in-process-import precedent."""
@@ -331,7 +342,8 @@ def _import_session():
     try:
         require_engine_on_path(__file__)
     except RuntimeError as exc:
-        print(f"coordinator-safe-commit: engine-root resolution failed: {exc}", file=sys.stderr)
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("coordinator-safe-commit", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(3)
     try:
         from coordinator_core.session import claims as cs_claims
@@ -339,10 +351,8 @@ def _import_session():
         from coordinator_core.session import liveness as cs_liveness
         from coordinator_core.session import scope as cs_scope
     except ImportError as exc:
-        print(
-            f"coordinator-safe-commit: coordinator_core.session not importable: {exc}",
-            file=sys.stderr,
-        )
+        from engine_failure import EFFECT_NOT_RUN, message
+        print(message("coordinator-safe-commit", exc, effect=EFFECT_NOT_RUN), file=sys.stderr)
         sys.exit(3)
     return cs_core, cs_liveness, cs_scope, cs_claims
 
@@ -364,6 +374,8 @@ class Args:
         self.paths: List[str] = []
         self.pathspec_from_file: str = ""
         self.declared_reverts: List[str] = []
+        self.prefer_staged: List[str] = []
+        self.prefer_deliberate_stage = False
         self.invoking_command: str = ""
 
 
@@ -400,6 +412,16 @@ Optional flags (combinable):
                                     to an older state. Repeat per path. Without
                                     it, commit_v2's staged-rollback gate refuses
                                     the commit and names this parameter.
+  --prefer-staged <path>            (`-- <paths>` form) Commit the STAGED index
+                                    blob of <path>, not its worktree bytes, so a
+                                    peer's unstaged hunks in that file stay
+                                    uncommitted. Repeat per path; each must also
+                                    be a pathspec path. Stage the hunk in the
+                                    SHARED index (`git apply --cached`); a
+                                    private GIT_INDEX_FILE is not read.
+  --prefer-deliberate-stage         (`-- <paths>` form) Blanket form of
+                                    --prefer-staged: keep every pathspec path's
+                                    staged blob that was staged deliberately.
   --body-file <path>                Commit BODY (second paragraph) read from a
                                     file — avoids shell-quoting hazards for
                                     multi-paragraph messages. <subject> is
@@ -512,6 +534,14 @@ def parse_args(argv: Sequence[str]) -> Args:
                 raise UsageError("--declared-revert requires a path argument.")
             args.declared_reverts.append(argv[i + 1])
             i += 2
+        elif tok == "--prefer-staged":
+            if i + 1 >= n or argv[i + 1] == "--" or argv[i + 1].startswith("-"):
+                raise UsageError("--prefer-staged requires a path argument.")
+            args.prefer_staged.append(argv[i + 1])
+            i += 2
+        elif tok == "--prefer-deliberate-stage":
+            args.prefer_deliberate_stage = True
+            i += 1
         elif tok == "--include-orphans":
             i += 1
             # Variadic: consume until next flag (starts with -), '--', or until
@@ -598,6 +628,21 @@ def parse_args(argv: Sequence[str]) -> Args:
 
     if saw_pathspec_separator and not args.paths:
         raise UsageError("`--` requires at least one path argument after it.")
+    if (args.prefer_staged or args.prefer_deliberate_stage) and not args.paths:
+        raise UsageError(
+            "--prefer-staged / --prefer-deliberate-stage apply to the `-- <paths>` form only."
+        )
+    if args.prefer_staged:
+        def _norm(p: str) -> str:
+            p = p.replace("\\", "/").rstrip("\r")
+            return p[2:] if p.startswith("./") else p
+
+        pathspec = {_norm(p) for p in args.paths}
+        strays = [p for p in args.prefer_staged if _norm(p) not in pathspec]
+        if strays:
+            raise UsageError(
+                "--prefer-staged path(s) not among the pathspec paths: " + ", ".join(strays)
+            )
     if args.paths:
         if any(not p for p in args.paths):
             raise UsageError("`--` requires at least one non-empty path argument after it.")
@@ -737,11 +782,26 @@ def do_pathspec(args: "Args") -> None:
     attempt_trailer = f"Attempt-Id: {attempt_id}"
     pre_sha = _resolve_pre_sha_for_reconcile(worktree_root)
 
-    _refuse_contested_pathspec(args.paths, worktree_root)
-
+    directories = _directory_paths(worktree_root, args.paths)
     present_paths, deleted_paths, untracked_paths = _classify_paths_for_commit_v2(
-        worktree_root, args.paths
+        worktree_root, [p for p in args.paths if p not in directories]
     )
+    # Every named deletion is declared a revert here, so the recent-add rollback guard never refuses one.
+    declared_reverts = list(dict.fromkeys([*args.declared_reverts, *deleted_paths]))
+    refusals = _preflight_refusals(
+        worktree_root, present_paths, deleted_paths, untracked_paths, declared_reverts
+    )
+    _refuse_contested_pathspec(args.paths, worktree_root, also_refused=refusals)
+    for p in directories:
+        print(
+            f"BLOCKED: {p} is a directory -- pass explicit file paths; "
+            "a directory pathspec is refused.",
+            file=sys.stderr,
+        )
+    for line in refusals:
+        print(line, file=sys.stderr)
+    if directories or refusals:
+        sys.exit(1)
     if untracked_paths:
         print(
             "WARNING: untracking, file kept on disk: "
@@ -763,10 +823,18 @@ def do_pathspec(args: "Args") -> None:
         if body
         else f"{args.subject}\n\n{attempt_trailer}"
     )
+    if not (present_paths or deleted_paths or untracked_paths):
+        print(
+            "NOTHING TO COMMIT: every named path is absent from the worktree "
+            "and HEAD (skipped above) -- no commit was made.",
+            file=sys.stderr,
+        )
+        return
     params = {
         "paths": present_paths,
         "deleted_paths": deleted_paths,
         "message": message,
+        "drop_ignored": True,
     }
     if untracked_paths:
         params["untracked_paths"] = untracked_paths
@@ -775,8 +843,14 @@ def do_pathspec(args: "Args") -> None:
     # rollback-declaring field in the payload of every ordinary commit, where
     # the reader of a ledger row could not tell "declared nothing" from
     # "never considered it".
-    if args.declared_reverts:
-        params["declared_reverts"] = args.declared_reverts
+    if declared_reverts:
+        params["declared_reverts"] = declared_reverts
+    if args.prefer_staged:
+        params["prefer_staged"] = list(args.prefer_staged)
+    if args.prefer_deliberate_stage:
+        params["prefer_deliberate_stage"] = True
+    if _merge_in_progress(worktree_root):
+        params["finish_merge"] = True
     if (args.invoking_command or os.environ.get("CLAUDE_INVOKING_COMMAND", "")).strip().lstrip(
         "/"
     ).removesuffix(".md") in ("distill", "distillation"):
@@ -869,7 +943,7 @@ def _holder_context(
 
     A bare `sid[:8]` is not an address, and worse, it is stale by default: a
     session RE-POINTS its id while keeping its name (measured 2026-08-31 by
-    claude-klabauter-ad: six re-points across five of twelve peers in one
+    agent-klabauter-ad: six re-points across five of twelve peers in one
     shift, one session twice). So the sid printed here can name a session
     that no longer exists under it, and attributing on one produced a
     three-hop misattribution that reached a peer's execution wave as a false
@@ -1144,7 +1218,9 @@ def _quote_path_arg(path: str) -> str:
     return path
 
 
-def _refuse_contested_pathspec(paths: Sequence[str], worktree_root: str) -> None:
+def _refuse_contested_pathspec(
+    paths: Sequence[str], worktree_root: str, also_refused: Sequence[str] = ()
+) -> None:
     """The ownership gate the explicit-pathspec form never had.
 
     `do_pathspec`'s own docstring states the anti-scope it inherited from
@@ -1313,12 +1389,14 @@ def _refuse_contested_pathspec(paths: Sequence[str], worktree_root: str) -> None
         "each one's kind. " + unnamed_remedy,
         file=sys.stderr,
     )
-    # Every blocker in one refusal: a path in neither the worktree nor HEAD
-    # would otherwise surface only after the holders are dropped.
-    unknown = _unknown_paths(worktree_root, paths)
-    if unknown:
-        for line in _unknown_path_refusal_lines(unknown):
-            print(line, file=sys.stderr)
+    for p in _directory_paths(worktree_root, paths):
+        print(
+            f"BLOCKED: {p} is a directory -- pass explicit file paths; "
+            "a directory pathspec is refused.",
+            file=sys.stderr,
+        )
+    for line in also_refused:
+        print(line, file=sys.stderr)
     sys.exit(1)
 
 
@@ -1403,6 +1481,13 @@ def _worktree_root_from_cwd() -> str:
         here = parent
 
 
+def _merge_in_progress(worktree_root: str) -> bool:
+    """True when this worktree's git-dir (a linked worktree's own, not the common dir) holds MERGE_HEAD; no spawn. Engine must already be on `sys.path`."""
+    from coordinator_core.git.git_dir import resolve_git_dir
+
+    return (resolve_git_dir(worktree_root) / "MERGE_HEAD").exists()
+
+
 def _split_paths_for_commit_v2(worktree_root: str, paths: Sequence[str]) -> "tuple[List[str], List[str]]":
     """Split `paths` into (present, deleted) relative to `worktree_root`, for
     `ceremony.commit_v2`'s `params.paths`/`params.deleted_paths` split -- a
@@ -1453,37 +1538,19 @@ def _split_paths_for_commit_v2(worktree_root: str, paths: Sequence[str]) -> "tup
     # ordinary commit names no missing path and pays nothing.
     tracked = _paths_tracked_at_head(worktree_root, missing)
     deleted = [p for p in missing if p in tracked]
-    unknown = [p for p in missing if p not in tracked]
-    if unknown:
-        for line in _unknown_path_refusal_lines(unknown):
-            print(line, file=sys.stderr)
-        sys.exit(1)
+    for p in missing:
+        if p not in tracked:
+            print(
+                f"NOTE: skipped {p} -- neither in the worktree nor in HEAD, "
+                "nothing to commit for it.",
+                file=sys.stderr,
+            )
     return present, deleted
 
 
-def _unknown_path_refusal_lines(unknown: Sequence[str]) -> List[str]:
-    """One refusal line per path absent from both the worktree and HEAD, then the remedy."""
-    lines = [
-        f"BLOCKED: {p} is neither in the worktree nor in HEAD -- "
-        "refusing to commit it as a deletion."
-        for p in unknown
-    ]
-    lines.append(
-        "Check the path, or run from the repo root. To commit a real "
-        "deletion the path must exist in HEAD."
-    )
-    return lines
-
-
-def _unknown_paths(worktree_root: str, paths: Sequence[str]) -> List[str]:
-    """`paths` absent from both the worktree and HEAD; fails open to none."""
-    missing = [
-        p for p in paths if p and not os.path.exists(os.path.join(worktree_root, p))
-    ]
-    if not missing:
-        return []
-    tracked = _paths_tracked_at_head(worktree_root, missing)
-    return [p for p in missing if p not in tracked]
+def _directory_paths(worktree_root: str, paths: Sequence[str]) -> List[str]:
+    """`paths` that are directories in the worktree; a directory pathspec is refused."""
+    return [p for p in paths if p and os.path.isdir(os.path.join(worktree_root, p))]
 
 
 def _classify_paths_for_commit_v2(
@@ -1739,7 +1806,7 @@ def _reconcile_after_indeterminate(
     # the commit landed; absence cannot distinguish "did not happen" from "has
     # not happened yet", because the engine may still be inside its own budget
     # writing it. Reporting absence as "a retry is safe" is an INSTRUCTION, and
-    # it is wrong exactly when the hazard is real -- claude-klabauter-15 followed
+    # it is wrong exactly when the hazard is real -- agent-klabauter-15 followed
     # it at ~20:20 against a commit that had in fact landed (455cbdf53), and
     # only escaped a duplicate because the retry found the pathspec clean.
     # See state/lessons/2026-08-26-a-reconcile-that-runs-too-soon-says-retry-
@@ -1827,13 +1894,26 @@ def _refuse_dry_run_rollback(
     pathspec's worktree blobs restore an earlier version. Writes blobs only,
     never the index or a ref; a probe that cannot hash answers "no refusal".
     """
+    detail = _rollback_refusal_detail(worktree_root, present, deleted, declared_reverts)
+    if detail:
+        print(f"ERROR: {detail}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _rollback_refusal_detail(
+    worktree_root: str,
+    present: Sequence[str],
+    deleted: Sequence[str],
+    declared_reverts: Sequence[str],
+) -> Optional[str]:
+    """The staged-rollback refusal text for this pathspec, or None."""
     from coordinator_core.git import rollback_check  # noqa: PLC0415
     from coordinator_core.git.git_dir import resolve_git_common_dir  # noqa: PLC0415
     from coordinator_core.ops.ceremony import git_native  # noqa: PLC0415
 
     head = _git_rev_parse_head()
     if head == "INITIAL":
-        return
+        return None
     from coordinator_core.git.git_state import read_tree_spine  # noqa: PLC0415
 
     declared = {d.replace("\\", "/") for d in declared_reverts}
@@ -1848,7 +1928,7 @@ def _refuse_dry_run_rollback(
         assembled[p] = rollback_check.ABSENT
     spine = read_tree_spine(worktree_root, list(assembled))
     if spine is None:
-        return
+        return None
     moved = rollback_check.moved_deletions(assembled, spine, rollback_check.ABSENT)
     candidates: Dict[str, object] = {}
     for p, val in assembled.items():
@@ -1863,13 +1943,67 @@ def _refuse_dry_run_rollback(
         else:
             candidates[p] = rollback_check.ABSENT
     if not candidates:
-        return
+        return None
     findings = rollback_check.find_exact_blob_rollbacks(
         resolve_git_common_dir(worktree_root), head, candidates
     )
     if rollback_check.refusal(findings):
-        print(f"ERROR: {rollback_check.refusal_detail(findings, candidates)}", file=sys.stderr)
-        sys.exit(1)
+        return rollback_check.refusal_detail(findings, candidates)
+    return None
+
+
+def _preflight_refusals(
+    worktree_root: str,
+    present: Sequence[str],
+    deleted: Sequence[str],
+    untracked: Sequence[str],
+    declared_reverts: Sequence[str],
+) -> List[str]:
+    """Refusal lines `ceremony.commit_v2` would raise after dispatch for this
+    classified pathspec -- an undeclared revert, an undeclared deletion, a
+    remainder that is only gitignored-untracked paths -- found before dispatch
+    so they print in the same pass as the contested and directory refusals.
+    Each probe fails open (an exception is swallowed, unlogged): the real op
+    still refuses what a probe missed."""
+    reasons: List[str] = []
+    try:
+        detail = _rollback_refusal_detail(worktree_root, present, deleted, declared_reverts)
+        if detail:
+            reasons.append(f"ERROR: {detail}")
+    except Exception:
+        pass
+    try:
+        from coordinator_core.ops.ceremony.commit_gates import declared_deletion_gate  # noqa: PLC0415
+
+        outcome = declared_deletion_gate(
+            Path(worktree_root),
+            list(present) + list(deleted) + list(untracked),
+            list(deleted) + list(untracked),
+        )
+        if not outcome.passed:
+            reasons.append("ERROR: declared_deletion_gate: " + "; ".join(outcome.diagnostics[:5]))
+    except Exception:
+        pass
+    if present and not (deleted or untracked):
+        try:
+            result = subprocess.run(
+                ["git", "-C", worktree_root, "check-ignore", "-z", "--stdin"],
+                input="\0".join(p.replace("\\", "/") for p in present),
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            ignored = {s for s in result.stdout.split("\0") if s}
+            if result.returncode in (0, 1) and all(p.replace("\\", "/") in ignored for p in present):
+                reasons.append(
+                    "ERROR: every named path is gitignored and untracked, nothing left "
+                    "to commit: " + ", ".join(present[:5])
+                )
+        except Exception:
+            pass
+    return reasons
 
 
 def _git_rev_parse_head() -> str:
@@ -1933,7 +2067,7 @@ def _own_touched_paths_for_banner() -> "tuple[Optional[Set[str]], str]":
         from coordinator_core.session import core as cs_core  # noqa: PLC0415
         from coordinator_core.session import scope as cs_scope  # noqa: PLC0415
     except ImportError as exc:
-        return None, f"session module unavailable ({exc})"
+        return None, _engine_reason(exc)
     try:
         base = cs_core.sessions_dir()
     except OSError as exc:
@@ -3657,7 +3791,7 @@ def do_scoped(
         # INDEX and could silently absorb a concurrent sibling's staged
         # file (coordinator-content-repo 726925b2). Scope COMPUTATION above (my_scope,
         # orphan_claimed_paths) is unchanged; only the write mechanism is
-        # repointed. sys.path already carries claude_klabauter_root at this point
+        # repointed. sys.path already carries agent_klabauter_root at this point
         # (main() runs _import_session() before dispatching to do_scoped).
         from coordinator_core.ops.ceremony import git_native  # noqa: PLC0415
 
@@ -3897,7 +4031,7 @@ def do_scope_from(args: "Args", session_id: str, cs_core, cs_liveness, cs_scope,
         # file (coordinator-content-repo 726925b2) -- the same horn do_scoped's no-orphan
         # sibling branch was closed against. Scope COMPUTATION above
         # (my_scope) is unchanged; only the write mechanism is repointed.
-        # sys.path already carries claude_klabauter_root at this point (main() runs
+        # sys.path already carries agent_klabauter_root at this point (main() runs
         # _import_session() before dispatching to do_scope_from).
         from coordinator_core.ops.ceremony import git_native  # noqa: PLC0415
 

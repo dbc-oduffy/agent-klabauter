@@ -5,7 +5,8 @@ Purpose: resolve the coordinator settings home, mirroring the canonical
 `coordinator-settings-home` precedence: COORDINATOR_SETTINGS_HOME, falling
 back to CLAUDE_HOME, falling back to the platform home directory
 (Path.home() — USERPROFILE on Windows, HOME or the passwd entry on POSIX),
-with `.coordinator-claude-settings` appended to the latter two. A pure
+with `.agent-coordinator-settings` appended to the latter two (the legacy
+`.coordinator-claude-settings` when only that directory exists). A pure
 env/home read with zero external calls, so it can be safely used on the
 bootstrap path before PATH/CLI availability is guaranteed.
 
@@ -20,6 +21,12 @@ Public surface (pinned contract — do not change without updating consumers):
 
     def home_dir() -> Path: ...
     def settings_home() -> Path: ...
+    SETTINGS_DIR_NAME: str
+    LEGACY_SETTINGS_DIR_NAME: str
+    def default_settings_home(base: Path) -> Path: ...
+    def settings_home_basename() -> str: ...
+    def stale_legacy_override(override: str) -> Optional[Path]: ...  # census/uninstall/sandbox callers
+    def warn_legacy_settings_home_beside_new() -> bool: ...
     def machine_local_dir() -> Path: ...
     def normalize_native_path(raw) -> Path: ...
     def native_path_form(raw: str) -> str: ...
@@ -37,7 +44,7 @@ Public surface (pinned contract — do not change without updating consumers):
 § C5) is the child-env propagation half of AC11: cockpit's finding is that a
 resolver ladder tries the `coordinator-settings-home` CLI before its disk
 fallback (~420ms once per process, upstream of every registry read). We may
-not reorder that ladder (cross-language contract, DoE's call) — what claude-klabauter
+not reorder that ladder (cross-language contract, DoE's call) — what agent-klabauter
 owns is its OWN subprocess environment. Whoever spawns a fan-out resolves
 settings-home once, cheaply, via this module's zero-external-call
 `settings_home()`, and passes it to children via `settings_home_child_env()`
@@ -72,7 +79,7 @@ Spec backlink: coordinator-content-repo:pln-relocate-durable-coordinator-s-d4841
 
 Port of: settings-home.sh (DoE b644d5a9, 2026-07-22) — `_coordinator_settings_home`,
 `_settings_home_realpath`, `_check_machine_local_divergence`. This module is the
-Python-native mirror for claude-klabauter-resident callers.
+Python-native mirror for agent-klabauter-resident callers.
 
 Negative-spec:
   - NEVER shell out to `coordinator-settings-home` — this is the bootstrap-safe
@@ -94,10 +101,15 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Optional
 
 FORBID_REAL_SETTINGS_HOME_ENV = "_COORDINATOR_TEST_FORBID_REAL_SETTINGS_HOME"
+
+SETTINGS_DIR_NAME = ".agent-coordinator-settings"
+LEGACY_SETTINGS_DIR_NAME = ".coordinator-claude-settings"
+_CUTOVER_CHECK_COMMAND = "python3 -m coordinator_core.install.settings_home_cutover check"
 
 
 class RealSettingsHomeLeakError(RuntimeError):
@@ -112,11 +124,28 @@ def _normalised(p: Path) -> Path:
     return Path(os.path.normcase(str(p)))
 
 
+def _forbidden_names(forbidden: str) -> list[str]:
+    """The forbidden path plus, when it ends in either settings-dir name, its sibling under the other name."""
+    out = [forbidden]
+    p = Path(forbidden)
+    leaf = os.path.normcase(p.name)
+    for name, other in (
+        (SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME),
+        (LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME),
+    ):
+        if leaf == os.path.normcase(name):
+            out.append(str(p.with_name(other)))
+    return out
+
+
 def _is_within_forbidden(resolved: Path, forbidden: str) -> bool:
-    """True when *resolved* is the forbidden real home or any path beneath it."""
+    """True when *resolved* is a forbidden real home (either settings-dir name) or any path beneath it."""
     home = _normalised(resolved)
-    bad = _normalised(Path(forbidden))
-    return home == bad or home.is_relative_to(bad)
+    for candidate in _forbidden_names(forbidden):
+        bad = _normalised(Path(candidate))
+        if home == bad or home.is_relative_to(bad):
+            return True
+    return False
 
 
 def _check_not_the_forbidden_real_home(resolved: Path) -> None:
@@ -228,8 +257,62 @@ def home_dir() -> Path:
     return _home_dir()
 
 
+def default_settings_home(base: Path) -> Path:
+    """`<base>/.agent-coordinator-settings` if it exists, else the legacy directory if it exists, else the new one.
+
+    No spawn, no memo, at most two stats: a long-lived process re-resolves
+    after a box moves. Only the cutover tool's apply creates the new directory
+    on a box that still holds the legacy one.
+    """
+    new = base / SETTINGS_DIR_NAME
+    if new.exists():
+        return new
+    legacy = base / LEGACY_SETTINGS_DIR_NAME
+    if legacy.exists():
+        return legacy
+    return new
+
+
+def settings_home_basename() -> str:
+    """Leaf name of the default settings home on this box (emitters print this, never a fixed name)."""
+    return default_settings_home(_home_dir()).name
+
+
+def _stale_legacy_override(override: str) -> Optional[Path]:
+    """The new default when *override* lexically equals `<base>/<legacy>` and `<base>/<new>` exists, else None."""
+    norm = os.path.normcase(os.path.normpath(override))
+    if os.path.basename(norm) != os.path.normcase(LEGACY_SETTINGS_DIR_NAME):
+        return None
+    try:
+        base = _home_dir()
+    except ValueError:
+        return None
+    if norm != os.path.normcase(os.path.normpath(str(base / LEGACY_SETTINGS_DIR_NAME))):
+        return None
+    new = base / SETTINGS_DIR_NAME
+    return new if new.exists() else None
+
+
+stale_legacy_override = _stale_legacy_override
+
+
+def settings_home_under(base: Path) -> Path:
+    """The `COORDINATOR_SETTINGS_HOME` override (a stale legacy default mapped to the new directory), else `default_settings_home(base)`.
+
+    The leak guard and rooted check of `settings_home()` do not apply: measurement tools pass their own base.
+    """
+    override = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if override:
+        return _stale_legacy_override(override) or Path(override)
+    return default_settings_home(base)
+
+
 def settings_home() -> Path:
     """Resolve the coordinator settings-home root via pure env/home precedence.
+
+    Override: used verbatim, except an override equal to the legacy default
+    while the new directory exists is the stale default and resolves to the
+    new one. No override: `default_settings_home(<CLAUDE_HOME or platform home>)`.
 
     Under pytest, refuses (`RealSettingsHomeLeakError`) rather than return
     this operator's REAL settings home to a test that never declared it with
@@ -240,8 +323,9 @@ def settings_home() -> Path:
     override = os.environ.get("COORDINATOR_SETTINGS_HOME")
     if override:
         resolved = _require_rooted("COORDINATOR_SETTINGS_HOME", override)
+        resolved = _stale_legacy_override(override) or resolved
     else:
-        resolved = _home_dir() / ".coordinator-claude-settings"
+        resolved = default_settings_home(_home_dir())
     _check_not_the_forbidden_real_home(resolved)
     return resolved
 
@@ -385,6 +469,32 @@ class SettingsHomeDivergenceError(RuntimeError):
     pass
 
 
+def warn_legacy_settings_home_beside_new() -> bool:
+    """Print one stderr line when a non-empty legacy settings dir sits beside the new one; return whether it did.
+
+    A stale session can recreate the old folder; raising would stop
+    `coordinator-settings-home` on the whole box, so this only reports and the
+    resolver keeps returning the new directory. A legacy path that resolves to
+    the new one is one home and stays silent.
+    """
+    try:
+        base = _home_dir()
+        new = base / SETTINGS_DIR_NAME
+        legacy = base / LEGACY_SETTINGS_DIR_NAME
+        if _is_absent_or_empty_husk(new) or _is_absent_or_empty_husk(legacy):
+            return False
+        if legacy.resolve() == new.resolve():
+            return False
+    except (OSError, ValueError):
+        return False
+    print(
+        f"coordinator-settings-home: legacy {legacy} still holds content beside {new}; "
+        f"resolving {new}. Run: {_CUTOVER_CHECK_COMMAND}",
+        file=sys.stderr,
+    )
+    return True
+
+
 def check_machine_local_divergence() -> None:
     """Fail loud if BOTH machine-local homes hold content AND their resolved paths differ.
 
@@ -403,6 +513,7 @@ def check_machine_local_divergence() -> None:
     ~/.claude/machine-local -> <settings-home>/machine-local resolves to the
     same path and MUST NOT raise.
     """
+    warn_legacy_settings_home_beside_new()
     legacy = legacy_machine_local_dir()
     new = machine_local_dir()
 

@@ -219,6 +219,40 @@ def reconcile_running(root: Any, run_id: str) -> Optional[str]:
     return head
 
 
+def landed_marker_head(root: Any, run_id: str) -> Optional[str]:
+    """Return a landed marker's SHA when both the marker and its landing are reachable from HEAD."""
+    from coordinator_core.ops._path_guard import safe_id
+
+    if not isinstance(run_id, str) or not safe_id(run_id):
+        return None
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.git.git_state import head_sha
+    from coordinator_core.git.rollback_check import ABSENT, _blob_at_commit
+    from coordinator_core.git_ancestry import _is_ancestor
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    base = Path(root)
+    try:
+        head = head_sha(base)
+        if not head:
+            return None
+        common = resolve_git_common_dir(base)
+        blob = _blob_at_commit(common, head, f"{Path(RECORD_DIR_ROOT).as_posix()}/{run_id}/{HALTED_FILE}")
+        if blob is None or blob is ABSENT:
+            return None
+        obj = read_object(common, blob)
+        doc = json.loads(obj[1].decode("utf-8")) if obj is not None else None
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict) or doc.get("status") != contract.STATUS_LANDED:
+        return None
+    sha = doc.get("sha")
+    if not isinstance(sha, str) or not _FULL_SHA.match(sha):
+        return None
+    return sha if _is_ancestor(sha, head, cwd=str(base)) else None
+
+
 def landed_without_close(root: Any, run_id: str) -> Optional[str]:
     """HEAD sha when halted *run_id*'s terminal commit is on HEAD though its close recorded no verdict.
 
@@ -233,7 +267,7 @@ def landed_without_close(root: Any, run_id: str) -> Optional[str]:
     status = _read_json(base / contract.status_rel(run_id))
     if not status or status.get("status") != contract.STATUS_HALTED:
         return None
-    return _terminal_landing_head(base, run_id)
+    return _terminal_landing_head(base, run_id) or landed_marker_head(base, run_id)
 
 
 def supersede_refusal(root: Any, run_id: str, by: str) -> Optional[str]:

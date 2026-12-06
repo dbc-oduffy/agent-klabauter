@@ -255,7 +255,7 @@ def _planning_report(root: Path, slot: Path, baton_id: str, plan_rel: str) -> No
 
 
 def test_a_verdict_with_no_planPath_falls_back_to_the_wave_s_own_trail(tmp_path):
-    """claude-klabauter fire 0-1, 2026-09-11: the readiness gate returned every verdict row
+    """agent-klabauter fire 0-1, 2026-09-11: the readiness gate returned every verdict row
     without `planPath`, so four verdicts, 31 agents and 2.6M tokens refused at the
     landing while the plans sat authored and reviewed on disk. The pass that wrote
     each plan also wrote its planning report, which names it."""

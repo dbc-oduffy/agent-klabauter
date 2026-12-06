@@ -111,7 +111,7 @@ def _round_trip(root: Path, request: dict) -> dict:
     except OSError as exc:
         raise ConnectionError(f"cannot open warm engine endpoint {endpoint}: {exc}") from exc
     try:
-        fh.write(json.dumps(request, ensure_ascii=False).encode('utf-8') + b'\n')
+        fh.write(json.dumps(request).encode('ascii') + b'\n')
         fh.flush()
         line = fh.readline()
     finally:
@@ -140,13 +140,22 @@ def _dial(root: Path, request: dict) -> 'dict | Exception':
     return box.get('value', TimeoutError(f'no warm response within {DEADLINE_SECS}s'))
 
 
+def _engine_root(args: 'list[str]') -> Path:
+    bin_dir = str(Path(__file__).resolve().parent)
+    if bin_dir not in sys.path:
+        sys.path.insert(0, bin_dir)
+    from _unimatrix.hook_roots import effective_engine_root
+    explicit = args[args.index('--engine-root') + 1] if '--engine-root' in args[:-1] else None
+    return effective_engine_root(__file__, explicit)
+
+
 def main(argv: 'list[str] | None' = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     try:
         event = args[args.index('--event') + 1]
-        root = Path(args[args.index('--engine-root') + 1])
+        root = _engine_root(args)
         if event not in EVENTS or not root.is_absolute():
-            raise ValueError('published engine root and lifecycle event are required')
+            raise ValueError('absolute engine root and lifecycle event are required')
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):
             raise ValueError('hook payload must be an object')

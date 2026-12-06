@@ -23,7 +23,7 @@ SURFACED_ADVISORY = (
 def resolve_checkout() -> tuple[Optional[Path], str]:
     """The box's klabauter clone and the remediation to quote when there is none.
 
-    Never falls back to this module's own tree: that is the claude-klabauter checkout, not klabauter.
+    Never falls back to this module's own tree: that is the agent-klabauter checkout, not klabauter.
     """
     from coordinator_core.install.engine_root_for_install import resolve_engine_root_for_install
 
@@ -37,7 +37,7 @@ def run_freshness(do_fetch: bool = True, checkout: Optional[Path] = None) -> dic
     """Run one freshness pass; returns `FreshnessResult.to_dict()`.
 
     With no `checkout` and no resolvable klabauter clone, returns a `current` result whose
-    `reason` names `repos.claude_klabauter` and carries the remediation; nothing is probed.
+    `reason` names `repos.agent_klabauter` and carries the remediation; nothing is probed.
     """
     from coordinator_core._settings_home import settings_home
     from coordinator_core.engine_root import coordinator_engine_root
@@ -51,7 +51,7 @@ def run_freshness(do_fetch: bool = True, checkout: Optional[Path] = None) -> dic
         if checkout is None:
             return FreshnessResult(
                 hostname=socket.gethostname(),
-                reason=f"repos.claude_klabauter is unresolved: {remediation}",
+                reason=f"repos.agent_klabauter is unresolved: {remediation}",
             ).to_dict()
 
     try:

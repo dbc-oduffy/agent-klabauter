@@ -1,7 +1,7 @@
 """
 coordinator_core.ops.strategic_emit — JSON-RPC "strategic.emit" operation.
 
-Purpose: the claude-klabauter engine op that emits the curated strategic self-description canonical
+Purpose: the agent-klabauter engine op that emits the curated strategic self-description canonical
 (`<target_root>/state/strategic/self-description.yaml`) into a standalone
 `strategic-emission.json` feed — the SIBLING of `cockpit-emission.json`
 (coordinator_core/ops/emit/resolvers.py:569), NOT a section inside it (PM-ratified

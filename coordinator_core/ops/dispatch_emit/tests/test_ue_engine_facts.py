@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit import rag_use
 from coordinator_core.ops.dispatch_emit import ue_engine_facts as uef
 
 
@@ -26,6 +27,7 @@ def addon(monkeypatch):
     monkeypatch.setitem(sys.modules, "project_rag_ue_addon", pkg)
     monkeypatch.setitem(sys.modules, "example_retrieval_repo_ue_addon.tooling_opt_in", mod)
     monkeypatch.setattr(uef.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(rag_use, "example_game_repo_installed", lambda *a, **k: False)
     return mod
 
 
@@ -73,6 +75,7 @@ def test_empty_without_example_retrieval_repo_index(tmp_path, addon):
 
 
 def test_empty_when_addon_not_installed(tmp_path, monkeypatch):
+    monkeypatch.setattr(rag_use, "example_game_repo_installed", lambda *a, **k: False)
     monkeypatch.setattr(uef.importlib.util, "find_spec", lambda name: None)
     repo = _repo(tmp_path, uproject="Foo.uproject")
     assert uef.ue_engine_facts_clause(str(repo)) == ""
@@ -100,3 +103,63 @@ def test_no_subprocess_or_socket(tmp_path, addon, monkeypatch):
     repo = _repo(tmp_path, uproject="Foo.uproject")
     assert uef.ue_engine_facts_clause(str(repo)) == uef.CLAUSE
     assert uef.ue_engine_facts_clause(str(tmp_path / "nowhere")) == ""
+
+
+def _no_addon(monkeypatch):
+    monkeypatch.setattr(uef.importlib.util, "find_spec", lambda name: None)
+
+
+def test_citation_clause_fits_and_carries_grammar():
+    assert len(uef.CITATION_CLAUSE.encode("utf-8")) <= 700
+    assert uef.CITATION_MARK in uef.CITATION_CLAUSE
+    assert "[rag: <tool> <subject>]" in uef.CITATION_CLAUSE
+    assert "search_degraded: <reason>" in uef.CITATION_CLAUSE
+    assert "never in source comments" in uef.CITATION_CLAUSE
+    lowered = uef.CITATION_CLAUSE.lower()
+    assert "abort" not in lowered and "stop" not in lowered
+
+
+def test_declared_ue_with_example_game_repo_without_addon_gets_citation_clause_alone(tmp_path, monkeypatch):
+    _no_addon(monkeypatch)
+    monkeypatch.setattr(rag_use, "example_game_repo_installed", lambda *a, **k: True)
+    repo = _repo(tmp_path, index=False, uproject="Foo.uproject")
+    assert uef.ue_citation_clause(str(repo)) == uef.CITATION_CLAUSE
+    assert uef.ue_engine_facts_clause(str(repo)) == uef.CITATION_CLAUSE
+
+
+def test_served_with_example_game_repo_joins_both_clauses(tmp_path, addon, monkeypatch):
+    monkeypatch.setattr(rag_use, "example_game_repo_installed", lambda *a, **k: True)
+    repo = _repo(tmp_path, uproject="Foo.uproject")
+    assert uef.ue_engine_facts_clause(str(repo)) == uef.CLAUSE + "\n" + uef.CITATION_CLAUSE
+
+
+def test_ue_without_example_game_repo_has_no_citation_clause(tmp_path, monkeypatch):
+    _no_addon(monkeypatch)
+    monkeypatch.setattr(rag_use, "example_game_repo_installed", lambda *a, **k: False)
+    repo = _repo(tmp_path, index=False, uproject="Foo.uproject")
+    assert uef.ue_citation_clause(str(repo)) == ""
+    assert uef.ue_engine_facts_clause(str(repo)) == ""
+
+
+def test_example_game_repo_without_ue_has_no_citation_clause(tmp_path, monkeypatch):
+    _no_addon(monkeypatch)
+    monkeypatch.setattr(rag_use, "example_game_repo_installed", lambda *a, **k: True)
+    assert uef.ue_citation_clause(str(tmp_path)) == ""
+
+
+def test_raising_detector_yields_empty(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("detector broke")
+
+    monkeypatch.setattr(rag_use, "is_ue_repo", boom)
+    assert uef.ue_citation_clause(str(tmp_path)) == ""
+
+
+def test_example_game_repo_installed_reads_plugins_and_mcp_names(tmp_path):
+    assert rag_use.example_game_repo_installed(tmp_path, plugin_roots=[], mcp_names=["Example-Game-Repo-Control"])
+    assert not rag_use.example_game_repo_installed(tmp_path, plugin_roots=[], mcp_names=["project-rag"])
+    root = tmp_path / "holodeck-control"
+    root.mkdir()
+    assert rag_use.example_game_repo_installed(tmp_path, plugin_roots=[root], mcp_names=[])
+    assert not rag_use.example_game_repo_installed(tmp_path, plugin_roots=[tmp_path / "other"], mcp_names=[])
+    assert rag_use.example_game_repo_installed(tmp_path, plugin_roots=[object()], mcp_names=[]) is False

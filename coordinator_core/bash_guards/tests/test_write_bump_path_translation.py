@@ -15,7 +15,7 @@ re-rooting) route as a PARAMETER over one seam
 (`os.path.isabs`/`ntpath.isabs`), rather than requiring a three-interpreter
 run to prove the fix is version-independent. Both parametrized cases must
 produce the identical native path for the plan's own named incident string,
-`/x/claude-klabauter/scratch/t.txt`.
+`/x/agent-klabauter/scratch/t.txt`.
 """
 
 from __future__ import annotations
@@ -64,18 +64,18 @@ def test_resolve_relative_version_independent_for_msys_absolute_target(
     the fix version-independent by construction, not by test-matrix luck."""
     monkeypatch.setattr(os.path, "isabs", lambda p: isabs_seam)
     result = shapes.resolve_relative(
-        "/x/claude-klabauter", "/x/claude-klabauter/scratch/t.txt"
+        "/x/agent-klabauter", "/x/agent-klabauter/scratch/t.txt"
     )
-    assert result == "C:\\claude-klabauter\\scratch\\t.txt"
+    assert result == "C:\\agent-klabauter\\scratch\\t.txt"
 
 
 def test_resolve_relative_end_to_end_on_live_interpreter(monkeypatch):
     monkeypatch.setattr(shapes, "_host_is_windows", lambda: True)
     monkeypatch.setattr(os, "path", ntpath)
     result = shapes.resolve_relative(
-        "/x/claude-klabauter", "/x/claude-klabauter/scratch/t.txt"
+        "/x/agent-klabauter", "/x/agent-klabauter/scratch/t.txt"
     )
-    assert result == "C:\\claude-klabauter\\scratch\\t.txt"
+    assert result == "C:\\agent-klabauter\\scratch\\t.txt"
 
 
 def test_translate_msys_path_drive_mount_to_native(_windows_ntpath):
@@ -107,21 +107,21 @@ def test_translate_msys_path_identity_on_posix(_posix_host, path):
 
 
 def test_resolve_relative_posix_relative_target(_posix_host):
-    assert shapes.resolve_relative("/x/claude-klabauter", "scratch/t.txt") == (
-        "/x/claude-klabauter/scratch/t.txt"
+    assert shapes.resolve_relative("/x/agent-klabauter", "scratch/t.txt") == (
+        "/x/agent-klabauter/scratch/t.txt"
     )
 
 
 def test_resolve_relative_posix_absolute_target(_posix_host):
     assert (
-        shapes.resolve_relative("/x/claude-klabauter", "/x/other/t.txt")
+        shapes.resolve_relative("/x/agent-klabauter", "/x/other/t.txt")
         == "/x/other/t.txt"
     )
 
 
 def test_resolve_relative_posix_never_returns_none(_posix_host):
     for target in ["/tmp/x", "/x/foo", "/c/Users/x", "relative/path.txt", ""]:
-        assert shapes.resolve_relative("/x/claude-klabauter", target) is not None
+        assert shapes.resolve_relative("/x/agent-klabauter", target) is not None
 
 
 @pytest.mark.parametrize(
@@ -139,7 +139,7 @@ def test_translate_msys_path_untranslatable_on_windows_returns_none(
     ["/tmp/x", "//server/share", "/cygdrive/c/x"],
 )
 def test_resolve_relative_untranslatable_target_returns_none(_windows_ntpath, target):
-    assert shapes.resolve_relative("/x/claude-klabauter", target) is None
+    assert shapes.resolve_relative("/x/agent-klabauter", target) is None
 
 
 def test_resolve_relative_untranslatable_base_returns_none(_windows_ntpath):
@@ -160,7 +160,7 @@ def test_resolve_relative_untranslatable_base_returns_none(_windows_ntpath):
 # join` under the `_windows_ntpath` fixture, which drives BOTH `os.path`
 # and `_native_path()` to `ntpath` per F6/AC2) concatenates a backslash
 # separator between them while leaving the target's own forward slashes
-# untouched -- `"C:\\claude-klabauter\\scratch/t.txt"` below.
+# untouched -- `"C:\\agent-klabauter\\scratch/t.txt"` below.
 #
 # But that mixed string is this guard's OWN write-sink TARGET, and the one
 # and only consumer of a not-yet-existing target is `nearest_existing_
@@ -177,8 +177,8 @@ def test_resolve_relative_untranslatable_base_returns_none(_windows_ntpath):
 # is not the mechanism behind the write-sink deny the source handoff
 # suspected.
 def test_resolve_relative_can_construct_mixed_separator_target(_windows_ntpath):
-    result = shapes.resolve_relative("/x/claude-klabauter", "scratch/t.txt")
-    assert result == "C:\\claude-klabauter\\scratch/t.txt"
+    result = shapes.resolve_relative("/x/agent-klabauter", "scratch/t.txt")
+    assert result == "C:\\agent-klabauter\\scratch/t.txt"
 
 
 def test_nearest_existing_ancestor_normalizes_mixed_separator_target_before_any_walk(
@@ -196,18 +196,18 @@ def test_nearest_existing_ancestor_normalizes_mixed_separator_target_before_any_
     POSIX-artifact miss of exactly the kind F6 warns a repro must not rest
     on) so this proves the NORMALIZED-STRING-level claim, not a filesystem
     coincidence of the box this suite happens to run on."""
-    existing = {"C:\\claude-klabauter"}
+    existing = {"C:\\agent-klabauter"}
     monkeypatch.setattr(os.path, "isdir", lambda p: p in existing)
 
-    mixed = shapes.resolve_relative("/x/claude-klabauter", "scratch/t.txt")
-    pure = shapes.resolve_relative("/x/claude-klabauter", "scratch\\t.txt")
-    assert mixed == "C:\\claude-klabauter\\scratch/t.txt"
-    assert pure == "C:\\claude-klabauter\\scratch\\t.txt"
+    mixed = shapes.resolve_relative("/x/agent-klabauter", "scratch/t.txt")
+    pure = shapes.resolve_relative("/x/agent-klabauter", "scratch\\t.txt")
+    assert mixed == "C:\\agent-klabauter\\scratch/t.txt"
+    assert pure == "C:\\agent-klabauter\\scratch\\t.txt"
     assert mixed != pure
 
     mixed_ancestor = shapes.nearest_existing_ancestor(mixed)
     pure_ancestor = shapes.nearest_existing_ancestor(pure)
-    assert mixed_ancestor == pure_ancestor == "C:\\claude-klabauter"
+    assert mixed_ancestor == pure_ancestor == "C:\\agent-klabauter"
 
 
 def test_mixed_separator_seams_both_ntpath_and_spellings_compare_equal(
@@ -220,11 +220,11 @@ def test_mixed_separator_seams_both_ntpath_and_spellings_compare_equal(
     existing ancestor as its all-backslash spelling -- the own-repo
     comparison downstream never sees the mixing."""
     assert shapes._native_path() is ntpath and os.path is ntpath
-    existing = {"C:\\claude-klabauter"}
+    existing = {"C:\\agent-klabauter"}
     monkeypatch.setattr(os.path, "isdir", lambda p: p in existing)
 
-    mixed = shapes.resolve_relative("/x/claude-klabauter", "new/deeper\\t.txt")
-    pure = shapes.resolve_relative("/x/claude-klabauter", "new\\deeper\\t.txt")
+    mixed = shapes.resolve_relative("/x/agent-klabauter", "new/deeper\\t.txt")
+    pure = shapes.resolve_relative("/x/agent-klabauter", "new\\deeper\\t.txt")
     assert mixed != pure
     assert ntpath.normcase(ntpath.normpath(mixed)) == ntpath.normcase(
         ntpath.normpath(pure)
@@ -232,5 +232,5 @@ def test_mixed_separator_seams_both_ntpath_and_spellings_compare_equal(
     assert (
         shapes.nearest_existing_ancestor(mixed)
         == shapes.nearest_existing_ancestor(pure)
-        == "C:\\claude-klabauter"
+        == "C:\\agent-klabauter"
     )

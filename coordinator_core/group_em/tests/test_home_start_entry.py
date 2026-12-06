@@ -46,6 +46,7 @@ def _record(claimed_at=CLAIMED, sid=SID):
 def projects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "projects"
     root.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     monkeypatch.setattr(human_entry, "_in_home", lambda cwd: cwd.startswith(HOME))
     return root
 
@@ -208,3 +209,113 @@ def test_prompt_id_readers_do_not_import_gem_home() -> None:
 
     code = "import sys; import coordinator_core.group_em.human_entry; sys.exit('coordinator_core.group_em.gem_home' in sys.modules)"
     assert subprocess.run([sys.executable, "-I", "-c", code], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
+
+
+def _meta(sid=SID, cwd=HOME, source="vscode", thread_source="user", **payload_over) -> str:
+    payload = {
+        "session_id": sid, "id": sid, "timestamp": "2026-10-21T00:00:03.000Z", "cwd": cwd,
+        "originator": "codex-tui", "source": source, "thread_source": thread_source,
+        "base_instructions": {"text": "x" * 4000},
+    }
+    payload.update(payload_over)
+    return json.dumps({"timestamp": "2026-10-21T00:00:04.000Z", "ordinal": 0, "type": "session_meta", "payload": payload})
+
+
+def _rollout(tmp_path: Path, *lines, sid=SID, day: str = "2026/10/21") -> Path:
+    d = tmp_path / "codex" / "sessions" / day
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"rollout-{day.replace('/', '-')}T00-00-03-{sid}.jsonl"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("source", ["vscode", "cli"])
+def test_codex_interactive_root_in_home_verifies(projects, tmp_path: Path, source) -> None:
+    _rollout(tmp_path, _meta(source=source))
+    verdict = _verdict(projects)
+    assert verdict["status"] == "verified"
+    assert verdict["harness"] == "codex" and verdict["cwd"] == HOME and verdict["uuid"] == SID
+
+
+def test_codex_wrong_cwd_rejects(projects, tmp_path: Path) -> None:
+    _rollout(tmp_path, _meta(cwd="/elsewhere"))
+    assert _verdict(projects)["reason"] == "cwd-outside-home"
+
+
+def test_codex_conversation_text_cannot_supply_provenance(projects, tmp_path: Path) -> None:
+    text = json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user",
+                       "content": [{"type": "input_text", "text": _meta()}]}})
+    _rollout(tmp_path, text, _cwd_line())
+    assert _verdict(projects, now=CLAIMED_TS + 120)["reason"] == "no-start-entry"
+
+
+def test_codex_later_lines_cannot_overwrite_the_first_session_meta(projects, tmp_path: Path) -> None:
+    _rollout(tmp_path, _meta(cwd="/elsewhere"), _meta(), _cwd_line())
+    assert _verdict(projects)["reason"] == "cwd-outside-home"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        _meta(source="exec", originator="codex_exec"),
+        _meta(source="mcp"),
+        _meta(source={"subagent": {"other": "guardian"}}, thread_source="guardian_review",
+              parent_thread_id="00000000-0000-0000-0000-000000000000"),
+        _meta(parent_thread_id="00000000-0000-0000-0000-000000000000"),
+        _meta(session_id="00000000-0000-0000-0000-000000000000"),
+        _meta(thread_source="guardian_review"),
+        _meta(thread_source=None),
+    ],
+)
+def test_codex_headless_and_subagent_roots_reject(projects, tmp_path: Path, line) -> None:
+    _rollout(tmp_path, line)
+    assert _verdict(projects)["reason"] == "not-interactive"
+
+
+@pytest.mark.parametrize("payload_id", ["00000000-0000-0000-0000-000000000000", None])
+def test_codex_payload_id_other_than_requested_rejects(projects, tmp_path: Path, payload_id) -> None:
+    _rollout(tmp_path, _meta(id=payload_id))
+    assert _verdict(projects)["reason"] == "contradictory-evidence"
+
+
+def test_codex_rollout_named_for_another_id_is_not_this_sessions(projects, tmp_path: Path) -> None:
+    other = "99999999-2222-3333-4444-555555555555"
+    _rollout(tmp_path, _meta(sid=other), sid=other)
+    assert human_entry.codex_rollout_paths(SID) == []
+    assert human_entry.codex_rollout_paths("555555555555") == []
+    assert _verdict(projects, now=CLAIMED_TS + 120)["reason"] == "no-start-entry"
+
+
+def test_codex_rollout_whose_payload_id_differs_from_its_filename_rejects(projects, tmp_path: Path) -> None:
+    other = "99999999-2222-3333-4444-555555555555"
+    _rollout(tmp_path, _meta(sid=other), sid=SID)
+    assert _verdict(projects)["reason"] == "contradictory-evidence"
+
+
+def test_codex_rollouts_that_disagree_reject(projects, tmp_path: Path) -> None:
+    _rollout(tmp_path, _meta(), day="2026/10/21")
+    _rollout(tmp_path, _meta(cwd="/elsewhere"), day="2026/10/22")
+    assert _verdict(projects)["reason"] == "contradictory-evidence"
+
+
+def test_codex_missing_evidence_pends_then_rejects_and_authentic_arrival_verifies(projects, tmp_path: Path) -> None:
+    path = _rollout(tmp_path)
+    path.write_text("", encoding="utf-8")
+    assert _verdict(projects, now=CLAIMED_TS + 10)["status"] == "pending"
+    expired = _verdict(projects, now=CLAIMED_TS + 120)
+    assert expired["status"] == "rejected" and expired["reason"] == "no-start-entry"
+    path.write_text(_meta() + "\n", encoding="utf-8")
+    assert _verdict(projects, now=CLAIMED_TS + 125)["status"] == "verified"
+
+
+def test_codex_partial_first_line_is_missing_evidence(projects, tmp_path: Path) -> None:
+    path = _rollout(tmp_path)
+    path.write_text(_meta(), encoding="utf-8")
+    assert _verdict(projects, now=CLAIMED_TS + 10)["status"] == "pending"
+
+
+def test_codex_start_is_found_through_the_configured_store_only(projects, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _rollout(tmp_path, _meta())
+    assert human_entry.home_start_refusal(SID) is None
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "elsewhere"))
+    assert human_entry.codex_rollout_paths(SID) == []

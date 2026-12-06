@@ -82,7 +82,7 @@ operates on:
       `MERGE_SHA=<sha>`, `PR=<number>` and `MERGED_NOW=<true|false>`. On a refusal the first
       output line is the reason. `active-branch-guard` is not called.
 
-Spec backlink: docs/plans/2026-07-21-doe-skill-bash-to-claude-klabauter-python-port.md [DEAD-CITATION: plan file never committed to this repo]
+Spec backlink: docs/plans/2026-07-21-doe-skill-bash-to-agent-klabauter-python-port.md [DEAD-CITATION: plan file never committed to this repo]
   (M3 chunk MTM-2 — merging-to-main review-coverage gate / PR body / active-
   branch merge guard). Source: coordinator-content-repo
   coordinator/skills/merging-to-main/SKILL.md §§ Step 1.5, Step 1.65, Step 4.
@@ -135,6 +135,13 @@ def _no_console_flags() -> dict:
     from coordinator_core.win_portability import no_console_creationflags
 
     return no_console_creationflags()
+
+
+def _child_env() -> dict:
+    _no_console_flags()  # trap: called only for its side effect of putting the engine on sys.path
+    from coordinator_core.ambient_tool_path import child_env
+
+    return child_env()
 
 
 def _commit_log(commit_range: str) -> str:
@@ -352,14 +359,21 @@ _QUIET_WINDOW_SECONDS = 300
 def _gh_pr_view_json(pr: str, jq_field: str) -> tuple[int, str]:
     # `--json` takes the bare field name; a jq index (`commits[-1]`) is refused.
     json_field = jq_field.split(".")[0].split("[")[0]
-    proc = subprocess.run(
-        ["gh", "pr", "view", pr, "--json", json_field, "-q", f".{jq_field}"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=_REPO_ROOT.get(),
-        **_no_console_flags(),
-    )
+    env = _child_env()
+    from coordinator_core.ambient_tool_path import resolve_argv
+
+    try:
+        proc = subprocess.run(
+            resolve_argv(["gh", "pr", "view", pr, "--json", json_field, "-q", f".{jq_field}"], env),
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=_REPO_ROOT.get(),
+            env=env,
+            **_no_console_flags(),
+        )
+    except FileNotFoundError:
+        return 127, ""
     return proc.returncode, proc.stdout.strip()
 
 
@@ -373,6 +387,7 @@ def _git_log_last_commit_iso(pr: str) -> str:
             text=True,
             check=False,
             cwd=_REPO_ROOT.get(),
+            env=_child_env(),
             **_no_console_flags(),
         )
         if proc.returncode == 0 and proc.stdout.strip():
@@ -388,10 +403,17 @@ def cmd_active_branch_guard(args: argparse.Namespace) -> int:
     if returncode != 0 or not last_iso:
         last_iso = _git_log_last_commit_iso(args.pr)
     if not last_iso:
+        gh_note = ""
+        if returncode == 127:
+            searched = _child_env().get("PATH", "")
+            gh_note = (
+                f"; gh was not found on PATH ({searched}) — install gh or add its "
+                "directory to PATH, or pass --force to skip the guard"
+            )
         print(
             f"merge-gate-and-pr active-branch-guard: verdict=indeterminate — "
             f"could not read commit timestamps for PR {args.pr!r} via gh pr "
-            "view or git log",
+            f"view or git log{gh_note}",
             file=sys.stderr,
         )
         return 1

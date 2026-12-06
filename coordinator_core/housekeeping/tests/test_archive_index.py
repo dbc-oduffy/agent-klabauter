@@ -237,10 +237,10 @@ which would fail a real, in-budget implementation -- batching K_INNER calls
 inside one process_time() bracket and dividing amortises the tick away."""
 
 
-_CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
 """coordinator_core/housekeeping/tests/<this file> -> parents[3] is the repo
 root -- same derivation test_archival_commit_process_budget.py's own
-_CLAUDE_KLABAUTER_ROOT uses."""
+_AGENT_KLABAUTER_ROOT uses."""
 
 
 @pytest.fixture(scope="module")
@@ -267,7 +267,7 @@ def scaled_index(tmp_path_factory):
     fixture must be measured on the volume that carries the real cost, not
     whichever one pytest defaults to.
     """
-    dest_root = _CLAUDE_KLABAUTER_ROOT / "scratch" / f"_c4bench_{os.getpid()}"
+    dest_root = _AGENT_KLABAUTER_ROOT / "scratch" / f"_c4bench_{os.getpid()}"
     dest_root.mkdir(parents=True, exist_ok=True)
     root = dest_root / "corpus"
     fixture = build_corpus(root)

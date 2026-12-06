@@ -186,7 +186,7 @@ PYTHONPATH=/path/to/published/engine python3 coordinator_core/warm/server.py &
 ls -la "$HOME/.cache/coordinator/warm/"   # a 0700 <clone-hash> dir with a .sock in it
 ```
 
-**The `PYTHONPATH` is not optional on a box with a claude-klabauter checkout.** An
+**The `PYTHONPATH` is not optional on a box with a agent-klabauter checkout.** An
 editable install puts the live tree's `coordinator_core` on `sys.path` for
 every interpreter on the machine, so a server started without it imports the
 working tree, finds no `_engine_stamp`, and declines to be a warm host by

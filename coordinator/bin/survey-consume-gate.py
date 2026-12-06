@@ -22,7 +22,7 @@ in `survey.workflow.js`.
 I/O contract: reads one JSON object on stdin —
   {
     "repo_root": "<absolute path>",
-    "claude_klabauter_root": "<absolute path to a claude-klabauter checkout>",
+    "agent_klabauter_root": "<absolute path to a agent-klabauter checkout>",
     "run_id": "<safe_id-shaped string>",
     "census_buckets": [{"bucketId": "...", "dirs": ["...", ...]}, ...],
     "mode": "first-run" | "refresh" | "targeted",
@@ -59,7 +59,7 @@ consume_gate_smoke.py`'s `_NO_CONSOLE`), an argument list (never
 `shell=True`, never a heredoc), and every path goes through `pathlib`.
 
 Percolation: `coordinator/bin/` in this repo does not percolate to the OSS
-mirror (`source_map` resolves `bin`/`lib` against `claude-klabauter`), and
+mirror (`source_map` resolves `bin`/`lib` against `agent-klabauter`), and
 `coordinator/pipelines/` is not in the mirror allowlist either — the whole
 cartography-dependent survey pipeline already reads as DoE-internal/
 specialized. This script does not change that posture.
@@ -100,9 +100,9 @@ CARTOGRAPHY_OVERSIZED_THRESHOLD = 801
 DEFAULT_COVERAGE_FLOOR = 0.5
 
 
-def _invoke_op(claude_klabauter_root: str, op: str, params: dict[str, Any]) -> tuple[int, dict[str, Any] | None, str | None]:
+def _invoke_op(agent_klabauter_root: str, op: str, params: dict[str, Any]) -> tuple[int, dict[str, Any] | None, str | None]:
     """Runs `python3 -m coordinator_core.invoke <op> --params-file - --bare`
-    against `claude_klabauter_root`, params over stdin, argument list only (never a
+    against `agent_klabauter_root`, params over stdin, argument list only (never a
     shell string, never a heredoc).
 
     Returns `(exit_code, parsed_result_or_None, raw_stdout_or_stderr_on_
@@ -122,7 +122,7 @@ def _invoke_op(claude_klabauter_root: str, op: str, params: dict[str, Any]) -> t
         proc = subprocess.run(
             argv,
             input=json.dumps(params),
-            cwd=claude_klabauter_root,
+            cwd=agent_klabauter_root,
             capture_output=True,
             text=True,
             timeout=60,
@@ -266,7 +266,7 @@ def _run_cartography_extraction(config: dict[str, Any]) -> dict[str, Any]:
     dict always carrying `ok`; `ok: false` carries `declined_reason`.
     """
     repo_root = config["repo_root"]
-    claude_klabauter_root = config["claude_klabauter_root"]
+    agent_klabauter_root = config["agent_klabauter_root"]
     run_id = config["run_id"]
     census_buckets = config.get("census_buckets") or []
 
@@ -281,7 +281,7 @@ def _run_cartography_extraction(config: dict[str, Any]) -> dict[str, Any]:
     systems = {bucket["bucketId"]: bucket["dirs"] for bucket in census_buckets}
 
     exit_code, emitted, error = _invoke_op(
-        claude_klabauter_root,
+        agent_klabauter_root,
         "cartography.chunk_table",
         {
             "target_root": repo_root,
@@ -317,7 +317,7 @@ def _run_cartography_extraction(config: dict[str, Any]) -> dict[str, Any]:
         }
 
     # Check 1: schema-version floor (accept <= 2). Fail loud on an unknown
-    # FORWARD schema_version — mirrors claude-klabauter's own check_schema_version
+    # FORWARD schema_version — mirrors agent-klabauter's own check_schema_version
     # contract.
     schema_version = read_back.get("schema_version")
     if (
@@ -419,7 +419,7 @@ def _run_tree_census(config: dict[str, Any]) -> dict[str, Any]:
     if not census_buckets:
         return {"ok": False, "declined_reason": "no censusBuckets supplied — the tree census needs caller-supplied system boundaries, declining"}
     try:
-        _ensure_claude_klabauter_on_path(config)
+        _ensure_agent_klabauter_on_path(config)
         from coordinator_core.architecture_survey import census_shape, tree_census
 
         payload = tree_census.build(config["repo_root"], census_buckets)
@@ -431,10 +431,9 @@ def _run_tree_census(config: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def _ensure_claude_klabauter_on_path(config: dict[str, Any]) -> None:
-    claude_klabauter_root = str(config["claude_klabauter_root"])
-    if claude_klabauter_root not in sys.path:
-        sys.path.insert(0, claude_klabauter_root)
+def _ensure_agent_klabauter_on_path(config: dict[str, Any]) -> None:
+    agent_klabauter_root = str(config["agent_klabauter_root"])
+    sys.path[:] = [agent_klabauter_root, *(p for p in sys.path if p != agent_klabauter_root)]
 
 
 def _fetch_structure(config: dict[str, Any]) -> dict[str, Any]:
@@ -444,10 +443,10 @@ def _fetch_structure(config: dict[str, Any]) -> dict[str, Any]:
     `{"structure_path": None, "structure_unavailable_reason": <why>}`.
     """
     try:
-        _ensure_claude_klabauter_on_path(config)
+        _ensure_agent_klabauter_on_path(config)
         from coordinator_core.architecture_survey import structure
 
-        costs_path = Path(config["claude_klabauter_root"]) / "coordinator_core" / "architecture_survey" / "rag_read_costs.json"
+        costs_path = Path(config["agent_klabauter_root"]) / "coordinator_core" / "architecture_survey" / "rag_read_costs.json"
         costs = json.loads(costs_path.read_text(encoding="utf-8"))
         run_dir = Path(config.get("run_dir") or Path(config["repo_root"]) / "scratch" / "survey-runs" / str(config["run_id"]))
         structure.fetch(config["repo_root"], run_dir, list(config.get("atlas_pages") or []), costs=costs)
@@ -531,12 +530,12 @@ def _measure_bucket_coverage(
 
 
 def _run_churn(config: dict[str, Any]) -> dict[str, Any] | None:
-    """Churn result slot. No churn producer exists in claude-klabauter, so refresh mode
+    """Churn result slot. No churn producer exists in agent-klabauter, so refresh mode
     reports the skip shape and every other mode reports `None`; no op runs.
     """
     if (config.get("mode") or "first-run") != "refresh":
         return None
-    return {"skipped": True, "reason": "producer-not-in-claude-klabauter"}
+    return {"skipped": True, "reason": "producer-not-in-agent-klabauter"}
 
 
 def run_gate(config: dict[str, Any]) -> dict[str, Any]:

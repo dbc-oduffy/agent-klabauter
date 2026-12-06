@@ -45,7 +45,7 @@ Subcommands:
   validate-fast-and-packageability.py packageability [-- <passthrough-args>]
       Runs the co-located validate-install-contract.py (same coordinator/bin
       directory -- no cross-repo resolution needed, since both CLIs live in
-      claude-klabauter now) against the invoking repo's own manifest, with a
+      agent-klabauter now) against the invoking repo's own manifest, with a
       loud-skip guard (WARN to stderr, PACKAGEABILITY_EXIT=0) when that
       script is absent from an otherwise-valid bin/ dir (partial/stale
       checkout). Any args after `--` (or, for ergonomics, any trailing args
@@ -67,7 +67,7 @@ change to the printed contract.
 Port source: coordinator/skills/validate/SKILL.md (coordinator-content-repo) -- "How to
 Run" fence (mktemp diagnostic capture + rc==2/126/other-nonzero/0 ladder)
 and "Packageability-contract check" fence (validate-install-contract.py
-loud-skip-vs-silent-pass guard). The resolve-claude-klabauter-bin resolver block, the
+loud-skip-vs-silent-pass guard). The resolve-agent-klabauter-bin resolver block, the
 _cc_trusted/_cc_root guard preamble, and the thin single-CLI-invocation
 shape of `python3 "${_mkb_bin}/validate-install-contract.py"` are NOT ported
 here -- those are the D1/D2 repoint's concern (the DoE-side caller resolves

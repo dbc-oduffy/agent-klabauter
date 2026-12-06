@@ -9,7 +9,7 @@ transcription, they independently reconstruct the expected verdict from the
 oracle's documented invariants (SKILL/AGENT/COMMAND/WORKER_ORPHANED) and check
 the port produces it.
 
-Run: cd claude-klabauter && python3 -m pytest coordinator_core/ops/test_verify_coverage.py -q
+Run: cd agent-klabauter && python3 -m pytest coordinator_core/ops/test_verify_coverage.py -q
 """
 
 from __future__ import annotations

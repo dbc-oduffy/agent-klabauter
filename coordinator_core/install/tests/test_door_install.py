@@ -232,6 +232,31 @@ def test_install_still_accepts_a_non_scratch_engine_root(tmp_path: Path) -> None
     assert (bin_dst / door_build.SIDECAR_FILENAME).exists()
 
 
+def test_install_door_heals_a_box_sidecar_naming_a_nonexistent_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not door_install._PREBUILT_DOOR_EXE.exists():
+        pytest.skip("no committed prebuilt door for this platform in this checkout")
+    from coordinator_core._settings_home import settings_home
+
+    monkeypatch.delenv("COORDINATOR_ALLOW_BOX_SIDECAR_RETARGET", raising=False)
+    home = settings_home()
+    gone = tmp_path / "deleted-engine"
+    (home / "machine-local").mkdir(parents=True, exist_ok=True)
+    (home / "machine-local" / "registry.local.toml").write_text(
+        f"schema = 1\n[repos]\nagent_klabauter = '{gone.as_posix()}'\n", encoding="utf-8"
+    )
+    box_bin = home / "bin"
+    box_bin.mkdir(parents=True, exist_ok=True)
+    (box_bin / door_build.SIDECAR_FILENAME).write_text(str(gone), encoding="utf-8")
+    engine_root = tmp_path / "engine"
+    _stamp_engine_root(engine_root)
+
+    door_install.install_door(box_bin, engine_root)
+
+    assert (box_bin / door_build.SIDECAR_FILENAME).read_text().strip() == str(engine_root.resolve())
+
+
 def test_install_removes_shadowing_ps1_sibling(tmp_path: Path) -> None:
     if not door_install._PREBUILT_DOOR_EXE.exists():
         pytest.skip("no committed prebuilt door for this platform in this checkout")
@@ -371,10 +396,38 @@ def test_verify_installed_provenance_ok(tmp_path: Path) -> None:
     assert verdict.status == "ok", verdict
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX door currency is source-fingerprint based")
+@pytest.mark.parametrize("env_set_record", ["missing", "old-hash", "current"])
+def test_posix_door_env_set_header_drift_reads_stale(tmp_path: Path, env_set_record: str) -> None:
+    bin_dst = tmp_path / "bin"
+    bin_dst.mkdir()
+    door_bytes = b"\x7fELF built from an older env-set header"
+    sources = dict(door_install._current_source_fingerprint())
+    assert "door_env_set.h" in sources
+    if env_set_record == "missing":
+        del sources["door_env_set.h"]
+    elif env_set_record == "old-hash":
+        sources["door_env_set.h"] = "f68bf60a" + "0" * 56
+    (bin_dst / door_install.DOOR_INSTALLED_NAME).write_bytes(door_bytes)
+    door_install.installed_provenance_path(bin_dst).write_text(
+        json.dumps({"image_sha256": hashlib.sha256(door_bytes).hexdigest(), "sources": sources}),
+        encoding="utf-8",
+    )
+    verdict = door_install.verify_installed_provenance(bin_dst)
+    if env_set_record == "current":
+        assert verdict.status == "ok", verdict
+    else:
+        assert verdict.status == "stale", verdict
+        assert "door_env_set.h" in verdict.detail
+
+
 def _write_prebuilt_record(tmp_path, monkeypatch, record) -> None:
     path = tmp_path / "door.exe.provenance.json"
     path.write_text(json.dumps(record), encoding="utf-8")
     monkeypatch.setattr(door_install, "_WINDOWS_PREBUILT_PROVENANCE", path)
+    monkeypatch.setattr(
+        door_install, "_WINDOWLESS_PREBUILT_PROVENANCE", tmp_path / "door-w.exe.provenance.json"
+    )
 
 
 def _tree_sources() -> dict[str, str]:
@@ -852,3 +905,149 @@ def test_mirror_rebuild_ships_both_images(tmp_path: Path) -> None:
     assert (door_dir / "door-w.exe").read_bytes() == b"MZdoor-w.exe"
     assert (door_dir / "door-w.exe.provenance.json").exists()
     assert (door_dir / "door.exe").exists()
+
+
+def _fake_windows_prebuilt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, image: bytes) -> "tuple[Path, Path]":
+    """Routes `install_door` down its Windows prebuilt branch against a fake image + matching record."""
+    exe = tmp_path / "prebuilt" / "door.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(image)
+    record = exe.parent / "door.exe.provenance.json"
+    record.write_text(
+        json.dumps({"image_sha256": hashlib.sha256(image).hexdigest(), "sources": _tree_sources()}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(door_install.sys, "platform", "win32")
+    monkeypatch.setattr(door_install, "_PREBUILT_DOOR_EXE", exe)
+    monkeypatch.setattr(door_install, "_PREBUILT_PROVENANCE", record)
+    monkeypatch.setattr(door_install, "_WINDOWS_PREBUILT_PROVENANCE", record)
+    monkeypatch.setattr(door_install, "committed_prebuilt_source_drift", lambda: [])
+    monkeypatch.setattr(door_install, "_resolve_launch_probe", lambda: None)
+    monkeypatch.setattr(door_install, "_refuse_live_bin_under_test", lambda bin_dst: None)
+    return exe, record
+
+
+def test_refresh_replacing_the_door_image_rewrites_the_record_even_when_the_windowless_twin_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new_image = b"MZnew-door"
+    _fake_windows_prebuilt(tmp_path, monkeypatch, new_image)
+    engine_root = tmp_path / "engine"
+    _stamp_engine_root(engine_root)
+    bin_dst = tmp_path / "bin"
+    bin_dst.mkdir()
+    (bin_dst / door_install.DOOR_INSTALLED_NAME).write_bytes(b"MZold-door")
+    door_install.installed_provenance_path(bin_dst).write_text(
+        json.dumps({"image_sha256": hashlib.sha256(b"MZold-door").hexdigest()}), encoding="utf-8"
+    )
+
+    def _twin_fails(*_args, **_kwargs) -> None:
+        raise OSError("windowless twin locked")
+
+    monkeypatch.setattr(door_install, "_install_windowless_image", _twin_fails)
+    with pytest.raises(OSError):
+        door_install.install_door(bin_dst, engine_root)
+
+    installed = bin_dst / door_install.DOOR_INSTALLED_NAME
+    recorded = json.loads(door_install.installed_provenance_path(bin_dst).read_text(encoding="utf-8"))
+    assert installed.read_bytes() == new_image
+    assert recorded["image_sha256"] == hashlib.sha256(new_image).hexdigest()
+
+
+def test_refresh_replacing_the_door_image_leaves_the_installed_record_verifying_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new_image = b"MZnew-door"
+    _fake_windows_prebuilt(tmp_path, monkeypatch, new_image)
+    seen_at_twin: "list[str]" = []
+
+    def _twin_sees_record(bin_dst_arg: Path, *_args, **_kwargs) -> None:
+        seen_at_twin.append(door_install.verify_installed_provenance(bin_dst_arg).status)
+
+    monkeypatch.setattr(door_install, "_install_windowless_image", _twin_sees_record)
+    engine_root = tmp_path / "engine"
+    _stamp_engine_root(engine_root)
+    bin_dst = tmp_path / "bin"
+    bin_dst.mkdir()
+    (bin_dst / door_install.DOOR_INSTALLED_NAME).write_bytes(b"MZold-door")
+    door_install.installed_provenance_path(bin_dst).write_text(
+        json.dumps({"image_sha256": hashlib.sha256(b"MZold-door").hexdigest()}), encoding="utf-8"
+    )
+
+    door_install.install_door(bin_dst, engine_root)
+
+    assert door_install.verify_installed_provenance(bin_dst).status == "ok"
+    assert seen_at_twin == ["ok"]
+
+
+def test_a_prebuilt_without_a_record_leaves_no_record_of_the_replaced_door_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe, record = _fake_windows_prebuilt(tmp_path, monkeypatch, b"MZnew-door")
+    record.unlink()
+    monkeypatch.setattr(door_install, "_install_windowless_image", lambda *a, **k: None)
+    engine_root = tmp_path / "engine"
+    _stamp_engine_root(engine_root)
+    bin_dst = tmp_path / "bin"
+    bin_dst.mkdir()
+    (bin_dst / door_install.DOOR_INSTALLED_NAME).write_bytes(b"MZold-door")
+    stale = door_install.installed_provenance_path(bin_dst)
+    stale.write_text(json.dumps({"image_sha256": hashlib.sha256(b"MZold-door").hexdigest()}), encoding="utf-8")
+
+    door_install.install_door(bin_dst, engine_root)
+
+    assert (bin_dst / door_install.DOOR_INSTALLED_NAME).read_bytes() == b"MZnew-door"
+    assert not stale.exists()
+
+
+def test_the_stale_prebuilt_branch_rewrites_the_door_record_with_the_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new_image = b"MZnew-door"
+    _fake_windows_prebuilt(tmp_path, monkeypatch, new_image)
+    monkeypatch.setattr(door_install, "committed_prebuilt_source_drift", lambda: ["door.c"])
+    monkeypatch.setattr(door_install.door_build, "_find_compiler", lambda _c: (_ for _ in ()).throw(SystemExit(1)))
+    monkeypatch.setattr(door_install, "_install_windowless_image", lambda *a, **k: None)
+    engine_root = tmp_path / "engine"
+    _stamp_engine_root(engine_root)
+    bin_dst = tmp_path / "bin"
+    bin_dst.mkdir()
+    (bin_dst / door_install.DOOR_INSTALLED_NAME).write_bytes(b"MZold-door")
+    door_install.installed_provenance_path(bin_dst).write_text(
+        json.dumps({"image_sha256": hashlib.sha256(b"MZold-door").hexdigest()}), encoding="utf-8"
+    )
+
+    door_install.install_door(bin_dst, engine_root)
+
+    recorded = json.loads(door_install.installed_provenance_path(bin_dst).read_text(encoding="utf-8"))
+    assert recorded["image_sha256"] == hashlib.sha256(new_image).hexdigest()
+
+
+def test_the_windowless_twin_without_a_record_leaves_no_record_of_the_replaced_twin(tmp_path: Path) -> None:
+    image = tmp_path / "src" / door_install.WINDOWLESS_IMAGE_NAME
+    image.parent.mkdir()
+    image.write_bytes(b"MZnew-twin")
+    bin_dst = tmp_path / "bin"
+    bin_dst.mkdir()
+    stale = bin_dst / (door_install.WINDOWLESS_IMAGE_NAME + ".provenance.json")
+    stale.write_text("{}", encoding="utf-8")
+
+    door_install._install_windowless_image(bin_dst, image, image.parent / "absent.provenance.json")
+
+    assert door_install.windowless_image_path(bin_dst).read_bytes() == b"MZnew-twin"
+    assert not stale.exists()
+
+
+def test_the_windowless_twin_with_a_record_lands_that_record(tmp_path: Path) -> None:
+    image = tmp_path / "src" / door_install.WINDOWLESS_IMAGE_NAME
+    image.parent.mkdir()
+    image.write_bytes(b"MZnew-twin")
+    record = image.parent / "twin.provenance.json"
+    record.write_text('{"image_sha256": "abc"}', encoding="utf-8")
+    bin_dst = tmp_path / "bin"
+    bin_dst.mkdir()
+
+    door_install._install_windowless_image(bin_dst, image, record)
+
+    landed = bin_dst / (door_install.WINDOWLESS_IMAGE_NAME + ".provenance.json")
+    assert json.loads(landed.read_text(encoding="utf-8")) == {"image_sha256": "abc"}

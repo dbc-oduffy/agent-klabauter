@@ -10,8 +10,8 @@ to go — the `example-game-repo` codename in particular, since the banner used 
 (`example-game-repo` immediately followed by `-docs`) was measured (see run-report
 sidecar) to rewrite to the mangled compound "example-game-repo-docs" under
 the real `setup/percolate-hooks/percolate-store.yaml` transform for target
-`claude-klabauter`. `_BOOTSTRAP_KEYS` plugin-key strings (e.g.
-"example-game-repo-control@example-game-workbench-repo") are functional identifiers the
+`agent-klabauter`. `_BOOTSTRAP_KEYS` plugin-key strings (e.g.
+"holodeck-control@claude-unreal-holodeck") are functional identifiers the
 reader writes into settings.json verbatim and are deliberately NOT covered by
 this banner-only check.
 
@@ -24,7 +24,7 @@ from coordinator_core.hooks import ue_knowledge_distrust as mod
 from pathlib import Path
 
 _FORBIDDEN_SUBSTRINGS = (
-    "coordinator-content-repo",
+    "DoE-claude",
     "coordinator-content-repo",
     "cockpit",
     "example-fleet",

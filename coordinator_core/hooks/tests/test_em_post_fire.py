@@ -198,6 +198,20 @@ def test_claude_md_class_path_gets_the_grant_route_variant(rel) -> None:
         assert needle in text
 
 
+@pytest.mark.parametrize("rel", ["AGENTS.md", "sub/AGENTS.md", ".claude/AGENTS.md"])
+def test_agents_md_class_path_gets_the_grant_route_variant_naming_agents_md(rel) -> None:
+    from coordinator_core.session.claude_md_grant import GRANT_CLI_COMMAND
+
+    text = _advisory(pf.deny_envelope(paths=(ROOT + "/" + rel,)))
+    for needle in (GRANT_CLI_COMMAND, "from the repo that holds the AGENTS.md", "AGENTS.md edit in a fired run"):
+        assert needle in text
+
+
+def test_name_merely_ending_in_agents_md_keeps_the_generic_advisory() -> None:
+    text = _advisory(pf.deny_envelope(paths=(ROOT + "/myagents.md",)))
+    assert "edit in a fired run: with the PM's approval" not in text
+
+
 @pytest.mark.parametrize("rel", ["src/x.py", "CLAUDE.md"])
 def test_every_advisory_variant_names_the_commit_route(rel) -> None:
     from coordinator_core.bash_guards._commit_route import COMMIT_ROUTE
@@ -431,3 +445,13 @@ def test_halted_runs_withheld_path_owns_nothing(owned_repo, monkeypatch: pytest.
 
     idx.add_run(owned_repo, "halted-run", ["scripts/withheld.py"])
     assert not _post_fire_advised(mod.op(_edit(owned_repo, "scripts/withheld.py")))
+
+
+def test_native_fire_retains_the_open_em_row_exemption(em_repo, monkeypatch):
+    from coordinator_core.session import engine_route_state
+
+    _runs(monkeypatch, [])
+    monkeypatch.setattr(engine_route_state, "native_session_route_phase",
+                        lambda root, sid: engine_route_state.RoutePhase("in_flight", "r1"))
+    assert pf.is_product_path(str(em_repo / "src" / "peer.py"), str(em_repo), "s1") is True
+    assert pf.is_product_path(str(em_repo / "docs" / "verdict.md"), str(em_repo), "s1") is False

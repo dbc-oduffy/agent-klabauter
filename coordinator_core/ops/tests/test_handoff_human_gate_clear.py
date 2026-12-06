@@ -87,7 +87,7 @@ def repo(tmp_path) -> _Repo:
     root.mkdir()
     r = _Repo(root)
     r.git("init", "-b", "main")
-    r.git("config", "user.email", "human-gate-clear@claude-claude-klabauter.test")
+    r.git("config", "user.email", "human-gate-clear@claude-agent-klabauter.test")
     r.git("config", "user.name", "Human Gate Clear Test")
     r.git("config", "commit.gpgsign", "false")
     (root / "state" / "handoffs").mkdir(parents=True)
@@ -186,6 +186,7 @@ def test_rerun_is_idempotent(repo: _Repo, pm_log: Path) -> None:
 def test_bogus_or_negative_turn_refused(repo: _Repo, pm_log: Path, turn: dict, monkeypatch) -> None:
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     path = repo.seed("h.md", [_HUMAN])
     before, head = path.read_bytes(), repo.head()

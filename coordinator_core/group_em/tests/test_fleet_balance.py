@@ -103,8 +103,146 @@ def test_stale_idle_row_never_alerts_and_duplicate_box_counts_once() -> None:
     assert len(alerts) == 1
 
 
+def test_two_rows_for_one_host_never_name_it_idle_with_itself_busy() -> None:
+    local = _row("local", cpu_pct=5.0, alias="machine-a")
+    twin = _row("Machine-a-LAN", cpu_pct=95.0, alias="machine-a")
+    alerts, dwell = fb.scan([local, twin], {}, {}, {"local": NOW - 2000}, NOW)
+    assert alerts == [] and dwell == {"local": NOW - 2000}
+    by_host = fb.scan([_row("a", cpu_pct=5.0, host="Box-1"), _row("b", cpu_pct=95.0, aliases=["box-1.local"])],
+                      {}, {}, {"a": NOW - 2000}, NOW)
+    assert by_host[0] == []
+    assert fb.scan([local, _row("far", cpu_pct=95.0, alias="gipsy")], {}, {}, {"local": NOW - 2000}, NOW)[0]
+
+
+def test_a_wait_or_grant_under_the_twin_id_counts_for_the_collapsed_box() -> None:
+    rows = [_row("a", cpu_pct=5.0, alias="x"), _row("b", cpu_pct=5.0, alias="x"), _row("c", cpu_pct=5.0)]
+    alerts, _ = fb.scan(rows, {}, {"b": [{"job_type": "j"}]}, {"c": NOW - 2000}, NOW)
+    assert alerts == [{"idle_box": "c", "idle_s": 2000.0, "busy_boxes": ["a"]}]
+
+
+def test_live_sessions_or_engine_runs_make_a_box_not_idle_and_busy() -> None:
+    assert not fb.is_idle(_row("a", cpu_pct=1.0, sessions=2), NOW)
+    assert not fb.is_idle(_row("a", cpu_pct=1.0, jobs=[{"run": "r"}]), NOW)
+    assert fb.is_idle(_row("a", cpu_pct=1.0, sessions=0, jobs=[]), NOW)
+    assert fb.has_work(_row("b", cpu_pct=1.0, sessions=1), None, None, NOW)
+    assert fb.has_work(_row("b", cpu_pct=1.0, jobs=[{"run": "r"}]), None, None, NOW)
+    assert not fb.has_work(_row("b", cpu_pct=1.0, sessions=0, jobs=[]), None, None, NOW)
+    assert not fb.has_work(_row("b", state="stale", cpu_pct=1.0, sessions=3), None, None, NOW)
+
+
+def test_a_box_with_live_runs_is_not_alerted_idle_and_is_work_for_a_far_idle_box() -> None:
+    rows = [_row("a", cpu_pct=5.0, sessions=4), _row("b", cpu_pct=5.0)]
+    alerts, dwell = fb.scan(rows, {}, {}, {"a": NOW - 2000, "b": NOW - 2000}, NOW)
+    assert alerts == [{"idle_box": "b", "idle_s": 2000.0, "busy_boxes": ["a"]}]
+    assert "a" not in dwell
+
+
 def test_never_raises_on_garbage() -> None:
     assert fb.scan(None, None, None, None, NOW) == ([], {})
     assert fb.scan([1, {"box": 3}, None], {"a": 5}, [], {"a": "x"}, NOW) == ([], {})
     assert fb.is_idle(None) is False and fb.has_work(None, 1, 2) is False
     assert fb.scan([_row("a", cpu_pct=5.0)], {}, {}, {"a": object()}, NOW)[0] == []
+    assert fb.scan_measured(None, None, None, None, NOW, seen=None) == ([], {}, [], {})
+    assert fb.scan_measured([1, {"box": 3}, None], {"a": 5}, [], {"a": "x"}, NOW, seen={"a": "y"})[0] == []
+    assert fb.scan_measured([_row("a", cpu_pct=5.0)], {}, {}, {"a": object()}, NOW, seen={"a": object()})[0] == []
+
+
+def test_a_dwell_epoch_spanning_a_tick_gap_restarts_and_reads_unmeasured() -> None:
+    rows = [_row("a", cpu_pct=5.0), _row("b", cpu_pct=95.0)]
+    seen = {"a": NOW - fb.TICK_GAP_S - 1}
+    alerts, dwell, unmeasured, out_seen = fb.scan_measured(rows, {}, {}, {"a": NOW - 86_000}, NOW, seen=seen)
+    assert alerts == [] and dwell == {"a": NOW} and unmeasured == ["a"] and out_seen == {"a": NOW}
+
+
+def test_a_dwell_epoch_with_a_recent_observation_still_alerts() -> None:
+    rows = [_row("a", cpu_pct=5.0), _row("b", cpu_pct=95.0)]
+    alerts, dwell, unmeasured, _ = fb.scan_measured(
+        rows, {}, {}, {"a": NOW - 16 * 60}, NOW, seen={"a": NOW - 23 * 60}
+    )
+    assert [a["idle_box"] for a in alerts] == ["a"] and unmeasured == [] and dwell == {"a": NOW - 16 * 60}
+
+
+def test_a_prior_dwell_box_with_a_stale_row_reads_unmeasured_and_never_alerts() -> None:
+    rows = [_row("a", cpu_pct=5.0, age=fb.FRESH_S + 1), _row("b", cpu_pct=95.0)]
+    alerts, dwell, unmeasured, _ = fb.scan_measured(rows, {}, {}, {"a": NOW - 86_000}, NOW, seen={"a": NOW - 60})
+    assert alerts == [] and dwell == {} and unmeasured == ["a"]
+
+
+def test_a_prior_dwell_box_that_turned_busy_is_measured_not_unmeasured() -> None:
+    rows = [_row("a", cpu_pct=70.0), _row("b", cpu_pct=95.0)]
+    _, dwell, unmeasured, _ = fb.scan_measured(rows, {}, {}, {"a": NOW - 2000}, NOW, seen={"a": NOW - 60})
+    assert dwell == {} and unmeasured == []
+
+
+def _gipsy(**extra):
+    gpus = [{"index": 0, "util_pct": 3.0, "vram_used_mib": 4449}]
+    return _row("a", cpu_pct=5.0, gpu_util=3.0, gpus=gpus, **extra)
+
+
+def test_a_booking_on_the_box_means_it_is_not_idle() -> None:
+    row = _row("a", cpu_pct=5.0, gpu_util=3.0)
+    assert fb.is_idle(row, NOW)
+    assert not fb.is_idle(row, NOW, [{"job_type": "x"}])
+    rows = [row, _row("b", cpu_pct=95.0)]
+    alerts, dwell = fb.scan(rows, {}, {"a": [{"job_type": "x"}]}, {"a": NOW - 2000}, NOW)
+    assert alerts == [] and "a" not in dwell
+
+
+def test_vram_held_by_a_live_process_means_not_idle_whatever_the_util() -> None:
+    assert not fb.is_idle(_gipsy(), NOW)
+    rows = [_gipsy(), _row("b", cpu_pct=95.0)]
+    alerts, dwell = fb.scan(rows, {}, {}, {"a": NOW - 2000}, NOW)
+    assert alerts == [] and "a" not in dwell
+
+
+def test_a_box_with_no_booking_and_no_vram_still_goes_idle() -> None:
+    low = _row("a", cpu_pct=5.0, gpus=[{"index": 0, "util_pct": 3.0, "vram_used_mib": 300}])
+    assert fb.is_idle(low, NOW, [])
+    unified = _row("a", cpu_pct=5.0, gpus=[{"index": 0, "util_pct": 3.0, "vram_used_mib": 9000, "unified": True}])
+    assert fb.is_idle(unified, NOW)
+    alerts, _ = fb.scan([low, _row("b", cpu_pct=95.0)], {}, {}, {"a": NOW - 2000}, NOW)
+    assert [a["idle_box"] for a in alerts] == ["a"]
+
+
+_GIPSY_WORKER = {"pid": 3557737, "pcpu": 128.0, "session": "?", "tree_age_s": 3220}
+
+
+def _gipsy_gap_alerts(row):
+    peer = _row("b", cpu_pct=95.0)
+    alerts, dwell, _, _ = fb.scan_measured([row, peer], {}, {}, {"a": NOW - 3100}, NOW, seen={"a": NOW - 60})
+    return alerts, dwell
+
+
+def test_gipsy_a_row_with_only_top_level_vram_is_not_idle() -> None:
+    row = _row("a", cpu_pct=5.0, gpu_util=0.0, vram_used_mib=4320)
+    alerts, dwell = _gipsy_gap_alerts(row)
+    assert alerts == [] and "a" not in dwell
+
+
+def test_gipsy_b_worker_sample_with_no_gpu_vram_and_a_hot_old_tree_is_not_idle() -> None:
+    row = _row("a", cpu_pct=5.0, gpu_util=0.0, top_cpu=[dict(_GIPSY_WORKER)])
+    assert not fb.is_idle(row, NOW)
+    alerts, dwell = _gipsy_gap_alerts(row)
+    assert alerts == [] and "a" not in dwell
+
+
+def test_gipsy_c_worker_sample_holding_4320_mib_at_zero_util_is_not_idle() -> None:
+    row = _row(
+        "a", cpu_pct=5.0, gpu_util=0.0, top_cpu=[dict(_GIPSY_WORKER)],
+        gpus=[{"index": 0, "util_pct": 0.0, "vram_used_mib": 4320}],
+    )
+    assert not fb.is_idle(row, NOW)
+    alerts, dwell = _gipsy_gap_alerts(row)
+    assert alerts == [] and "a" not in dwell
+
+
+def test_gipsy_gap_worker_gap_sequence_resets_the_dwell_at_the_worker_sample() -> None:
+    gap = _row("a", cpu_pct=5.0, gpu_util=0.0, gpus=[{"index": 0, "util_pct": 0.0, "vram_used_mib": 0}])
+    worker = _row("a", cpu_pct=5.0, gpu_util=0.0, gpus=[{"index": 0, "util_pct": 0.0, "vram_used_mib": 4320}])
+    peer = _row("b", cpu_pct=95.0)
+    alerts, dwell, _, seen = fb.scan_measured([gap, peer], {}, {}, {"a": NOW - 3100}, NOW, seen={"a": NOW - 60})
+    assert [a["idle_box"] for a in alerts] == ["a"]
+    alerts, dwell, _, seen = fb.scan_measured([worker, peer], {}, {}, dwell, NOW + 30, seen=seen)
+    assert alerts == [] and dwell == {}
+    alerts, dwell, _, _ = fb.scan_measured([gap, peer], {}, {}, dwell, NOW + 60, seen=seen)
+    assert alerts == [] and dwell == {"a": NOW + 60}

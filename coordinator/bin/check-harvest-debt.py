@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-check-harvest-debt.sh — CLI trampoline over claude-klabauter
+check-harvest-debt.sh — CLI trampoline over agent-klabauter
 coordinator_core.ops.check_harvest_debt.
 
 Finish-strangler port (DR-059): the bash implementation (read-only harvest-
 debt nudge probe — basename-matched archive/specs vs canonical distillation
 log) has been fully ported to coordinator_core/ops/check_harvest_debt.py
 (direct-import op, co-located test coordinator_core/tests/test_check_harvest_debt.py).
-This file is now a thin DoE-side (contract) trampoline over that claude-klabauter
-(engine) module, per DR-047 (DoE owns contract/generator, claude-klabauter owns engine).
+This file is now a thin DoE-side (contract) trampoline over that agent-klabauter
+(engine) module, per DR-047 (DoE owns contract/generator, agent-klabauter owns engine).
 
 Shebang note: the SHEBANG line above is `#!/usr/bin/env python3`, generator-
 owned by `gen-launcher-shim.py --ensure-unix`, and correct for this shape. On
@@ -27,7 +27,7 @@ trampoline/transport failure (the engine root unresolvable, module not
 importable). On such failure this prints a stderr note and exits 0, same
 posture as `coordinator-auto-push`. Business-logic exit codes (0 = probe ran,
 nudge or silent; 1 = archive/specs/ present but canonical log absent —
-fail-loud, see the claude-klabauter module's own docstring) are UNCHANGED and produced
+fail-loud, see the agent-klabauter module's own docstring) are UNCHANGED and produced
 by check_harvest_debt.main() itself once import succeeds.
 
 Spec backlink: coordinator-content-repo:pln-bash-to-naked-python-engine-mi-c09292
@@ -43,7 +43,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.check_harvest_debt import main as _op_main
 
     return _op_main
@@ -53,9 +53,9 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        # CLAUDE_KLABAUTER_ROOT resolution failed. This is an orientation nudge, not a
+        # AGENT_KLABAUTER_ROOT resolution failed. This is an orientation nudge, not a
         # gate -- never block the caller on a transport failure.
-        print(f"check-harvest-debt.sh: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"check-harvest-debt.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 0
     except ImportError as exc:
         print(

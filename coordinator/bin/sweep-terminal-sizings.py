@@ -65,7 +65,7 @@ _USAGE = "usage: python sweep-terminal-sizings.py [-h] [--dry-run]"
 _DRY_RUN_FLAG = "--dry-run"
 
 
-def _ensure_claude_klabauter_on_path() -> str:
+def _ensure_agent_klabauter_on_path() -> str:
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     import cc_invoke
 
@@ -74,7 +74,7 @@ def _ensure_claude_klabauter_on_path() -> str:
 
 def _is_consumer_box() -> bool:
     try:
-        _ensure_claude_klabauter_on_path()
+        _ensure_agent_klabauter_on_path()
         from coordinator_core.machine_profile import machine_profile
 
         return machine_profile() == "consumer"
@@ -84,7 +84,7 @@ def _is_consumer_box() -> bool:
 
 def _stamp_archive_sweeps_liveness(repo_root: str) -> None:
     try:
-        _ensure_claude_klabauter_on_path()
+        _ensure_agent_klabauter_on_path()
         from coordinator_core.ops.ceremony.housekeeping_liveness import (
             ARCHIVE_SWEEPS,
             stamp_liveness,
@@ -144,7 +144,7 @@ def main(argv: "list[str] | None" = None) -> int:
 
     repo_root = git_repo_root
 
-    _ensure_claude_klabauter_on_path()
+    _ensure_agent_klabauter_on_path()
     from coordinator_core.git.repo_root import git_common_dir
     from coordinator_core.lifecycle import main_worktree_root
     from coordinator_core.ops.fleet.terminal_sizing_drain import drain
@@ -173,7 +173,7 @@ def main(argv: "list[str] | None" = None) -> int:
     if failed:
         print(
             f"sweep-terminal-sizings.py: WARN: {len(failed)} "
-            f"move(s) failed (acted={archived}) -- check claude-klabauter logs",
+            f"move(s) failed (acted={archived}) -- check agent-klabauter logs",
             file=sys.stderr,
         )
 
@@ -190,7 +190,7 @@ def main(argv: "list[str] | None" = None) -> int:
 
 
 if __name__ == "__main__":
-    _ensure_claude_klabauter_on_path()
+    _ensure_agent_klabauter_on_path()
     from coordinator_core.cli_entry import recording_declared_writes
 
     with recording_declared_writes():

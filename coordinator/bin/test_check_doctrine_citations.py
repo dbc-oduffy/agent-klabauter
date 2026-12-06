@@ -20,7 +20,7 @@ _module = importlib.util.module_from_spec(_spec)
 sys.modules["check_doctrine_citations"] = _module
 _spec.loader.exec_module(_module)
 
-DOE_VS_CLAUDE_KLABAUTER_COLLISIONS = [
+DOE_VS_AGENT_KLABAUTER_COLLISIONS = [
     "baton-lifecycle.md",
     "cockpit-contract.md",
     "code-review.md",
@@ -29,7 +29,7 @@ DOE_VS_CLAUDE_KLABAUTER_COLLISIONS = [
     "test-infrastructure.md",
     "write-confinement.md",
 ]
-DOE_VS_CLAUDE_KLABAUTER_PLANS_COLLISION = "INDEX.md"
+DOE_VS_AGENT_KLABAUTER_PLANS_COLLISION = "INDEX.md"
 INTRA_DOE_COLLISIONS = ["DIRECTORY_GUIDE.md", "doctor-proportionality.md"]
 
 
@@ -45,30 +45,30 @@ class FixtureCorpus:
         self.tmp = tmp
         self.content_root = os.path.join(tmp, "content_root")
         self.doe_coordinator = os.path.join(tmp, "doe_coordinator")
-        self.engine_repo = os.path.join(tmp, "claude-klabauter")
+        self.engine_repo = os.path.join(tmp, "agent-klabauter")
         self.corpus = os.path.join(tmp, "corpus")
         os.makedirs(self.corpus, exist_ok=True)
 
-        for name in DOE_VS_CLAUDE_KLABAUTER_COLLISIONS:
+        for name in DOE_VS_AGENT_KLABAUTER_COLLISIONS:
             _write(os.path.join(self.content_root, "docs", "wiki", name))
             _write(os.path.join(self.engine_repo, "docs", "wiki", name))
 
-        _write(os.path.join(self.content_root, "docs", "plans", DOE_VS_CLAUDE_KLABAUTER_PLANS_COLLISION))
-        _write(os.path.join(self.engine_repo, "docs", "plans", DOE_VS_CLAUDE_KLABAUTER_PLANS_COLLISION))
+        _write(os.path.join(self.content_root, "docs", "plans", DOE_VS_AGENT_KLABAUTER_PLANS_COLLISION))
+        _write(os.path.join(self.engine_repo, "docs", "plans", DOE_VS_AGENT_KLABAUTER_PLANS_COLLISION))
 
         for name in INTRA_DOE_COLLISIONS:
             _write(os.path.join(self.content_root, "docs", "wiki", name))
             _write(os.path.join(self.doe_coordinator, "docs", "wiki", name))
 
         _write(os.path.join(self.doe_coordinator, "docs", "wiki", "only-in-coordinator.md"))
-        _write(os.path.join(self.engine_repo, "docs", "wiki", "only-in-claude-klabauter.md"))
+        _write(os.path.join(self.engine_repo, "docs", "wiki", "only-in-agent-klabauter.md"))
 
     @property
     def tree_roots(self) -> dict[str, str]:
         return {
             "content_root": self.content_root,
             "doe_coordinator": self.doe_coordinator,
-            "claude-klabauter": self.engine_repo,
+            "agent-klabauter": self.engine_repo,
         }
 
     def write_corpus_file(self, name: str, content: str) -> str:
@@ -85,14 +85,14 @@ class ResolvableCitationTests(unittest.TestCase):
 
     def test_uniquely_resolvable_bare_citation_is_still_flagged_unanchored(self):
         self.fixture.write_corpus_file(
-            "doc.md", "See docs/wiki/only-in-claude-klabauter.md for detail.\n"
+            "doc.md", "See docs/wiki/only-in-agent-klabauter.md for detail.\n"
         )
         code, findings, excluded, unresolved = _module.run(
             [self.fixture.corpus], self.fixture.tree_roots, use_default_trees=False
         )
         self.assertEqual(code, 1, msg=findings)
         self.assertEqual(len(findings), 1)
-        self.assertIn("only-in-claude-klabauter.md", findings[0])
+        self.assertIn("only-in-agent-klabauter.md", findings[0])
         self.assertIn("unanchored", findings[0])
 
     def test_prefixed_citation_resolves_only_against_its_named_tree(self):
@@ -130,7 +130,7 @@ class ResolvableCitationTests(unittest.TestCase):
 
     def test_prefixed_citation_missing_in_its_named_tree_is_unresolvable_never_a_fallback(self):
         self.fixture.write_corpus_file(
-            "doc.md", "See coordinator/docs/wiki/only-in-claude-klabauter.md.\n"
+            "doc.md", "See coordinator/docs/wiki/only-in-agent-klabauter.md.\n"
         )
         code, findings, excluded, unresolved = _module.run(
             [self.fixture.corpus], self.fixture.tree_roots, use_default_trees=False
@@ -145,8 +145,8 @@ class AmbiguousCitationTests(unittest.TestCase):
         self.addCleanup(self._tmpdir.cleanup)
         self.fixture = FixtureCorpus(self._tmpdir.name)
 
-    def test_each_doe_vs_claude_klabauter_collision_is_reported_unanchored(self):
-        for name in DOE_VS_CLAUDE_KLABAUTER_COLLISIONS:
+    def test_each_doe_vs_agent_klabauter_collision_is_reported_unanchored(self):
+        for name in DOE_VS_AGENT_KLABAUTER_COLLISIONS:
             with self.subTest(name=name):
                 fixture = FixtureCorpus(os.path.join(self._tmpdir.name, "sub-" + name))
                 fixture.write_corpus_file("doc.md", f"See docs/wiki/{name} for detail.\n")
@@ -158,10 +158,10 @@ class AmbiguousCitationTests(unittest.TestCase):
                 self.assertIn(name, findings[0])
                 self.assertIn("unanchored", findings[0])
                 self.assertIn("content_root", findings[0])
-                self.assertIn("claude-klabauter", findings[0])
+                self.assertIn("agent-klabauter", findings[0])
 
-    def test_each_doe_vs_claude_klabauter_collision_anchored_is_still_ambiguous(self):
-        for name in DOE_VS_CLAUDE_KLABAUTER_COLLISIONS:
+    def test_each_doe_vs_agent_klabauter_collision_anchored_is_still_ambiguous(self):
+        for name in DOE_VS_AGENT_KLABAUTER_COLLISIONS:
             with self.subTest(name=name):
                 fixture = FixtureCorpus(os.path.join(self._tmpdir.name, "sub-" + name))
                 fixture.write_corpus_file("doc.md", f"See /docs/wiki/{name} for detail.\n")
@@ -173,7 +173,7 @@ class AmbiguousCitationTests(unittest.TestCase):
                 self.assertIn(name, findings[0])
                 self.assertIn("ambiguous", findings[0])
                 self.assertIn("content_root", findings[0])
-                self.assertIn("claude-klabauter", findings[0])
+                self.assertIn("agent-klabauter", findings[0])
 
     def test_plans_index_collision_bare_is_reported_unanchored(self):
         self.fixture.write_corpus_file("doc.md", "See docs/plans/INDEX.md.\n")
@@ -226,27 +226,27 @@ class DuplicateCitationOnOneLineTests(unittest.TestCase):
     def test_markdown_self_link_produces_one_finding_not_two(self):
         self.fixture.write_corpus_file(
             "doc.md",
-            "See [`docs/wiki/only-in-claude-klabauter.md`](docs/wiki/only-in-claude-klabauter.md) for detail.\n",
+            "See [`docs/wiki/only-in-agent-klabauter.md`](docs/wiki/only-in-agent-klabauter.md) for detail.\n",
         )
         code, findings, excluded, unresolved = _module.run(
             [self.fixture.corpus], self.fixture.tree_roots, use_default_trees=False
         )
         self.assertEqual(code, 1, msg=findings)
         self.assertEqual(len(findings), 1, msg=findings)
-        self.assertIn("only-in-claude-klabauter.md", findings[0])
+        self.assertIn("only-in-agent-klabauter.md", findings[0])
         self.assertIn("unanchored", findings[0])
 
     def test_two_distinct_citations_on_one_line_still_produce_two_findings(self):
         self.fixture.write_corpus_file(
             "doc.md",
-            "See docs/wiki/only-in-claude-klabauter.md and docs/wiki/only-in-coordinator.md.\n",
+            "See docs/wiki/only-in-agent-klabauter.md and docs/wiki/only-in-coordinator.md.\n",
         )
         code, findings, excluded, unresolved = _module.run(
             [self.fixture.corpus], self.fixture.tree_roots, use_default_trees=False
         )
         self.assertEqual(code, 1, msg=findings)
         self.assertEqual(len(findings), 2, msg=findings)
-        self.assertTrue(any("only-in-claude-klabauter.md" in f for f in findings), msg=findings)
+        self.assertTrue(any("only-in-agent-klabauter.md" in f for f in findings), msg=findings)
         self.assertTrue(any("only-in-coordinator.md" in f for f in findings), msg=findings)
 
     def test_duplicated_illustrative_citation_on_one_line_tallies_excluded_once(self):
@@ -378,7 +378,7 @@ class ConsumerRootModeTests(unittest.TestCase):
         self.assertIn("doe_coordinator", findings[0])
 
     def test_citation_that_resolves_under_consumer_root_as_written_passes(self):
-        self.fixture.write_corpus_file("doc.md", "See docs/wiki/only-in-claude-klabauter.md.\n")
+        self.fixture.write_corpus_file("doc.md", "See docs/wiki/only-in-agent-klabauter.md.\n")
         code, findings, excluded, unresolved = _module.run(
             [self.fixture.corpus],
             self.fixture.tree_roots,
@@ -512,7 +512,7 @@ class ConfigErrorTests(unittest.TestCase):
         self.fixture = FixtureCorpus(self._tmpdir.name)
 
     def test_no_default_trees_with_no_tree_override_exits_2(self):
-        self.fixture.write_corpus_file("doc.md", "See docs/wiki/only-in-claude-klabauter.md.\n")
+        self.fixture.write_corpus_file("doc.md", "See docs/wiki/only-in-agent-klabauter.md.\n")
         argv = [
             "check-doctrine-citations.py",
             "--corpus",
@@ -526,13 +526,13 @@ class ConfigErrorTests(unittest.TestCase):
         self.assertNotIn("citation(s) failed to resolve unambiguously", buf.getvalue())
 
     def test_no_default_trees_with_a_tree_override_does_not_hit_the_config_error(self):
-        self.fixture.write_corpus_file("doc.md", "See docs/wiki/only-in-claude-klabauter.md.\n")
+        self.fixture.write_corpus_file("doc.md", "See docs/wiki/only-in-agent-klabauter.md.\n")
         argv = [
             "check-doctrine-citations.py",
             "--corpus",
             self.fixture.corpus,
             "--no-default-trees",
-            f"--tree=claude-klabauter={self.fixture.engine_repo}",
+            f"--tree=agent-klabauter={self.fixture.engine_repo}",
         ]
         code = _module.main(argv)
         self.assertNotEqual(code, 2)
@@ -611,7 +611,7 @@ class UnscannableCorpusPathTests(unittest.TestCase):
 
     def test_one_bad_corpus_path_refuses_even_alongside_a_good_one(self):
         missing = os.path.join(self._tmpdir.name, "does-not-exist-corpus")
-        self.fixture.write_corpus_file("doc.md", "See docs/wiki/only-in-claude-klabauter.md.\n")
+        self.fixture.write_corpus_file("doc.md", "See docs/wiki/only-in-agent-klabauter.md.\n")
         code, findings, excluded, unresolved = _module.run(
             [self.fixture.corpus, missing], self.fixture.tree_roots, use_default_trees=False
         )

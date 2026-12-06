@@ -3,7 +3,7 @@
 coordinator/bin/distill-harvest-debt.py — thin CLI wrapper over
 coordinator_core.distill.harvest_debt.
 
-Purpose: claude-klabauter's harvest-debt DR-047 distill-ceremony engine script. Parses the CANONICAL
+Purpose: agent-klabauter's harvest-debt DR-047 distill-ceremony engine script. Parses the CANONICAL
 distillation log (run|path|disposition|fate; ASCII "->") — plus the DoE schema-header
 action-table format (date|action|path|...) sibling repos' live logs carry — and emits, as
 JSON on stdout, the archive/specs paths (keyed specs_dir-relative, not bare basename) that
@@ -24,18 +24,18 @@ Negative-spec: no LLM calls, no writes. All logic lives in
 coordinator_core.distill.harvest_debt; this file is argv/stdout/exit-code plumbing only.
 
 Relocated from bin/distill-harvest-debt.py (DEC-3, 2026-07-23
-Claude-klabauter-driven-ceremony-redesign) to coordinator/bin/ conventions — discoverability
-(fleet `resolve-claude-klabauter-bin` machinery points at coordinator/bin, not top-level bin/)
+Agent-klabauter-driven-ceremony-redesign) to coordinator/bin/ conventions — discoverability
+(fleet `resolve-agent-klabauter-bin` machinery points at coordinator/bin, not top-level bin/)
 plus Windows `.cmd` twin coverage. The old bin/ path is now a thin deprecation
 forwarder; see that file. The engine root is resolved via cc_invoke's
-resolve_colocated_claude_klabauter_root ladder: this file's own coordinator/bin/ parent-of-
+resolve_colocated_agent_klabauter_root ladder: this file's own coordinator/bin/ parent-of-
 parent location is tried FIRST (self-location, zero external dependency, cannot be
-unset) and accepted once it probes as a real claude-klabauter checkout; the machine-local
+unset) and accepted once it probes as a real agent-klabauter checkout; the machine-local
 registry lookup is a fallback reached only if that probe misses (this file has been
-published/vendored to a location outside the claude-klabauter checkout).
+published/vendored to a location outside the agent-klabauter checkout).
 
 Spec backlink: pln-distill-ceremony-mechanical-su-1bcb38 § C4
-Spec backlink: pln-claude-klabauter-driven-ceremony-redesig-c7fe9a § C6
+Spec backlink: pln-agent-klabauter-driven-ceremony-redesig-c7fe9a § C6
 """
 
 from __future__ import annotations

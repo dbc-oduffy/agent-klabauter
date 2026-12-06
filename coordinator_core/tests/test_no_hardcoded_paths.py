@@ -12,8 +12,8 @@ coordinator-ops-buildout-from-fence-inventory.md § C0b, DEC-4) mandates this
 gate as the mechanized enforcement of constraint (3) ("no hardcoded paths").
 The live violation this gate was scoped to catch:
 `coordinator_core/frontmatter/schema_drift_watch.py::resolve_doe_repo_path`
-used to walk `Path(__file__).resolve().parents[2]` to derive "claude-klabauter repo
-root", then guessed `claude_klabauter_root.parent / "coordinator-content-repo"` as the sibling
+used to walk `Path(__file__).resolve().parents[2]` to derive "agent-klabauter repo
+root", then guessed `agent_klabauter_root.parent / "coordinator-content-repo"` as the sibling
 clone's location — hardcoding both the checkout depth from this file AND a
 flat-sibling directory layout. Retired 2026-07-22 in the same change that
 added this gate; the fix delegates entirely to
@@ -71,7 +71,7 @@ all in test code, none catchable by the gate as originally scoped:
 `coordinator_core/tests/test_normalize_snippet.py` (both fixed in
 `9057a88c`), and the pointer-sentinel writer in
 `coordinator/bin/test_cross_repo_memo.py`, whose `Path(__file__).parents[3]`
-landed back inside claude-klabauter instead of at the sibling root, so
+landed back inside agent-klabauter instead of at the sibling root, so
 `identity.redirectAliases` never resolved and three assertions had been
 passing against nothing (fixed in `3e37ba3b`). That last one is the
 decisive case: in test code, this exact anti-pattern degrades a test into
@@ -109,7 +109,7 @@ Original day-one rationale (2026-07-22), kept for history: a `git grep`
 sweep at authoring time found 8+ pre-existing instances of this exact shape
 already living in test files — e.g.
 `coordinator/tests/test_run_report_fold_cli_roundtrip.py`'s
-`CLAUDE_KLABAUTER_ROOT = REPO_ROOT.parent / "claude-klabauter"` — believed at the time to
+`AGENT_KLABAUTER_ROOT = REPO_ROOT.parent / "agent-klabauter"` — believed at the time to
 be same-repo dev-convenience sibling-checkout probes guarded by
 `pytest.mark.skipif`, not production paths that silently degrade.
 Mass-rewriting 8+ files in the same pass was out of scope for that change;
@@ -120,7 +120,7 @@ discipline before the gate had caught a single real bug. Test-file coverage
 was named as a tracked follow-up then, not a silent gap — this paragraph is
 that follow-up landing.
 
-Unrelated to the test-file scope cut: the `coordinator/` tree at the claude-klabauter
+Unrelated to the test-file scope cut: the `coordinator/` tree at the agent-klabauter
 repo root (a ported coordinator-claude bash-test-suite migration, unrelated
 to this plan's 64 ops) stays out of this gate's scan root entirely —
 `_SCAN_ROOT` is `coordinator_core/` only, mirroring
@@ -133,7 +133,7 @@ scans WITHIN `_SCAN_ROOT`, it does not widen `_SCAN_ROOT` itself.
 Negative-spec:
   - Does NOT flag in-repo-only `parents[n]` climbing with no sibling-repo
     token in the same construction (e.g. `Path(__file__).resolve().parents[2]`
-    used alone to find the claude-klabauter repo root, or
+    used alone to find the agent-klabauter repo root, or
     `coordinator_core/ops/test_probe_cwd_example_retrieval_repo_relevance.py`'s own
     `parents[2]` climb — a `test_*.py` file, so Tooth 2 DOES see it since the
     2026-07-25 amendment, but it carries no sibling-repo token in the same
@@ -147,8 +147,8 @@ Negative-spec:
     same-pass, forward-only Name-to-taint tracking only (sufficient for the
     actual production violation this gate was built to catch, which was a
     two-statement same-function same-module split:
-    `claude_klabauter_root = Path(__file__).resolve().parents[2]` then
-    `claude_klabauter_root.parent / "coordinator-content-repo"`). A violation split across module
+    `agent_klabauter_root = Path(__file__).resolve().parents[2]` then
+    `agent_klabauter_root.parent / "coordinator-content-repo"`). A violation split across module
     boundaries, or reconstructed through a function call, is a false
     negative this gate accepts — same class of accepted tradeoff
     `test_no_node_schema_shellout.py`'s docstring names for dynamic string
@@ -178,10 +178,10 @@ _SCAN_ROOT = _REPO_ROOT / "coordinator_core"
 # they co-occur, in one path-construction expression, with a __file__-anchored
 # directory climb. Deliberately a closed, small list — not "every repo name
 # ever seen" — per the dispatch brief's minimum set plus the plan's own seed
-# set (DEC-4 names coordinator-content-repo and claude-klabauter; .claude is the third anchor
+# set (DEC-4 names coordinator-content-repo and agent-klabauter; .claude is the third anchor
 # CLAUDE.md § Runtime conventions and trusted_root_guard.py both treat as a
 # trust/resolution boundary).
-_SIBLING_REPO_TOKENS = {"coordinator-content-repo", "claude-klabauter", "project-rag", ".claude"}
+_SIBLING_REPO_TOKENS = {"DoE-claude", "agent-klabauter", "project-rag", ".claude"}
 
 _DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
@@ -200,7 +200,7 @@ _DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _EXEMPT_SITES: set[str] = {
     "coordinator_core/pyresolve.py::_pyorg_search",
     "coordinator_core/lifecycle.py::global_sentinel_dir",
-    # explicit -> REPO_DOE_CLAUDE env -> sibling-dir fallback (mirrors
+    # explicit -> REPO_CONTENT_ROOT env -> sibling-dir fallback (mirrors
     # doe_drift's resolution ladder); the sibling probe is the last rung,
     # never the sole source of truth. 2026-08-25.
     "coordinator_core/contract/cockpit_schema/emit_conformance_fixture.py::resolve_doe_clone",
@@ -556,9 +556,9 @@ class _HardcodedPathVisitor(ast.NodeVisitor):
         #
         # Taint propagates two ways: (1) the RHS carries a direct climb
         # marker itself (the original single-hop case), or (2) the RHS
-        # merely REFERENCES an already-tainted name -- e.g. `claude_klabauter_root =
+        # merely REFERENCES an already-tainted name -- e.g. `agent_klabauter_root =
         # os.path.abspath(os.path.join(here, "..", ".."))` where `here` was
-        # tainted by an earlier statement and `claude_klabauter_root`'s own RHS has no
+        # tainted by an earlier statement and `agent_klabauter_root`'s own RHS has no
         # climb marker of its own. Without (2), a same-function multi-hop
         # chain (climb -> intermediate var -> final sibling-token join)
         # loses the taint at the intermediate hop and the gate goes blind
@@ -755,7 +755,7 @@ def test_gate_detects_a_planted_parents_sibling_shellout(tmp_path):
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_parents_sibling.py")
     assert lineno == 4
-    assert detail == "coordinator-content-repo"
+    assert detail == "DoE-claude"
 
 
 def test_gate_detects_a_planted_split_statement_sibling_shellout(tmp_path):
@@ -767,8 +767,8 @@ def test_gate_detects_a_planted_split_statement_sibling_shellout(tmp_path):
         "from pathlib import Path\n"
         "\n"
         "def resolve_sibling():\n"
-        "    claude_klabauter_root = Path(__file__).resolve().parents[2]\n"
-        "    return claude_klabauter_root.parent / \"coordinator-content-repo\"\n",
+        "    agent_klabauter_root = Path(__file__).resolve().parents[2]\n"
+        "    return agent_klabauter_root.parent / \"coordinator-content-repo\"\n",
         encoding="utf-8",
     )
 
@@ -779,7 +779,7 @@ def test_gate_detects_a_planted_split_statement_sibling_shellout(tmp_path):
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_split_taint.py")
     assert lineno == 5
-    assert detail == "coordinator-content-repo"
+    assert detail == "DoE-claude"
 
 
 def test_gate_detects_a_planted_dirname_join_sibling_shellout(tmp_path):
@@ -803,7 +803,7 @@ def test_gate_detects_a_planted_dirname_join_sibling_shellout(tmp_path):
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_dirname_join.py")
     assert lineno == 5
-    assert detail == "coordinator-content-repo"
+    assert detail == "DoE-claude"
 
 
 def test_gate_detects_a_planted_single_expression_dirname_join_str_segments(tmp_path):
@@ -833,16 +833,16 @@ def test_gate_detects_a_planted_single_expression_dirname_join_str_segments(tmp_
     assert len(matches) == 1
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_dirname_join_str_segments.py")
-    assert detail == "coordinator-content-repo"
+    assert detail == "DoE-claude"
 
 
 def test_gate_detects_a_planted_multi_hop_taint_sibling_shellout(tmp_path):
     """Proves Tooth 2 catches the EXACT multi-hop shape
     test_normalize_snippet.py's `_find_doe_normalize_lib` carried: the
-    __file__-climb lands on `here`, a SECOND variable (`claude_klabauter_root`) is
+    __file__-climb lands on `here`, a SECOND variable (`agent_klabauter_root`) is
     derived from `here` with no climb marker of its own re-appearing in
     that second assignment, and only a THIRD expression combines
-    `claude_klabauter_root` with the sibling-repo token. Same-module same-pass taint
+    `agent_klabauter_root` with the sibling-repo token. Same-module same-pass taint
     tracking must propagate through the untainted-looking intermediate
     hop, not just a single assign-then-use step."""
     fixture = tmp_path / "fixture_multi_hop_taint.py"
@@ -851,8 +851,8 @@ def test_gate_detects_a_planted_multi_hop_taint_sibling_shellout(tmp_path):
         "\n"
         "def find_lib():\n"
         "    here = os.path.dirname(os.path.abspath(__file__))\n"
-        '    claude_klabauter_root = os.path.abspath(os.path.join(here, "..", ".."))\n'
-        '    return os.path.join(os.path.dirname(claude_klabauter_root), "coordinator-content-repo")\n',
+        '    agent_klabauter_root = os.path.abspath(os.path.join(here, "..", ".."))\n'
+        '    return os.path.join(os.path.dirname(agent_klabauter_root), "coordinator-content-repo")\n',
         encoding="utf-8",
     )
 
@@ -863,7 +863,7 @@ def test_gate_detects_a_planted_multi_hop_taint_sibling_shellout(tmp_path):
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_multi_hop_taint.py")
     assert lineno == 6
-    assert detail == "coordinator-content-repo"
+    assert detail == "DoE-claude"
 
 
 def test_gate_detects_a_planted_root_anchored_literal(tmp_path):
@@ -874,7 +874,7 @@ def test_gate_detects_a_planted_root_anchored_literal(tmp_path):
         "from pathlib import Path\n"
         "\n"
         "def hardcoded_home():\n"
-        "    return Path(\"/Users/someone/claude-klabauter\")\n",
+        "    return Path(\"/Users/someone/agent-klabauter\")\n",
         encoding="utf-8",
     )
 
@@ -884,7 +884,7 @@ def test_gate_detects_a_planted_root_anchored_literal(tmp_path):
     assert len(matches) == 1
     relpath, lineno, tooth, detail = matches[0]
     assert relpath.endswith("fixture_root_literal.py")
-    assert detail == "/Users/someone/claude-klabauter"
+    assert detail == "/Users/someone/agent-klabauter"
 
 
 def test_gate_detects_a_planted_windows_drive_literal(tmp_path):

@@ -82,6 +82,15 @@ def test_unreachable_box_contributes_no_rows_and_is_named_unreachable() -> None:
     assert read_pass.unreachable_boxes(snap) == frozenset({"boxB"})
 
 
+def test_ended_keys_are_the_reachable_boxes_own_ended_entries_only() -> None:
+    snap = {
+        "boxB": {"reachable": True, "sessions": [], "ended": [{"session_id": "s1"}, {"session_id": ""}, "x"]},
+        "boxC": {"reachable": False, "sessions": [], "ended": [{"session_id": "c1"}]},
+        "boxD": {"reachable": True, "sessions": []},
+    }
+    assert read_pass.ended_keys(snap) == frozenset({"boxB:s1"})
+
+
 def test_same_name_on_two_boxes_gets_distinct_box_labelled_names() -> None:
     snap = {
         box: {
@@ -114,6 +123,17 @@ def test_nameless_remote_session_has_no_box_labelled_name() -> None:
     snap = {"boxB": {"reachable": True, "sessions": [{"session_id": "s1", "status": "idle"}]}}
     (row,) = read_pass.remote_peer_rows(snap)
     assert row["name"] is None and row["nameAtBox"] is None
+
+
+def test_remote_peer_rows_keep_only_top_level_sessions() -> None:
+    sessions = [
+        {"session_id": "e1", "status": "idle", "role": "em"},
+        {"session_id": "s1", "status": "idle", "role": "subagent"},
+        {"session_id": "w1", "status": "busy", "role": "worker_leg"},
+        {"session_id": "n1", "status": "idle"},
+    ]
+    rows = read_pass.remote_peer_rows({"boxB": {"reachable": True, "sessions": sessions}})
+    assert sorted(r["sessionId"] for r in rows) == ["e1", "n1"]
 
 
 def test_remote_row_without_a_session_id_is_skipped() -> None:
@@ -703,14 +723,14 @@ def test_classify_peer_threads_its_activity_epoch_onto_the_verdict(tmp_path: Pat
 
 def test_the_projection_carries_the_peer_name_it_used_to_drop(monkeypatch: pytest.MonkeyPatch) -> None:
     row = types.SimpleNamespace(
-        session_id="peer-1", status="idle", cwd=REPO_ROOT, name="claude-klabauter-65"
+        session_id="peer-1", status="idle", cwd=REPO_ROOT, name="agent-klabauter-65"
     )
     monkeypatch.setattr(read_pass.peer_roster, "build_roster", lambda **_: [row])
 
     projected = read_pass.fetch_live_agents(REPO_ROOT)
 
     assert projected == [
-        {"sessionId": "peer-1", "status": "idle", "cwd": REPO_ROOT, "name": "claude-klabauter-65"}
+        {"sessionId": "peer-1", "status": "idle", "cwd": REPO_ROOT, "name": "agent-klabauter-65"}
     ]
 
 
@@ -844,3 +864,29 @@ def test_live_peers_refuses_unreadable_reads_drops_sandboxes_and_excluded_ids() 
     assert [p["sessionId"] for p in peers] == ["b"]
     assert fetch.call_args.kwargs["raise_on_failure"] is True
     assert fetch.call_args.kwargs["raise_on_empty_snapshot"] is True
+
+
+def test_live_peers_drops_local_transport_faces() -> None:
+    local = [
+        _agent("peer-1", "busy"),
+        _agent("peer-unimatrix-transport-x-41156", "idle"),
+        {**_agent("t2"), "name": "unimatrix-transport-x-on-y"},
+    ]
+    peers = _live_peers({}, local_agents=local)
+    assert [p["sessionId"] for p in peers] == ["peer-1"]
+    assert not any("unimatrix-transport" in str(p) for p in peers)
+
+
+def test_live_peers_with_sessions_filters_by_repo_and_never_builds_the_roster() -> None:
+    rows = [
+        {"session_id": "in", "name": "n", "cwd": REPO_ROOT, "status": "idle"},
+        {"session_id": "out", "name": "n", "cwd": "/elsewhere", "status": "idle"},
+        {"session_id": "peer-unimatrix-transport-x-1", "name": "n", "cwd": REPO_ROOT, "status": "idle"},
+    ]
+    with mock.patch.object(read_pass.peer_roster, "build_roster", side_effect=AssertionError), mock.patch.object(
+        read_pass.box_registry, "local_box_id", return_value="boxA"
+    ):
+        scoped = read_pass.live_peers(REPO_ROOT, sessions=rows, include_remote=False)
+        wide = read_pass.live_peers(REPO_ROOT, box_wide=True, sessions=rows, include_remote=False)
+    assert [p["sessionId"] for p in scoped] == ["in"]
+    assert [p["sessionId"] for p in wide] == ["in", "out"]

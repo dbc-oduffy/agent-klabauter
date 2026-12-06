@@ -16,10 +16,10 @@ so AC7 now checks the single settings-home location only.
 
 Three install personas this gate must hold for, on macOS AND Windows, at
 arbitrary directories — PM-sharpened constraint, 2026-07-23:
-  1. an OSS `coordinator-claude` consumer — NO coordinator-content-repo clone, NO claude-klabauter
+  1. an OSS `coordinator-claude` consumer — NO coordinator-content-repo clone, NO agent-klabauter
      source checkout.
   2. a coordinator-content-repo developer — this repo is the live plugin source.
-  3. a claude-klabauter developer — this repo IS where this test runs from.
+  3. a agent-klabauter developer — this repo IS where this test runs from.
 
 **AC8's primary assertion is machine-independent by construction — it is
 NOT persona 1's problem to solve, because the corpus this test scans does
@@ -47,7 +47,7 @@ settings-home directory mirrors the corpus's own
 `${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings}`
 ladder: explicit `COORDINATOR_SETTINGS_HOME` env var, then `CLAUDE_HOME`-
 relative default, then `$HOME`/`Path.home()`-relative default. No hardcoded
-`/Users/...`, no assumption coordinator-content-repo and claude-klabauter are siblings, no
+`/Users/...`, no assumption coordinator-content-repo and agent-klabauter are siblings, no
 home-relative-layout assumption baked into the PRIMARY (AC8) assertion.
 
 AC7's parity assertion likewise validates the INSTALLER ITSELF, into the
@@ -66,8 +66,8 @@ and add the new alias name to `_BIN_ALIAS_VARS`.
   2. `CC_BIN="${COORDINATOR_SETTINGS_HOME...}/bin"` assignment, then `"$CC_BIN/<cli>"`.
   3. `_wsc_scc="${COORDINATOR_SETTINGS_HOME...}/bin"` assignment (workstream-complete's
      own alias name), then `"${_wsc_scc}/<cli>"`.
-  4. (Considered, excluded by design) `_mkb_bin`/`resolve-claude-klabauter-bin.md`-style
-     resolution hits claude-klabauter's OWN `coordinator/bin/` directly, bypassing the
+  4. (Considered, excluded by design) `_mkb_bin`/`resolve-agent-klabauter-bin.md`-style
+     resolution hits agent-klabauter's OWN `coordinator/bin/` directly, bypassing the
      settings-home shim entirely by contract — those references need no shim
      and are correctly out of scope for this gate.
   A `~/.claude/bin/<cli>`-shaped fifth form (the compat mirror, referenced
@@ -81,7 +81,7 @@ and add the new alias name to `_BIN_ALIAS_VARS`.
 `coordinator/skills/pickup/SKILL.md` is excluded from the corpus scan — a
 concurrent peer session owns that file as of 2026-07-23.
 
-Spec backlink: M1 (claude-klabauter commit e90904a9, `_derive_agent_helper_target_map` +
+Spec backlink: M1 (agent-klabauter commit e90904a9, `_derive_agent_helper_target_map` +
   two-location forwarder install), M2 dispatch row of the same cross-repo plan
   (`coordinator-content-repo docs/plans/2026-07-23-skills-carry-no-code-extirpation.md`).
 """
@@ -102,9 +102,9 @@ pytestmark = pytest.mark.complete
 _THIS = Path(__file__).resolve()
 _TESTS_DIR = _THIS.parent
 _BIN_DIR = _TESTS_DIR.parent
-_CLAUDE_KLABAUTER_ROOT = _BIN_DIR.parent.parent
+_AGENT_KLABAUTER_ROOT = _BIN_DIR.parent.parent
 
-for _p in (str(_CLAUDE_KLABAUTER_ROOT), str(_BIN_DIR / "lib")):
+for _p in (str(_AGENT_KLABAUTER_ROOT), str(_BIN_DIR / "lib")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
@@ -150,8 +150,8 @@ def _installed_cli_names(bin_dir: Path) -> "set[str]":
 
 # `coordinator_registry` raises at IMPORT time (not just when `content_root()` is
 # called) when its manifest is unresolvable via any rung of its own
-# REPO_DOE_CLAUDE-env / machine-local-registry ladder — the
-# realistic version of persona 3 (a claude-klabauter developer with no
+# REPO_CONTENT_ROOT-env / machine-local-registry ladder — the
+# realistic version of persona 3 (a agent-klabauter developer with no
 # coordinator-content-repo sibling clone and no machine-local registry entry) hits exactly
 # this. A bare `import` would turn that into a collection ERROR for this
 # whole module, not the clean skip the corpus-absent case deserves — so the
@@ -274,7 +274,7 @@ def _content_root() -> Path:
 # AC8, primary — corpus references vs. a FRESH scratch install of the real
 # installer (`_install_bin_resolvers`, via `_install_shims_to_scratch` below,
 # shared with AC7). Ground truth is the full write-out — every install
-# family (`ml_family`, `ch_family`, `resolve-claude-klabauter`, the derived
+# family (`ml_family`, `ch_family`, `resolve-agent-klabauter`, the derived
 # agent-helper set, `platform-localize`) — not just the agent-helper subset,
 # since the corpus invokes CLIs from all of those families
 # (`machine-local`, `claude-machine-local.sh`, `verify-cc-root-source-guard-sync`,
@@ -284,7 +284,7 @@ def _content_root() -> Path:
 # positives against those other families.
 # ---------------------------------------------------------------------------
 
-_AGENT_BIN = _CLAUDE_KLABAUTER_ROOT / "coordinator" / "bin"
+_AGENT_BIN = _AGENT_KLABAUTER_ROOT / "coordinator" / "bin"
 
 
 def test_every_referenced_cli_is_in_generator_installed_forwarder_set(_content_root, _installed_dirs) -> None:
@@ -371,11 +371,11 @@ def test_real_installed_settings_home_matches_generated_set_when_present() -> No
     # Publisher-only names (other than the launchable ones) are deliberately
     # given no launcher; the installer reaps any it finds.
     publisher_only = {
-        t[:-3] if t.endswith(".py") else t for t in _publisher_only_names(_CLAUDE_KLABAUTER_ROOT)
+        t[:-3] if t.endswith(".py") else t for t in _publisher_only_names(_AGENT_KLABAUTER_ROOT)
     }
     launchable = {
         t[:-3] if t.endswith(".py") else t
-        for t in _publisher_only_names(_CLAUDE_KLABAUTER_ROOT, "PUBLISHER_ONLY_LAUNCHABLE")
+        for t in _publisher_only_names(_AGENT_KLABAUTER_ROOT, "PUBLISHER_ONLY_LAUNCHABLE")
     }
     expected_names = (
         set(_derive_agent_helper_target_map(_AGENT_BIN)) - (publisher_only - launchable)
@@ -414,24 +414,24 @@ def test_real_installed_settings_home_matches_generated_set_when_present() -> No
 def _install_shims_to_scratch(content_root: Path, tmp_path: Path) -> Path:
     plugin_root = content_root / "coordinator"
     ml_bin = plugin_root / "templates" / "bin"
-    ch_bin = _CLAUDE_KLABAUTER_ROOT / "coordinator" / "lib" / "claude-home"
+    ch_bin = _AGENT_KLABAUTER_ROOT / "coordinator" / "lib" / "claude-home"
     if not ml_bin.is_dir():
         pytest.skip(f"DoE templates/bin not found at {ml_bin}; skipping corpus scan")
     if not ch_bin.is_dir():
-        pytest.skip(f"claude-klabauter coordinator/lib/claude-home not found at {ch_bin}; skipping corpus scan")
+        pytest.skip(f"agent-klabauter coordinator/lib/claude-home not found at {ch_bin}; skipping corpus scan")
 
     bin_dst = tmp_path / "settings-home-bin"
     bin_dst.mkdir(parents=True)
 
     # Save and restore the variable this actually SETS. It used to read
-    # CLAUDE_KLABAUTER_ROOT's prior value and, on cleanup, either pop CLAUDE_KLABAUTER_ROOT or write
+    # AGENT_KLABAUTER_ROOT's prior value and, on cleanup, either pop AGENT_KLABAUTER_ROOT or write
     # that value into COORDINATOR_ENGINE_ROOT -- so COORDINATOR_ENGINE_ROOT was
-    # never cleared, and this module-scoped fixture leaked the claude-klabauter root into
+    # never cleared, and this module-scoped fixture leaked the agent-klabauter root into
     # every later test in the process. test_doctor_probe_ladder_parity then read
     # it off the environment and its ladder resolved a root from an unmarked
     # directory, failing only in a full-directory serial run.
     prior = os.environ.get("COORDINATOR_ENGINE_ROOT")
-    os.environ["COORDINATOR_ENGINE_ROOT"] = str(_CLAUDE_KLABAUTER_ROOT)
+    os.environ["COORDINATOR_ENGINE_ROOT"] = str(_AGENT_KLABAUTER_ROOT)
     try:
         _install_bin_resolvers(
             ml_bin, ch_bin, bin_dst, False,
@@ -484,12 +484,12 @@ def test_derived_agent_helper_forwarders_have_cmd_parity(_installed_dirs) -> Non
     }
 
     # PUBLISHER_ONLY_LAUNCHABLE names are deliberately installed as the
-    # claude-klabauter-resolving Python forwarder (no door image can serve a script the
+    # agent-klabauter-resolving Python forwarder (no door image can serve a script the
     # published engine does not carry), so the native-image shape does not
     # apply to them.
     python_forwarder_names = {
         t[:-3] if t.endswith(".py") else t
-        for t in _publisher_only_names(_CLAUDE_KLABAUTER_ROOT, "PUBLISHER_ONLY_LAUNCHABLE")
+        for t in _publisher_only_names(_AGENT_KLABAUTER_ROOT, "PUBLISHER_ONLY_LAUNCHABLE")
     }
 
     missing_parity: "list[str]" = []

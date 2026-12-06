@@ -353,24 +353,34 @@ def _sweep_consolidate_assemble(acc: dict[str, set[str]], tmp_path: Path) -> Non
 
     wt_path = str(tmp_path / "consolidate-wt")
 
-    def run_git(args: list[str], cwd: Path) -> SimpleNamespace:
+    def run_git(args: list[str], cwd: Path, input: str | None = None) -> SimpleNamespace:
         while args and args[0].startswith("-"):
             args = args[1:]
+        if args[0] == "log" and "--stdin" in args:
+            # `inspect_commits`: one header block with one raw row HEAD lacks (pre-image == HEAD blob).
+            row = f":100644 100644 {'1' * 40} {'2' * 40} M\tf.txt\n"
+            out = "".join(f"commit {s}\nAuthor: x\n\n    a commit\n\n{row}\n" for s in (input or "").split())
+            return SimpleNamespace(returncode=0, stdout=out, stderr="")
+        if args[0] == "diff-tree":
+            # `compare_tips_with_head`: one header per "<tip> <HEAD>" line, one row HEAD lacks.
+            row = f":100644 100644 {'1' * 40} {'2' * 40} M\tf.txt\n"
+            out = "".join(f"{line.split()[0]}\n{row}" for line in (input or "").splitlines() if line.strip())
+            return SimpleNamespace(returncode=0, stdout=out, stderr="")
         if args[:2] == ["config", "user.email"]:
             return SimpleNamespace(returncode=0, stdout="me@x\n", stderr="")
         if args[:2] == ["rev-parse", "--abbrev-ref"]:
             return SimpleNamespace(returncode=0, stdout="current\n", stderr="")
         if args[:2] == ["rev-parse", "--verify"]:
-            ok = args[2] == "main"
+            ok = args[-1] == "main"
             return SimpleNamespace(returncode=0 if ok else 1, stdout="", stderr="")
         if args[0] == "branch":
             return SimpleNamespace(returncode=0, stdout="* current\n  main\n  stale\n", stderr="")
         if args[0] == "for-each-ref":
             # The brief's single ref enumeration (`consolidate_assemble.
             # ref_rows`): the same three branches the `branch` arm lists,
-            # in the `<refname>\t<short>\t<authoremail>` shape it parses.
+            # in the `<refname>\t<short>\t<authoremail>\t<operator>\t<time>\t<sha>` shape it parses.
             rows = "".join(
-                f"refs/heads/{n}\t{n}\tme@x\n" for n in ("current", "main", "stale")
+                f"refs/heads/{n}\t{n}\tme@x\t\t0\ttip-{n}\n" for n in ("current", "main", "stale")
             )
             return SimpleNamespace(returncode=0, stdout=rows, stderr="")
         if args[0] == "log" and args[1].startswith("--format=%H"):
@@ -416,8 +426,8 @@ def _sweep_backlog_grind_assemble(acc: dict[str, set[str]]) -> None:
         "resolve_operator_config",
         lambda: {
             "settings_home": "/fake/settings-home",
-            "claude_klabauter_bin": "/fake/settings-home/bin",
-            "claude_klabauter_root": "/fake/claude-klabauter-live-root",
+            "agent_klabauter_bin": "/fake/settings-home/bin",
+            "agent_klabauter_root": "/fake/agent-klabauter-live-root",
             "content_root": "/fake/content-root",
         },
     )
@@ -485,14 +495,15 @@ def _sweep_orient_brief_em_environment(acc: dict[str, set[str]]) -> None:
 # decided rather than overlooked)"). Computed by running every sweep above
 # and reading back each point's own `reportable` marker -- not hand-counted.
 #
-# `merge_assemble`, `baton_assemble`, `consolidate_assemble`,
-# `backlog_grind_assemble`, `review_assemble` each contribute ZERO: every
-# `build_judgment_point` call site in those five packages passes a literal
-# `recommendation=None` EXCEPT `backlog_grind_assemble.directives.
-# build_commit_readiness_gate`, whose `resolves` parameter is a REQUIRED,
-# non-defaulted `Sequence[str]` every caller wires to the real directive id
-# it gates (own docstring) -- it always gates something, by construction,
-# never reaching the gate-nothing set.
+# `merge_assemble`, `baton_assemble`, `backlog_grind_assemble` and
+# `review_assemble` each contribute ZERO: every `build_judgment_point` call
+# site in those four packages passes a literal `recommendation=None` EXCEPT
+# `backlog_grind_assemble.directives.build_commit_readiness_gate`, whose
+# `resolves` parameter is a REQUIRED, non-defaulted `Sequence[str]` every
+# caller wires to the real directive id it gates (own docstring) -- it always
+# gates something, by construction, never reaching the gate-nothing set.
+# `consolidate_assemble` contributes `j-behind-main` and `j-merge-ready`: both
+# carry a recommendation and gate no directive, so both are action-class.
 # ---------------------------------------------------------------------------
 
 #: `reportable=True` -- acknowledgement-class, demoted into narration.
@@ -520,6 +531,10 @@ EXPECTED_ACTION_CLASS_IDS: frozenset[str] = frozenset(
         "jp_step4b_analyst_dispatch",
         "jp_step4_5_clustering_dispatch",
         "jp_step4e_health_ledger_new_rows",
+        # consolidate_assemble/__init__.py (2): the operator merges main in or stops the
+        # chain by hand; no directive applies either answer.
+        "j-behind-main",
+        "j-merge-ready",
         # workweek_complete/brief.py (its 3). extend-span widens what
         # Rule-5 treats as already reviewed and no directive applies it, so it
         # is a `pm-scoped-tradeoff` the EM acts on, not one it merely records.

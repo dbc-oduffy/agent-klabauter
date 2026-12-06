@@ -13,7 +13,7 @@ Op registration list is maintained in coordinator_core/op_scopes.py::_OP_KEY_SCO
 Replaced stale hand-enumeration (8 of 19+ ops) with a canonical
 reference to _OP_KEY_SCOPE, which is kept current as each op lands.
 
-Lazy op registration (F6 / claude-klabauter-windows-portability § C4, made unconditional
+Lazy op registration (F6 / agent-klabauter-windows-portability § C4, made unconditional
 2026-08-22 — the import-path-costs-nothing sprint): dispatching a single op via
 coordinator_core.invoke used to unconditionally `import coordinator_core.ops`,
 which (because Python always executes a package's __init__.py in full before any
@@ -68,7 +68,7 @@ Failure-mode analysis (why this design, not a stricter one):
     silently no-ops, and no failure that used to be visible becomes invisible.
 
 Spec backlink: pln-pcore-03-beachhead-coordinator-core-fecdbb § C1b
-                docs/plans/2026-07-14-claude-klabauter-windows-portability.md § C4
+                docs/plans/2026-07-14-agent-klabauter-windows-portability.md § C4
                 (2026-07-21 resilient-eager-import fix — no dedicated plan doc;
                 PM-authorized same-day break-class fix, see session record)
 
@@ -89,6 +89,7 @@ from __future__ import annotations
 import importlib
 import logging as _logging
 import sys as _sys
+import time as _time
 import traceback as _traceback
 from typing import Dict, List, Tuple
 
@@ -189,23 +190,31 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.dispatch_emit.land_credited", 'registers "dispatch.land_credited"'),
     ("coordinator_core.ops.dispatch_emit.land_remainder", 'registers "dispatch.land_verified_remainder"'),
     ("coordinator_core.ops.dispatch_emit.stage_receipts", 'registers "dispatch.write_receipt"'),
+    ("coordinator_core.ops.dispatch_emit.research_belt_gate_op", 'registers "dispatch.research_belt_gate"'),
     ("coordinator_core.ops.dispatch_emit.grind_bookkeep", 'registers "dispatch.grind_bookkeep"'),
+    ("coordinator_core.ops.dispatch_emit.live_measure_stage", 'registers "dispatch.live_measure"'),
+    ("coordinator_core.ops.dispatch_emit.restore_retired_mint", 'registers "dispatch.restore_retired_mint"'),
     ("coordinator_core.ops.ceremony.close_background", 'registers "close.background"'),
     ("coordinator_core.ops.ceremony.close_review", 'registers "close.review"'),
     ("coordinator_core.ops.dispatch_emit.ask_gate", 'registers "dispatch.ask_gate"'),
     ("coordinator_core.ops.dispatch_emit.ask_stage", 'registers "dispatch.ask_stage"'),
     ("coordinator_core.ops.dispatch_emit.measured_rev", 'registers "dispatch.measured_rev"'),
+    ("coordinator_core.ops.dispatch_emit.live_measure_stage", 'registers "dispatch.live_measure"'),
     ("coordinator_core.ops.dispatch_emit.ask_fanout", 'registers "dispatch.ask_fanout"'),
     ("coordinator_core.ops.dispatch_emit.sibling_status", 'registers "dispatch.sibling_status"'),
+    ("coordinator_core.ops.dispatch_emit.fire_next_sibling", 'registers "dispatch.fire_next_sibling"'),
     ("coordinator_core.ops.dispatch_emit.stage_wait_status", 'registers "dispatch.stage_wait_status"'),
     ("coordinator_core.ops.dispatch_emit.abandoned_runs", 'registers "dispatch.reap_abandoned_runs"'),
     ("coordinator_core.ops.dispatch_emit.orphan_adopt", 'registers "dispatch.adopt_orphaned_run"'),
     ("coordinator_core.ops.dispatch_emit.staged_stall_retract", 'registers "dispatch.retract_staged_stall"'),
     ("coordinator_core.ops.dispatch_emit.halted_rows_commit", 'registers "dispatch.commit_halted_rows"'),
     ("coordinator_core.ops.dispatch_emit.restore_evicted_op", 'registers "dispatch.restore_evicted"'),
+    ("coordinator_core.ops.dispatch_emit.review_conformance_op", 'registers "dispatch.review_conformance"'),
+    ("coordinator_core.ops.dispatch_emit.sizing_assemble_scouted_op", 'registers "sizing.assemble_scouted"'),
     ("coordinator_core.ops.dispatch_emit.merge_commit", 'registers "dispatch.commit_merge"'),
     ("coordinator_core.ops.dispatch_emit.slice_supersede", 'registers "dispatch.supersede_slice"'),
     ("coordinator_core.ops.dispatch_emit.halted_run_landed", 'registers "dispatch.record_halted_run_landed"'),
+    ("coordinator_core.ops.dispatch_emit.halt_pauses", 'registers "dispatch.paused_runs", "dispatch.resume_paused"'),
     ("coordinator_core.ops.dispatch_emit.halted_run_superseded", 'registers "dispatch.close_halted_run_superseded"'),
     ("coordinator_core.ops.dispatch_emit.halted_run_rejected", 'registers "dispatch.close_halted_run_rejected"'),
     ("coordinator_core.ops.dispatch_emit.plan_base_rebind", 'registers "dispatch.rebind_plan_base"'),
@@ -213,6 +222,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.dispatch_emit.plan_checkpoints_close", 'registers "dispatch.close_plan_checkpoints"'),
     ("coordinator_core.ops.dispatch_emit.combined_landing", 'registers "dispatch.land_combined_index"'),
     ("coordinator_core.ops.dispatch_emit.release_run_token", 'registers "dispatch.release_run_token"'),
+    ("coordinator_core.ops.dispatch_emit.restore_retired_mint", 'registers "dispatch.restore_retired_mint"'),
     ("coordinator_core.ops.dispatch_emit.release_halted_path", 'registers "dispatch.release_halted_path"'),
     ("coordinator_core.ops.dispatch_emit.checkpoint_reds", 'registers "dispatch.checkpoint_reds"'),
     ("coordinator_core.ops.dispatch_emit.requirements_ledger", 'registers "workflow.revise"'),
@@ -516,11 +526,14 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.session_peer_roster", 'registers "session.peer_roster"'),
     ("coordinator_core.ops.codex_runner", 'registers "codex_runner.start", "codex_runner.result"'),
     ("coordinator_core.ops.agent_pipe", 'registers "agent_pipe.start", "agent_pipe.send", "agent_pipe.list_live"'),
+    ("coordinator_core.ops.apm_consult", 'registers "apm.consult"'),
     ("coordinator_core.ops.group_em_enter", 'registers "groupem.enter"'),
     ("coordinator_core.ops.group_em_stamp", 'registers "groupem.stamp"'),
     ("coordinator_core.ops.group_em_resolve_addressee", 'registers "groupem.resolve_addressee"'),
     ("coordinator_core.ops.group_em_idle_report", 'registers "groupem.idle_report"'),
     ("coordinator_core.ops.group_em_roll_call", 'registers "groupem.roll_call", "groupem.roll_call_reply", "groupem.roll_call_status"'),
+    ("coordinator_core.ops.group_em_roll_call_document", 'registers "groupem.roll_call_document"'),
+    ("coordinator_core.ops.group_em_roll_call_start", 'registers "groupem.roll_call_start"'),
     ("coordinator_core.ops.group_em_standing", 'registers "groupem.standing"'),
     ("coordinator_core.ops.group_em_box_hold", 'registers "groupem.box_hold"'),
     ("coordinator_core.ops.group_em_goal_board_refresh", 'registers "groupem.goal_board_refresh"'),
@@ -546,6 +559,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.plan_narrow_criterion", 'registers "plan.narrow_criterion"'),
     ("coordinator_core.ops.plan_merge", 'registers "plan.merge"'),
     ("coordinator_core.ops.plan_tasks_grouping_digest", 'registers "plan.tasks.grouping_digest"'),
+    ("coordinator_core.ops.apm_consult", 'registers "apm.consult"'),
     ("coordinator_core.ops.plan_signoff", 'registers "plan.signoff"'),
     ("coordinator_core.ops.signoff_digest", 'registers "signoff.digest"'),
     (
@@ -584,7 +598,10 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
         "coordinator_core.ops.workflow_fire.op",
         'registers "workflow.fire", "workflow.fire_status"',
     ),
-    ("coordinator_core.ops.workflow_fire.wait", 'registers "workflow.fire_wait"'),
+    (
+        "coordinator_core.ops.workflow_fire.wait",
+        'registers "workflow.fire_wait", "headless.execute"',
+    ),
     (
         "coordinator_core.ops.review_stamp",
         'registers "review_stamp.mint", "review_stamp.check"',
@@ -677,6 +694,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
         'registers "release.cut_tag", "release.cut_tag_and_publish"',
     ),
     ("coordinator_core.ops.repo_bootstrap", 'registers "repo.clone_and_register"'),
+    ("coordinator_core.ops.repo_induct.handler", 'registers "repo.induct"'),
     ("coordinator_core.ops.sibling_repo_provision", 'registers "repo.provision_local"'),
     ("coordinator_core.ops.resolve_mcp_server_cli_path", 'registers "mcp.resolve_server_cli_path"'),
     ("coordinator_core.ops.resolve_swept_baton", 'registers "baton.resolve_swept_in_archive"'),
@@ -760,6 +778,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.distill_stamp_disposal", 'registers "distill.stamp_disposal"'),
     ("coordinator_core.ops.distill_write_curated_clusters", 'registers "distill.write_curated_clusters"'),
     ("coordinator_core.ops.distill_apply_disposal", 'registers "distill.apply_disposal"'),
+    ("coordinator_core.ops.warp_consumed_cleanup", 'registers "warp.consumed_cleanup"'),
     ("coordinator_core.ops.distill_bookkeeping", 'registers "distill.bookkeeping"'),
     ("coordinator_core.ops.crossrepo_closure_status", 'registers "crossrepo.closure_status"'),
     ("coordinator_core.ops.ceremony.update_docs_worklist", 'registers "ceremony.update_docs_worklist"'),
@@ -861,7 +880,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     (
         "coordinator_core.ops.op_budget_breaches",
         'registers "op_census.breaches" (the budget-breach surface — DR-344-the-'
-        "brightline-process-budget-for-claude-klabauter.md)",
+        "brightline-process-budget-for-agent-klabauter.md)",
     ),
     (
         "coordinator_core.ops.doctor_kept_blobs",
@@ -955,7 +974,7 @@ def get_poisoned_modules() -> Dict[str, BaseException]:
     return dict(_POISONED_MODULES)
 
 
-def _eager_import_all() -> None:
+def _eager_import_all(deadline: "float | None" = None) -> None:
     """Import every production op module, firing each one's register_op(...)
     side-effect. This is the exact set of imports that used to run
     unconditionally at package-init time; it is now also independently
@@ -973,12 +992,17 @@ def _eager_import_all() -> None:
          module's ops can raise the real cause (see coordinator_core.ipc).
     See the module docstring's "Negative-spec" for the try/except-pass
     anti-pattern this deliberately avoids.
+
+    `deadline` (a `time.monotonic()` instant) stops the loop once passed; the modules left
+    register on their first targeted per-op import. None imports them all.
     """
     for module_path, _note in _EAGER_OP_MODULES:
+        if deadline is not None and _time.monotonic() >= deadline:
+            break
         try:
             if module_path == "coordinator_core.hooks":
                 hooks_module = importlib.import_module(module_path)
-                hooks_module._eager_import_all()
+                hooks_module._eager_import_all(deadline=deadline)
                 for poisoned_path, poisoned_exc in hooks_module.get_poisoned_modules().items():
                     _POISONED_MODULES[poisoned_path] = poisoned_exc
             else:

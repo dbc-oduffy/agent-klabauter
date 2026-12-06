@@ -207,13 +207,13 @@ is a precise structural signal (a real module-name suffix match), not a
 "resolution rate looks low" heuristic that would false-positive on ordinary
 external-import-heavy corpora.
 
-Spec backlink: pln-claude-klabauter-cartography-substrate-a-26eb2e
+Spec backlink: pln-agent-klabauter-cartography-substrate-a-26eb2e
 § chunk C4 (cartography.edges), AC7. Rule 1 cross-file resolution:
-docs/plans/2026-08-06-claude-klabauter-ize-the-survey-census.md § chunk C6. Rule 2
-cross-file resolution: docs/plans/2026-08-06-claude-klabauter-ize-the-survey-census.md
+docs/plans/2026-08-06-agent-klabauter-ize-the-survey-census.md § chunk C6. Rule 2
+cross-file resolution: docs/plans/2026-08-06-agent-klabauter-ize-the-survey-census.md
 § chunk C14. Relative-import normalization:
-docs/plans/2026-08-06-claude-klabauter-ize-the-survey-census.md § chunk C15. Boundary-
-marker join: docs/plans/2026-08-06-claude-klabauter-ize-the-survey-census.md § chunk
+docs/plans/2026-08-06-agent-klabauter-ize-the-survey-census.md § chunk C15. Boundary-
+marker join: docs/plans/2026-08-06-agent-klabauter-ize-the-survey-census.md § chunk
 C7 — all respecified against
 docs/research/spike-verdicts/2026-08-06-cartography-cross-file-call-resolution.md.
 """

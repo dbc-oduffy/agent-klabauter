@@ -20,7 +20,7 @@ Usage:
     the native records surface (see § Self-query).
 
 Self-query (naked-Python port, 2026-07-22 depolyglot campaign; collapsed to
-the native `unattached` lens the same day once claude-klabauter shipped it):
+the native `unattached` lens the same day once agent-klabauter shipped it):
     The retired node original self-queried by execFileSync-ing
     `query-records.js --unattached --format json`. At initial port time
     `--unattached` had no native counterpart, so `_query_unattached_all()`
@@ -29,7 +29,7 @@ the native `unattached` lens the same day once claude-klabauter shipped it):
     one native `records_query.query_records()` call per type, using the
     null-FK `where "initiative="` predicate as a workaround.
 
-    claude-klabauter has since landed a native `unattached` union lens (commit
+    agent-klabauter has since landed a native `unattached` union lens (commit
     5709969b) and the trampoline (coordinator/bin/lib/records_query.py,
     commit 177f94b1) now exposes it as `query_records("", "", unattached=True,
     limit=0)`. `_query_unattached_all()` below is a single call to that lens:

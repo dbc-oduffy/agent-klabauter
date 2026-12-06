@@ -223,11 +223,11 @@ def _self_heal_forwarders_inner() -> None:
     )
     from coordinator_core.engine_root import _load_shim, coordinator_engine_root_with_class
 
-    _claude_klabauter_root_str, _resolution_class = coordinator_engine_root_with_class()
-    if not _claude_klabauter_root_str:
+    _agent_klabauter_root_str, _resolution_class = coordinator_engine_root_with_class()
+    if not _agent_klabauter_root_str:
         raise RuntimeError(_load_shim().unresolved_engine_message())
-    claude_klabauter_root = Path(_claude_klabauter_root_str)
-    agent_bin = claude_klabauter_root / "coordinator" / "bin"
+    agent_klabauter_root = Path(_agent_klabauter_root_str)
+    agent_bin = agent_klabauter_root / "coordinator" / "bin"
     bin_dst = settings_home() / "bin"
 
     if not agent_bin.is_dir() or not bin_dst.is_dir():
@@ -239,7 +239,7 @@ def _self_heal_forwarders_inner() -> None:
 
     from coordinator_core.warm.engine_root import is_engine_root
 
-    door_root = claude_klabauter_root if is_engine_root(claude_klabauter_root) else None
+    door_root = agent_klabauter_root if is_engine_root(agent_klabauter_root) else None
 
     missing: "dict[str, str]" = {}
     stale: "dict[str, str]" = {}

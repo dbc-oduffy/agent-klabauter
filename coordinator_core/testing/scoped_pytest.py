@@ -134,16 +134,26 @@ def _spawn(argv: list) -> tuple:
 RUN_ROOT_KEY = "paths.pytest_run_root"
 
 
+def inside_repo(path: Any, repo_root: Any) -> bool:
+    """True when `path` is `repo_root` or lies under it (symlinks resolved, case-folded on Windows)."""
+    def norm(p: Any) -> Path:
+        return Path(os.path.normcase(os.path.realpath(os.path.expanduser(str(p)))))
+
+    base = norm(repo_root)
+    return norm(path).is_relative_to(base)
+
+
 def per_run_root(repo_root: Any) -> Path:
     """Parent of every per-run pytest dir: the absolute machine-local registry value of
-    `paths.pytest_run_root`, else `temp_layout.pytest_basetemp_root(repo_root)`."""
+    `paths.pytest_run_root` unless it lies inside `repo_root` (pytest refuses a basetemp in the
+    target tree), else `temp_layout.pytest_basetemp_root(repo_root)`."""
     try:
         raw = machine_resolver.registry_get(RUN_ROOT_KEY)
     except Exception:  # noqa: BLE001 -- an unreadable registry falls back to the Temp layout
         raw = None
     if raw:
         configured = Path(os.path.expanduser(raw))
-        if configured.is_absolute():
+        if configured.is_absolute() and not inside_repo(configured, repo_root):
             return configured
     try:
         return temp_layout.pytest_basetemp_root(repo_root)

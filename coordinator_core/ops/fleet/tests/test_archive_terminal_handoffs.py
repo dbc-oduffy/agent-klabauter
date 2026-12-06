@@ -813,6 +813,49 @@ def test_ac2_worktree_dirty_rail_names_itself(repo: Path):
     assert reason == _SCAN_REASON_WORKTREE_DIRTY, reason
 
 
+def _seed_excluded(repo: Path, name: str, *, tracked: bool) -> None:
+    path = repo / "state" / "handoffs" / name
+    _write(path, f'---\ntitle: "{name}"\ncreated: 2026-01-01\nstatus: claimed\n---\n\nBody.\n')
+    if tracked:
+        _git(repo, "add", str(path.relative_to(repo)))
+        _git(repo, "commit", "-q", "-m", f"add {name}")
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text(f"state/handoffs/{name}\n", encoding="utf-8")
+
+
+def _excluded_arms(repo: Path):
+    import coordinator_core.ops.fleet.archive_terminal_handoffs as _mod
+
+    def _reasons(**kw) -> dict:
+        scan_skipped: list = []
+        _run(plan_sweep(repo, _common_dir(repo), 50, scan_skipped=scan_skipped, **kw))
+        return {item["id"]: item["reason"] for item in scan_skipped}
+
+    yield "in-process", _reasons()
+    yield "known-dirty", _reasons(known_dirty_relpaths=set())
+    with patch.object(_mod, "_dirty_relpaths_in_process", lambda *a, **k: None):
+        yield "porcelain", _reasons()
+
+
+def test_c3_git_excluded_baton_is_named_on_every_arm(repo: Path):
+    name = "2026-02-04-excluded.md"
+    _seed_excluded(repo, name, tracked=False)
+
+    for arm, reasons in _excluded_arms(repo):
+        reason = reasons.get(_cid(name))
+        assert reason is not None and reason.startswith("git-excluded"), (arm, reason)
+        assert reason != _SCAN_REASON_WORKTREE_DIRTY, arm
+
+
+def test_c3_tracked_baton_matching_an_ignore_rule_is_not_excluded(repo: Path):
+    name = "2026-02-05-tracked-ignored.md"
+    _seed_excluded(repo, name, tracked=True)
+
+    for arm, reasons in _excluded_arms(repo):
+        assert _cid(name) not in reasons, (arm, reasons)
+
+
 def test_a_live_forked_from_child_no_longer_retains_the_parent(repo: Path):
     """Was `test_ac2_live_child_rail_names_itself`, inverted 2026-08-28.
 

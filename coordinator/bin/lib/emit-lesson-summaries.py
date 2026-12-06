@@ -377,7 +377,7 @@ def _relativize_prov_path(prov_path: str, repo_root: Path) -> str:
     the goals/handoff provenance conventions already used in the same envelope.
     Values only — schema shape/key/version are unchanged.
 
-    Spec backlink: cross-repo/archive/2026-07-21-claude-klabauter-em-lessons-producer-absolute-provenance-path-relativize-at-source.md
+    Spec backlink: cross-repo/archive/2026-07-21-agent-klabauter-em-lessons-producer-absolute-provenance-path-relativize-at-source.md
     """
     p = Path(prov_path)
     # `Path.is_absolute()` is platform-dependent: on Windows, a drive-less

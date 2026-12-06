@@ -51,7 +51,7 @@ import sys
 # Question answered (C8b, 2026-07-27, plan-line-item-resolution-model): "is
 # this plan no longer actively being executed, so an expired
 # provisional_until/revisit_by date inside it is not worth chasing?" This is
-# NOT the same partition as claude-klabauter's several plan-status "terminal"-
+# NOT the same partition as agent-klabauter's several plan-status "terminal"-
 # named sets, and is not expected to agree with any of them:
 #   - lifecycle_constants.PLAN_ARCHIVABLE_STATUS answers "can this plan's
 #     file be git-mv'd into archive/?" — excludes 'deferred' (a deferred plan

@@ -21,7 +21,7 @@ Purpose: the 3 independent scripts (ripe-filter, sidecar-sweep, delete-guard) an
      stay off the per-item git-spawn amplification list.
   3. SIDECAR_SUFFIXES — the single named, full-suffix-anchored constant enumerating the
      process-scaffolding sidecar suffixes sidecar-sweep matches against. C8 (DoE's contract)
-     is the eventual single owner of this enumeration; this constant is claude-klabauter's half of that
+     is the eventual single owner of this enumeration; this constant is agent-klabauter's half of that
      shared list, not an independently-authored duplicate.
   4. Frontmatter access — re-exports EXACTLY split_frontmatter and read_fm_field from
      coordinator_core.frontmatter.primitives (the read-only surface). The mutation helpers
@@ -172,7 +172,7 @@ PROVENANCE_MARKER_KEYS = ("archived_handoff:", "cross_repo_memo:")
 """Frontmatter keys that mark a harvest-provenance TOMBSTONE block — a record of where a
 `/distill`-harvested artifact's content went, not a live dependency on it.
 
-DoE owns this vocabulary as a cross-repo contract; claude-klabauter mirrors it here in lockstep,
+DoE owns this vocabulary as a cross-repo contract; agent-klabauter mirrors it here in lockstep,
 same ownership split `SIDECAR_SUFFIXES`'s own comment already documents (DoE authors and
 evolves the list, the engine mirrors it locally rather than reading it live). Source of
 truth: `coordinator/docs/wiki/provenance-markers.md` § "The marker key set (the contract)"
@@ -509,7 +509,7 @@ str.endswith against the full filename, e.g. "<stem>.review.md" — never a bare
 substring match on "review" anywhere in the filename). This is the single named
 vocabulary; `coordinator_core/ops/check_harvest_debt.py`'s own local 3-tuple
 (`.review.md`, `-check.md`, `.the Director of Engineering-review.md`) is reconciled against it here (C1
-of the 2026-07-23 claude-klabauter-driven-ceremony-redesign plan) and is expected to adopt
+of the 2026-07-23 agent-klabauter-driven-ceremony-redesign plan) and is expected to adopt
 this constant directly (C5, separate task) rather than keep an independently
 authored duplicate. C8 (DoE's contract) is the eventual cross-repo single owner
 of this enumeration; keep in lockstep with DoE's list.

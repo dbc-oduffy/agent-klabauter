@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from io import StringIO
 import time
 from pathlib import Path
 
@@ -47,9 +48,10 @@ def _install_fake_engine(monkeypatch, replies):
     return calls, sleeps
 
 
-def _run(params: dict, *, allow_warm=True):
+def _run(params: dict, *, allow_warm=True, stream=False):
+    flags = ["--stream"] if stream else []
     return invoke_main._dispatch_argv(
-        [invoke_main._FIRE_WAIT_OP, json.dumps(params)], REPO, allow_warm=allow_warm
+        [invoke_main._FIRE_WAIT_OP, json.dumps(params), *flags], REPO, allow_warm=allow_warm
     )
 
 
@@ -81,6 +83,67 @@ def test_failed_fire_returns_nonzero_with_terminal_receipt(monkeypatch):
     assert code == 1
     assert json.loads(stdout) == failed
     assert len(calls) == 2 and len(sleeps) == 1
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_headless_views_stream_on_the_requested_channel_and_refresh_the_owned_title(monkeypatch, stream):
+    from coordinator_core.codex_status import hook
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    session_id = "test-codex-session"
+    monkeypatch.setenv("CODEX_SESSION_ID", session_id)
+    monkeypatch.setattr(SessionStatusStore, "bound_run", lambda _self, _sid, _cwd: (None, "run-1", FIRE_ID))
+    refreshes = []
+    monkeypatch.setattr(hook, "handle", lambda payload, event: refreshes.append((payload, event)))
+    identity = {"fire_id": FIRE_ID, "run_id": "run-1"}
+    working = dict(_reply("running"), run_view={**identity, "stage": "staged", "phase": "review"})
+    failed = dict(
+        _reply("exited"), outcome="failed", exit_code=1, commit_sha=None,
+        run_view={**identity, "stage": "exited", "terminal_outcome": "failed"},
+    )
+    calls, sleeps = _install_fake_engine(monkeypatch, [working, working, failed])
+
+    stdout, stderr, code = _run({"fire_id": FIRE_ID}, stream=stream)
+
+    assert code == 1
+    assert len(calls) == 3 and sleeps == [5.0, 5.0]
+    stdout_rows = [json.loads(line) for line in stdout.splitlines()]
+    stderr_events = [json.loads(line) for line in stderr.splitlines() if line.startswith('{"event": "stage"')]
+    started, terminal = stdout_rows[:-1] if stream else stderr_events
+    assert (started["event"], started["lookup"], started["phase"]) == ("stage", "ok", "review")
+    assert (terminal["event"], terminal["stage"], terminal["terminal_outcome"]) == ("stage", "exited", "failed")
+    assert all(event["fire_id"] == FIRE_ID and event["run_id"] == "run-1" for event in (started, terminal))
+    assert stdout_rows[-1] == failed
+    if stream:
+        assert stderr_events == []
+    else:
+        assert stdout_rows == [failed]
+    assert refreshes == [({"session_id": session_id, "cwd": REPO}, hook.WORKFLOW_PROGRESS)] * 2
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_cli_stage_stream_is_live_before_the_poll_finishes(monkeypatch, stream):
+    stage_stderr = StringIO()
+    stage_stdout = StringIO()
+    stage_stream = stage_stdout if stream else stage_stderr
+    running = dict(_reply("running"), run_view={"run_id": "run-1", "stage": "staged"})
+    final = _reply("exited")
+    _install_fake_engine(monkeypatch, [running, final])
+
+    def observe_during_sleep(_seconds):
+        assert json.loads(stage_stream.getvalue())["stage"] == "staged"
+
+    monkeypatch.setattr(time, "sleep", observe_during_sleep)
+    args = [invoke_main._FIRE_WAIT_OP, json.dumps({"fire_id": FIRE_ID})]
+    if stream:
+        args.append("--stream")
+    stdout, stderr, code = invoke_main._dispatch_argv(
+        args, REPO, stage_stderr=stage_stderr, stage_stdout=stage_stdout,
+    )
+    assert code == 0
+    assert json.loads(stdout) == final
+    assert '"event": "stage"' not in stderr
+    assert not (stage_stderr if stream else stage_stdout).getvalue()
 
 
 @pytest.mark.parametrize(("outcome", "reason", "expected"), [
@@ -160,15 +223,39 @@ def test_client_deadline_bounds_a_record_the_engine_never_times_out():
     assert len(ticks) == 4
 
 
-def test_unknown_fire_returns_at_once_with_exit_one(monkeypatch):
+@pytest.mark.parametrize("stream", [False, True])
+def test_unknown_fire_returns_at_once_with_exit_one(monkeypatch, stream):
     calls, sleeps = _install_fake_engine(monkeypatch, [_reply(None, found=False)])
 
-    stdout, _stderr, code = _run({"fire_id": FIRE_ID})
+    stdout, stderr, code = _run({"fire_id": FIRE_ID}, stream=stream)
 
     assert code == 1
     assert len(calls) == 1
     assert sleeps == []
-    assert json.loads(stdout)["found"] is False
+    if stream:
+        lookup, result = map(json.loads, stdout.splitlines())
+        assert '"event": "stage"' not in stderr
+    else:
+        lookup, = (json.loads(line) for line in stderr.splitlines() if line.startswith('{"event": "stage"'))
+        result = json.loads(stdout)
+    assert (lookup["event"], lookup["lookup"], lookup["fire_id"]) == (
+        "stage", "error: fire not found", FIRE_ID,
+    )
+    assert lookup["terminal_outcome"] is None
+    assert result == _reply(None, found=False)
+
+
+def test_wait_rpc_error_prints_one_final_json_line(monkeypatch):
+    error = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "invalid params"}}
+
+    async def invalid_wait(_msg, caller=None):
+        return error
+
+    monkeypatch.setattr(invoke_dispatch, "dispatch_message", invalid_wait)
+    stdout, _stderr, code = _run({})
+    assert code == 1
+    assert len(stdout.splitlines()) == 1
+    assert json.loads(stdout) == error
 
 
 def test_warm_server_leg_refuses_so_the_door_runs_it_cold(monkeypatch):

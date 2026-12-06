@@ -5,31 +5,31 @@ Runs Tier 1 filesystem checks, the Tier 1b maximalist-install-shape regression
 net, and Tier 1c publish-repo clean-install parameterization checks against a
 fresh-machine ~/.claude + cloned-DoE + wired-wrapper install. Tier 2
 (running-in-Claude-Code) cannot execute inside a subagent, so it is printed
-as a DEFERRED manual gate. The validator logic lives claude-klabauter-side in
+as a DEFERRED manual gate. The validator logic lives agent-klabauter-side in
 coordinator_core.install.sandbox_check; this file resolves COORDINATOR_ROOT
 and hands it to that module.
 """
-# install-sandbox-check — CLI trampoline over claude-klabauter
+# install-sandbox-check — CLI trampoline over agent-klabauter
 # coordinator_core.install.sandbox_check.
 #
 # Finish-strangler port (BIG_PORT Wave C): the bash implementation (sandbox
 # clean-install shape validator — Tier 1 filesystem checks, Tier 1b
 # maximalist-install-shape regression net, Tier 1c publish-repo clean-install
 # parameterization contract) has been fully ported to
-# coordinator_core/install/sandbox_check.py (claude-klabauter repo) with a co-located
+# coordinator_core/install/sandbox_check.py (agent-klabauter repo) with a co-located
 # pytest (test_sandbox_check.py). This file is now a thin DoE-side (contract)
-# trampoline over that claude-klabauter (engine) module, per DR-047 (DoE owns
-# contract/generator, claude-klabauter owns engine).
+# trampoline over that agent-klabauter (engine) module, per DR-047 (DoE owns
+# contract/generator, agent-klabauter owns engine).
 #
 # This validator drives several dependency scripts (claude-author and
 # coordinator-content-repo's generator/resolver set) via subprocess, mirroring the
 # original bash oracle's invocation shape. This trampoline's only job is
 # to resolve the default
-# COORDINATOR_ROOT and hand it to the claude-klabauter module, which cannot self-locate
+# COORDINATOR_ROOT and hand it to the agent-klabauter module, which cannot self-locate
 # inside the DoE clone.
 #
 # COORDINATOR_ROOT resolution is NOT self-location (dirname(script_dir)).
-# b644d5a9 migrated THIS FILE into claude-klabauter's coordinator/bin/ while
+# b644d5a9 migrated THIS FILE into agent-klabauter's coordinator/bin/ while
 # coordinator/templates/ (which COORDINATOR_ROOT must point at — see
 # sandbox_check.py's claude-author-shim.sh.tmpl read) stayed behind in
 # coordinator-content-repo. The old bash oracle's `SCRIPT_DIR="$(cd "$(dirname
@@ -54,7 +54,7 @@ and hands it to that module.
 # ORCHESTRATION failure — the engine root unresolvable, the default
 # COORDINATOR_ROOT unresolvable (read_content_root() returned empty),
 # coordinator_core not importable, or an unhandled exception inside the
-# claude-klabauter module. The bash oracle had no dedicated transport code (an
+# agent-klabauter module. The bash oracle had no dedicated transport code (an
 # unhandled `set -euo pipefail` abort just propagated whatever exit status
 # the failing builtin produced); this is a flagged behavioral improvement,
 # not a silent one — a caller can now tell "checks ran, some failed" (1)
@@ -74,9 +74,9 @@ def _resolve_coordinator_root() -> str:
     tree holding templates/, e.g. templates/shell/claude-author-shim.sh.tmpl).
 
     This does NOT derive from this script's own __file__ location. b644d5a9
-    migrated this trampoline into claude-klabauter while coordinator/templates/
+    migrated this trampoline into agent-klabauter while coordinator/templates/
     stayed in coordinator-content-repo — self-location (dirname(script_dir)) now resolves
-    to <claude-klabauter>/coordinator, which has no templates/ tree at all, and the
+    to <agent-klabauter>/coordinator, which has no templates/ tree at all, and the
     downstream sandbox_check module would silently read from a directory
     that never existed. read_content_root() is the correct authority for
     "where is the content repo," independent of where THIS script happens to
@@ -108,7 +108,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.install.sandbox_check import main as _op_main
     return _op_main
 
@@ -117,11 +117,11 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"install-sandbox-check: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"install-sandbox-check: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         print(
             "  Remediation: this is a FAMILY-I (fresh-install) surface — on a cold machine "
             "COORDINATOR_ENGINE_ROOT may not yet be resolvable. Set COORDINATOR_ENGINE_ROOT explicitly, or seed the "
-            "repos.claude_klabauter machine-local registry key, then re-run.",
+            "repos.agent_klabauter machine-local registry key, then re-run.",
             file=sys.stderr,
         )
         return _TRANSPORT_FAILURE_RC
@@ -130,9 +130,9 @@ def main(argv: "list[str] | None" = None) -> int:
         return _TRANSPORT_FAILURE_RC
 
     # Resolve the default COORDINATOR_ROOT via read_content_root() (see
-    # _resolve_coordinator_root() docstring) — the claude-klabauter module cannot do
+    # _resolve_coordinator_root() docstring) — the agent-klabauter module cannot do
     # this itself since it does not live inside the DoE clone. This is NOT
-    # self-location: this file lives in claude-klabauter (coordinator/bin/),
+    # self-location: this file lives in agent-klabauter (coordinator/bin/),
     # not inside the DoE clone, so dirname(script_dir) no longer points at
     # the tree that owns templates/. An explicit --coordinator-root on argv
     # still wins verbatim and skips this resolution entirely.

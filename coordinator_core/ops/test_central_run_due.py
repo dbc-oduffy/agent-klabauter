@@ -271,7 +271,7 @@ def _pointer_home(tmp_path: Path, monkeypatch, content_root: Path) -> str:
 def test_content_root_pointer_rung_resolves_the_private_authoring_tree(tmp_path, monkeypatch):
     from coordinator_core.ops.central_run_due import _resolve_doe_content_root
 
-    content_root = tmp_path / "coordinator-content-repo"
+    content_root = tmp_path / "DoE-claude"
     (content_root / "coordinator").mkdir(parents=True)
     claude_home = _pointer_home(tmp_path, monkeypatch, content_root)
 

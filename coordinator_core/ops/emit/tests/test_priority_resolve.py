@@ -175,19 +175,19 @@ def test_forked_from_is_not_traversed(node_dir: Path):
 def test_default_node_id_fallback_uses_canonical_repo_slug(node_dir: Path, monkeypatch):
     monkeypatch.setattr(
         "coordinator_core.ops.emit.priority_resolve.resolve_repo_name",
-        lambda repo_root: "dbc-oduffy/claude-klabauter",
+        lambda repo_root: "dbc-oduffy/agent-klabauter",
     )
 
     _write_node(node_dir, "A.md", predecessor=None)
     c_path = _write_node(node_dir, "C.md", handoff_id="C_id", predecessor="A.md")
 
-    ledger = _ledger(**{"dbc-oduffy/claude-klabauter:A.md": "urgent"})
+    ledger = _ledger(**{"dbc-oduffy/agent-klabauter:A.md": "urgent"})
 
     result = resolve_priority(str(c_path), "C_id", ledger_entries=ledger)
 
     assert result["effective_priority"] == "urgent"
     assert result["origin"] == "inherited"
-    assert result["source_id"] == "dbc-oduffy/claude-klabauter:A.md"
+    assert result["source_id"] == "dbc-oduffy/agent-klabauter:A.md"
 
 
 def test_load_priority_ledger_unions_live_and_archive(tmp_path: Path):
@@ -242,7 +242,7 @@ def test_load_priority_ledger_absent_dirs_yield_empty(tmp_path: Path):
 
 def test_load_priority_ledger_unresolvable_central_root_yields_empty(monkeypatch):
     """An unresolvable central state root (StateRootError -- e.g.
-    repos.claude_klabauter not configured, or a sandboxed test monkeypatching
+    repos.agent_klabauter not configured, or a sandboxed test monkeypatching
     HOME/COORDINATOR_SETTINGS_HOME) must degrade to an empty ledger, not
     propagate -- this is the emit-graceful-absent contract: absent/unreachable
     ledger input is ordinary, not fatal. Regression for the emit-suite crash

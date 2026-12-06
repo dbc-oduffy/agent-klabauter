@@ -152,8 +152,8 @@ def test_file_length_ceiling(tmp_path: Path) -> None:
 
 def test_uproject_present_missing_trust_caveats(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
-    (repo / "sub").mkdir(parents=True)
-    (repo / "sub" / "Game.uproject").write_text("", encoding="utf-8")
+    repo.mkdir()
+    (repo / "Game.uproject").write_text("", encoding="utf-8")
     cache = _write(
         tmp_path,
         "cache.md",
@@ -163,17 +163,17 @@ def test_uproject_present_missing_trust_caveats(tmp_path: Path) -> None:
     )
     violations, _ = verify(str(cache), str(repo))
     assert len(violations) == 1
-    assert violations[0].startswith("detector-output missing: *.uproject present in repo (")
+    assert violations[0].startswith("detector-output missing: Unreal repo (")
     assert violations[0].endswith(
-        "sub/Game.uproject) but ## Trust caveats section absent — regenerate "
+        "(Game.uproject) but ## Trust caveats section absent — regenerate "
         "via bin/regenerate-orientation-cache.py"
     )
 
 
 def test_uproject_present_with_correct_trust_caveats(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
-    (repo / "sub").mkdir(parents=True)
-    (repo / "sub" / "Game.uproject").write_text("", encoding="utf-8")
+    repo.mkdir()
+    (repo / "Game.uproject").write_text("", encoding="utf-8")
     cache = _write(
         tmp_path,
         "cache.md",
@@ -245,13 +245,19 @@ def test_fixture_only_uproject_demands_no_caveat(tmp_path: Path, tracked: bool) 
     assert violations == []
 
 
+def test_declared_unreal_without_a_uproject_demands_the_caveat(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "coordinator.local.md").write_text("---\nproject_type: unreal-engine\n---\n", encoding="utf-8")
+    violations, _ = verify(str(_write(tmp_path, "cache.md", _NO_TC_CACHE)), str(repo))
+    assert [v.split(" — ")[0] for v in violations] == [
+        "detector-output missing: Unreal repo (coordinator.local.md) but ## Trust caveats section absent"]
+
+
 def test_declared_non_ue_wins_over_root_uproject(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
-    (repo / "sub").mkdir(parents=True)
-    (repo / "sub" / "Game.uproject").write_text("", encoding="utf-8")
-    (repo / "coordinator.local.md").write_text(
-        "---\nproject_type: general\n---\n", encoding="utf-8"
-    )
-    cache = _write(tmp_path, "cache.md", _NO_TC_CACHE)
-    violations, _ = verify(str(cache), str(repo))
+    repo.mkdir()
+    (repo / "Game.uproject").write_text("", encoding="utf-8")
+    (repo / "coordinator.local.md").write_text("---\nproject_type: general\n---\n", encoding="utf-8")
+    violations, _ = verify(str(_write(tmp_path, "cache.md", _NO_TC_CACHE)), str(repo))
     assert violations == []

@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import importlib.util
@@ -59,22 +58,18 @@ def test_present_stays_present_and_a_tracked_absence_is_a_deletion(tmp_path):
     assert deleted == ["pkg/gone.py"]
 
 
-def test_a_path_in_neither_the_worktree_nor_head_is_refused(tmp_path, capsys):
-    """THE P0 REGRESSION. Before the fix this returned (["pkg/kept.py"],
-    ["pkg/never.py"]) -- a deletion declared for a path nobody ever had."""
+def test_a_path_in_neither_the_worktree_nor_head_is_skipped_with_a_note(tmp_path, capsys):
+    """Never a deletion (the P0): skipped, and the rest of the pathspec stands."""
     root = _repo(tmp_path)
 
-    with pytest.raises(SystemExit) as exc:
-        safe_commit._split_paths_for_commit_v2(
-            str(root), ["pkg/kept.py", "pkg/never.py"]
-        )
-
-    assert exc.value.code == 1
-    err = capsys.readouterr().err
-    assert (
-        "BLOCKED: pkg/never.py is neither in the worktree nor in HEAD -- "
-        "refusing to commit it as a deletion." in err
+    present, deleted = safe_commit._split_paths_for_commit_v2(
+        str(root), ["pkg/kept.py", "pkg/never.py"]
     )
+
+    assert present == ["pkg/kept.py"]
+    assert deleted == []
+    err = capsys.readouterr().err
+    assert "NOTE: skipped pkg/never.py -- neither in the worktree nor in HEAD" in err
 
 
 def test_head_is_not_consulted_when_nothing_is_missing(tmp_path, monkeypatch):
@@ -114,34 +109,42 @@ def test_an_unanswerable_head_probe_fails_closed(tmp_path, monkeypatch, capsys):
     assert "fatal: not a valid object name HEAD" in err
 
 
-def test_a_mixed_pathspec_refuses_and_names_only_the_bogus_path(tmp_path, capsys):
+def test_a_mixed_pathspec_skips_only_the_bogus_path(tmp_path, capsys):
     root = _repo(tmp_path)
     (root / "pkg" / "gone.py").unlink()
 
-    with pytest.raises(SystemExit) as exc:
-        safe_commit._split_paths_for_commit_v2(
-            str(root), ["pkg/kept.py", "pkg/gone.py", "pkg/never.py"]
-        )
+    present, deleted = safe_commit._split_paths_for_commit_v2(
+        str(root), ["pkg/kept.py", "pkg/gone.py", "pkg/never.py"]
+    )
 
-    assert exc.value.code == 1
+    assert present == ["pkg/kept.py"]
+    assert deleted == ["pkg/gone.py"]
     err = capsys.readouterr().err
-    assert "BLOCKED: pkg/never.py is neither in the worktree nor in HEAD" in err
-    assert "pkg/gone.py is neither" not in err
-    assert "pkg/kept.py is neither" not in err
+    assert "skipped pkg/never.py" in err
+    assert "skipped pkg/gone.py" not in err
+    assert "skipped pkg/kept.py" not in err
 
 
-def test_an_absent_directory_is_refused_not_called_a_deleted_file(tmp_path, capsys):
+def test_an_absent_directory_is_skipped_not_called_a_deleted_file(tmp_path, capsys):
     root = _repo(tmp_path)
     import shutil
 
     shutil.rmtree(root / "pkg")
 
+    present, deleted = safe_commit._split_paths_for_commit_v2(str(root), ["pkg"])
+
+    assert (present, deleted) == ([], [])
+    assert "skipped pkg" in capsys.readouterr().err
+
+
+def test_a_present_directory_is_still_refused(tmp_path, capsys):
+    root = _repo(tmp_path)
+
     with pytest.raises(SystemExit) as exc:
         safe_commit._split_paths_for_commit_v2(str(root), ["pkg"])
 
     assert exc.value.code == 1
-    err = capsys.readouterr().err
-    assert "BLOCKED: pkg is neither in the worktree nor in HEAD" in err
+    assert "BLOCKED: pkg is a directory" in capsys.readouterr().err
 
 
 def test_percolate_round_never_classifies_a_head_absent_path_as_a_deletion(tmp_path):
@@ -170,14 +173,12 @@ def test_percolate_round_never_classifies_a_head_absent_path_as_a_deletion(tmp_p
     assert [d["path"] for d in declined] == ["never-existed.py"]
 
 
-def test_cli_and_engine_refuse_the_same_phantom_path(tmp_path):
+def test_the_engine_still_refuses_a_phantom_deletion_the_cli_never_sends(tmp_path):
     from coordinator_core.git.commit import PhantomDeletionDeclared, commit_paths
 
     root = _repo(tmp_path)
 
-    with pytest.raises(SystemExit) as exc:
-        safe_commit._split_paths_for_commit_v2(str(root), ["pkg/never.py"])
-    assert exc.value.code == 1
+    assert safe_commit._split_paths_for_commit_v2(str(root), ["pkg/never.py"]) == ([], [])
 
     with pytest.raises(PhantomDeletionDeclared) as engine_exc:
         commit_paths(str(root), [], "engine refusal fixture", deleted_paths=["pkg/never.py"])

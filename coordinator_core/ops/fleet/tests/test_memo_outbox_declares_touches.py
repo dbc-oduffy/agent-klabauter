@@ -50,8 +50,8 @@ def _make_sender_git_repo(tmp_path: Path) -> Path:
     root = tmp_path / "sender-repo"
     root.mkdir()
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "test@claude-klabauter.test")
-    _git(root, "config", "user.name", "ClaudeKlabauterTest")
+    _git(root, "config", "user.email", "test@agent-klabauter.test")
+    _git(root, "config", "user.name", "AgentKlabauterTest")
     _git(root, "config", "commit.gpgsign", "false")
     (root / ".gitkeep").write_text("", encoding="utf-8")
     _git(root, "add", ".gitkeep")
@@ -63,8 +63,8 @@ def _make_receiver_git_repo(tmp_path: Path, name: str = "receiver-repo") -> Path
     root = tmp_path / name
     root.mkdir()
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "test@claude-klabauter.test")
-    _git(root, "config", "user.name", "ClaudeKlabauterTest")
+    _git(root, "config", "user.email", "test@agent-klabauter.test")
+    _git(root, "config", "user.name", "AgentKlabauterTest")
     _git(root, "config", "commit.gpgsign", "false")
     inbox = root / "cross-repo" / "inbox"
     inbox.mkdir(parents=True)
@@ -96,7 +96,7 @@ def _write_draft(sender_repo: Path, topic: str, *, to: str = "example-retrieval-
     content = (
         "---\n"
         'title: "A test memo"\n'
-        'from: "claude-klabauter-engine"\n'
+        'from: "agent-klabauter-engine"\n'
         f'to: "{to}"\n'
         "created: 2026-08-25\n"
         "status: draft\n"

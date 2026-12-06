@@ -44,7 +44,7 @@ def test_user_profile_keys_forwarded_when_present_and_only_then(build_env, setti
 
 def test_one_profile_tuple_names_the_required_keys():
     assert set(review.USER_PROFILE_ENV) >= {
-        "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "USERNAME",
+        "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "USERNAME", "USER",
         "COORDINATOR_SETTINGS_HOME",
     }
 

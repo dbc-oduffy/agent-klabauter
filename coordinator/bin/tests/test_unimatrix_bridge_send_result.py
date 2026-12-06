@@ -256,3 +256,22 @@ def test_a_failure_notice_to_the_sender_names_the_reason(env, monkeypatch: pytes
     fresh.notify_sender(SENT, "far", "ssh exit 255: Connection refused")
     fresh.notify_sender(SENT, "far", "local send-leg fault: OSError: x")
     assert told[0].endswith("[reason: far_unreachable]") and "reason" not in told[1]
+
+
+@pytest.mark.parametrize("error, expected", [
+    ("delivery failed: Codex steering acknowledgement unavailable; delivery is uncertain", "unknown"),
+    ("delivery failed: Codex target is not an independently sendable root", "not enqueued"),
+])
+def test_cross_box_notice_preserves_uncertain_steer(error, expected, tmp_path, monkeypatch):
+    bridge = load_bridge()
+    spec = importlib.util.spec_from_file_location("send_uncertainty_test", BIN / "unimatrix-send.py")
+    sender = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sender)
+    deliveries, notices = [], []
+    monkeypatch.setattr(bridge, "record_delivery", deliveries.append)
+    monkeypatch.setattr(bridge, "_tell_sender", lambda line, text: notices.append(text))
+    bridge._record_outcome(SENT, "fixture", "fixture", 1, error, box="other", transport="ssh")
+    assert len(deliveries) == len(notices) == 1
+    assert sender.enqueue_state(deliveries[0]) == expected, (deliveries[0], notices[0])
+    assert ("It was not delivered." in notices[0]) == (expected == "not enqueued")
+    assert ("Do not resend blindly." in notices[0]) == (expected == "unknown")

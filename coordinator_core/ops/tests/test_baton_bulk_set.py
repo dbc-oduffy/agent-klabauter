@@ -456,3 +456,22 @@ def test_empty_items_is_an_error(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     _fixture(repo)
     assert _call(repo, [])["exit_code"] == 1
+
+
+def test_restore_puts_the_original_bytes_back_through_the_atomic_writer(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "b.md"
+    target.write_bytes(b"edited\r\n")
+    calls: list[Path] = []
+    real = op.atomic_write_bytes
+
+    def spy(path, data, **kw):
+        calls.append(Path(path))
+        return real(path, data, **kw)
+
+    monkeypatch.setattr(op, "atomic_write_bytes", spy)
+    op._restore_uncommitted(tmp_path, {"b.md": (b"edited\r\n", 0)}, {"b.md": b"original\r\n"})
+    assert target.read_bytes() == b"original\r\n"
+    assert calls == [target], "restore bypassed atomic_write_bytes"
+    target.write_bytes(b"a peer changed it")
+    op._restore_uncommitted(tmp_path, {"b.md": (b"edited\r\n", 0)}, {"b.md": b"original\r\n"})
+    assert target.read_bytes() == b"a peer changed it" and calls == [target]

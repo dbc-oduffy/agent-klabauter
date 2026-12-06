@@ -27,7 +27,7 @@ Contract (frozen, reviewed): coordinator-content-repo coordinator/docs/wiki/comp
 Spec backlink: coordinator-content-repo:pln-b1-ceremony-complete-computed--9ffa54, chunk C2
 
 HALT CONTRACT (2026-07-24 premise-check reconciliation; mirrors the pickup
-exemplar's AC10 design, `claude-klabauter/docs/plans/2026-07-24-pickup-as-a-
+exemplar's AC10 design, `agent-klabauter/docs/plans/2026-07-24-pickup-as-a-
 fully-assembled-decision-sur.md`, the Director of Engineering v2 finding 1): a directive `d` gated
 on judgment_point `j` (`d["depends_on"] == j["id"]`) is resolved-to-fire iff
 `decisions[j_id]["disposition"]` is set AND that CHOSEN disposition's own

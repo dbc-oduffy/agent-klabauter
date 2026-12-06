@@ -282,3 +282,26 @@ def test_install_false_issues_no_pip_call(tmp_path, fake):
 
 def test_total_budget_constants_pinned():
     assert fte.FLEET_COLLECT_TIMEOUT_S == 45 and fte.FLEET_COLLECT_TOTAL_BUDGET_S == 240
+    assert fte.FLEET_REPO_BUDGET_S == 120
+
+
+def test_hanging_repo_stays_within_per_repo_bound_and_later_repos_still_report(tmp_path, fake, monkeypatch):
+    hang = _repo(tmp_path, "hang", venv="posix")
+    (hang / "requirements-dev.txt").write_text("yaml\n", encoding="utf-8")
+    later = _repo(tmp_path, "later")
+    fake["set_walk"](("worktree", "hang", str(hang)), ("worktree", "later", str(later)))
+    clock = {"now": 0.0}
+    monkeypatch.setattr(fte.time, "monotonic", lambda: clock["now"])
+
+    def responder(argv, cwd, timeout):
+        if Path(cwd) == hang:
+            clock["now"] += timeout
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return _proc(0, "3 tests collected in 0.1s")
+
+    fake["responder"] = responder
+    items = _by_name(fte.fleet_test_env_items(tmp_path, "py", install=True))
+    spent = sum(t for _, cwd, t in fake["calls"] if cwd == hang)
+    assert spent <= fte.FLEET_REPO_BUDGET_S - fte.FLEET_COLLECT_TIMEOUT_S < fte.FLEET_TEST_DEP_INSTALL_SECS
+    assert not items["fleet-test-env:hang"].ok
+    assert items["fleet-test-env:later"].ok and items["fleet-test-env:later"].detail == "collected 3"

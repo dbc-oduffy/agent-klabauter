@@ -68,7 +68,7 @@ def test_queued_machine_local_get_is_still_the_determinate_not_started(monkeypat
     fut = _Future(cancellable=True)
     out = _ctx(fut, monkeypatch)._pool_dispatch(_msg("machine-local", "get"))
 
-    assert out["error"]["code"] == server.INTERNAL_ERROR
+    assert out["error"]["code"] == server.POOL_NOT_STARTED_ERROR
     assert "not started" in out["error"]["message"]
 
 

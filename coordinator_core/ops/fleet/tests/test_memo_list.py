@@ -16,7 +16,7 @@ C2 test surface (docs/plans/2026-07-21-memo-tool-rebuild-full-ownership.md § C2
 Harness: asyncio.run() in sync test functions — no pytest-asyncio dependency.
 Pattern: mirrors test_memo_send.py's registry fixture factory.
 
-Spec backlink: pln-memo-tool-rebuild-claude-klabauter-owns--bd5745 § C2
+Spec backlink: pln-memo-tool-rebuild-agent-klabauter-owns--bd5745 § C2
 """
 
 from __future__ import annotations
@@ -175,7 +175,7 @@ class TestSetupErrorEnvelope:
 class TestEnumerationMode:
     def test_enumerates_all_registered_receivers(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         rag_repo = tmp_path / "gadget-repo"
-        holo_repo = tmp_path / "example-game-workbench-repo"
+        holo_repo = tmp_path / "claude-unreal-holodeck"
         rag_repo.mkdir()
         holo_repo.mkdir()
         claude_home = _make_claude_home(
@@ -468,13 +468,13 @@ class TestReceiverMirrorPathCollision:
     def test_repo_shadowed_by_mirror_path_excluded_from_receivers(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        shared_repo = tmp_path / "claude-klabauter"
+        shared_repo = tmp_path / "agent-klabauter"
         shared_repo.mkdir()
         claude_home = _make_claude_home(
             tmp_path,
-            {"claude_klabauter": str(shared_repo)},
+            {"agent_klabauter": str(shared_repo)},
             mirror_tables={
-                "claude_klabauter": {
+                "agent_klabauter": {
                     "owner": "claude-central-em",
                     "path": str(shared_repo),
                 },
@@ -489,14 +489,14 @@ class TestReceiverMirrorPathCollision:
 
         receivers = _receivers(candidates)
         assert receivers == [], (
-            "repos.claude_klabauter resolves to the same path as "
-            "publish.mirrors.claude_klabauter -> memo.send refuses it, so "
+            "repos.agent_klabauter resolves to the same path as "
+            "publish.mirrors.agent_klabauter -> memo.send refuses it, so "
             "it must not appear as a receiver."
         )
 
         mirrors = [c for c in candidates if c["kind"] == "publish_mirror"]
         assert len(mirrors) == 1
-        assert mirrors[0]["mirror_key"] == "claude_klabauter"
+        assert mirrors[0]["mirror_key"] == "agent_klabauter"
         assert mirrors[0]["path"] == str(shared_repo)
 
         receiver_paths = {c["repo_path"] for c in receivers}
@@ -534,13 +534,13 @@ class TestReceiverMirrorPathCollision:
     def test_redirect_alias_subtraction_still_behaves_alongside_path_collision(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        shared_repo = tmp_path / "claude-klabauter"
+        shared_repo = tmp_path / "agent-klabauter"
         shared_repo.mkdir()
         claude_home = _make_claude_home(
             tmp_path,
-            {"claude_klabauter": str(shared_repo)},
+            {"agent_klabauter": str(shared_repo)},
             mirror_tables={
-                "claude_klabauter": {
+                "agent_klabauter": {
                     "owner": "claude-central-em",
                     "path": str(shared_repo),
                 },
@@ -567,7 +567,7 @@ class TestReceiverMirrorPathCollision:
 
         mirrors = [c for c in candidates if c["kind"] == "publish_mirror"]
         mirror_keys = {m["mirror_key"] for m in mirrors}
-        assert "claude_klabauter" in mirror_keys
+        assert "agent_klabauter" in mirror_keys
         assert "deep_research_claude" in mirror_keys
         drc = next(m for m in mirrors if m["mirror_key"] == "deep_research_claude")
         assert drc["aliases"] == ["deep-research-claude"]
@@ -644,7 +644,7 @@ class TestResolvedFilename:
         expected = _memo_filename(today, resolve_sender_id(None), "example-topic")
         assert candidate["resolved_filename"] == expected
 
-    def test_non_claude_klabauter_caller_preview_matches_send_shared_derivation(
+    def test_non_agent_klabauter_caller_preview_matches_send_shared_derivation(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         rag_repo = tmp_path / "gadget-repo"
@@ -672,15 +672,15 @@ class TestResolvedFilename:
             today, resolve_sender_id("other-caller-em"), "smoke"
         )
         assert candidate["resolved_filename"] == expected
-        assert "claude-klabauter-engine" not in candidate["resolved_filename"]
+        assert "agent-klabauter-engine" not in candidate["resolved_filename"]
         assert "other-caller-em" in candidate["resolved_filename"]
 
-    def test_claude_klabauter_origin_caller_still_previews_correctly(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_agent_klabauter_origin_caller_still_previews_correctly(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Guard against regressing the currently-accidentally-correct case:
-        a caller that supplies NO from_id (claude-klabauter-origin / engine-default
+        a caller that supplies NO from_id (agent-klabauter-origin / engine-default
         send) still previews with the SAME resolved sender id memo.send
         would actually sign with — a RESOLVED RECEIVER identity
-        (`resolve_sender_id(None)`), never a fixed `claude-klabauter-engine` literal
+        (`resolve_sender_id(None)`), never a fixed `agent-klabauter-engine` literal
         (DoE e267d18336 withdrew the concurrence that made that literal
         sufficient)."""
         rag_repo = tmp_path / "gadget-repo"
@@ -699,7 +699,7 @@ class TestResolvedFilename:
         today = datetime.date.today().isoformat()
         expected = _memo_filename(today, resolve_sender_id(None), "smoke")
         assert candidate["resolved_filename"] == expected
-        assert "claude-klabauter-engine" not in candidate["resolved_filename"]
+        assert "agent-klabauter-engine" not in candidate["resolved_filename"]
 
     def test_root_threaded_preview_matches_caller_worktree_not_ambient_cwd(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -770,7 +770,7 @@ class TestResolvedFilename:
 
         assert result["exit_code"] == 1
         assert "resolved_filename" not in str(result)
-        assert "claude-klabauter-engine" not in str(result)
+        assert "agent-klabauter-engine" not in str(result)
 
     def test_to_only_resolution_has_no_resolved_filename(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         rag_repo = tmp_path / "gadget-repo"

@@ -66,8 +66,8 @@ QUEUE_ROWS = (
     "land-refusal-no-folded-stage-manifest",
 )
 
-#: A registry ``owner`` is a sibling ask or ``claude-klabauter:<queue row id>``.
-OWNERS = SIBLING_OWNERS | frozenset(f"claude-klabauter:{row}" for row in QUEUE_ROWS)
+#: A registry ``owner`` is a sibling ask or ``agent-klabauter:<queue row id>``.
+OWNERS = SIBLING_OWNERS | frozenset(f"agent-klabauter:{row}" for row in QUEUE_ROWS)
 
 _PKG = "coordinator_core.ops.dispatch_emit."
 
@@ -94,7 +94,7 @@ def _harm(kind: str, harm: str, emitted_by: str, note: str = "") -> RefusalClass
 
 
 def _q(kind: str) -> str:
-    return f"claude-klabauter:land-refusal-{kind}"
+    return f"agent-klabauter:land-refusal-{kind}"
 
 
 def _bug(
@@ -155,6 +155,9 @@ _CLASSES: dict = {
     "run-token": _harm("refusal", HEAD_INTEGRITY, _e(_TC, "_handler"), "a stale token would land onto another run's head"),
     "run-token-in-flight": _harm("refusal", HEAD_INTEGRITY, _e(_TC, "_redeem_or_answer")),
     "run-token-adopted": _harm("refusal", HEAD_INTEGRITY, _LI),
+    "run-token-claim-denied": _harm("refusal", HEAD_INTEGRITY, _LI, "an unwritten claim admits a second landing"),
+    "chain-kept-off-head": _harm("refusal", HEAD_INTEGRITY, _LI, "an already-landed reply over work HEAD lacks"),
+    "halt-no-cause": _harm("refusal", MALFORMED_REQUEST, _e("halted_record_commit", "_commit_halted_record")),
     "malformed-request": _harm("refusal", MALFORMED_REQUEST, _TCI),
     "mode-ambiguous": _harm("refusal", MALFORMED_REQUEST, _TCI),
     "both-markers": _harm("refusal", MALFORMED_REQUEST, _TCI),
@@ -193,8 +196,8 @@ _CLASSES: dict = {
     "fanout-parent-sizing": _harm("refusal", MALFORMED_REQUEST, _e(_FANOUT, "_parent_mode")),
     "fanout-not-fired": _bug("refusal", _e(_FANOUT, "_land_and_fan_out"), _q("fanout-not-fired")),
     "grind-params": _harm("refusal", MALFORMED_REQUEST, _e("land_run_grind", "land_green_rows")),
-    "work-root": _harm("refusal", MALFORMED_REQUEST, _e("land_run_grind", "_land"),
-                       "the named work root is not the run's own clone"),
+    "work-root": _harm("refusal", MALFORMED_REQUEST, _e("land_run_grind", "commit_grind_rows"),
+                       "a grind naming work_root is retired; rows land from their images"),
     "halted-by-malformed-json": _harm("refusal", MALFORMED_REQUEST,
                                       _e("halted_record_commit", "_commit_halted_record")),
     "land-ref-behind-upstream": _harm("refusal", HEAD_INTEGRITY, _LI,

@@ -107,7 +107,7 @@ def test_tick_once_carries_link_state_across_wakes(tmp_path: Path, monkeypatch: 
     home = tmp_path / "home"
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
     monkeypatch.setattr(watch, "poll_once", lambda *a, **k: ({}, [], {}, 0))
-    monkeypatch.setattr(watch, "_load_alarm_tick", lambda *a, **k: None)
+    monkeypatch.setattr(watch, "_saturation_tick", lambda *a, **k: None)
     monkeypatch.setattr(watch, "_memory_tick", lambda *a, **k: None)
     monkeypatch.setattr(watch.watch_heartbeat, "stamp", lambda *a, **k: True)
     monkeypatch.setattr(watch, "_prune_spool", lambda *a: None)

@@ -10,7 +10,7 @@ docs/plans/2026-07-21-memo-tool-rebuild-full-ownership.md (the full-ownership mo
 ratified by the DR-210 Amendment 2026-07-21, Option A).
 
 Spec backlink:
-    docs/decisions/DR-210-claude-klabauter-native-tooling-ownership-strangler.md § Amendment
+    docs/decisions/DR-210-agent-klabauter-native-tooling-ownership-strangler.md § Amendment
     2026-07-21 ("the shared registry-resolution mechanics ... factored out of
     memo_send.py and hardened to fail-loud-only").
     docs/plans/2026-07-21-memo-tool-rebuild-full-ownership.md § C3, AC3.
@@ -104,7 +104,7 @@ Functions:
         Cross-platform path-equality check (samefile, normcase+realpath fallback).
         THE ONE path-equality helper in this module — never raises.
   - `resolve_self_em_id(self_root: Path) -> str`
-        Path-based self-identity resolution (the claude-klabauter-side `em_id_for_root`
+        Path-based self-identity resolution (the agent-klabauter-side `em_id_for_root`
         port) — registered-repo match, else the unregistered-repo `basename +
         '-em'` convention. Best-effort/display-only; never raises.
   - `read_publish_mirror_owners() -> dict[str, str]`
@@ -494,7 +494,7 @@ def read_registry_repos() -> dict[str, str]:
 # namespace (never `repos.*` — mirrors were removed from `repos.*` by the
 # 2026-06-30 registry-publish-vs-working-targets migration).
 #
-# Spec backlink: pln-memo-tool-rebuild-claude-klabauter-owns--bd5745 § C5 (AC5)
+# Spec backlink: pln-memo-tool-rebuild-agent-klabauter-owns--bd5745 § C5 (AC5)
 #                 Parity source: DoE coordinator/bin/cross-repo-memo.py
 #                 `_get_publish_target_owners` / `_derive_mirror_alias_set`.
 # ---------------------------------------------------------------------------
@@ -590,10 +590,10 @@ def _path_is_within(candidate: Path, root: Path) -> bool:
     Compares RESOLVED path parts (`Path.resolve().parts`), never raw
     strings — a bare `str.startswith`/`in` check would wrongly match a
     sibling directory whose name merely shares a prefix (e.g.
-    `/dev/claude-klabauter-notes` vs `/dev/claude-klabauter`, where the
+    `/dev/agent-klabauter-notes` vs `/dev/agent-klabauter`, where the
     former is NOT inside the latter). Comparing tuples of path parts avoids
-    that false positive because `("dev", "claude-klabauter-notes")` is not
-    a superset-prefix of `("dev", "claude-klabauter")`. `.resolve()` is
+    that false positive because `("dev", "agent-klabauter-notes")` is not
+    a superset-prefix of `("dev", "agent-klabauter")`. `.resolve()` is
     used unconditionally (not `same_repo_path`'s samefile-first strategy)
     because containment is a structural relationship between two paths,
     not an existence-sensitive identity check — both paths may be
@@ -626,8 +626,8 @@ def publish_mirror_path_match(candidate: Path) -> Optional[str]:
     every owner-gated publish-target check — `resolve_receiver_inbox()`
     happily resolved the receiver via `repos.*` and a memo landed in a
     published OSS mirror's `cross-repo/inbox/` uncaught
-    (`claude-klabauter`, 2026-08-07: `repos.claude_klabauter` was registered
-    as an ordinary receiver while `publish.mirrors.claude_klabauter.owner`
+    (`agent-klabauter`, 2026-08-07: `repos.agent_klabauter` was registered
+    as an ordinary receiver while `publish.mirrors.agent_klabauter.owner`
     was never set — only `.path` was).
 
     This check is deliberately PATH-based and OWNER-INDEPENDENT — it fires
@@ -648,7 +648,7 @@ def publish_mirror_path_match(candidate: Path) -> Optional[str]:
     path NESTED inside a declared mirror clone (not the mirror root itself)
     still resolves to this mirror key. See `_path_is_within()` for why this
     is a parts-comparison, not a string-prefix check (avoids the
-    `claude-klabauter` vs `claude-klabauter-notes` sibling-prefix false
+    `agent-klabauter` vs `agent-klabauter-notes` sibling-prefix false
     positive).
 
     Returns the FIRST matching mirror key (deterministic: `dict` insertion
@@ -871,8 +871,8 @@ def resolve_receiver_inbox(
     own inbox, `<home>/state/cross-repo/inbox` (`_group_em_target`).
 
     A publish mirror or a redirect alias is never a receiver. A memo addressed
-    to one routes to its owner (`reroute_owner`): `claude-klabauter-em` resolves
-    to `claude-klabauter-em`'s inbox, `coordinator-claude-em` to `coordinator-content-repo-em`'s.
+    to one routes to its owner (`reroute_owner`): `agent-klabauter-em` resolves
+    to `agent-klabauter-em`'s inbox, `coordinator-claude-em` to `coordinator-content-repo-em`'s.
     A known receiver (reroute target, central id, redirect alias, declared mirror) with no
     deliverable non-mirror checkout on this box resolves to the G-EM home inbox, never to a
     mirror's own inbox. An unknown id resolves to no receiver (the `(None, None, all_repos)`
@@ -959,7 +959,7 @@ def same_repo_path(a: Path, b: Path) -> bool:
 
 
 def resolve_self_em_id(self_root: Path) -> str:
-    """Resolve a repo root path to its OWN EM identity string — the claude-klabauter-
+    """Resolve a repo root path to its OWN EM identity string — the agent-klabauter-
     side port of the DoE CLI's `_sender_em_id()` / `em_id_for_root()`
     (`bin/cross-repo-memo:1204-1220`, `bin/lib/coordinator_registry.py:
     263-284`).
@@ -1020,7 +1020,7 @@ def _repo_key_to_self_em_id(repo_key: str) -> str:
 
 
 def _repo_key_to_receiver_em_id(repo_key: str) -> str:
-    """Inverse of `convention_repo_key`: 'repos.claude_klabauter' -> 'claude-klabauter-em'.
+    """Inverse of `convention_repo_key`: 'repos.agent_klabauter' -> 'agent-klabauter-em'.
 
     Best-effort/lossy — the forward mapping (alias lookup, then convention) is
     not perfectly invertible when an alias was used, so this only reconstructs
@@ -1067,7 +1067,7 @@ def suggest_nearest_receiver(
 
     Design-as-offers (footgun #2): when `resolve_receiver_inbox()` returns a
     zero-match, this gives the caller a candidate to print alongside the
-    fail-loud error — e.g. 'claude-klabauter-em' -> suggests 'claude-klabauter-em'.
+    fail-loud error — e.g. 'agent-klabauter-em' -> suggests 'agent-klabauter-em'.
 
     This is a SUGGESTION SURFACE ONLY. It must never be used to auto-select a
     receiver or to resolve/deliver a memo — it is purely advisory text for a
@@ -1119,8 +1119,8 @@ def unique_nearest_receiver(
     """Return the sole did-you-mean candidate, but ONLY when it is unambiguous.
 
     2026-07-24 papercut fix (sibling-EM report): `cross-repo-memo draft --to
-    claude-klabauter-em` hard-failed with UNKNOWN RECEIVER and printed "Did you mean
-    'claude-klabauter-em'?" — forcing a manual retype of a suggestion the CLI
+    agent-klabauter-em` hard-failed with UNKNOWN RECEIVER and printed "Did you mean
+    'agent-klabauter-em'?" — forcing a manual retype of a suggestion the CLI
     was already confident enough to compute. Unlike `suggest_nearest_receiver`
     (advisory-only, never auto-selected — see its docstring), this function is
     the auto-accept surface: callers MAY treat its return value as the
@@ -1159,9 +1159,9 @@ def unique_nearest_receiver(
     if len(matches) != 1:
         return None
     # Auto-accept only an ABBREVIATION of the candidate: every hyphen token
-    # typed must appear in it ('claude-klabauter-em' -> 'claude-klabauter-em'). Edit
+    # typed must appear in it ('agent-klabauter-em' -> 'agent-klabauter-em'). Edit
     # distance alone would redirect a valid-but-unregistered receiver to a
-    # different repo ('claude-klabauter-em' -> 'example-retrieval-repo-em' when claude-klabauter is
+    # different repo ('agent-klabauter-em' -> 'example-retrieval-repo-em' when agent-klabauter is
     # absent from the registry); that must fail loud as UNKNOWN instead.
     typed_tokens = set(receiver_em_id.strip().lower().split("-"))
     if not typed_tokens <= set(matches[0].lower().split("-")):
@@ -1174,7 +1174,7 @@ def unique_nearest_receiver(
 # delivery path (memo.send's `to:` and `cc:` legs, and the `cross-repo-memo`
 # CLI which forwards onto memo.send) must call before writing a byte.
 #
-# coordinator-claude and claude-klabauter are publish mirrors, not EM working
+# coordinator-claude and agent-klabauter are publish mirrors, not EM working
 # trees, and must NEVER receive a cross-repo/inbox/ write — on ANY machine,
 # regardless of how (or whether) that machine's registry declares them.
 # `reroute_owner()`/`publish_mirror_path_match()` above already rereoute a
@@ -1193,7 +1193,7 @@ def unique_nearest_receiver(
 # ---------------------------------------------------------------------------
 
 _NEVER_INBOX_MIRROR_PATH_BASENAMES = frozenset(
-    {"coordinator-claude", "claude-klabauter", "klabauter"}
+    {"coordinator-claude", "agent-klabauter", "klabauter"}
 )
 
 #: Root file every klabauter publish ships (source: `dist/klabauter-toplevel/`);
@@ -1211,7 +1211,7 @@ def never_inbox_mirror_refusal(
     receiver_em_id: str, receiver_repo_path: Optional[Path],
 ) -> Optional[str]:
     """Return the register-style refusal text if the RESOLVED write target
-    `receiver_repo_path` is the coordinator-claude or claude-klabauter clone
+    `receiver_repo_path` is the coordinator-claude or agent-klabauter clone
     itself, else `None`.
 
     Deliberately keyed on the RESOLVED repo path, never on `receiver_em_id`
@@ -1237,11 +1237,11 @@ def never_inbox_mirror_refusal(
         return None
     if not _is_never_inbox_mirror_path(receiver_repo_path):
         return None
-    engine_clause = f"engine/klabauter topics to {_repo_key_to_self_em_id('repos.claude_klabauter')}"
+    engine_clause = f"engine/klabauter topics to {_repo_key_to_self_em_id('repos.agent_klabauter')}"
     doctrine_em_id = _reachable_doctrine_em_id()
     if doctrine_em_id is None:
         # Naming an id that resolves to the mirror again is a bounce; say what is missing instead.
-        lead = f"no doctrine receiver resolves to a working tree on this box (register repos.doe_claude); send {engine_clause}"
+        lead = f"no doctrine receiver resolves to a working tree on this box (register repos.content_root); send {engine_clause}"
     else:
         lead = f"Send coordinator/doctrine topics to {doctrine_em_id}; {engine_clause}"
     return (

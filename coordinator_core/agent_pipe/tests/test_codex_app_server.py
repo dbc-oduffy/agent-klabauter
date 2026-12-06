@@ -142,6 +142,21 @@ def test_refused_shape_is_unreachable_and_never_spawns(monkeypatch):
         cas.loaded_threads(_argv("owner"))
 
 
+def test_exact_reader_handles_fragmented_reads_and_preserves_the_next_message():
+    from io import BytesIO
+
+    class Fragmented(BytesIO):
+        def read(self, size):
+            return super().read(min(size, 4096))
+
+    payload = b"0123456789abcdef" * 32768
+    reader = Fragmented(payload + b"next")
+    assert cas._read_exact(reader, len(payload)) == payload
+    assert cas._read_exact(reader, 4) == b"next"
+    with pytest.raises(EOFError, match="proxy closed"):
+        cas._read_exact(Fragmented(payload), len(payload) + 1)
+
+
 def test_frame_roundtrip_masks_client_frames():
     for size in (5, 300, 70000):
         frame = cas._frame(b"a" * size)
@@ -330,3 +345,37 @@ def test_approval_callback_that_raises_declines(monkeypatch):
 
 def test_plain_deliver_without_on_approval_answers_nothing(monkeypatch):
     assert _approval_run(monkeypatch, None, drive=False) == []
+
+
+def test_loopback_initializes_the_existing_server_without_proxy(monkeypatch):
+    import socket
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(cas.subprocess, "Popen", lambda *a, **kw: pytest.fail("unexpected proxy spawn"))
+    with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as server:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(2)
+
+        def daemon():
+            peer, _ = listener.accept()
+            with peer, peer.makefile("rb", buffering=0) as stream:
+                peer.settimeout(2)
+                assert b"Upgrade: websocket" in cas._read_upgrade_reply(stream)
+                peer.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+                methods = []
+                for _ in range(3):
+                    _, data = cas._read_message(stream)
+                    request = json.loads(data)
+                    methods.append(request["method"])
+                    if "id" in request:
+                        result = {"id": request["id"], "result": {"data": ["loaded"]}}
+                        payload = json.dumps(result).encode()
+                        peer.sendall(bytes([0x81, len(payload)]) + payload)
+                return methods
+
+        served = server.submit(daemon)
+        with cas.connect_loopback(listener.getsockname()[1], timeout=1) as connection:
+            assert connection.request("thread/loaded/list", {}, time.monotonic() + 1) == {"data": ["loaded"]}
+        assert served.result(timeout=2) == ["initialize", "initialized", "thread/loaded/list"]

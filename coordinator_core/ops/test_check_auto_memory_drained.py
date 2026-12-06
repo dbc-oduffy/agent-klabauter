@@ -84,8 +84,8 @@ def _init_repo(root: Path) -> None:
 
 
 def test_slugify_replaces_path_separators_with_dashes() -> None:
-    assert _slugify_repo_root("/home/example/repos/claude-klabauter") == (
-        "-home-example-repos-claude-klabauter"
+    assert _slugify_repo_root("/home/example/repos/agent-klabauter") == (
+        "-home-example-repos-agent-klabauter"
     )
     assert _slugify_repo_root("/home/example/repos/coordinator-content-repo") == (
         "-home-example-repos-coordinator-content-repo"
@@ -98,13 +98,13 @@ def test_slugify_normalizes_backslash_separators() -> None:
 
 
 def test_slugify_encodes_drive_letter_colon() -> None:
-    """Real Windows paths carry a drive-letter colon (``C:\\claude-klabauter``),
+    """Real Windows paths carry a drive-letter colon (``C:\\agent-klabauter``),
     which Claude Code's own ``~/.claude/projects/<slug>/`` naming also
-    encodes (verified on-disk: ``X--claude-klabauter``). A test path without a
+    encodes (verified on-disk: ``X--agent-klabauter``). A test path without a
     colon (like the sibling backslash-only case above) does not exercise
     this and previously let a separator-only encoding ship broken on every
     real Windows drive-letter root."""
-    assert _slugify_repo_root("C:\\claude-klabauter") == "X--claude-klabauter"
+    assert _slugify_repo_root("C:\\agent-klabauter") == "X--agent-klabauter"
     assert _slugify_repo_root("C:\\Users\\someone\\repo") == (
         "C--Users-someone-repo"
     )

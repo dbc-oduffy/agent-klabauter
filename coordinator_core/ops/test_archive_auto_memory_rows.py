@@ -164,6 +164,7 @@ def test_unresolvable_self_sid_archives_nothing_and_exits_zero(
     monkeypatch.delenv("CLAUDE_HOME", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
 
     exit_code, out, err = _run("--root", str(repo), "--session-id", "")

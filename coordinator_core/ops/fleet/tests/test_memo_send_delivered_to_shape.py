@@ -44,20 +44,20 @@ def test_keyless_receiver_never_gets_a_guessed_key(tmp_path: Path) -> None:
 
 def test_receipt_subject_says_delivered_only_when_on_branch() -> None:
     got = _receipt_subject(
-        "t", "claude-klabauter-em", pinned=False, sha="abc", delivered_to="repos.claude_klabauter:x.md"
+        "t", "agent-klabauter-em", pinned=False, sha="abc", delivered_to="repos.agent_klabauter:x.md"
     )
 
-    assert got == "memo.send: t delivered to claude-klabauter-em"
+    assert got == "memo.send: t delivered to agent-klabauter-em"
 
 
 def test_receipt_subject_says_pinned_with_ref_and_heal_command_when_off_branch() -> None:
     got = _receipt_subject(
-        "t", "claude-klabauter-em", pinned=True, sha="abc", delivered_to="repos.claude_klabauter:x.md"
+        "t", "agent-klabauter-em", pinned=True, sha="abc", delivered_to="repos.agent_klabauter:x.md"
     )
 
     assert got == (
-        "memo.send: t pinned for claude-klabauter-em (refs/coordinator/inbox-pin/abc; "
-        "heal: cross-repo-memo sweep --apply --repo claude_klabauter)"
+        "memo.send: t pinned for agent-klabauter-em (refs/coordinator/inbox-pin/abc; "
+        "heal: cross-repo-memo sweep --apply --repo agent_klabauter)"
     )
     assert "delivered" not in got
 

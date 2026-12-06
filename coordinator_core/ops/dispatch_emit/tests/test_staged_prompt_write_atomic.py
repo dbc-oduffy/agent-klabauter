@@ -83,7 +83,7 @@ def test_staged_prompt_is_absent_until_whole_and_never_partial(repo, monkeypatch
     assert not [p for p in _prompts_dir(result, repo).iterdir() if p.suffix != ".md"]
 
 
-def test_stalled_staged_write_returns_typed_reply_within_bar(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stalled_staged_write_returns_typed_reply_within_write_bar(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
     import time
 
@@ -91,19 +91,22 @@ def test_stalled_staged_write_returns_typed_reply_within_bar(repo, monkeypatch: 
 
     release = threading.Event()
     real = halt_resume_record.atomic_write_bytes
+    stalls: list[float] = []
 
     def stuck(path, data, *a, **k):
         if Path(path).parent.name == PROMPTS_DIR:
+            stalls.append(time.monotonic())
             release.wait(10)
         return real(path, data, *a, **k)
 
     monkeypatch.setattr(halt_resume_record, "atomic_write_bytes", stuck)
-    started = time.monotonic()
     try:
         result = _emit(repo)
+        finished = time.monotonic()
     finally:
         release.set()
-    elapsed_ms = (time.monotonic() - started) * 1000.0
+    (started,) = stalls
+    elapsed_ms = (finished - started) * 1000.0
     assert result["error"] == "staged-prompt-write-indeterminate", result
     assert result["retry_safe"] is True
     assert elapsed_ms < op.STAGED_WRITE_DEADLINE_MS + 400.0
@@ -113,10 +116,9 @@ def test_stalled_write_prompt_helper_raises_within_caller_bar(tmp_path: Path, mo
     import threading
     import time
 
-    from coordinator_core.benchmarks.warm_write_stall_probe import CALLER_WAIT_BAR_MS
     from coordinator_core.ops.dispatch_emit import halt_resume_record, op
 
-    assert op.STAGED_WRITE_DEADLINE_MS <= CALLER_WAIT_BAR_MS
+    assert op.STAGED_WRITE_DEADLINE_MS <= 250.0
     release = threading.Event()
     real = halt_resume_record.atomic_write_bytes
     monkeypatch.setattr(halt_resume_record, "atomic_write_bytes", lambda p, d, *a, **k: (release.wait(10), real(p, d, *a, **k))[1])
@@ -127,7 +129,7 @@ def test_stalled_write_prompt_helper_raises_within_caller_bar(tmp_path: Path, mo
             op._write_staged_prompt(target, b"x")
     finally:
         release.set()
-    assert (time.monotonic() - started) * 1000.0 < CALLER_WAIT_BAR_MS
+    assert (time.monotonic() - started) * 1000.0 < op.STAGED_WRITE_DEADLINE_MS + 50.0
     assert caught.value.reply["error"] == "staged-prompt-write-indeterminate"
     assert caught.value.reply["retry_safe"] is True
 

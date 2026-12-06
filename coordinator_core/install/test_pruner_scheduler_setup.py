@@ -46,7 +46,7 @@ def test_main_install_chain_calls_pruner_step_after_sampler():
     src = inspect.getsource(setup_mod.main)
     sampler = src.index("\n        install_host_sampler_task(")
     pruner = src.index("\n        install_pruner_task(")
-    assert sampler < pruner < src.index("\n        install_verify_settings_home(")
+    assert sampler < pruner < src.index("\n            install_verify_settings_home(")
 
 
 def test_uninstall_flag_parses():

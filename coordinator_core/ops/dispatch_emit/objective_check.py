@@ -30,8 +30,12 @@ def _tail(text: Optional[str]) -> str:
     return (text or "").strip()[-_TAIL:]
 
 
-def _argv_for(command: str) -> Optional[list]:
-    """The argv of a backticked command in `command`, else of the whole string; None when unparseable."""
+def _argv_for(command: str, root: Optional[Path] = None) -> Optional[list]:
+    """The argv of a backticked command in `command`, else of the whole string; None when unparseable.
+
+    A `python -m pytest` command for a foreign `root` runs under that root's pinned interpreter; an
+    unresolved pin raises `InterpreterPinDefect`. Any other python command keeps the engine interpreter.
+    """
     match = _BACKTICK_RE.search(command)
     try:
         argv = shlex.split(match.group(1) if match else command)
@@ -39,6 +43,13 @@ def _argv_for(command: str) -> Optional[list]:
         return None
     if argv and argv[0] in ("python", "python3"):
         argv[0] = sys.executable
+        if root is not None and argv[1:3] == ["-m", "pytest"]:
+            from coordinator_core.ops.dispatch_emit.interpreter_pin import is_foreign
+
+            if is_foreign(root):
+                from coordinator_core.pyresolve import pytest_python
+
+                argv[0] = pytest_python(root)
     return argv or None
 
 
@@ -161,12 +172,24 @@ def _spine_acceptance(root: Path, plan_path: str) -> list:
 def _acceptance_results(root: Path, plan_path: str, timeout_s: float) -> list:
     out = []
     rows = _spine_acceptance(root, plan_path)
-    argvs = [_argv_for(command) for _, command in rows]
+    from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
+
+    argvs: list = []
+    defects: dict = {}
+    for row_id, command in rows:
+        try:
+            argvs.append(_argv_for(command, root))
+        except InterpreterPinDefect as exc:
+            argvs.append(None)
+            defects[row_id] = str(exc)
     runnable = [a for a in argvs if a is not None]
     outcomes = iter(_spawn_all(runnable, root, timeout_s))
     for (row_id, command), argv in zip(rows, argvs):
         axis = f"{ACCEPTANCE_PREFIX}{row_id}"
         common = dict(axis=axis, kind=oc.KIND_BEHAVIOUR, command=command, comparator="bool")
+        if row_id in defects:
+            out.append(oc.AxisResult(passed=False, reason=defects[row_id], **common))
+            continue
         if argv is None:
             out.append(oc.AxisResult(passed=False, reason=oc.REASON_UNPARSEABLE, **common))
             continue

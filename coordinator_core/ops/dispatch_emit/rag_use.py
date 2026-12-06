@@ -22,16 +22,16 @@ DEBOUNCE_SECONDS = 180
 # A probe is a real engine-corpus call, so it must not ride the 5s scan tick.
 PROBE_INTERVAL_SECONDS = 60
 HALT_RAG_CORPUS_DOWN = "rag_corpus_down"
-HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED = "example_retrieval_repo_unused"
-HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE = "example_retrieval_repo_cadence"
-HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING = "example_retrieval_repo_not_serving"
+HALT_PROJECT_RAG_UNUSED = "project_rag_unused"
+HALT_PROJECT_RAG_CADENCE = "project_rag_cadence"
+HALT_PROJECT_RAG_NOT_SERVING = "project_rag_not_serving"
 HALT_UE_CORPUS_GAP = "ue_corpus_gap"
 HALT_UE_RETRIEVAL_MISSING = "ue_retrieval_missing"
 HALT_UE_RETRIEVAL_CHECK_FAILED = "ue_retrieval_check_failed"
-HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED = "example_retrieval_repo_outage_reported"
+HALT_PROJECT_RAG_OUTAGE_REPORTED = "project_rag_outage_reported"
 HALT_UE_PHASE_RETRIEVAL_MISSING = "ue_phase_retrieval_missing"
 TIER_NONE, TIER_RAG, TIER_UE = "none", "rag", "ue"
-GATED_ROLES_RELPATH = "coordinator/contract/example-retrieval-repo-gated-roles.json"
+GATED_ROLES_RELPATH = "coordinator/contract/project-rag-gated-roles.json"
 DEFAULT_TOOL_PREFIX = "mcp__project-rag__"
 DEGRADED = "degraded"
 SEARCH_DEGRADED_KEY = "search_degraded"
@@ -143,8 +143,8 @@ def probe(*, runner: Optional[Runner] = None) -> Optional[ProbeState]:
 
 
 def is_ue_repo(root: str | Path) -> bool:
-    """True when `root` declares UE or carries a UE marker (same predicate as the compose legs)."""
-    from coordinator_core.ops.dispatch_emit.ue_route_source import is_ue_repo as _is_ue_repo
+    """The shared `ue_project_detection` rule: the declaration, else a root `*.uproject`."""
+    from coordinator_core.ue_project_detection import is_ue_repo as _is_ue_repo
 
     return _is_ue_repo(root)
 
@@ -213,50 +213,105 @@ def rag_tier(
     """Enforcement tier for `repo_root`: "none" (example-retrieval-repo not installed), "rag", or "ue".
 
     Installed means an in-repo or settings-home index/dir, an installed plugin or a registered MCP
-    server named for example-retrieval-repo. "ue" means a ue-addon or example-game-repo plugin/server is installed, or
-    `is_ue_repo(repo_root)` holds on an installed box. Staleness or a broken layer never lowers the
-    tier. No subprocess; never raises (an unreadable source reads as absent).
+    server named for example-retrieval-repo, a ue-addon or example-game-repo. "ue" means `is_ue_repo(repo_root)` holds on
+    such a box: what the box has installed never makes a repo UE. Staleness or a broken layer never
+    lowers the tier. No subprocess; never raises (an unreadable source reads as absent).
     """
     try:
         root = Path(repo_root)
-        if mcp_names is None:
-            from coordinator_core._settings_home import home_dir
-
-            names = _mcp_names_in(home_dir() / ".claude.json", nested=True) | _mcp_names_in(
-                root / ".mcp.json", nested=False
-            )
-        else:
-            names = frozenset(str(n).lower() for n in mcp_names)
-        if plugin_roots is None:
-            from coordinator_core.ops.dispatch_emit.plugin_review_overlay import installed_plugin_roots
-
-            plugin_roots = installed_plugin_roots()
-        from coordinator_core.ops.dispatch_emit.plugin_review_overlay import _plugin_name
-
-        plugin_names = {_plugin_name(Path(r)).lower() for r in plugin_roots}
+        every = _installed_names(root, plugin_roots, mcp_names)
         if settings is None:
             from coordinator_core._settings_home import settings_home
 
             settings = settings_home()
-        every = names | plugin_names
-        ue_addon = any(("ue-addon" in n or "example-game-repo" in n) for n in every)
         installed = (
-            any("project-rag" in n for n in every)
+            any(("project-rag" in n or "ue-addon" in n or "example-game-repo" in n) for n in every)
             or (Path(settings) / "project-rag").is_dir()
             or rag_installed(root)
         )
-        if not installed and not ue_addon:
+        if not installed:
             return TIER_NONE
-        return TIER_UE if ue_addon or is_ue_repo(root) else TIER_RAG
+        return TIER_UE if is_ue_repo(root) else TIER_RAG
     except Exception:
         return TIER_NONE
 
 
+def example_game_repo_installed(
+    repo_root: str | Path,
+    *,
+    plugin_roots: Optional[Iterable[Path]] = None,
+    mcp_names: Optional[Iterable[str]] = None,
+) -> bool:
+    """True when an installed plugin or a registered MCP server is named for example-game-repo.
+
+    Not `rag_tier`: that returns "ue" for a UE repo without example-game-repo. No subprocess; False on any error.
+    """
+    try:
+        return any("example-game-repo" in n for n in _installed_names(Path(repo_root), plugin_roots, mcp_names))
+    except Exception:
+        return False
+
+
+def _installed_names(
+    root: Path, plugin_roots: Optional[Iterable[Path]], mcp_names: Optional[Iterable[str]]
+) -> frozenset:
+    """Lower-cased MCP server and installed-plugin names; each source defaults to the box's own."""
+    if mcp_names is None:
+        from coordinator_core._settings_home import home_dir
+
+        names = _mcp_names_in(home_dir() / ".claude.json", nested=True) | _mcp_names_in(
+            root / ".mcp.json", nested=False
+        )
+    else:
+        names = frozenset(str(n).lower() for n in mcp_names)
+    if plugin_roots is None:
+        return names | _installed_plugin_names()
+    from coordinator_core.ops.dispatch_emit.plugin_review_overlay import _plugin_name
+
+    return names | frozenset(_plugin_name(Path(r)).lower() for r in plugin_roots)
+
+
+_PLUGIN_CACHE: dict[tuple, frozenset] = {}
+
+
+def _installed_plugin_names() -> frozenset:
+    """Lower-cased names of the box's installed plugins; memoised on `installed_plugins.json` mtime.
+
+    trap: the key omits each plugin.json, so a manifest edited without an install change reads stale
+    until the process ends.
+    """
+    import os
+
+    from coordinator_core.ops.dispatch_emit.plugin_review_overlay import (
+        PLUGIN_ROOTS_ENV,
+        _claude_home,
+        _plugin_name,
+        installed_plugin_roots,
+    )
+
+    manifest = _claude_home() / "plugins" / "installed_plugins.json"
+    try:
+        stamp = manifest.stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    key = (str(manifest), stamp, os.environ.get(PLUGIN_ROOTS_ENV, ""))
+    hit = _PLUGIN_CACHE.get(key)
+    if hit is None:
+        hit = frozenset(_plugin_name(Path(r)).lower() for r in installed_plugin_roots())
+        _PLUGIN_CACHE.clear()
+        _PLUGIN_CACHE[key] = hit
+    return hit
+
+
 _EXEMPT_FALLBACK = ("*executor*", "*test-runner*", "*op-relay*")
+#: trap: is_gated matches the bare suffix after ":", so exact names keep "notebooklm-research-scout"
+#: out while "research-scout" stays in.
 _GATED_FALLBACK = (
-    "*sizing-scout*", "*plan-author*", "*enricher*", "*prior-art-checker*", "*premise-checker*",
-    "*research*", "*specialist*", "*scout*", "*reviewer*", "*staff-eng*",
+    "sizing-scout", "prior-art-checker", "premise-checker", "plan-author", "enricher", "repo-specialist",
+    "research-specialist", "code-reviewer", "staff-eng", "coverage-auditor", "research-scout",
+    "research-synthesizer", "structured-synthesizer", "*-reviewer",
 )
+_INSTALLED_ROLES_RELPATH = "contract/project-rag-gated-roles.json"
 #: Fallback cadence when the DoE file is missing: one example-retrieval-repo call in every 12 tool calls.
 _UE_CADENCE_FALLBACK = {"window_tool_calls": 12, "min_rag_calls": 1}
 
@@ -265,23 +320,91 @@ def _pattern_list(value: Any) -> list[str]:
     return [str(v).strip().lower() for v in value if str(v).strip()] if isinstance(value, list) else []
 
 
-def load_gated_roles(plugin_root: str | Path | None = None) -> dict:
+def _resolve_roles_file(root: Path) -> Optional[Path]:
+    """The roles file under `root`: installed layout (`contract/`) first, then the repo layout."""
+    for rel in (_INSTALLED_ROLES_RELPATH, GATED_ROLES_RELPATH):
+        cand = root / rel
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _file_cadence(data: dict) -> dict:
+    """ue_cadence: top-level, else the first `providers[]` entry of tier ue carrying a valid one."""
+    cands = [data.get("ue_cadence")]
+    providers = data.get("providers")
+    if isinstance(providers, list):
+        cands += [p.get("ue_cadence") for p in providers
+                  if isinstance(p, dict) and str(p.get("tier") or "").lower() == "ue"]
+    for cad in cands:
+        if isinstance(cad, dict) and _as_int(cad.get("window_tool_calls")) > 0 and _as_int(cad.get("min_rag_calls")) > 0:
+            return {"window_tool_calls": _as_int(cad["window_tool_calls"]),
+                    "min_rag_calls": _as_int(cad["min_rag_calls"])}
+    return dict(_UE_CADENCE_FALLBACK)
+
+
+def live_plugin_roots(session_id: Optional[str] = None) -> list[Path]:
+    """Existing coordinator roots the session is running from: its own start record, the machine
+    breadcrumb, then the content root. Reads three small files; never raises."""
+    found: list[Path] = []
+    try:
+        from coordinator_core._settings_home import claude_config_dir
+        from coordinator_core.install import plugin_cache_sessions as pcs
+
+        if pcs._valid_session_id(session_id):
+            text = (pcs.bindings_dir(claude_config_dir()) / str(session_id)).read_text(encoding="utf-8").strip()
+            if text:
+                found.append(Path(text))
+    except Exception:
+        pass
+    try:
+        from coordinator_core.hooks import session_start_write_plugin_root_breadcrumb as crumb
+
+        target = crumb._breadcrumb_path()
+        text = target.read_text(encoding="utf-8").strip() if target else ""
+        if text:
+            found.append(Path(text))
+    except Exception:
+        pass
+    try:
+        from coordinator_core.content_root import read_content_root
+
+        text = read_content_root()
+        if text:
+            found.append(Path(text))
+    except Exception:
+        pass
+    seen: set[str] = set()
+    roots: list[Path] = []
+    for cand in found:
+        key = os.path.normcase(str(cand))
+        if key not in seen and cand.is_dir():
+            seen.add(key)
+            roots.append(cand)
+    return roots
+
+
+def load_gated_roles(plugin_root: str | Path | None = None, session_id: Optional[str] = None) -> dict:
     """Gated-role config `{gated, exempt, ue_cadence, tool_prefix, source[, reason]}`.
 
-    Reads `coordinator/contract/example-retrieval-repo-gated-roles.json` under `plugin_root` (else the first
-    installed plugin root carrying it). A missing, unreadable or malformed file yields the built-in
-    fallback with `source: "fallback"` and a `reason`, so the hard rule never lapses silently.
-    Role entries are fnmatch patterns over the agent type (plugin prefix optional).
+    Reads `contract/project-rag-gated-roles.json` (else `coordinator/contract/...`) under `plugin_root`
+    (else the first root carrying it: `$COORDINATOR_PLUGIN_ROOTS`, the live roots of `session_id`,
+    then the registered plugin roots). DoE's shape (`gated_roles` exact names plus
+    `gated_role_suffixes`) and the legacy `gated`/`exempt` lists are both read. A missing, unreadable
+    or malformed file yields the built-in fallback with `source: "fallback"` and a `reason`, so the
+    hard rule never lapses silently. Role entries are fnmatch patterns over the agent type (plugin
+    prefix optional).
     """
     path: Optional[Path] = None
     if plugin_root is not None:
-        path = Path(plugin_root) / GATED_ROLES_RELPATH
+        path = _resolve_roles_file(Path(plugin_root))
     else:
         try:
-            from coordinator_core.ops.dispatch_emit.plugin_review_overlay import installed_plugin_roots
+            from coordinator_core.ops.dispatch_emit.plugin_review_overlay import PLUGIN_ROOTS_ENV, installed_plugin_roots
 
-            path = next((r / GATED_ROLES_RELPATH for r in installed_plugin_roots()
-                         if (r / GATED_ROLES_RELPATH).is_file()), None)
+            env_roots = [Path(e) for e in os.environ.get(PLUGIN_ROOTS_ENV, "").split(os.pathsep) if e.strip()]
+            roots = env_roots + live_plugin_roots(session_id) + installed_plugin_roots()
+            path = next((p for p in (_resolve_roles_file(r) for r in roots) if p), None)
         except Exception:
             path = None
     fallback = {
@@ -297,18 +420,39 @@ def load_gated_roles(plugin_root: str | Path | None = None) -> dict:
             raise ValueError("not a JSON object")
     except (OSError, ValueError) as exc:
         return {**fallback, "reason": f"gated-roles file unreadable: {exc}"}
-    gated, exempt = _pattern_list(data.get("gated")), _pattern_list(data.get("exempt"))
+    gated = list(dict.fromkeys(
+        _pattern_list(data.get("gated")) + _pattern_list(data.get("gated_roles"))
+        + ["*" + s for s in _pattern_list(data.get("gated_role_suffixes"))]))
     if not gated:
         return {**fallback, "reason": "gated-roles file lists no gated roles"}
-    cad = data.get("ue_cadence")
-    cadence = dict(_UE_CADENCE_FALLBACK)
-    if isinstance(cad, dict) and _as_int(cad.get("window_tool_calls")) > 0 and _as_int(cad.get("min_rag_calls")) > 0:
-        cadence = {"window_tool_calls": _as_int(cad["window_tool_calls"]),
-                   "min_rag_calls": _as_int(cad["min_rag_calls"])}
+    file_exempt = data.get("exempt")
+    exempt = _pattern_list(file_exempt) if isinstance(file_exempt, list) else list(_EXEMPT_FALLBACK)
+    cadence = _file_cadence(data)
     prefix = data.get("tool_prefix")
     return {"gated": gated, "exempt": exempt, "ue_cadence": cadence,
             "tool_prefix": prefix if isinstance(prefix, str) and prefix else DEFAULT_TOOL_PREFIX,
             "source": "file"}
+
+
+def ue_cadence_clause(repo_root: str | Path, roles: Optional[dict] = None) -> Optional[str]:
+    """The sentence telling a gated agent the example-retrieval-repo cadence it is judged on, or None.
+
+    Returned only when `rag_tier(repo_root) == "ue"`; the window and minimum come from
+    `roles["ue_cadence"]` (else `load_gated_roles()`), never a literal. Never raises.
+    """
+    try:
+        if repo_root is None or rag_tier(repo_root) != TIER_UE:
+            return None
+        cad = (roles if roles is not None else load_gated_roles()).get("ue_cadence") or _UE_CADENCE_FALLBACK
+        window, minimum = _as_int(cad.get("window_tool_calls")), _as_int(cad.get("min_rag_calls"))
+        if window <= 0 or minimum <= 0:
+            return None
+        return (
+            f"Cadence: make at least {minimum} example-retrieval-repo call(s) in every window of {window} tool calls, "
+            f"counted from your first tool call; a longer gap halts the run."
+        )
+    except Exception:  # noqa: BLE001 -- a brief clause never turns a bug into an emit failure
+        return None
 
 
 def is_gated(agent_type: Any, roles: dict) -> bool:
@@ -381,7 +525,7 @@ def agent_rag_halt(
         down = serving is False or (isinstance(serving, dict) and serving.get("serving") is False)
         if down:
             layer = str(serving.get("layer") or "project-rag") if isinstance(serving, dict) else "project-rag"
-            return {"halted": HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING, "layer": layer, "queries": [], "agents": []}
+            return {"halted": HALT_PROJECT_RAG_NOT_SERVING, "layer": layer, "queries": [], "agents": []}
         queries: list[str] = []
         empty = ok_calls = 0
         for r in live:
@@ -396,7 +540,7 @@ def agent_rag_halt(
             return {"halted": HALT_UE_CORPUS_GAP, "layer": "ue-addon", "queries": queries, "agents": []}
     silent = [_agent_entry(r) for r in gated if _as_int(r.get("rag_calls")) <= 0]
     if silent:
-        return {"halted": HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED, "agents": silent}
+        return {"halted": HALT_PROJECT_RAG_UNUSED, "agents": silent}
     if tier == TIER_UE:
         cad = roles.get("ue_cadence") or _UE_CADENCE_FALLBACK
         window, minimum = _as_int(cad.get("window_tool_calls")), _as_int(cad.get("min_rag_calls"))
@@ -407,7 +551,7 @@ def agent_rag_halt(
             if cadence_gap(pos, total, window, minimum):
                 low.append(_agent_entry(r))
         if low:
-            return {"halted": HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE, "agents": low}
+            return {"halted": HALT_PROJECT_RAG_CADENCE, "agents": low}
     return None
 
 
@@ -440,7 +584,7 @@ def ue_retrieval_verdict(
         cause = HALT_UE_RETRIEVAL_CHECK_FAILED
         agents = entries
     elif reports:
-        cause = HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED
+        cause = HALT_PROJECT_RAG_OUTAGE_REPORTED
         agents = entries
     else:
         agents = [e for r, e in zip(live, entries) if r.get("ue_calls") is not None and e["ue_calls"] <= 0]
@@ -471,7 +615,13 @@ def stage_rag_verdict(*, served: bool, rows: Optional[list[dict]]) -> dict:
         per_worker.append({"label": str(r.get("label") or ""), "agent_id": str(r.get("agent_id") or ""),
                            "rag_calls": n, "rag_failed": bad})
     if not per_worker:
-        return {"verdict": TRANSCRIPT_UNREADABLE, "rag_calls": 0, "per_worker": []}
+        # Name what was looked for: a bare unreadable envelope hid the mistral
+        # headless parity gap (a headless run's transcripts live in repo-local fire
+        # artifact dirs, never under the Claude projects root the discovery scans) -
+        # burned the 1f3e66 probe's gate leg with no reason to diagnose.
+        return {"verdict": TRANSCRIPT_UNREADABLE, "rag_calls": 0, "per_worker": [],
+                "reason": "no worker rows were read from the run's transcripts "
+                           f"({len(rows or [])} raw row(s) offered)"}
     if calls <= 0:
         verdict = RAG_NOT_USED
     elif failed >= calls:

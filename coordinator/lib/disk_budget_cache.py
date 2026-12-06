@@ -256,7 +256,7 @@ def _prune_codex(policy: Policy, deadline: float, roots: Roots, apply: bool, rep
 
 
 _OWNED_ELSEWHERE_NAMES = frozenset({"experiments-1d", "coordinator"})
-_OWNED_ELSEWHERE_PREFIXES = ("claude-klabauter", "retest")
+_OWNED_ELSEWHERE_PREFIXES = ("agent-klabauter", "retest")
 
 
 def _owned_elsewhere(name: str) -> bool:

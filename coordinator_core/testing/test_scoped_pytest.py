@@ -348,16 +348,44 @@ def test_spawn_passes_child_env_to_popen(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_registry_run_root_is_used_when_absolute_and_ignored_when_relative(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from coordinator_core import temp_layout
 
+    repo = tmp_path / "repo"
+    repo.mkdir()
     monkeypatch.setattr(sp.machine_resolver, "registry_get", lambda key: str(tmp_path / "ptbase") if key == sp.RUN_ROOT_KEY else None)
-    assert sp.per_run_root(tmp_path) == tmp_path / "ptbase"
+    assert sp.per_run_root(repo) == tmp_path / "ptbase"
     monkeypatch.setattr(sp.machine_resolver, "registry_get", lambda key: "rel/ptbase")
-    assert sp.per_run_root(tmp_path) == temp_layout.pytest_basetemp_root(tmp_path)
+    assert sp.per_run_root(repo) == temp_layout.pytest_basetemp_root(repo)
+
+
+def test_registry_run_root_inside_the_repo_relocates_to_the_temp_layout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core import temp_layout
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for inside in (repo / "scratch" / "pt", repo):
+        monkeypatch.setattr(sp.machine_resolver, "registry_get", lambda key, v=inside: str(v))
+        got = sp.per_run_root(repo)
+        assert got == temp_layout.pytest_basetemp_root(repo)
+        assert not sp.inside_repo(got, repo)
+
+
+def test_inside_repo_is_case_folded_on_windows_and_exact_on_posix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    repo = tmp_path / "Repo"
+    repo.mkdir()
+    sibling = tmp_path / "Repo-other"
+    assert not sp.inside_repo(sibling, repo)
+    shouted = tmp_path / "REPO" / "x"
+    monkeypatch.setattr(sp.os.path, "normcase", lambda p: p.lower())
+    assert sp.inside_repo(shouted, repo)
+    monkeypatch.setattr(sp.os.path, "normcase", lambda p: p)
+    assert not sp.inside_repo(shouted, repo)
 
 
 def test_per_run_dirs_are_disjoint_per_slug_and_tmp_env_points_under_them(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(sp.machine_resolver, "registry_get", lambda key: str(tmp_path / "ptbase"))
-    holder_a, bt_a, tmp_a = sp.per_run_dirs(tmp_path, "run-a")
-    holder_b, bt_b, tmp_b = sp.per_run_dirs(tmp_path, "run-b")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    holder_a, bt_a, tmp_a = sp.per_run_dirs(repo, "run-a")
+    holder_b, bt_b, tmp_b = sp.per_run_dirs(repo, "run-b")
     assert bt_a == tmp_path / "ptbase" / "run-a" / "bt" and bt_a.is_dir() and tmp_a.is_dir()
     assert bt_a != bt_b and holder_a != holder_b and not bt_a.is_relative_to(holder_b)
     env = sp.tmp_env({"PATH": "p"}, tmp_a)

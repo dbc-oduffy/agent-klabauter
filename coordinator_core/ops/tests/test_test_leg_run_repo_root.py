@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,8 @@ def two_roots(tmp_path, monkeypatch):
     (repo / ".git").mkdir(parents=True)
     (repo / "tests").mkdir()
     (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (repo / "coordinator.local.md").write_text(
+        f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n', encoding="utf-8")
     (repo / "tests" / "test_only_in_repo.py").write_text("def test_passes():\n    assert True\n", encoding="utf-8")
     monkeypatch.chdir(engine)
     return engine, repo

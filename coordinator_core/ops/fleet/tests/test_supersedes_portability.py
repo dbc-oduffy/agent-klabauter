@@ -37,7 +37,7 @@ from coordinator_core.ops.fleet._memo_compose import (  # noqa: E402
     [
         "2026-08-17-example-cockpit-repo-em-settings-home-ladder.md",
         "cross-repo/inbox/2026-08-17-example-cockpit-repo-em-settings-home-ladder.md",
-        "cross-repo/archive/2026-08-04-claude-klabauter-em-mint-run-id-verb-shipped.md",
+        "cross-repo/archive/2026-08-04-agent-klabauter-em-mint-run-id-verb-shipped.md",
         "state/memo-outbox/sent/split-registration-for-the-bash-guard.md",
         "some-bare-memo-id",
     ],
@@ -114,5 +114,5 @@ def test_absence_and_malformed_entries_keep_their_existing_dispositions():
 
 
 def test_a_state_rooted_corpus_reference_keeps_its_state_prefix():
-    ref = "/Users/someone/X/claude-klabauter/state/cross-repo/inbox/2026-09-11-a-memo.md"
+    ref = "/Users/someone/X/agent-klabauter/state/cross-repo/inbox/2026-09-11-a-memo.md"
     assert _normalize_supersedes_ref(ref) == "state/cross-repo/inbox/2026-09-11-a-memo.md"

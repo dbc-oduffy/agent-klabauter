@@ -25,7 +25,7 @@ Ports five concerns the skill's fenced bash blocks used to implement inline
   resolve-exec-summary-generator
       The `generate-exec-summary.py` path-fallback ladder (Phase 3d.5):
       prefer the coordinator plugin root's own `bin/generate-exec-summary.py`,
-      fall back to the claude-klabauter sibling's copy when the plugin-root
+      fall back to the agent-klabauter sibling's copy when the plugin-root
       copy is absent (as of the 2026-07-22 `b644d5a9` migration, the
       plugin-root copy is now always absent in practice — this subcommand
       still implements the full ladder so a future re-vendor doesn't silently
@@ -39,8 +39,8 @@ Ports five concerns the skill's fenced bash blocks used to implement inline
       has`/`set` registration under `repos.<key>` (only-if-absent — never
       clobbers an existing entry).
 
-NOT ported (per dispatch brief scope): the `resolve-claude-klabauter-bin` resolver
-ladder, the `_cc_trusted`/`_cc_root` guard preambles, the `_cc_claude_klabauter`
+NOT ported (per dispatch brief scope): the `resolve-agent-klabauter-bin` resolver
+ladder, the `_cc_trusted`/`_cc_root` guard preambles, the `_cc_agent_klabauter`
 resolution ladder duplicated ~10x across the skill file, and the thin
 single-CLI-invocation fences (`coordinator-ensure-post-commit-hook`,
 `coordinator-ensure-prepare-commit-msg-hook`,
@@ -75,13 +75,13 @@ from pathlib import Path
 
 _BIN_DIR = Path(__file__).resolve().parent
 
-_CLAUDE_KLABAUTER_ROOT = _BIN_DIR.parent.parent
+_AGENT_KLABAUTER_ROOT = _BIN_DIR.parent.parent
 
 _BOOTSTRAP_DONE = False
 
 
 def _bootstrap_engine() -> None:
-    """Put `_CLAUDE_KLABAUTER_ROOT` on `sys.path` so the deferred `coordinator_core.*`
+    """Put `_AGENT_KLABAUTER_ROOT` on `sys.path` so the deferred `coordinator_core.*`
     imports scattered through the `cmd_*` functions below resolve. Idempotent;
     safe to call more than once.
 
@@ -96,8 +96,8 @@ def _bootstrap_engine() -> None:
     global _BOOTSTRAP_DONE
     if _BOOTSTRAP_DONE:
         return
-    if str(_CLAUDE_KLABAUTER_ROOT) not in sys.path:
-        sys.path.insert(0, str(_CLAUDE_KLABAUTER_ROOT))
+    if str(_AGENT_KLABAUTER_ROOT) not in sys.path:
+        sys.path.insert(0, str(_AGENT_KLABAUTER_ROOT))
     _BOOTSTRAP_DONE = True
 
 
@@ -239,15 +239,15 @@ def cmd_whoami_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def _resolve_claude_klabauter_root_for_exec_summary(settings_home: "str | None") -> "str | None":
-    """Native mirror of the skill's claude-klabauter-live-root lookup used only by the
+def _resolve_agent_klabauter_root_for_exec_summary(settings_home: "str | None") -> "str | None":
+    """Native mirror of the skill's agent-klabauter-live-root lookup used only by the
     exec-summary generator: REPO_PROJECT_MAKIMA, falling back to
     COORDINATOR_ENGINE_ROOT (via the accessor). No pointer-file fallback:
     absence fails loudly rather than falling back to a live-tree pointer
-    (PM ruling — no consumer of the published build has a claude-klabauter checkout,
+    (PM ruling — no consumer of the published build has a agent-klabauter checkout,
     and a fallback there is a false sense of security).
 
-    C23: was a bare ``os.environ.get("CLAUDE_KLABAUTER_ROOT")`` with no new-name rung at
+    C23: was a bare ``os.environ.get("AGENT_KLABAUTER_ROOT")`` with no new-name rung at
     all -- silently dark since C14 closed the dual-read window. Routed through
     the accessor rather than adding a second raw read of the new name.
     """
@@ -262,13 +262,13 @@ def cmd_resolve_exec_summary_generator(args: argparse.Namespace) -> int:
 
         _cc_gen="$_cc_root/bin/generate-exec-summary.py"
         if [ ! -f "$_cc_gen" ]; then
-          _cc_claude_klabauter="${REPO_PROJECT_MAKIMA:-${COORDINATOR_ENGINE_ROOT:-}}"
-          [ -n "$_cc_claude_klabauter" ] && _cc_gen="$_cc_claude_klabauter/coordinator/bin/generate-exec-summary.py"
+          _cc_agent_klabauter="${REPO_PROJECT_MAKIMA:-${COORDINATOR_ENGINE_ROOT:-}}"
+          [ -n "$_cc_agent_klabauter" ] && _cc_gen="$_cc_agent_klabauter/coordinator/bin/generate-exec-summary.py"
         fi
 
     Prints the resolved absolute path to stdout and exits 0 when a
     generator was found. Exits 1 (no stdout, a warning on stderr) when
-    neither the coordinator-plugin-root copy nor the claude-klabauter sibling
+    neither the coordinator-plugin-root copy nor the agent-klabauter sibling
     copy resolves — this is the "exec-summary generation skipped" case; the
     original degraded gracefully here rather than failing the whole skill,
     so callers should treat exit 1 as "skip, don't abort".
@@ -288,9 +288,9 @@ def cmd_resolve_exec_summary_generator(args: argparse.Namespace) -> int:
 
     resolved = candidate if candidate and os.path.isfile(candidate) else None
     if resolved is None:
-        claude_klabauter_root = _resolve_claude_klabauter_root_for_exec_summary(args.settings_home)
-        if claude_klabauter_root:
-            fallback = os.path.join(claude_klabauter_root, "coordinator", "bin", "generate-exec-summary.py")
+        agent_klabauter_root = _resolve_agent_klabauter_root_for_exec_summary(args.settings_home)
+        if agent_klabauter_root:
+            fallback = os.path.join(agent_klabauter_root, "coordinator", "bin", "generate-exec-summary.py")
             if os.path.isfile(fallback):
                 resolved = fallback
 
@@ -388,7 +388,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_exec = subparsers.add_parser(
         "resolve-exec-summary-generator",
-        help="Resolve (and optionally run) generate-exec-summary.py via the coordinator-root/claude-klabauter-sibling fallback ladder",
+        help="Resolve (and optionally run) generate-exec-summary.py via the coordinator-root/agent-klabauter-sibling fallback ladder",
     )
     p_exec.add_argument("--coordinator-root", default=None, help="Coordinator plugin root (default: $CLAUDE_PLUGIN_ROOT)")
     p_exec.add_argument("--settings-home", default=None, help="Settings-home override (default: $COORDINATOR_SETTINGS_HOME)")

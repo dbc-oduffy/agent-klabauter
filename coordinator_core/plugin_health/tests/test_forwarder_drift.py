@@ -19,8 +19,8 @@ def _write_forwarder(bin_dir: Path, installed_name: str) -> None:
     bin_dir.mkdir(parents=True, exist_ok=True)
     (bin_dir / installed_name).write_text(
         f"#!/usr/bin/env python3\n"
-        f"# coordinator-claude bin forwarder for {installed_name} — resolves claude-klabauter's\n"
-        f"# coordinator/bin/ directory via the co-located _resolve_claude_klabauter.py shim.\n"
+        f"# coordinator-claude bin forwarder for {installed_name} — resolves agent-klabauter's\n"
+        f"# coordinator/bin/ directory via the co-located _resolve_agent_klabauter.py shim.\n"
     )
 
 
@@ -50,7 +50,7 @@ def test_resolve_compat_bin_uses_userprofile_when_home_absent(tmp_path: Path, mo
 
 
 def test_clean_match_no_drift(tmp_path: Path, two_bin_dirs):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
 
     _write_cli(agent_bin, "foo")
@@ -69,7 +69,7 @@ def test_clean_match_no_drift(tmp_path: Path, two_bin_dirs):
 
 
 def test_derived_but_not_installed_is_named_drift(tmp_path: Path, two_bin_dirs):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
 
     _write_cli(agent_bin, "foo")
@@ -92,7 +92,7 @@ def test_derived_but_not_installed_is_named_drift(tmp_path: Path, two_bin_dirs):
 
 
 def test_compat_mirror_never_reports_missing_forwarders(tmp_path: Path, two_bin_dirs):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
 
     _write_cli(agent_bin, "foo")
@@ -112,7 +112,7 @@ def test_compat_mirror_never_reports_missing_forwarders(tmp_path: Path, two_bin_
 
 
 def test_installed_but_not_derived_is_named_orphan(tmp_path: Path, two_bin_dirs):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
 
     _write_cli(agent_bin, "foo")
@@ -146,7 +146,7 @@ def test_missing_and_cited_is_the_loud_arm(tmp_path: Path, two_bin_dirs):
     """CITED-VS-UNCITED SPLIT: a missing forwarder for a CLI a live
     coordinator-content-repo prompt surface actually invokes gets the louder, 127-naming
     line — not today's plain "expected transient install lag" wording."""
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
     content_root = tmp_path / "coordinator-content-repo"
 
@@ -176,7 +176,7 @@ def test_missing_and_cited_is_the_loud_arm(tmp_path: Path, two_bin_dirs):
 
 
 def test_missing_and_uncited_stays_the_plain_arm(tmp_path: Path, two_bin_dirs):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
     content_root = tmp_path / "coordinator-content-repo"
 
@@ -204,7 +204,7 @@ def test_missing_and_uncited_stays_the_plain_arm(tmp_path: Path, two_bin_dirs):
 
 
 def test_one_location_missing_is_reported_separately(tmp_path: Path, two_bin_dirs):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
 
     _write_cli(agent_bin, "foo")
@@ -222,13 +222,13 @@ def test_one_location_missing_is_reported_separately(tmp_path: Path, two_bin_dir
     assert "baz" not in compat_line
 
 
-def test_unresolvable_claude_klabauter_root_is_a_clean_skip(tmp_path: Path, two_bin_dirs, monkeypatch):
+def test_unresolvable_agent_klabauter_root_is_a_clean_skip(tmp_path: Path, two_bin_dirs, monkeypatch):
     settings_bin, compat_bin = two_bin_dirs
     _write_forwarder(settings_bin, "foo")
     _write_forwarder(compat_bin, "foo")
 
     def _raise():
-        raise RuntimeError("repos.claude_klabauter is not set")
+        raise RuntimeError("repos.agent_klabauter is not set")
 
     monkeypatch.setattr(fd, "coordinator_engine_root", _raise)
 
@@ -243,7 +243,7 @@ def test_unresolvable_claude_klabauter_root_is_a_clean_skip(tmp_path: Path, two_
 
 def test_agent_bin_directory_missing_is_also_a_skip(tmp_path: Path, two_bin_dirs, monkeypatch):
     settings_bin, compat_bin = two_bin_dirs
-    nonexistent_root = tmp_path / "not-a-real-claude-klabauter-checkout"
+    nonexistent_root = tmp_path / "not-a-real-agent-klabauter-checkout"
 
     monkeypatch.setattr(fd, "coordinator_engine_root", lambda: str(nonexistent_root))
 
@@ -254,7 +254,7 @@ def test_agent_bin_directory_missing_is_also_a_skip(tmp_path: Path, two_bin_dirs
 
 
 def test_main_exits_zero_on_uncited_only_drift(tmp_path: Path, two_bin_dirs, monkeypatch, capsys):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
     _write_cli(agent_bin, "foo")
     _write_cli(agent_bin, "missing-one")
@@ -274,7 +274,7 @@ def test_main_exits_zero_on_uncited_only_drift(tmp_path: Path, two_bin_dirs, mon
 
 
 def test_main_exits_nonzero_on_cited_missing_set(tmp_path: Path, two_bin_dirs, monkeypatch):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
     content_root = tmp_path / "coordinator-content-repo"
     _write_cli(agent_bin, "foo")
@@ -296,7 +296,7 @@ def test_main_exits_nonzero_on_cited_missing_set(tmp_path: Path, two_bin_dirs, m
 
 
 def test_cited_missing_field_is_empty_for_uncited_only_drift(tmp_path: Path, two_bin_dirs):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
     _write_cli(agent_bin, "foo")
     _write_cli(agent_bin, "some-uncited-cli")
@@ -312,7 +312,7 @@ def test_cited_missing_field_is_empty_for_uncited_only_drift(tmp_path: Path, two
 
 
 def test_cited_missing_field_is_empty_for_orphan_only_drift(tmp_path: Path, two_bin_dirs):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
 
     _write_cli(agent_bin, "foo")
@@ -334,7 +334,7 @@ def test_cited_missing_field_is_empty_on_skip(tmp_path: Path, two_bin_dirs, monk
     _write_forwarder(compat_bin, "foo")
 
     def _raise():
-        raise RuntimeError("repos.claude_klabauter is not set")
+        raise RuntimeError("repos.agent_klabauter is not set")
 
     monkeypatch.setattr(fd, "coordinator_engine_root", _raise)
 
@@ -346,7 +346,7 @@ def test_cited_missing_field_is_empty_on_skip(tmp_path: Path, two_bin_dirs, monk
 
 
 def test_cited_missing_field_is_empty_for_clean_result(tmp_path: Path, two_bin_dirs):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
 
     _write_cli(agent_bin, "foo")
@@ -364,7 +364,7 @@ def test_cited_missing_field_is_empty_for_clean_result(tmp_path: Path, two_bin_d
 
 
 def test_cited_missing_field_carries_sites_for_the_cited_set(tmp_path: Path, two_bin_dirs):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
     content_root = tmp_path / "coordinator-content-repo"
 
@@ -676,7 +676,7 @@ def test_remedy_no_longer_names_install_substrate():
 
 
 def test_retire_pending_is_named_info_not_orphaned(tmp_path: Path, two_bin_dirs):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
     _write_cli(agent_bin, "foo")
     for b in (settings_bin, compat_bin):
@@ -695,7 +695,7 @@ def test_retire_pending_is_named_info_not_orphaned(tmp_path: Path, two_bin_dirs)
 
 
 def test_retire_pending_alone_is_clean(tmp_path: Path, two_bin_dirs):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
     _write_cli(agent_bin, "foo")
     for b in (settings_bin, compat_bin):
@@ -712,7 +712,7 @@ def test_retire_pending_alone_is_clean(tmp_path: Path, two_bin_dirs):
 
 
 def test_expected_residue_is_not_orphaned_but_other_names_still_are(tmp_path: Path, two_bin_dirs):
-    agent_bin = tmp_path / "claude-klabauter-coordinator-bin"
+    agent_bin = tmp_path / "agent-klabauter-coordinator-bin"
     settings_bin, compat_bin = two_bin_dirs
     _write_cli(agent_bin, "foo")
     for b in (settings_bin, compat_bin):

@@ -89,8 +89,8 @@ def _stub_operator_config(monkeypatch) -> None:
         "resolve_operator_config",
         lambda env=None: {
             "settings_home": "",
-            "claude_klabauter_bin": "",
-            "claude_klabauter_root": "",
+            "agent_klabauter_bin": "",
+            "agent_klabauter_root": "",
             "content_root": "",
         },
     )

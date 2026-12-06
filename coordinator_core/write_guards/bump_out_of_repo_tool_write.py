@@ -675,7 +675,7 @@ def _resolve_target_gitdir(
     BEFORE any `os.path.isabs`/`os.path.join` call touches the candidate --
     same invariant C2 applies to the two Bash-surface bump guards, and the
     same shared helpers, not a third independently-derived copy. Without
-    this, a POSIX-absolute MSYS path (`/x/claude-klabauter/scratch/t.txt`) gets
+    this, a POSIX-absolute MSYS path (`/x/agent-klabauter/scratch/t.txt`) gets
     anchored onto the process's current drive on Windows (`os.path.isabs`
     True pre-3.13 -> `realpath` anchors it; False on 3.13+ -> `os.path.join`
     re-roots it onto `payload_cwd`'s drive), producing a nonexistent path and

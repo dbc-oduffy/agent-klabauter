@@ -12,7 +12,7 @@ import time
 import pytest
 
 from coordinator_core.ops.dispatch_emit import land_deadline, land_intent, land_leg_record, land_resume, land_run
-from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
 from coordinator_core.ops.dispatch_emit.tests.test_land_run_product import (  # noqa: F401
     RUN,
     SELF,
@@ -55,8 +55,10 @@ def _stall_at(monkeypatch, leg: str, times: int) -> None:
 def _prepare(repo):
     _author(repo, "src/a.py", "a = 1\n")
     _declare(repo, "src/a.py")
-    record = _record_dir(repo)
-    return record, _git(["rev-parse", "HEAD"], repo).strip()
+    _record_dir(repo)
+    kept = f"{RECORD_DIR_ROOT}/{RUN}/kept.json"
+    (repo / kept).write_text("{}\n", encoding="utf-8", newline="\n")
+    return [kept], _git(["rev-parse", "HEAD"], repo).strip()
 
 
 @pytest.mark.parametrize("leg", sorted(_FIRES))
@@ -125,3 +127,59 @@ def test_a_halted_mode_deadline_enqueues_nothing(repo, queue, monkeypatch: pytes
     assert out["refused"] == land_deadline.REFUSED
     assert "queued_for_resume" not in out
     assert land_resume.load(None, RUN) is None
+
+
+def test_a_parked_land_checkpoints_its_reach_result_and_only_a_matching_key_reuses_it(repo, queue, monkeypatch: pytest.MonkeyPatch) -> None:
+    _prepare(repo)
+    key = land_run._reach_checkpoint_key("note", ["a.py"], [], {}, "h1")
+    summary = {"claims": 3}
+    land_run._REACH_DONE[RUN] = {"key": key, "summary": summary}
+    _stall_at(monkeypatch, "land_run.commit", 1)
+
+    halted = land_run._queue_for_resume(
+        "product", repo, {"run_id": RUN}, land_deadline.LandDeadlineExceeded("land_run.commit", [], land_deadline.BOUND_BUDGET),
+    )
+
+    assert halted is True
+    assert land_resume.load(None, RUN)["completed_legs"][land_run.REACH_LEG] == {"key": key, "summary": summary}
+    assert RUN not in land_run._REACH_DONE
+    assert land_run._reused_reach(RUN, key) == summary
+    for changed in (
+        land_run._reach_checkpoint_key("note2", ["a.py"], [], {}, "h1"),
+        land_run._reach_checkpoint_key("note", ["a.py", "b.py"], [], {}, "h1"),
+        land_run._reach_checkpoint_key("note", ["a.py"], ["d.py"], {}, "h1"),
+        land_run._reach_checkpoint_key("note", ["a.py"], [], {"w.py": "x"}, "h1"),
+        land_run._reach_checkpoint_key("note", ["a.py"], [], {}, "h2"),
+    ):
+        assert land_run._reused_reach(RUN, changed) is None
+    assert land_run._reused_reach("other-run", key) is None
+
+
+def test_the_reach_key_changes_when_a_landing_path_content_changes(tmp_path) -> None:
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    before = land_run._reach_checkpoint_key("note", ["a.py"], [], {}, "h1", tmp_path)
+    assert before == land_run._reach_checkpoint_key("note", ["a.py"], [], {}, "h1", tmp_path)
+    (tmp_path / "a.py").write_text("x = 2\n", encoding="utf-8")
+    assert land_run._reach_checkpoint_key("note", ["a.py"], [], {}, "h1", tmp_path) != before
+
+
+def test_a_land_that_ends_leaves_no_reach_checkpoint_in_the_process(repo, queue, monkeypatch: pytest.MonkeyPatch) -> None:
+    _prepare(repo)
+    land_run._REACH_DONE[RUN] = {"key": "k", "summary": {"claims": 1}}
+
+    out = _land(repo)
+
+    assert out["committed"] is True, out
+    assert RUN not in land_run._REACH_DONE
+
+
+def test_only_a_fully_judged_passing_reach_result_is_checkpointed() -> None:
+    land_run._REACH_DONE.pop(RUN, None)
+    land_run._checkpoint_reach(RUN, "k", None, {"owed": ["grep"]})
+    assert RUN not in land_run._REACH_DONE
+    land_run._checkpoint_reach(RUN, "k", "refused", {"claims": 1})
+    assert RUN not in land_run._REACH_DONE
+    land_run._checkpoint_reach(RUN, "k", None, {"claims": 1})
+    assert land_run._REACH_DONE[RUN] == {"key": "k", "summary": {"claims": 1}}
+    land_run._checkpoint_reach(RUN, "k2", None, {"owed": ["grep"]})
+    assert RUN not in land_run._REACH_DONE

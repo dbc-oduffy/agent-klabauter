@@ -76,7 +76,7 @@ Negative-spec:
       the timeout"; there is no shape of this message in which that text is
       correct.
 
-Spec backlink: docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md
+Spec backlink: docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md
                docs/plans/2026-08-21-the-census-that-cannot-miss-an-op.md
 """
 
@@ -155,7 +155,7 @@ _OP_TRUNC_MARKER = "~"
 #: Observed, not hypothesised. `ceremony.scoped_git_commit` reported "flat"
 #: off a 6MB tail of a 14.8MB generation with 78.6MB of rotated history never
 #: read, while a full-generation read showed hourly p50 going 3-8s to 85.4s on
-#: the same day (claude-klabauter-84, session 6d3e6581, 2026-08-21).
+#: the same day (agent-klabauter-84, session 6d3e6581, 2026-08-21).
 #:
 #: This is `TREND_MIN_ATTEMPTS_PER_HALF`'s rule applied to the other axis:
 #: that constant refuses a direction when a half-window holds too FEW rows,
@@ -216,7 +216,7 @@ TEST_CALLER_PREFIX = "coordinator_core.tests."
 
 #: `dead_dials.ledger_status` values. `LEDGER_ABSENT` is a distinguishable
 #: result from "the ledger was read and nothing qualified" — the published
-#: mirror ships `coordinator_core/` without claude-klabauter's `state/` corpus (see
+#: mirror ships `coordinator_core/` without agent-klabauter's `state/` corpus (see
 #: `kill_ledger_inventory`'s own docstring), and rendering that as an empty
 #: `findings` list would turn a published mirror into a silent all-clear.
 DEAD_DIAL_LEDGER_OK = "ok"

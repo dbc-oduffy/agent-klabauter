@@ -99,6 +99,7 @@ class SiblingRun:
     status: str = STATUS_READY
     hold_reason: str = ""
     after_external: tuple[ExternalInput, ...] = ()
+    held_on: str = ""
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,7 @@ class ParentRecord:
                     "slice_sizing": r.slice_sizing,
                     "status": r.status,
                     **({"hold_reason": r.hold_reason} if r.hold_reason else {}),
+                    **({"held_on": r.held_on} if r.held_on else {}),
                     **(
                         {
                             "after_external": [
@@ -171,6 +173,7 @@ class ParentRecord:
                     ExternalInput(run_id=str(x["run_id"]), repo=(str(x["repo"]) if x.get("repo") else None))
                     for x in r.get("after_external", ())
                 ),
+                held_on=str(r.get("held_on", "")),
             )
             for r in data.get("runs", ())
         )
@@ -647,6 +650,56 @@ def after_edges(slices: Sequence[AskSlice]) -> dict[int, tuple[int, ...]]:
     return edges
 
 
+_OUT_OF_FAN_OUT = ", which is not in this fan-out"
+_BLOCKED_BY_PREFIX = "blocked_by "
+
+
+class HoldReason(str):
+    """A hold-reason string equal to its plain text that also carries ``held_on`` (the out-of-fan-out blocker id)
+    or ``via`` (the in-fan-out held item id a chained hold follows)."""
+
+    held_on: str
+    via: str
+
+    def __new__(cls, text: str, held_on: str = "", via: str = "") -> "HoldReason":
+        obj = super().__new__(cls, text)
+        obj.held_on = held_on
+        obj.via = via
+        return obj
+
+
+def held_on_of(hold_reason: Any) -> str:
+    """The out-of-fan-out blocker id of a hold reason: ``held_on`` when it carries one, else the id parsed from
+    the ``blocked_by X, which is not in this fan-out`` text; ``""`` for any other reason (an in-fan-out hold)."""
+    carried = getattr(hold_reason, "held_on", "")
+    if carried:
+        return carried
+    text = hold_reason if isinstance(hold_reason, str) else ""
+    if text.startswith(_BLOCKED_BY_PREFIX) and text.endswith(_OUT_OF_FAN_OUT):
+        return text[len(_BLOCKED_BY_PREFIX):-len(_OUT_OF_FAN_OUT)]
+    return ""
+
+
+def held_blocker(ident: str) -> dict:
+    """The typed blocker ``blocker_check.evaluate`` / ``held.hold`` take for the out-of-fan-out id ``ident``."""
+    return {"kind": "run_landed", "ref": ident}
+
+
+def held_blocker_landed(root: Any, run: SiblingRun) -> bool:
+    """True when ``run`` is held on an out-of-fan-out blocker whose ``run_landed`` blocker has cleared.
+
+    Reads ``run.held_on``, else the id in ``run.hold_reason`` (a record minted before ``held_on``). A run not
+    held, held on an in-fan-out blocker, or whose blocker is pending or dead reads False. No git spawn."""
+    if run.status != STATUS_HELD:
+        return False
+    ident = run.held_on or held_on_of(run.hold_reason)
+    if not ident:
+        return False
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
+    return blocker_check.evaluate(Path(root), held_blocker(ident)).cleared
+
+
 def blocked_by_edges(
     ids: Sequence[Sequence[str]],
     blocked_by: Sequence[Sequence[str]],
@@ -687,9 +740,9 @@ def blocked_by_edges(
     for i in order:
         for b in blocked_by[i]:
             if b not in owner:
-                holds[i] = f"blocked_by {b}, which is not in this fan-out"
+                holds[i] = HoldReason(f"blocked_by {b}{_OUT_OF_FAN_OUT}", held_on=b)
             elif owner[b] in holds:
-                holds[i] = f"blocked_by {b}, which is held"
+                holds[i] = HoldReason(f"blocked_by {b}, which is held", via=b)
             else:
                 continue
             break

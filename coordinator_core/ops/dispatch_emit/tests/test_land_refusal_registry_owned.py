@@ -13,7 +13,7 @@ QUEUE_FILE = (
     Path(__file__).resolve().parents[4] / "state/bug-queue/2026-11-18-land-refusal-engine-bug-owners.yaml"
 )
 ROWS = {row["id"]: row for row in yaml.safe_load(QUEUE_FILE.read_text(encoding="utf-8"))["rows"]}
-PREFIX = "claude-klabauter:"
+PREFIX = "agent-klabauter:"
 BUGS = sorted(reg.engine_bugs().items())
 
 

@@ -22,6 +22,14 @@ BOUND = staged_stall.STAGED_STALL_BOUND_SECS
 RUN = "ask-20261123T010000-aaaaaa"
 
 
+
+@pytest.fixture(autouse=True)
+def _no_epochs(monkeypatch: pytest.MonkeyPatch) -> None:
+    # trap: fixture `.git` dirs and session journals are born at test time, after the stamped run activity;
+    # the epoch gate would skip every run.
+    monkeypatch.setattr(staged_stall, "checkout_epoch", lambda repo_root: None)
+    monkeypatch.setattr(staged_stall, "session_epoch", lambda stage: None)
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     path = tmp_path / "served"
@@ -138,3 +146,14 @@ def test_mark_resumed_still_drops_the_live_index_row(repo: Path, monkeypatch: py
     rdir = _halted_run(repo)
     assert halted_run.mark_resumed(rdir) is True
     assert dropped
+
+
+def test_a_peer_runs_live_journal_does_not_retract_this_runs_halt(repo: Path, sessions: Path) -> None:
+    rdir = _halted_run(repo)
+    wf = sessions / "sess-B" / "subagents" / "workflows" / "wf_peer"
+    wf.mkdir(parents=True)
+    peer = {"type": "result", "result": {"run_id": "ask-20261123T020000-bbbbbb"}}
+    (wf /"journal.jsonl").write_text(json.dumps(peer) + "\n", encoding="utf-8")
+    before = (rdir / halted_run.HALTED_FILE).read_bytes()
+    assert _call(repo) == {"ok": False, "run_id": RUN, "reason": "driver-not-live"}
+    assert (rdir / halted_run.HALTED_FILE).read_bytes() == before

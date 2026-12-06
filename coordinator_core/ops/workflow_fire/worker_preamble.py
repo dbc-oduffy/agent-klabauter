@@ -27,7 +27,7 @@ SIZING_USAGE = (
     "fill the command above exactly as written and run it once."
 )
 
-WORKER_BACKENDS = ("codex", "agy", "grok", "mistral")
+WORKER_BACKENDS = ("codex", "agy", "grok", "mistral", "muse")
 _PORTABLE_MODULE = re.compile(r"(?<![\w./\\-])python(?:3(?:\.\d+)?)?[ \t]+-m[ \t]+(coordinator_core(?:\.[A-Za-z_]\w*)+)")
 # A bare interpreter argv0 running `-m <other module>`, `-c`, or a script path: the shapes the module regex
 # leaves behind (`python -m pytest`, `python coordinator/bin/x.py`). Prose naming the word stays unmatched.
@@ -94,6 +94,8 @@ def _absent_argv0(match: re.Match) -> bool:
 def needs_binding(text: str) -> bool:
     """True when `text` carries a portable engine command, or a bare `python`/`python3` argv0 this host lacks
     (Linux with only `python3`: the bare word is `command not found`). In-process: no spawn."""
+    if "python" not in text and "pytest" not in text:
+        return False
     return bool(_PORTABLE_MODULE.search(text) or _BARE_PYTEST.search(text)) or any(_absent_argv0(m) for m in _BARE_ARGV0.finditer(text))
 
 

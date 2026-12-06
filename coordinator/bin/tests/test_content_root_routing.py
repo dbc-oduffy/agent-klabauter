@@ -1,9 +1,9 @@
 """test_content_root_routing.py — C1 routing tests for content_root() + central writes.
 
 Tests (AC1, AC2 from gate2-w23-state-seam-caller-switch.md):
-  AC1-pos   content_root() returns the REPO_DOE_CLAUDE env override when set.
+  AC1-pos   content_root() returns the REPO_CONTENT_ROOT env override when set.
   AC1-pos   coordinator-lesson-promote._outbox_root() resolves under $(content_root)/state/lessons-outbox.
-  AC1-pos   coordinator-queue-append._output_path() central branch resolves under the claude-klabauter data home.
+  AC1-pos   coordinator-queue-append._output_path() central branch resolves under the agent-klabauter data home.
   AC2-cold  coordinator-lesson-promote invoked cold (no registered content root, no env override):
               WARN to stderr, non-zero exit, no file written anywhere.
   AC2-cold  coordinator-queue-append invoked cold (no registered content root, no env override):
@@ -55,11 +55,10 @@ import coordinator_registry as _reg  # noqa: E402
 from coordinator_core.content_root import (  # noqa: E402
     CONTENT_ROOT_KEY,
     POINTER_NAME,
-    _LEGACY_KEY,  # private-name-ok: compat-fallback
     _LEGACY_POINTER,  # private-name-ok: compat-fallback
 )
 
-_ROOT_KEYS = (CONTENT_ROOT_KEY, _LEGACY_KEY)
+_ROOT_KEYS = (CONTENT_ROOT_KEY,)
 
 
 def _load_cli(path: Path, module_name: str):
@@ -136,7 +135,7 @@ def test_content_root_returns_env_override(tmp_path):
     """content_root() trusts the env override as-is (§4b idempotency parity)."""
     fake_root = "/fake/content-root"
     with unittest.mock.patch.dict(
-        os.environ, _isolated_env(tmp_path, REPO_DOE_CLAUDE=fake_root), clear=True
+        os.environ, _isolated_env(tmp_path, REPO_CONTENT_ROOT=fake_root), clear=True
     ):
         result = _reg.content_root()
     assert result == fake_root
@@ -146,7 +145,7 @@ def test_content_root_strips_empty_env(tmp_path):
     """content_root() ignores an empty override (empty string is not a valid override)."""
     with (
         unittest.mock.patch.dict(
-            os.environ, _isolated_env(tmp_path, REPO_DOE_CLAUDE=""), clear=True
+            os.environ, _isolated_env(tmp_path, REPO_CONTENT_ROOT=""), clear=True
         ),
         unittest.mock.patch.object(_reg, "_registry_machine_local_get", return_value="/ml/root"),
     ):
@@ -182,7 +181,7 @@ def test_outbox_root_under_content_state(tmp_path):
     """_outbox_root() returns $(content_root)/state/lessons-outbox when the override is set."""
     fake_content = "/fake/content"
     with unittest.mock.patch.dict(
-        os.environ, _isolated_env(tmp_path, REPO_DOE_CLAUDE=fake_content), clear=True
+        os.environ, _isolated_env(tmp_path, REPO_CONTENT_ROOT=fake_content), clear=True
     ):
         result = _lesson_cli._outbox_root()
     assert result == os.path.join(fake_content, "state", "lessons-outbox")
@@ -212,8 +211,8 @@ def test_outbox_root_raises_content_root_unresolvable(tmp_path):
             raise AssertionError("expected _DoeUnresolvable to be raised")
 
 
-def test_central_improvement_queue_under_claude_klabauter():
-    """Central improvement-queue path lands under $(claude_klabauter_root)/state/improvement-queue.
+def test_central_improvement_queue_under_agent_klabauter():
+    """Central improvement-queue path lands under $(agent_klabauter_root)/state/improvement-queue.
 
     Rewired (DR-236, 2026-07-25): this test originally asserted content-root routing per
     the [coordinator-content-repo] docs/plans/2026-07-06-gate2-w23-state-seam-caller-switch.md
@@ -221,39 +220,39 @@ def test_central_improvement_queue_under_claude_klabauter():
     its own C3 HELD with recorded disk proof the flip never took effect). The CLI's
     OWN current source (`coordinator-queue-append`'s `_output_path`, negative-spec
     docstring) confirms central-scope improvement-queue writes route to
-    `_claude_klabauter_data_home()` unconditionally, per coordinator-content-repo coordinator/docs/wiki/hook-best-practices/state-placement-law.md § Taxonomy
+    `_agent_klabauter_data_home()` unconditionally, per coordinator-content-repo coordinator/docs/wiki/hook-best-practices/state-placement-law.md § Taxonomy
     "Central/global state" and `docs/decisions/DR-236-state-is-disk-truth-workstate-store-is-pro.md`
-    (state/ is claude-klabauter's own disk-truth custody). Only coordinator-lesson-promote's
+    (state/ is agent-klabauter's own disk-truth custody). Only coordinator-lesson-promote's
     lessons-outbox central write genuinely routes to the content root (see
     test_outbox_root_under_content_state above) — the two central-state schemas route to
     different owners, and this test previously conflated them.
     """
-    fake_claude_klabauter = "/fake/claude-klabauter"
-    with unittest.mock.patch.object(_queue_cli, "_claude_klabauter_data_home", return_value=fake_claude_klabauter):
+    fake_agent_klabauter = "/fake/agent-klabauter"
+    with unittest.mock.patch.object(_queue_cli, "_agent_klabauter_data_home", return_value=fake_agent_klabauter):
         result = _queue_cli._output_path(
             "improvement-queue", "My improvement", queue_scope="central"
         )
-    assert result.startswith(os.path.join(fake_claude_klabauter, "state", "improvement-queue")), (
-        f"Expected path under {fake_claude_klabauter}/state/improvement-queue, got: {result}"
+    assert result.startswith(os.path.join(fake_agent_klabauter, "state", "improvement-queue")), (
+        f"Expected path under {fake_agent_klabauter}/state/improvement-queue, got: {result}"
     )
 
 
-def test_central_scope_raises_claude_klabauter_unresolvable():
-    """_output_path() central branch raises _ClaudeKlabauterUnresolvable when claude_klabauter_root() cannot resolve.
+def test_central_scope_raises_agent_klabauter_unresolvable():
+    """_output_path() central branch raises _AgentKlabauterUnresolvable when agent_klabauter_root() cannot resolve.
 
-    Rewired (DR-236, 2026-07-25): see test_central_improvement_queue_under_claude_klabauter's
-    docstring — central-scope improvement-queue routes to the claude-klabauter data home (via
-    `_claude_klabauter_data_home()`, which returns None rather than raising), not the content root;
-    the CLI raises its own `_ClaudeKlabauterUnresolvable` when `_claude_klabauter_data_home()` returns
+    Rewired (DR-236, 2026-07-25): see test_central_improvement_queue_under_agent_klabauter's
+    docstring — central-scope improvement-queue routes to the agent-klabauter data home (via
+    `_agent_klabauter_data_home()`, which returns None rather than raising), not the content root;
+    the CLI raises its own `_AgentKlabauterUnresolvable` when `_agent_klabauter_data_home()` returns
     None, not `_reg._DoeUnresolvable`.
     """
-    with unittest.mock.patch.object(_queue_cli, "_claude_klabauter_data_home", return_value=None):
+    with unittest.mock.patch.object(_queue_cli, "_agent_klabauter_data_home", return_value=None):
         try:
             _queue_cli._output_path("improvement-queue", "title", queue_scope="central")
-        except _queue_cli._ClaudeKlabauterUnresolvable:
+        except _queue_cli._AgentKlabauterUnresolvable:
             pass
         else:
-            raise AssertionError("expected _ClaudeKlabauterUnresolvable to be raised")
+            raise AssertionError("expected _AgentKlabauterUnresolvable to be raised")
 
 
 def test_project_scope_unaffected(tmp_path):
@@ -301,7 +300,7 @@ def _make_cold_env(tmpdir: str) -> dict[str, str]:
     and flat-layout probes, and the in-process registry.toml read, all at
     once — no per-rung monkeypatch needed for these four.
 
-    The env overrides and CLAUDE_KLABAUTER_ROOT are intentionally absent from the returned dict.
+    The env overrides and AGENT_KLABAUTER_ROOT are intentionally absent from the returned dict.
     Pass this as `os.environ` replacement so no parent-env leakage occurs.
     MACHINE_LOCAL_IMPL is the test-isolation knob shared by coordinator_registry
     (_registry_machine_local_get) and both CLIs, so one stub covers all callers
@@ -348,9 +347,9 @@ def _resolvable_lessons_outbox() -> str | None:
         return None
 
 
-def _resolvable_claude_klabauter_improvement_queue() -> str | None:
+def _resolvable_agent_klabauter_improvement_queue() -> str | None:
     try:
-        root = _queue_cli._claude_klabauter_root()
+        root = _queue_cli._agent_klabauter_root()
     except Exception:
         return None
     return os.path.join(root, "state", "improvement-queue") if root else None
@@ -389,9 +388,9 @@ _MINIMAL_LESSON_ARGV = [
 _COLD_REMEDIATION_TOKENS = (
     "content root",
     "content_root",
-    "REPO_DOE_CLAUDE",
-    "claude_klabauter",
-    "claude-klabauter",
+    "REPO_CONTENT_ROOT",
+    "agent_klabauter",
+    "agent-klabauter",
     "engine root",
 )
 
@@ -456,7 +455,7 @@ def test_lesson_promote_cold_warn_to_stderr(tmp_path):
     the dispatch engine root resolvable) now hits the engine-root gate
     (`require_dispatch_engine_on_path()`, called at the top of `main()`)
     BEFORE `_outbox_root()`'s own content-root check is ever reached, so the
-    WARN this produces may name claude-klabauter's own unresolvable-root
+    WARN this produces may name agent-klabauter's own unresolvable-root
     remediation rather than the content root. Both are legitimate "cold"
     causes; this assertion checks the WARN names ONE resolvable-root
     remediation, not a specific one (AC2-cold contract: WARN + non-zero exit
@@ -465,7 +464,7 @@ def test_lesson_promote_cold_warn_to_stderr(tmp_path):
     _, err = _run_cold_lesson(str(tmp_path))
     assert "warn:" in err, "cold-path must emit 'warn:' to stderr"
     assert _names_a_remediation(err), (
-        "cold-path WARN must name a real remediation (content root or claude-klabauter root)"
+        "cold-path WARN must name a real remediation (content root or agent-klabauter root)"
     )
 
 
@@ -515,8 +514,8 @@ def _run_cold_queue(tmpdir: str, *, meta_repo_cwd: bool = False) -> str:
             _queue_cli, "_cc_route", side_effect=fake_route
         ),
         unittest.mock.patch.object(
-            _queue_cli, "_claude_klabauter_data_home",
-            side_effect=(lambda: None) if meta_repo_cwd else _queue_cli._claude_klabauter_data_home,
+            _queue_cli, "_agent_klabauter_data_home",
+            side_effect=(lambda: None) if meta_repo_cwd else _queue_cli._agent_klabauter_data_home,
         ),
         unittest.mock.patch.object(
             _queue_cli, "_claude_home",
@@ -554,9 +553,9 @@ def test_queue_append_cold_warn_to_stderr(tmp_path):
     """Cold central invocation: WARN message on stderr (engine root unresolvable).
 
     Rewired (DR-236, 2026-07-25): queue-append's central-scope write routes to
-    the engine root, not the content root — see test_central_improvement_queue_under_claude_klabauter's
+    the engine root, not the content root — see test_central_improvement_queue_under_agent_klabauter's
     docstring above. The CLI's own WARN text confirms this: "the engine root
-    unresolvable — skipping central write: ...". The prefix said CLAUDE_KLABAUTER_ROOT
+    unresolvable — skipping central write: ...". The prefix said AGENT_KLABAUTER_ROOT
     until the engine-root rename (C16/DR-344) retired that variable name from
     operator-facing prose (54e4b87c0, 2fd1b988f).
     """
@@ -567,7 +566,7 @@ def test_queue_append_cold_warn_to_stderr(tmp_path):
 
 
 def test_queue_append_cold_no_file_written(tmp_path):
-    real_queue = _resolvable_claude_klabauter_improvement_queue()
+    real_queue = _resolvable_agent_klabauter_improvement_queue()
     _, before_names = _snapshot_dir(real_queue)
     _run_cold_queue(str(tmp_path))
     written = list(tmp_path.rglob("*.yaml"))
@@ -705,7 +704,7 @@ def test_queue_append_native_skip_warns_engine_root():
     root, not the content root (the fixture's own `reason` string is
     test-authored filler text passed through verbatim by the native op's skip
     envelope — it does not shape the CLI's own WARN prefix). The prefix said
-    CLAUDE_KLABAUTER_ROOT until the engine-root rename (C16/DR-344) retired that
+    AGENT_KLABAUTER_ROOT until the engine-root rename (C16/DR-344) retired that
     variable name from operator-facing prose (54e4b87c0, 2fd1b988f).
     """
     err = _run_native_skip_queue()

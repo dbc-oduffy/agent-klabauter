@@ -134,7 +134,7 @@ def test_require_colocated_engine_on_path_reports_its_own_returned_root(
 ):
     root = tmp_path / "engine-root-c"
     root.mkdir()
-    monkeypatch.setattr(_mod, "resolve_colocated_claude_klabauter_root", lambda script_file: str(root))
+    monkeypatch.setattr(_mod, "resolve_colocated_agent_klabauter_root", lambda script_file: str(root))
     calls = _record_calls(monkeypatch)
 
     returned = _mod.require_colocated_engine_on_path("irrelevant.py")
@@ -148,7 +148,7 @@ def test_require_dispatch_engine_on_path_reports_its_own_returned_root(
 ):
     root = tmp_path / "engine-root-d"
     root.mkdir()
-    monkeypatch.setattr(_mod, "_resolve_claude_klabauter_root", lambda: str(root))
+    monkeypatch.setattr(_mod, "_resolve_agent_klabauter_root", lambda: str(root))
     calls = _record_calls(monkeypatch)
 
     returned = _mod.require_dispatch_engine_on_path()
@@ -173,7 +173,7 @@ def test_require_dispatch_engine_on_path_traces_to_the_dispatch_resolver_not_loc
     monkeypatch, tmp_path, clean_sys_path
 ):
     """AC12's named case: `require_dispatch_engine_on_path` must report the
-    root from `_resolve_claude_klabauter_root` (dispatch axis), never from
+    root from `_resolve_agent_klabauter_root` (dispatch axis), never from
     `resolve_engine_root` (locator axis) — the two ladders can return
     different roots on a conformant box (see `require_dispatch_engine_on_path`'s
     own docstring). Both resolvers are patched to distinct sentinel strings so
@@ -183,7 +183,7 @@ def test_require_dispatch_engine_on_path_traces_to_the_dispatch_resolver_not_loc
     Path(dispatch_sentinel).mkdir()
     Path(locator_sentinel).mkdir()
 
-    monkeypatch.setattr(_mod, "_resolve_claude_klabauter_root", lambda: dispatch_sentinel)
+    monkeypatch.setattr(_mod, "_resolve_agent_klabauter_root", lambda: dispatch_sentinel)
     monkeypatch.setattr(_mod, "resolve_engine_root", lambda script_file: locator_sentinel)
     calls = _record_calls(monkeypatch)
 
@@ -207,10 +207,10 @@ def test_require_dispatch_engine_on_path_traces_to_the_dispatch_resolver_not_loc
         ("require_engine_on_path", "resolve_engine_root", {"script_file": "x.py"}),
         (
             "require_colocated_engine_on_path",
-            "resolve_colocated_claude_klabauter_root",
+            "resolve_colocated_agent_klabauter_root",
             {"script_file": "x.py"},
         ),
-        ("require_dispatch_engine_on_path", "_resolve_claude_klabauter_root", {}),
+        ("require_dispatch_engine_on_path", "_resolve_agent_klabauter_root", {}),
     ],
 )
 def test_wrapper_return_value_is_still_root_unchanged(
@@ -218,7 +218,7 @@ def test_wrapper_return_value_is_still_root_unchanged(
 ):
     root = tmp_path / f"root-for-{wrapper_name}"
     root.mkdir()
-    if resolver_name in ("resolve_engine_root", "resolve_colocated_claude_klabauter_root"):
+    if resolver_name in ("resolve_engine_root", "resolve_colocated_agent_klabauter_root"):
         monkeypatch.setattr(_mod, resolver_name, lambda script_file, _r=str(root): _r)
     else:
         monkeypatch.setattr(_mod, resolver_name, lambda _r=str(root): _r)
@@ -332,7 +332,7 @@ def test_wrapper_does_not_import_the_engine_when_it_was_not_already_imported(
     root = tmp_path / f"unimported-{wrapper_name}"
     root.mkdir()
     monkeypatch.setattr(_mod, "resolve_engine_root", lambda script_file: str(root))
-    monkeypatch.setattr(_mod, "resolve_colocated_claude_klabauter_root", lambda script_file: str(root))
+    monkeypatch.setattr(_mod, "resolve_colocated_agent_klabauter_root", lambda script_file: str(root))
 
     getattr(_mod, wrapper_name)("irrelevant.py")
 
@@ -385,10 +385,10 @@ def _raising_provenance_against(*, root):
         ("require_engine_on_path", "resolve_engine_root", {"script_file": "x.py"}),
         (
             "require_colocated_engine_on_path",
-            "resolve_colocated_claude_klabauter_root",
+            "resolve_colocated_agent_klabauter_root",
             {"script_file": "x.py"},
         ),
-        ("require_dispatch_engine_on_path", "_resolve_claude_klabauter_root", {}),
+        ("require_dispatch_engine_on_path", "_resolve_agent_klabauter_root", {}),
     ],
 )
 def test_wrapper_survives_a_raising_provenance_against(
@@ -396,7 +396,7 @@ def test_wrapper_survives_a_raising_provenance_against(
 ):
     root = tmp_path / f"survives-{wrapper_name}"
     root.mkdir()
-    if resolver_name in ("resolve_engine_root", "resolve_colocated_claude_klabauter_root"):
+    if resolver_name in ("resolve_engine_root", "resolve_colocated_agent_klabauter_root"):
         monkeypatch.setattr(_mod, resolver_name, lambda script_file, _r=str(root): _r)
     else:
         monkeypatch.setattr(_mod, resolver_name, lambda _r=str(root): _r)
@@ -467,7 +467,7 @@ def test_seam_present_report_call_site_adds_no_new_sys_path_mutation():
     """`_seam_present` legitimately mutates `sys.path` for its find_spec probe
     (inject/remove around the probe) — that is pre-existing and out of this
     guard's scope. This asserts the reporting CALL itself
-    (`_report_provenance("_seam_present", claude_klabauter_root, "dispatch")`) sits
+    (`_report_provenance("_seam_present", agent_klabauter_root, "dispatch")`) sits
     AFTER the probe's own `finally` cleanup, i.e. is not nested inside the
     inject/remove `try`/`finally` block, so reporting cannot re-mutate
     `sys.path` on the caller's behalf."""
@@ -595,13 +595,13 @@ def test_report_provenance_never_writes_into_an_unrelated_process_cwd(
 
 
 def test_publish_time_rename_transform_call_site_still_exists():
-    """(b) the `_resolve_claude_klabauter_root` → `_resolve_claude_klabauter_root`
+    """(b) the `_resolve_agent_klabauter_root` → `_resolve_agent_klabauter_root`
     publish-time rename transform's call site (the dual-export alias line)
     still exists — the mirror transform relies on finding this exact
     assignment to rewrite on the way out to a published tree."""
     source = inspect.getsource(_mod)
-    assert "_resolve_claude_klabauter_root = _resolve_claude_klabauter_root" in source, (
+    assert "_resolve_agent_klabauter_root = _resolve_agent_klabauter_root" in source, (
         "the publish-time rename transform's dual-export alias "
-        "(_resolve_claude_klabauter_root = _resolve_claude_klabauter_root) must still "
+        "(_resolve_agent_klabauter_root = _resolve_agent_klabauter_root) must still "
         "exist verbatim as a call/assignment site in cc_invoke.py"
     )

@@ -12,7 +12,7 @@ over-clears something it should not -- a fixture only ever catches a failure mod
 someone already imagined. This module is the oracle for that gap (AC27/C12 GATE): it
 loads gate_eval.py exactly as it existed immediately before C4 and immediately after
 C7 landed, runs BOTH over the IDENTICAL live+archived data for every `awaiting_gate`
-baton in coordinator-content-repo, claude-klabauter, example-cockpit-repo, example-retrieval-repo, and
+baton in coordinator-content-repo, agent-klabauter, example-cockpit-repo, example-retrieval-repo, and
 Example-market-data-repo, and reports every verdict delta for human attribution against
 the four named widenings.
 
@@ -99,8 +99,8 @@ from coordinator_core.reconcile.handoff_corpus import (  # noqa: E402
 )
 
 REPO_KEYS: Tuple[Tuple[str, str], ...] = (
-    ("repos.content_root", "coordinator-content-repo"),
-    ("repos.claude_klabauter", "claude-klabauter"),
+    ("repos.content_root", "DoE-claude"),
+    ("repos.agent_klabauter", "agent-klabauter"),
     ("repos.project_opticon", "example-cockpit-repo"),
     ("repos.project_rag", "project-rag"),
     ("repos.market_intelligence", "example-market-data-repo"),
@@ -136,7 +136,7 @@ CORPUS_AXIS_EVALUATOR_SHA = POST_C7_SHA
 _CORPUS_TREE_ROOTS: Tuple[str, ...] = ("state/handoffs", "archive/handoffs", "archive/completed")
 
 
-def _load_gate_eval_at(claude_klabauter_root: Path, sha: str, module_name: str) -> types.ModuleType:
+def _load_gate_eval_at(agent_klabauter_root: Path, sha: str, module_name: str) -> types.ModuleType:
     """Load coordinator_core/reconcile/gate_eval.py as it existed at `sha` as an
     independent in-memory module -- never checked out, never written to disk.
 
@@ -148,7 +148,7 @@ def _load_gate_eval_at(claude_klabauter_root: Path, sha: str, module_name: str) 
     from coordinator_core.win_portability import no_console_creationflags
 
     source = subprocess.run(
-        ["git", "-C", str(claude_klabauter_root), "show", f"{sha}:coordinator_core/reconcile/gate_eval.py"],
+        ["git", "-C", str(agent_klabauter_root), "show", f"{sha}:coordinator_core/reconcile/gate_eval.py"],
         check=True, capture_output=True, text=True,
         **no_console_creationflags(),
     ).stdout
@@ -172,7 +172,7 @@ _GATE_EVAL_TRANSITIVE_IMPORT_PATHS: Tuple[str, ...] = (
 
 
 def _check_transitive_import_isolation(
-    claude_klabauter_root: Path, pre_sha: str, post_sha: str,
+    agent_klabauter_root: Path, pre_sha: str, post_sha: str,
 ) -> List[str]:
     """Detect (never silently assume) whether a module `gate_eval.py` imports
     has changed shape between `pre_sha` and `post_sha`.
@@ -192,7 +192,7 @@ def _check_transitive_import_isolation(
     objects = [f"{pre_sha}:{p}" for p in _GATE_EVAL_TRANSITIVE_IMPORT_PATHS] + [
         f"{post_sha}:{p}" for p in _GATE_EVAL_TRANSITIVE_IMPORT_PATHS
     ]
-    resolved = cat_file_batch_objects(claude_klabauter_root, objects)
+    resolved = cat_file_batch_objects(agent_klabauter_root, objects)
     n = len(_GATE_EVAL_TRANSITIVE_IMPORT_PATHS)
     for i, rel_path in enumerate(_GATE_EVAL_TRANSITIVE_IMPORT_PATHS):
         pre_source = resolved.get(objects[i])

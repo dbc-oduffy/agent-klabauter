@@ -74,7 +74,7 @@ the prose reason; this script never does.
 
 Negative-spec: this module performs no writes. It reads frontmatter, shells out to
 read-only `git`/`rg` subprocesses, and stats the filesystem — it never mutates repo
-state or forms a durable store (claude-klabauter's store-less invariant holds).
+state or forms a durable store (agent-klabauter's store-less invariant holds).
 
 Spec backlink: pln-distill-ceremony-mechanical-su-1bcb38 § C3
 """

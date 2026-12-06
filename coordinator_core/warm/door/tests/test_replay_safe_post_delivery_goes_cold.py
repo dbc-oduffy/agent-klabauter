@@ -34,8 +34,9 @@ _NAME = "consolidate-assemble"
 
 
 class _PeerDeathServer:
-    def __init__(self, sock_path: Path) -> None:
+    def __init__(self, sock_path: Path, reply: bytes | None = None) -> None:
         self._path = sock_path
+        self._reply = reply
         self.request = b""
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._sock.bind(str(sock_path))
@@ -52,6 +53,8 @@ class _PeerDeathServer:
                 if not chunk:
                     return
                 self.request += chunk
+            if self._reply is not None:
+                conn.sendall(self._reply)
         except OSError:
             pass
         finally:
@@ -107,7 +110,7 @@ def door_named(tmp_path: Path) -> Path:
     return named
 
 
-def _run(door: Path, root: Path, runtime_base: Path, *args: str):
+def _run(door: Path, root: Path, runtime_base: Path, *args: str, reply: bytes | None = None):
     from coordinator_core.warm import breadcrumb, election, skew
 
     env = dict(os.environ)
@@ -125,7 +128,7 @@ def _run(door: Path, root: Path, runtime_base: Path, *args: str):
     sock_path.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(sock_path.parent, 0o700)
     os.chmod(sock_path.parent.parent, 0o755)
-    server = _PeerDeathServer(sock_path)
+    server = _PeerDeathServer(sock_path, reply)
     try:
         proc = subprocess.run(
             [str(door), *args], capture_output=True, text=True, env=env, timeout=60,
@@ -154,3 +157,35 @@ def test_other_subcommand_still_refuses_after_delivery(tmp_path, runtime_base, d
     assert "-32004" in proc.stdout
     assert proc.returncode != _COLD_EXIT
     assert "replay-safe" not in proc.stderr
+
+
+_NOT_STARTED_LINE = (
+    '{"jsonrpc":"2.0","id":1,"error":'
+    '{"code":-32010,"message":"pool saturated","data":{"phase":"queued"}}}'
+)
+
+
+def test_replay_safe_subcommand_with_32010_runs_cold_once(tmp_path, runtime_base, door_named):
+    root = _stub_engine_root(tmp_path / "e3")
+    proc, server = _run(
+        door_named, root, runtime_base, "brief", reply=(_NOT_STARTED_LINE + "\n").encode("utf-8")
+    )
+    assert b'"invoke.from_argv"' in server.request
+    assert _MARKER in proc.stdout
+    assert proc.returncode == _COLD_EXIT
+    assert "re-running cold once (replay-safe)" in proc.stderr
+
+
+def test_other_subcommand_with_32010_gets_the_line_verbatim_and_no_cold_run(
+    tmp_path, runtime_base, door_named
+):
+    root = _stub_engine_root(tmp_path / "e4")
+    proc, server = _run(
+        door_named, root, runtime_base, "apply", reply=(_NOT_STARTED_LINE + "\n").encode("utf-8")
+    )
+    assert b'"invoke.from_argv"' in server.request
+    assert proc.stdout == _NOT_STARTED_LINE + "\n"
+    assert _MARKER not in proc.stdout
+    assert proc.returncode == 1
+    assert "replay-safe" not in proc.stderr
+    assert "-32004" not in proc.stdout

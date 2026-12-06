@@ -43,6 +43,8 @@ def settings_home(tmp_path, monkeypatch):
     home = tmp_path / "settings-home"
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
     monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path / "warm-runtime"))
+    monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
     return home
 
 
@@ -87,6 +89,27 @@ def test_no_engine_root_is_open_degraded(host):
         answer, state = hg.guard(host, CODEX_PAYLOAD, root)
         assert state == "degraded"
         assert_open(host, answer)
+
+
+def test_a_removed_engine_root_falls_through_to_the_registry(tmp_path, monkeypatch, settings_home):
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    (settings_home / "machine-local").mkdir(parents=True)
+    (settings_home / "machine-local" / "registry.local.toml").write_text(
+        f'"repos.agent_klabauter" = "{engine.as_posix()}"\n')
+    seen = []
+    monkeypatch.setattr(hg, "_load_shim", lambda root: seen.append(root) or types.SimpleNamespace(run=lambda h, t: {}))
+    hg.guard("codex", CODEX_PAYLOAD, str(tmp_path / "removed"))
+    hg.guard("codex", CODEX_PAYLOAD, None)
+    assert seen == [str(engine), str(engine)]
+    assert degrade_records(settings_home) == []
+
+
+def test_an_unresolvable_engine_degrades_naming_the_registry_key(tmp_path, settings_home):
+    answer, state = hg.guard("codex", CODEX_PAYLOAD, str(tmp_path / "removed"))
+    assert state == "degraded"
+    [record] = degrade_records(settings_home)
+    assert record["cause"] == "no_engine_root" and "repos.agent_klabauter" in record["engine_root_error"]
 
 
 @pytest.mark.parametrize("host", ["agy", "codex"])
@@ -414,7 +437,7 @@ def _real_engine_root():
     try:
         sys.path.insert(0, str(BIN.parent / "hooks" / "scripts"))
         import _engine_root
-        root, _kind, _prov = _engine_root.resolve_claude_klabauter_root_with_provenance()
+        root, _kind, _prov = _engine_root.resolve_agent_klabauter_root_with_provenance()
         root = Path(root)
         return str(root) if (root / "coordinator_core" / "host_hooks" / "codex_adapter.py").is_file() else None
     except Exception:
@@ -424,7 +447,7 @@ def _real_engine_root():
 def test_real_codex_adapter_renders_nested_deny():
     root = _real_engine_root()
     if root is None:
-        pytest.skip("engine root unresolvable: published claude-klabauter not found")
+        pytest.skip("engine root unresolvable: published agent-klabauter not found")
     payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s",
                           "cwd": root, "tool_input": {"command": "p4 submit -d x"}})
     answer, state = hg.guard("codex", payload, root, budget_secs=5.0)
@@ -564,6 +587,52 @@ def test_grok_deny_passes_through_as_engine(tmp_path, monkeypatch):
 def test_grok_invalid_engine_answer_degrades_to_neutral(tmp_path, monkeypatch):
     stub_shim(monkeypatch, {"decision": "deny"})
     assert hg.guard("grok", GROK_PAYLOAD, str(tmp_path)) == ({}, "degraded")
+
+
+MISTRAL_DENY = {"decision": "deny", "reason": "no"}
+MISTRAL_ALLOW = {"decision": "allow", "reason": "advisory text"}
+
+
+def test_muse_and_mistral_neutral_agree_with_contract(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO))
+    from coordinator_core.host_hooks import contract
+    for host in ("muse", "mistral"):
+        assert hg._neutral(host) == {} == contract.neutral_fallback(host)
+        assert host in contract.HOSTS
+
+
+@pytest.mark.parametrize("answer", [{}, GROK_DENY, GROK_ALLOW_ADVISORY])
+def test_muse_valid_answer_shapes(answer):
+    assert hg._valid_answer("muse", answer) is True
+
+
+@pytest.mark.parametrize("answer", [MISTRAL_DENY, MISTRAL_ALLOW, {}])
+def test_mistral_valid_answer_shapes(answer):
+    assert hg._valid_answer("mistral", answer) is True
+
+
+@pytest.mark.parametrize("answer", [{"decision": "ask"}, {"x": 1}, GROK_DENY, []])
+def test_mistral_invalid_answer_shapes(answer):
+    assert hg._valid_answer("mistral", answer) is False
+
+
+@pytest.mark.parametrize("host,answer", [("muse", GROK_ALLOW_ADVISORY), ("muse", {}),
+                                         ("mistral", MISTRAL_ALLOW), ("mistral", {})])
+def test_muse_and_mistral_advisory_or_neutral_is_neutral_unknown_and_kept_intact(tmp_path, monkeypatch, host, answer):
+    stub_shim(monkeypatch, answer)
+    assert hg.guard(host, GROK_PAYLOAD, str(tmp_path)) == (answer, hg.NEUTRAL_UNKNOWN)
+
+
+@pytest.mark.parametrize("host,deny", [("muse", GROK_DENY), ("mistral", MISTRAL_DENY)])
+def test_muse_and_mistral_deny_passes_through_as_engine(tmp_path, monkeypatch, host, deny):
+    stub_shim(monkeypatch, deny)
+    assert hg.guard(host, GROK_PAYLOAD, str(tmp_path)) == (deny, "engine")
+
+
+@pytest.mark.parametrize("host", ["muse", "mistral"])
+def test_muse_and_mistral_invalid_engine_answer_degrades_to_neutral(tmp_path, monkeypatch, host):
+    stub_shim(monkeypatch, {"decision": "ask"})
+    assert hg.guard(host, GROK_PAYLOAD, str(tmp_path)) == ({}, "degraded")
 
 
 # --- multi-file apply_patch through the real shim, adapter and guard validation ---------------------
@@ -754,6 +823,49 @@ def allow_rows(home):
     return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
 
+_WRITER = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("hg", sys.argv[1])
+hg = importlib.util.module_from_spec(spec); spec.loader.exec_module(hg)
+tag, count = sys.argv[2], int(sys.argv[3])
+pad = "x" * 24000
+for n in range(count):
+    hg._record_degrade("codex", f"{tag}-{n}", 0.5, 0.0, detail={"pad": pad})
+    hg._record_allow("codex", {"route": "warm", "guards_evaluated": [f"{tag}-{n}"], "verdicts": []})
+"""
+
+
+def test_concurrent_hook_processes_append_whole_parseable_records(settings_home):
+    writers, per = 8, 40
+    env = {**__import__("os").environ, "COORDINATOR_SETTINGS_HOME": str(settings_home)}
+    procs = [subprocess.Popen([sys.executable, "-c", _WRITER, str(SCRIPT), f"w{w}", str(per)], env=env)
+             for w in range(writers)]
+    assert [p.wait(timeout=120) for p in procs] == [0] * writers
+    submitted = sorted(f"w{w}-{n}" for w in range(writers) for n in range(per))
+    degrade = (settings_home / "host-hooks" / hg.DEGRADE_LOG_NAME).read_text().splitlines()
+    allow = (settings_home / "host-hooks" / hg.ALLOW_LOG_NAME).read_text().splitlines()
+    assert sorted(json.loads(line)["cause"] for line in degrade) == submitted
+    assert sorted(json.loads(line)["guards_evaluated"][0] for line in allow) == submitted
+
+
+def test_append_record_writes_one_newline_terminated_line_and_never_raises_through_the_recorders(tmp_path, settings_home):
+    target = tmp_path / "log.jsonl"
+    hg._append_record(target, {"a": 1})
+    hg._append_record(target, {"a": 2})
+    assert target.read_bytes() == b'{"a": 1}\n{"a": 2}\n'
+    (settings_home / "host-hooks").mkdir(parents=True)
+    (settings_home / "host-hooks" / hg.DEGRADE_LOG_NAME).mkdir()
+    hg._record_degrade("codex", "x", 0.5, 0.0)
+
+
+def test_append_record_finishes_a_record_the_kernel_wrote_short(tmp_path, monkeypatch):
+    real = hg.os.write
+    monkeypatch.setattr(hg.os, "write", lambda fd, data: real(fd, bytes(data)[:5]))
+    target = tmp_path / "log.jsonl"
+    hg._append_record(target, {"a": "x" * 40})
+    assert json.loads(target.read_bytes()) == {"a": "x" * 40} and target.read_bytes().endswith(b"\n")
+
+
 def stub_shim_with_evaluation(monkeypatch, answer, evaluation):
     monkeypatch.setattr(hg, "_load_shim", lambda root: types.SimpleNamespace(
         run=lambda host, text: answer, take_evaluation=lambda: evaluation))
@@ -864,7 +976,8 @@ def test_a_non_branch_command_stays_neutral_unknown(tmp_path, settings_home, eng
     engine_route("0")
     answer, state = hg.guard("codex", _cold_payload("codex", "Bash", {"command": "git status"}, str(tmp_path)), str(REPO))
     assert (answer, state) == ({}, "neutral-unknown")
-    assert allow_rows(settings_home)[0]["guards_evaluated"] == ["backstop"]
+    evaluated = allow_rows(settings_home)[0]["guards_evaluated"]
+    assert evaluated[0] == "backstop" and BRANCH_GUARD not in evaluated
 
 
 def test_evaluated_allow_guards_are_the_cold_chain_advisory_guards():

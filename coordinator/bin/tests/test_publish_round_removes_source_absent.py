@@ -1,7 +1,7 @@
 """A cold publish round removes mirror files the routed source root deleted, and only those.
 
 The mirror row mirrors a default root and routes `bin` to a second root through a `source_map`
-(the coordinator-claude shape: DoE default root, claude-klabauter routed root). `process_target` is the one
+(the coordinator-claude shape: DoE default root, agent-klabauter routed root). `process_target` is the one
 fake: it stages the payload and reports the destination's tracked orphans as removals, as the
 orphan sweep does. Union, provenance filter, live-source refusal and landing are the real code.
 
@@ -82,13 +82,13 @@ def _write(path: Path, text: str) -> None:
 
 
 class World:
-    """A mirror at `dest`, a default root, and a claude-klabauter-like repo whose `coordinator/` is the routed root."""
+    """A mirror at `dest`, a default root, and a agent-klabauter-like repo whose `coordinator/` is the routed root."""
 
     def __init__(self, tmp_path: Path, monkeypatch, capsys):
         self.tmp = tmp_path
         self.capsys = capsys
         self.default_repo = tmp_path / "default-repo"
-        self.engine_repo = tmp_path / "claude-klabauter"
+        self.engine_repo = tmp_path / "agent-klabauter"
         self.routed = self.engine_repo / "coordinator"
         self.dest = tmp_path / "dest-repo"
         _init_repo(self.default_repo, self_origin=False)
@@ -104,12 +104,12 @@ class World:
         _write(self.routed / "bin" / "kept.py", "kept = 1\n")
         _write(self.routed / "bin" / "gone.py", "gone = 1\n")
         _write(self.routed / "bin" / "live.py", "live = 1\n")
-        _commit_all(self.engine_repo, "claude-klabauter: seed bin")
+        _commit_all(self.engine_repo, "agent-klabauter: seed bin")
         (self.routed / "bin" / "gone.py").unlink()
         (self.routed / "bin" / "live.py").unlink()
-        _commit_all(self.engine_repo, "claude-klabauter: delete gone.py and live.py from bin")
+        _commit_all(self.engine_repo, "agent-klabauter: delete gone.py and live.py from bin")
         _write(self.routed / "bin" / "live.py", "live = 2\n")
-        self.routed_head = _commit_all(self.engine_repo, "claude-klabauter: restore live.py")
+        self.routed_head = _commit_all(self.engine_repo, "agent-klabauter: restore live.py")
 
         for rel, text in (
             ("README.md", "readme\n"),
@@ -132,15 +132,15 @@ class World:
         monkeypatch.setattr(publish, "_resolve_percolate_root_and_rung", lambda **kw: (tmp, "test-rung"))
         monkeypatch.setattr(publish, "load_targets", lambda setup_dir, target_filter=None, **_: [row])
 
-        class _FakeClaudeKlabauter:
+        class _FakeAgentKlabauter:
             def resolve_target(self, store, name):
                 raise KeyError(name)
 
         publish._bootstrap_engine()
         from percolate import publish_sync as real_publish_sync
 
-        monkeypatch.setattr(publish, "_import_claude_klabauter_percolate", lambda: _FakeClaudeKlabauter())
-        monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_claude_klabauter, path: {})
+        monkeypatch.setattr(publish, "_import_agent_klabauter_percolate", lambda: _FakeAgentKlabauter())
+        monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_agent_klabauter, path: {})
         monkeypatch.setattr(publish, "locate_percolate_store", lambda setup_dir: tmp / "store.yaml")
         monkeypatch.setattr(publish, "resolve_percolate_identity_path", lambda setup_dir: tmp / "id")
         monkeypatch.setattr(publish, "check_identity_file_present", lambda path, setup_dir: tmp / "id")

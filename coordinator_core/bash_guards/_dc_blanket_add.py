@@ -636,7 +636,7 @@ def check_blanket_git_add(
             matched_cmd = "%s [matched flag: %s]" % (full_seg_trimmed, deny_reason)
             break
 
-    # C6 (Items 28/16.6, `docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-doe-
+    # C6 (Items 28/16.6, `docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-doe-
     # thread.md`): the COMMIT-side of this guard, flipped to the same shape
     # as the ADD side above -- one branch, not a restructure. Only reached
     # when the ADD-side scan above found nothing to deny. Scoped to the
@@ -967,7 +967,7 @@ def _bt_run_record_paths_foreign(
 def _bt_commit_subtree_foreign_paths_and_churn(
     abs_dir: str, cwd: Optional[str], git_root: str, session_id: str
 ) -> "tuple[List[str], int]":
-    """C6 (Items 28/16.6, `docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-
+    """C6 (Items 28/16.6, `docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-
     doe-thread.md`) -- the COMMIT-side analogue of
     `_bt_add_subtree_foreign_paths`. A `git commit -- <abs_dir>` names no new
     content (COMMIT never stages), so the WHICH-paths oracle is `git diff

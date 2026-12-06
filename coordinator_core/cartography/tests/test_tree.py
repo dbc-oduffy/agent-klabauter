@@ -16,7 +16,7 @@ Coverage:
   (g) op handler — missing target_root raises ValueError; happy path delegates
       to build_tree via the path_guard-contained root
 
-Spec backlink: pln-claude-klabauter-cartography-substrate-a-26eb2e § C2
+Spec backlink: pln-agent-klabauter-cartography-substrate-a-26eb2e § C2
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ def git_repo(tmp_path: Path) -> Path:
         **no_console_creationflags())
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "cartography-test@claude-klabauter.test")
+    _git("config", "user.email", "cartography-test@agent-klabauter.test")
     _git("config", "user.name", "Cartography Test")
     _git("config", "commit.gpgsign", "false")
 
@@ -211,7 +211,7 @@ def test_ac5_classification_py_loc_matches_ground_truth_not_atlas_1462():
     key = "coordinator_core/authz/classification.py"
     assert key in result["files"], (
         f"{key} not found in cartography.tree output over {_REPO_ROOT} — "
-        "is this test running from the claude-klabauter repo root?"
+        "is this test running from the agent-klabauter repo root?"
     )
     loc = result["files"][key]["loc"]
 

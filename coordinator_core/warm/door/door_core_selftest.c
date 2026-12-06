@@ -32,7 +32,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
 static int failures = 0;
 static int checks = 0;
@@ -229,6 +231,11 @@ int main(int argc, char **argv) {
     
     check_int("classify/-32008_settings_home_mismatch",
               is_provably_undispatched(JSONRPC_SETTINGS_HOME_MISMATCH), 1);
+    check_int("classify/-32010_pool_not_started", is_provably_undispatched(JSONRPC_POOL_NOT_STARTED), 0);
+    check_int("relay/-32010_pool_not_started", door_relays_server_error(JSONRPC_POOL_NOT_STARTED), 1);
+    check_int("relay/-32004_indeterminate", door_relays_server_error(JSONRPC_WARM_DISPATCH_INDETERMINATE), 1);
+    check_int("relay/-32603_internal", door_relays_server_error(-32603), 0);
+    check_int("relay/-32008_settings_home_mismatch", door_relays_server_error(JSONRPC_SETTINGS_HOME_MISMATCH), 0);
     check_int("classify/-32602_invalid_params", is_provably_undispatched(-32602), 0);
     check_int("classify/-32603_internal", is_provably_undispatched(-32603), 0);
     check_int("classify/-32004_indeterminate",
@@ -591,7 +598,7 @@ int main(int argc, char **argv) {
         buf_t fa;
         if (!buf_init(&fa, 512)) { printf("FAIL buf_init\n"); return 1; }
         check_int("engine_failure_allow/build",
-                  build_hook_engine_failure_allow_envelope(&fa, "worker_died \"x\"", "PreToolUse"), 1);
+                  build_hook_engine_failure_allow_envelope(&fa, "worker_died \"x\"", "PreToolUse", NULL), 1);
         buf_append(&fa, "", 1);
         long nl = 0;
         for (size_t i = 0; i + 1 < fa.len; i++) if (fa.data[i] == '\n') nl++;
@@ -599,17 +606,80 @@ int main(int argc, char **argv) {
         check_int("engine_failure_allow/trailing_newline", fa.data[fa.len - 2] == '\n', 1);
         check_int("engine_failure_allow/no_permission_decision",
                   strstr(fa.data, "permissionDecision") == NULL, 1);
-        check_int("engine_failure_allow/names_detail",
-                  strstr(fa.data, "engine failed (worker_died \\\"x\\\"); guard not evaluated, command allowed.") != NULL, 1);
+        check_int("engine_failure_allow/says_command_allowed",
+                  strstr(fa.data, "guard not evaluated, command allowed.") != NULL, 1);
+        check_int("engine_failure_allow/detail_only_in_context",
+                  strstr(fa.data, "Detail: worker_died \\\"x\\\"") != NULL &&
+                  strstr(fa.data, "\"systemMessage\":\"coordinator: guard not evaluated, command allowed. The coordinator engine reported an error. Your work is not affected.\"") != NULL, 1);
         check_int("engine_failure_allow/additional_context",
-                  strstr(fa.data, "\"additionalContext\":\"coordinator: engine failed") != NULL, 1);
+                  strstr(fa.data, "\"additionalContext\":\"coordinator: guard not evaluated") != NULL, 1);
         free(fa.data);
+    }
+
+    {
+        static const char *const continuing[] = { "Stop", "SubagentStop" };
+        static const char *const keeping[] = { "PreToolUse", "PostToolUse", "UserPromptSubmit" };
+        const char *detail = "server error -32603: Missing required routing key: op scope=common_dir requires _origin_worktree";
+        for (int route = 0; route < 3; route++) {
+            for (int i = 0; i < 2; i++) {
+                buf_t e;
+                buf_init(&e, 256);
+                if (route == 0) build_hook_pass_loudly_envelope(&e, detail, continuing[i], NULL);
+                else if (route == 1) build_hook_engine_failure_allow_envelope(&e, detail, continuing[i], NULL);
+                else build_hook_spooled_envelope(&e, "abc123", continuing[i]);
+                buf_append(&e, "", 1);
+                check_int("continuation/no_additional_context", strstr(e.data, "additionalContext") == NULL, 1);
+                check_int("continuation/no_hook_specific_output", strstr(e.data, "hookSpecificOutput") == NULL, 1);
+                check_int("continuation/keeps_system_message", strstr(e.data, "\"systemMessage\":\"coordinator:") != NULL, 1);
+                check_int("continuation/no_routing_key_text", strstr(e.data, "routing key") == NULL, 1);
+                free(e.data);
+            }
+            for (int i = 0; i < 3; i++) {
+                buf_t e;
+                buf_init(&e, 256);
+                if (route == 0) build_hook_pass_loudly_envelope(&e, "coordinator-door: engine unreachable and no cold entrypoint resolved", keeping[i], NULL);
+                else if (route == 1) build_hook_engine_failure_allow_envelope(&e, "no response within 8000ms", keeping[i], NULL);
+                else build_hook_spooled_envelope(&e, "abc123", keeping[i]);
+                buf_append(&e, "", 1);
+                check_int("other_events/keep_additional_context", strstr(e.data, "\"additionalContext\":\"coordinator:") != NULL, 1);
+                free(e.data);
+            }
+        }
+    }
+
+    {
+        check_int("kind/not_git", door_hook_failure_kind("server error -32603: Missing required routing key: op"), DOOR_FAIL_NOT_GIT);
+        check_int("kind/not_found", door_hook_failure_kind("coordinator-door: engine unreachable and no cold entrypoint resolved"), DOOR_FAIL_NOT_FOUND);
+        check_int("kind/broken", door_hook_failure_kind("coordinator-door: engine unreachable and the cold guard could not be started"), DOOR_FAIL_BROKEN);
+        check_int("kind/timeout", door_hook_failure_kind("coordinator-door: engine unreachable and the cold guard returned no verdict in time"), DOOR_FAIL_TIMEOUT);
+        check_int("kind/other_server_error_is_never_a_false_cause", door_hook_failure_kind("server error -32603: path \"a\" not found"), DOOR_FAIL_OTHER);
+        check_int("kind/other_empty", door_hook_failure_kind(""), DOOR_FAIL_OTHER);
+
+        const char *tail = "ts=1 session=s1 kind=timeout deadline_ms=1\nts=2 session=s2 kind=timeout deadline_ms=1\n";
+        check_int("repeat/first_this_run_logged", door_hook_failure_repeats(tail, strlen(tail), "s1", DOOR_FAIL_TIMEOUT, 1), 0);
+        check_int("repeat/second_in_session", door_hook_failure_repeats(tail, strlen(tail), "s1", DOOR_FAIL_TIMEOUT, 0), 1);
+        check_int("repeat/other_kind", door_hook_failure_repeats(tail, strlen(tail), "s1", DOOR_FAIL_BROKEN, 0), 0);
+        check_int("repeat/no_session", door_hook_failure_repeats(tail, strlen(tail), "", DOOR_FAIL_TIMEOUT, 0), 0);
+
+        buf_t e;
+        buf_init(&e, 256);
+        door_fail_note_t note = { 1, NULL, "/x/door-fail-open.log" };
+        build_hook_pass_loudly_envelope(&e, "no response within 8000ms", "PreToolUse", &note);
+        buf_append(&e, "", 1);
+        check_int("repeat/short_line", strstr(e.data, "guard did not run again (the engine did not answer in time); details in /x/door-fail-open.log.") != NULL, 1);
+        free(e.data);
     }
 
     check_int("hook_plan/probe_constant", DOOR_HOOK_PROBE_MS, 500);
     check_int("hook_plan/live_constant", DOOR_HOOK_LIVE_READ_MS, 8000);
     check_int("hook_plan/guard_first_read_is_probe", door_hook_first_read_ms("hooks.preuse_bash_dispatch"), 500);
     check_int("hook_plan/submit_first_read_is_live", door_hook_first_read_ms("hooks.submit_engine_ask"), 8000);
+    check_int("hook_plan/submit_bug_blitz_first_read_is_live", door_hook_first_read_ms("hooks.submit_bug_blitz"), 8000);
+    check_int("hook_plan/submit_bug_blitz_adds_nothing_live", door_hook_read_plan("hooks.submit_bug_blitz", 1, 1), 0);
+    check_int("hook_plan/op_is_submit_ask", door_hook_op_is_submit("hooks.submit_engine_ask"), 1);
+    check_int("hook_plan/op_is_submit_bug_blitz", door_hook_op_is_submit("hooks.submit_bug_blitz"), 1);
+    check_int("hook_plan/op_is_submit_guard_refused", door_hook_op_is_submit("hooks.preuse_bash_dispatch"), 0);
+    check_int("hook_plan/op_is_submit_null_refused", door_hook_op_is_submit(NULL), 0);
     check_int("hook_plan/null_op_first_read_is_probe", door_hook_first_read_ms(NULL), 500);
     check_int("hook_plan/guard_live_peer_extends", door_hook_read_plan("hooks.preuse_bash_dispatch", 1, 1), 7500);
     check_int("hook_plan/validate_commit_live_peer_extends", door_hook_read_plan("validate-commit", 1, 1), 7500);

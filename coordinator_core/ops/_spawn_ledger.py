@@ -163,9 +163,48 @@ def _non_literal(token: str) -> bool:
     return "$" in token or "`" in token
 
 
+_CAPTURE_ASSIGN_RE = re.compile(r"^\$?[A-Za-z_][A-Za-z0-9_]*=(\$?\()")
+
+
+def _unwrap_capture(stage: List[str]) -> List[str]:
+    """trap: strips only an output-capture wrap (`$out = `, `out=$(`, `$(`, the `&` call operator) from a
+    stage head so the command it wraps is classified; a bare `$VAR` head or `eval` stays and is opaque."""
+    tokens = list(stage)
+    while tokens:
+        head = tokens[0]
+        capture = _CAPTURE_ASSIGN_RE.match(head)
+        if head == "&" or head == "$(":
+            tokens = tokens[1:]
+        elif head.startswith("$(") and len(head) > 2:
+            tokens = [head[2:]] + tokens[1:]
+        elif capture:
+            tokens = [head[capture.end() :]] + tokens[1:]
+        elif re.fullmatch(r"\$[A-Za-z_][A-Za-z0-9_]*", head) and len(tokens) > 1 and tokens[1] == "=":
+            tokens = tokens[2:]
+        else:
+            break
+        if tokens and tokens[0] == "":
+            tokens = tokens[1:]
+    return tokens
+
+
+def _head_substitution_is_the_command(stage: List[str]) -> bool:
+    """True when a leading `$(...)` closes before the stage ends, so its output is the command that runs."""
+    if not stage or not stage[0].startswith("$("):
+        return False
+    depth = 0
+    for i, tok in enumerate(stage):
+        depth += tok.count("(") - tok.count(")")
+        if depth <= 0:
+            return i < len(stage) - 1
+    return False
+
+
 def _stage_is_opaque(stage: List[str]) -> bool:
     """True when the detached stage's command cannot be named from the text alone."""
-    peeled, _conf = _peel_command_position(stage)
+    if _head_substitution_is_the_command(stage):
+        return True
+    peeled, _conf = _peel_command_position(_unwrap_capture(stage))
     if not peeled:
         return True
     head = peeled[0]
@@ -212,7 +251,10 @@ def _stages_with_separator(tokens: List[str]) -> List[tuple]:
     """(stage tokens, the separator token that ends it or '') in order."""
     out: List[tuple] = []
     cur: List[str] = []
-    for tok in tokens:
+    for i, tok in enumerate(tokens):
+        if tok == "&" and i + 1 < len(tokens) and (not cur or cur[-1].endswith(("=", "("))):
+            cur.append(tok)
+            continue
         if re.fullmatch(r"[;&|]+", tok):
             if cur:
                 out.append((cur, tok))
@@ -234,17 +276,94 @@ def _is_detaching_stage(stage: List[str], sep: str) -> bool:
     return any(normalize_executable_basename(t) in _DETACH_WRAPPERS for t in prefix)
 
 
+_HEREDOC_TAG_RE = re.compile(r"""(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([A-Za-z0-9_.-]+))""")
+_UNTOKENIZABLE_DETACH_RE = re.compile(
+    r"(?:^|[;&|(\n])[ \t]*(?:nohup|setsid|disown|start-process|saps)\b|(?<![&>])&[ \t]*$",
+    re.IGNORECASE,
+)
+
+
+def _strip_heredoc_bodies(command: str) -> str:
+    """trap: drops the body lines of every `<<TAG` heredoc (text is data, never a stage), keeping the operator
+    line; an unterminated heredoc, and an unquoted-tag body holding a command substitution, stay whole."""
+    out: List[str] = []
+    pending: List[tuple] = []
+    quote = ""
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote:
+            if c == "\\" and quote == '"' and i + 1 < n:
+                out.append(command[i : i + 2])
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+            out.append(c)
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            out.append(command[i : i + 2])
+            i += 2
+            continue
+        if c in ("'", '"'):
+            quote = c
+        elif command.startswith("<<", i) and not command.startswith("<<<", i):
+            match = _HEREDOC_TAG_RE.match(command, i + 2)
+            if match:
+                tag = match.group(2) or match.group(3) or match.group(4) or ""
+                pending.append((tag, bool(match.group(1)), match.group(4) is not None))
+                out.append(command[i : match.end()])
+                i = match.end()
+                continue
+        elif c == "\n" and pending:
+            out.append(c)
+            i += 1
+            for tag, strip_tabs, expands in pending:
+                end = _heredoc_end(command, i, tag, strip_tabs)
+                if end is None:
+                    return command
+                body = command[i:end]
+                if expands and ("$(" in body or "`" in body):
+                    out.append(body)
+                i = end
+            pending = []
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _heredoc_end(command: str, start: int, tag: str, strip_tabs: bool) -> Optional[int]:
+    """Index just past the terminator line of a heredoc whose body starts at `start`, or None."""
+    pos = start
+    while pos <= len(command):
+        nl = command.find("\n", pos)
+        line = command[pos : nl if nl != -1 else len(command)]
+        if (line.lstrip("\t") if strip_tabs else line) == tag:
+            return nl + 1 if nl != -1 else len(command)
+        if nl == -1:
+            return None
+        pos = nl + 1
+    return None
+
+
 def detach_shape(command: str, run_in_background: bool = False) -> DetachShape:
     """Classify `command`: "none" (nothing detaches), "recordable" (a literal detached stage whose argv
     the recorder can corroborate), or "opaque" (a detached stage headed by eval, a $VAR/$(...) expansion,
-    or a `-c` body that is not literal). `run_in_background` marks the whole command as the detached stage."""
+    or a `-c` body that is not literal). `run_in_background` marks the whole command as the detached stage.
+    Heredoc bodies and quoted text are data, never stages; a command that cannot be tokenized is opaque
+    only when a detach wrapper heads a command position or the command ends in a bare `&`."""
     if not isinstance(command, str):
         return "none"
+    command = _strip_heredoc_bodies(command)
     if not run_in_background and _DETACH_WORD_RE.search(command) is None:
         return "none"
     tokens = tokenize_full_command(command)
     if tokens is None:
-        return "opaque"
+        if run_in_background or _UNTOKENIZABLE_DETACH_RE.search(command):
+            return "opaque"
+        return "none"
     stages = _stages_with_separator(tokens)
     detached: List[List[str]] = []
     for i, (stage, sep) in enumerate(stages):

@@ -41,7 +41,7 @@ _SCALAR_KEYS = (
 # Written by the memory governor (``stamp_memory``), never by the watch tick's sample.
 _MEM_KEYS = ("mem_critical", "paused", "mem_ts")
 TOP_N = 5
-_TOP_KEYS = ("pid", "comm", "pct")
+_TOP_KEYS = ("pid", "comm", "pct", "session", "repo")
 _GPU_KEYS = ("index", "name", "vram_total_mib", "vram_used_mib", "util_pct")
 _JOB_KEYS = ("run", "job_type", "session_id", "peak_ram_mb", "peak_vram_mib", "cores")
 GPU_NOT_SAMPLED = "not-sampled"
@@ -60,7 +60,7 @@ def _pick(row: object, keys: tuple) -> dict:
 
 
 def _top(rows: object) -> list:
-    """``[{pid, comm, pct}]`` from sample rows carrying ``pct`` or ``pcpu``, at most ``TOP_N``."""
+    """``[{pid, comm, pct, session, repo}]`` from sample rows carrying ``pct`` or ``pcpu``, at most ``TOP_N``."""
     out = []
     for r in rows[:TOP_N] if isinstance(rows, list) else ():
         if isinstance(r, dict):
@@ -204,30 +204,78 @@ def _snapshot_verdicts(row: dict) -> dict:
     }
 
 
-def saturated_boxes(home: Optional[Path], local_id: str, now: Optional[float] = None) -> list:
-    """One row per registered box other than ``local_id``: ``{box_id, alias, stale, saturated, top_cpu,
-    mem_critical, paused}``. Never ssh, never raises.
+def _epoch(value: object) -> Optional[float]:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
-    A box whose root is an absolute path here is read from its stamp; a far box (root not readable on
-    this OS) from the fleet live snapshot the watch keeps warm. A stale or missing record counts as not
-    saturated and not critical, with ``stale`` True."""
+
+def _snapshot_measure(row: dict, now: float) -> dict:
+    """``{sampled_at, os, cpu_pct, load5, cores}`` of a snapshot row; an ``ok`` row only is measured."""
+    ok = row.get("state") == "ok"
+    sampled = _epoch(row.get("sampled_at"))
+    age = _epoch(row.get("age_s"))
+    if sampled is None and age is not None:
+        sampled = now - age
+    return {
+        "sampled_at": sampled if ok else None,
+        "os": row.get("os"),
+        "cpu_pct": row.get("cpu_pct") if ok else None,
+        "load5": row.get("load5") if ok else None,
+        "cores": row.get("cores") if ok else None,
+    }
+
+
+def _stamp_measure(rec: dict) -> dict:
+    return {
+        "sampled_at": _epoch(rec.get("ts")),
+        "os": rec.get("os"),
+        "cpu_pct": rec.get("load_pct"),
+        "load5": None,
+        "cores": rec.get("cores_logical"),
+    }
+
+
+def saturated_boxes(home: Optional[Path], local_id: str, now: Optional[float] = None) -> list:
+    """One row per known box other than ``local_id``: ``{box_id, alias, stale, sampled_at, os, cpu_pct,
+    load5, cores, top_cpu, saturated, mem_critical, paused}``. Never ssh, never raises.
+
+    A fresh stamp under a root readable here is the measurement, else the fleet live snapshot row the
+    watch keeps warm (where an invoke or relay reply lands; a ``roster_only`` box has no root and reads
+    only there). A stamp counts only when its ``box_id`` folds to one of the box's own names and not to
+    ``local_id``. A stale or missing measurement counts as not saturated and not critical, with ``stale``
+    True; memory reads from the stamp's own clock."""
     try:
-        from coordinator_core.group_em import fleet_live
+        from coordinator_core.group_em import box_registry, fleet_live
 
         now = time.time() if now is None else now
         snapshot = {r.get("box"): r for r in fleet_live.read_live_snapshot(TTL_S, now)}
+        local_key = box_registry.fold_box_id(local_id)
         out = []
-        for box in fleet_live.registered_boxes(home):
+        for box in fleet_live.known_boxes(home):
             box_id = box.get("box_id")
             if box_id == local_id:
                 continue
+            rec = {}
             if Path(str(box.get("root"))).is_absolute():
                 rec = read(box, now)
-                stale, state, alias = rec.get("stale") is not False, verdicts(rec, now), None
+                stamp_key = box_registry.fold_box_id(rec["box_id"]) if isinstance(rec.get("box_id"), str) else None
+                if stamp_key is None or stamp_key == local_key or stamp_key not in fleet_live._names_of(box):
+                    rec = {}
+            row = snapshot.get(box_id) or {}
+            stamped, snap = verdicts(rec, now), _snapshot_verdicts(row)
+            if rec.get("stale") is False:
+                stale, measure, cpu = False, _stamp_measure(rec), stamped
             else:
-                row = snapshot.get(box_id) or {}
-                stale, state, alias = row.get("stale") is not False, _snapshot_verdicts(row), row.get("alias")
-            out.append({"box_id": box_id, "alias": alias or fleet_live.box_alias(box), "stale": stale, **state})
+                stale, measure, cpu = row.get("stale") is not False, _snapshot_measure(row, now), snap
+            out.append({
+                "box_id": box_id,
+                "alias": row.get("alias") or fleet_live.box_alias(box),
+                "stale": stale,
+                **measure,
+                "top_cpu": cpu["top_cpu"],
+                "saturated": cpu["saturated"],
+                "mem_critical": stamped["mem_critical"] or snap["mem_critical"],
+                "paused": max(stamped["paused"], snap["paused"]),
+            })
         return out
     except Exception:  # noqa: BLE001 -- degrade-never-raise
         return []

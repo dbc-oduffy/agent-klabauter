@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from coordinator_core import _claude_klabauter_root as _claude_klabauter_root_mod
+from coordinator_core import _agent_klabauter_root as _agent_klabauter_root_mod
 from coordinator_core import resolve_coordinator_clone as rcc
 from pathlib import Path
 
@@ -309,7 +309,7 @@ def test_registry_live_path_resolves_without_subprocess(monkeypatch: pytest.Monk
     def _fail_if_called(*args, **kwargs):  # pragma: no cover - only reached on regression
         raise AssertionError("subprocess.run must not be called when registry_get resolves the key")
 
-    monkeypatch.setattr(_claude_klabauter_root_mod.subprocess, "run", _fail_if_called)
+    monkeypatch.setattr(_agent_klabauter_root_mod.subprocess, "run", _fail_if_called)
 
     assert rcc._registry_live_path() == "/from-registry-toml"
 
@@ -336,7 +336,7 @@ def test_resolve_content_root_common_path_spawns_no_subprocess(monkeypatch: pyte
     def _fail_if_called(*args, **kwargs):  # pragma: no cover - only reached on regression
         raise AssertionError("resolve_content_root must not spawn a subprocess on the common path")
 
-    monkeypatch.setattr(_claude_klabauter_root_mod.subprocess, "run", _fail_if_called)
+    monkeypatch.setattr(_agent_klabauter_root_mod.subprocess, "run", _fail_if_called)
 
     assert rcc.resolve_content_root() == str(live)
 

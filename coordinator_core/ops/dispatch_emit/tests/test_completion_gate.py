@@ -2,6 +2,7 @@
 
 from coordinator_core.ops.dispatch_emit import completion_gate as cg
 from coordinator_core.ops.dispatch_emit.requirements_ledger import ORIGIN_PM_VERBATIMS
+from coordinator_core.verify_coverage.contract import RED_VERDICTS
 
 
 def _review(**crit):
@@ -59,6 +60,44 @@ def test_not_backed_blank_observation_or_tests():
     assert cg.completion_blockers(inline_review=review, halt_marker=None) == ["not backed"]
     review["tests"] = {"status": "fail", "run": 3}
     assert cg.completion_blockers(inline_review=review, halt_marker=None) == ["not backed"]
+
+
+def test_met_over_a_red_coverage_report_blocks_for_every_red_verdict():
+    for verdict in RED_VERDICTS:
+        review = _review(coverage={"verdict": verdict, "missed_sites": ["tools/b/y.py", "tools/c.py"]})
+        out = cg.completion_blockers(inline_review=review, halt_marker=None)
+        assert out == [f"{verdict}: tools/b/y.py, tools/c.py"]
+    assert cg.completion_blockers(inline_review=_review(coverage={"verdict": "SCOPE_SMALLER_THAN_REQUIREMENT"}), halt_marker=None) == [
+        "SCOPE_SMALLER_THAN_REQUIREMENT"
+    ]
+
+
+def test_a_covered_or_absent_coverage_report_does_not_block():
+    assert cg.completion_blockers(inline_review=_review(coverage={"verdict": "COVERED"}), halt_marker=None) == []
+    assert cg.completion_blockers(inline_review=_review(coverage=None), halt_marker=None) == []
+
+
+def test_the_judges_own_coverage_in_judge_at_verification_blocks_too():
+    review = _review(judge_at_verification={"coverage": {"verdict": "REQUIREMENT_SCOPE_UNDECLARED"}})
+    assert cg.completion_blockers(inline_review=review, halt_marker=None) == ["REQUIREMENT_SCOPE_UNDECLARED"]
+
+
+def test_a_judge_result_that_omits_coverage_blocks_a_met_criterion():
+    review = _review(judge_at_verification={"verdict": "met"})
+    assert cg.completion_blockers(inline_review=review, halt_marker=None) == ["coverage not reported"]
+    covered = _review(judge_at_verification={"coverage": {"verdict": "COVERED"}})
+    assert cg.completion_blockers(inline_review=covered, halt_marker=None) == []
+
+
+def test_a_coverage_report_without_a_known_verdict_blocks_a_met_criterion():
+    for report in ({}, {"verdict": "MAYBE"}, {"verdict": None, "missed_sites": []}):
+        out = cg.completion_blockers(inline_review=_review(coverage=report), halt_marker=None)
+        assert out == ["coverage not reported"]
+
+
+def test_a_not_met_criterion_with_red_coverage_adds_no_second_blocker():
+    review = _review(status="not_met", coverage={"verdict": "SCOPE_SMALLER_THAN_REQUIREMENT"})
+    assert cg.completion_blockers(inline_review=review, halt_marker=None) == ["criterion not met"]
 
 
 def test_missing_review_reports_every_review_blocker():

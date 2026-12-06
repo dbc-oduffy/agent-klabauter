@@ -102,7 +102,8 @@ def test_cli_agy_degrade_denies_irreversible_and_allows_status(tmp_path):
     for command, decision in (("git reset --hard", "deny"), ("git status", "allow")):
         proc = subprocess.run([sys.executable, str(SCRIPT), "--host", "agy", "--engine-root", str(REPO / "no-such-dir")],
                               input=agy_command(command), capture_output=True, text=True,
-                              env={**os.environ, "PYTHONPATH": str(REPO)})
+                              env={**os.environ, "PYTHONPATH": str(REPO), "COORDINATOR_SETTINGS_HOME": str(tmp_path),
+                                   "COORDINATOR_ENGINE_ROOT": "", "MACHINE_LOCAL_REGISTRY_DIR": str(tmp_path / "machine-local")})
         assert proc.returncode == 0 and proc.stderr.strip() == "degraded"
         (line,) = proc.stdout.splitlines()
         assert json.loads(line)["decision"] == decision and json.loads(line)["reason"]
@@ -210,7 +211,8 @@ def _nag_repo(root, session_id):
 
     lane = xs_lane_budget.lane_path(root, session_id)
     lane.parent.mkdir(parents=True, exist_ok=True)
-    lane.write_text(json.dumps({"kind": "xs", "state": "open", "base_sha": "x", "paths": names}), encoding="utf-8")
+    base = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True, text=True, creationflags=flags).stdout.strip()
+    lane.write_text(json.dumps({"kind": "xs", "state": "open", "base_sha": base, "paths": names}), encoding="utf-8")
 
 
 def test_cold_process_grok_edit_delivers_the_nag_at_the_default_budget_within_it(tmp_path):

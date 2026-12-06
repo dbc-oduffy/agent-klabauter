@@ -29,7 +29,7 @@ RELEASE_STATES: Tuple[str, ...] = (
 RELEASE_MODES: Tuple[str, ...] = ("gh-release", "git-tag", "none")
 
 # Keys read from the first frontmatter block of coordinator.local.md. `tag_prefix` is parsed
-# as `merge-recovery-and-tag-cut.py :: resolve_tag_prefix` does: first block only, first
+# as `release_tag_prefix.parse_tag_prefix` does: first block only, first
 # line wins, inline `#` comment stripped, a quoted value is an authoring error.
 MODE_CONFIG_KEYS: Dict[str, Tuple[str, ...]] = {
     "gh-release": ("tag_anchor", "source_is_live", "tag_prefix"),

@@ -13,7 +13,7 @@ because the test module carries `import pytest` and a `pytestmark` at module
 scope. pytest is an OPTIONAL extra in `pyproject.toml` (`[project.optional-
 dependencies]` "Test tooling"), deliberately NOT a `[project].dependencies`
 entry, and `scripts/setup.py` provisions from the runtime list only. So a
-correctly-provisioned claude-klabauter install has no pytest, and a publish round on one
+correctly-provisioned agent-klabauter install has no pytest, and a publish round on one
 died with `ModuleNotFoundError: No module named 'pytest'` AFTER syncing every
 row — the rows landed, the end-of-run gate crashed, and the round reported
 failure and committed nothing. It went unseen because the authoring workstation

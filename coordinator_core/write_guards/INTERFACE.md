@@ -36,7 +36,7 @@ advisory:
 4. Preserve side-effects (state-file writes / log appends), wrapped so a failure can NEVER flip the decision (mirror bash `|| true`).
 5. Subagent detection: `payload.get("agent_id")` present ⇒ subagent (bare-hex `^[a-f0-9]{12,}$` or named-teammate). Replicate the `.sh`'s exact detection source.
 6. Fail direction matches the `.sh`: hard guards fail-CLOSED where bash emits deny on error; advisories/fail-open guards return None on error.
-7. Import-safe (no logic at import time). No stdin read (engine passes `payload`). Python 3.11+, stdlib only, plus `yaml` if the guard parses YAML frontmatter (already a claude-klabauter dep; see subagent_sandbox).
+7. Import-safe (no logic at import time). No stdin read (engine passes `payload`). Python 3.11+, stdlib only, plus `yaml` if the guard parses YAML frontmatter (already a agent-klabauter dep; see subagent_sandbox).
 8. Reuse shared helpers from `coordinator_core.ops._path_guard` (e.g. `contained_path`) and mirror subagent_sandbox's path-normalization helpers where the guard normalizes paths — don't reinvent.
 9. Provenance: top-of-file docstring citing the DoE `.sh` reference path (`coordinator/hooks/scripts/<name>.sh`).
 

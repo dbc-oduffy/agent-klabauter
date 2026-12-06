@@ -76,7 +76,7 @@ from coordinator_core.contract.decision_object.reader_result import ReaderResult
 __all__ = ["collect"]
 
 #: This file lives at coordinator_core/backlog_grind_assemble/readers_dogfood.py
-#: — parents[2] is the claude-klabauter repo root, mirroring
+#: — parents[2] is the agent-klabauter repo root, mirroring
 #: orient_assemble/readers_health_reaper.py's identical depth calculation.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _TASKS_DIR = _REPO_ROOT / "tasks"

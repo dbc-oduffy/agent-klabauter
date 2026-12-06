@@ -176,7 +176,7 @@ def test_resolve_consumers_file_exists_conditional_present(tmp_path):
 def test_resolve_consumers_sibling_plugin_file_exists_anchors_to_home_regardless_of_plugin_root(
     tmp_path, monkeypatch
 ):
-    """Regression for the claude-klabauter-consolidation drop: a example-game-workbench-repo
+    """Regression for the agent-klabauter-consolidation drop: a example-game-workbench-repo
     sibling-plugin file-exists conditional must resolve against the live-install
     plugins root ($CLAUDE_HOME-or-$HOME/.claude/plugins/example-game-workbench-repo/...)
     in BOTH production contexts — plugin_root == the live-install itself, and
@@ -188,7 +188,7 @@ def test_resolve_consumers_sibling_plugin_file_exists_anchors_to_home_regardless
     fake_home = tmp_path / "fake-home"
     monkeypatch.setenv("CLAUDE_HOME", str(fake_home))
     live_install_target = (
-        fake_home / ".claude" / "plugins" / "example-game-workbench-repo" / "game-dev" / "agents" / "x.md"
+        fake_home / ".claude" / "plugins" / "claude-unreal-holodeck" / "game-dev" / "agents" / "x.md"
     )
     live_install_target.parent.mkdir(parents=True, exist_ok=True)
     live_install_target.write_text("x", encoding="utf-8")
@@ -214,7 +214,7 @@ def test_resolve_consumers_sibling_plugin_file_exists_anchors_to_home_regardless
     out_live = reg.resolve_consumers(data, "foo", live_install_plugin_root)
     assert out_live == [str(live_install_target)]
 
-    source_tree_plugin_root = tmp_path / "some-other-checkout" / "coordinator-content-repo" / "coordinator"
+    source_tree_plugin_root = tmp_path / "some-other-checkout" / "DoE-claude" / "coordinator"
     out_source = reg.resolve_consumers(data, "foo", source_tree_plugin_root)
     assert out_source == [str(live_install_target)]
 
@@ -229,7 +229,7 @@ def test_resolve_consumers_sibling_plugin_file_exists_home_fallback_when_no_clau
     monkeypatch.delenv("CLAUDE_HOME", raising=False)
     monkeypatch.setenv("HOME", str(fake_home))
     live_install_target = (
-        fake_home / ".claude" / "plugins" / "example-game-workbench-repo" / "game-dev" / "agents" / "x.md"
+        fake_home / ".claude" / "plugins" / "claude-unreal-holodeck" / "game-dev" / "agents" / "x.md"
     )
     live_install_target.parent.mkdir(parents=True, exist_ok=True)
     live_install_target.write_text("x", encoding="utf-8")
@@ -256,7 +256,7 @@ def test_list_for_sibling_plugin_file_exists_matches_in_both_contexts(tmp_path, 
     fake_home = tmp_path / "fake-home"
     monkeypatch.setenv("CLAUDE_HOME", str(fake_home))
     live_install_target = (
-        fake_home / ".claude" / "plugins" / "example-game-workbench-repo" / "game-dev" / "agents" / "x.md"
+        fake_home / ".claude" / "plugins" / "claude-unreal-holodeck" / "game-dev" / "agents" / "x.md"
     )
     live_install_target.parent.mkdir(parents=True, exist_ok=True)
     live_install_target.write_text("x", encoding="utf-8")
@@ -276,7 +276,7 @@ def test_list_for_sibling_plugin_file_exists_matches_in_both_contexts(tmp_path, 
     )
     data = reg.load_registry(registry_path)
 
-    source_tree_plugin_root = tmp_path / "some-other-checkout" / "coordinator-content-repo" / "coordinator"
+    source_tree_plugin_root = tmp_path / "some-other-checkout" / "DoE-claude" / "coordinator"
     assert reg.list_for(data, str(live_install_target), source_tree_plugin_root) == ["foo"]
     live_install_plugin_root = fake_home / ".claude" / "plugins" / "coordinator-claude" / "coordinator"
     assert reg.list_for(data, str(live_install_target), live_install_plugin_root) == ["foo"]

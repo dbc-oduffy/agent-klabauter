@@ -40,11 +40,17 @@ def test_unreal_fixture(tmp_path: Path) -> None:
 
 
 def test_non_unreal_fixture(tmp_path: Path) -> None:
-    top = _repo(tmp_path, "---\nproject_type: web-dev\n---\n", rel=".claude/coordinator.local.md")
+    top = _repo(tmp_path, "---\nproject_type: web-dev\n---\n")
     out = mod.handle({"root": str(top)})
     assert (out["project_type"], out["project_subtypes"], out["ue"]) == ("web-dev", [], False)
-    assert out["source_file"].endswith(".claude/coordinator.local.md")
+    assert out["source_file"] == (top.resolve() / "coordinator.local.md").as_posix()
     assert out["ue"] == declared_ue(top)
+
+
+def test_dot_claude_declaration_is_not_read(tmp_path: Path) -> None:
+    top = _repo(tmp_path, "---\nproject_type: unreal\n---\n", rel=".claude/coordinator.local.md")
+    out = mod.handle({"root": str(top)})
+    assert out == {"project_type": None, "project_subtypes": [], "source_file": None, "ue": None}
 
 
 def test_undeclared_fixture(tmp_path: Path) -> None:

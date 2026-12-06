@@ -8,7 +8,7 @@ module wraps, so these tests assert the wrapper's orchestration (SHA resolution,
 session-id resolution, param building, exit-code propagation, ownership gating), not
 the frontmatter-mutation logic itself (that's covered by the ops' own test suites).
 
-Run: cd /Users/example-operator/X/claude-klabauter && python3 -m pytest coordinator_core/test_archive_stamp.py -q
+Run: cd /Users/example-operator/X/agent-klabauter && python3 -m pytest coordinator_core/test_archive_stamp.py -q
 """
 
 from __future__ import annotations
@@ -1622,6 +1622,7 @@ class TestOwnershipGuard:
         anyway (that would restore the bug precisely in the CI/hook
         environments where it is least observable)."""
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
         repo = tmp_path / "repo"
@@ -1807,6 +1808,7 @@ class TestHandoffTransitionWrappers:
         _init_repo(repo)
         hp = _seed_handoff(repo, "c1.md", "open", "ready_to_fire")
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         rc = arstamp.cs_claim_handoff(str(hp))
         assert rc == 1
@@ -2802,6 +2804,7 @@ class TestMemoTransitionWrappers:
         _init_memo_repo(repo)
         mp = _seed_memo(repo, "m2.md", "open")
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         rc = arstamp.cs_claim_memo_stamp(str(mp))
         assert rc == 1
@@ -3026,6 +3029,7 @@ class TestResolveMemo:
         _init_memo_repo(repo)
         mp = _seed_memo(repo, "r2.md", "open")
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         rc = arstamp.cs_resolve_memo(str(mp), "--actioned-note", "done")
         assert rc == 1
@@ -3225,7 +3229,7 @@ class TestCorrectMemoNote:
 
     def test_no_session_id_is_refused(self, tmp_path, monkeypatch):
         _, mp = self._actioned(tmp_path, monkeypatch)
-        for var in ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "COORDINATOR_SESSION_ID"):
+        for var in ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "COORDINATOR_SESSION_ID", "MUSE_SESSION_ID"):
             monkeypatch.delenv(var, raising=False)
         assert arstamp.cs_correct_memo_note(str(mp), "new") == 1
 
@@ -3335,7 +3339,7 @@ class TestSurfaceAdvisoryStderrLine:
 
         def _boom(cmd, *args, **kwargs):
             # run_git spawns the resolved git.exe, so match the program by stem.
-            if os.path.splitext(os.path.basename(str(cmd[0])))[0].lower() == "git" and cmd[1:2] == ["log"]:
+            if os.path.splitext(os.path.basename(str(cmd[0])))[0].lower() == "git" and "log" in cmd[1:]:
                 raise OSError("boom")
             return real_popen(cmd, *args, **kwargs)
 

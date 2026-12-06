@@ -13,11 +13,11 @@ down 2026-07-31 per PM ruling; reversible, comment-only mention remains in
 hooks.json"). A bug found here is latent, not live — fixing one changes no
 session's behaviour until a future, PM-ruled restoration re-registers it
 (restore procedure: `stop-dispatch.py`, unchanged by this port). This port
-exists so the code lives in claude-klabauter rather than coordinator-content-repo, per this plan's
+exists so the code lives in agent-klabauter rather than coordinator-content-repo, per this plan's
 own "DoE holds no scripts" mandate — it does not reactivate the watcher.
 
 Self-contained (no engine op exists for this hook, same as the source
-script's own "no claude-klabauter op exists for this hook" note at port time — this
+script's own "no agent-klabauter op exists for this hook" note at port time — this
 module carries the full decision logic directly, no thin-stub/engine
 split). Runs as a standalone CLI entry point (`python3 -m coordinator_core.
 hooks.runtime_tripwire_stop_watcher` or `--watch ...` for the detached
@@ -34,7 +34,7 @@ use for while stood down. Restoration is a hooks.json-registration decision
 
 Three sibling-import adaptations (class 1, same displacement class already
 landed for `worktree_isolation_strip.py`/`foreground_dispatch_strip.py` at
-W4-C3/W4-C4), each a direct import of the already-landed claude-klabauter-engine
+W4-C3/W4-C4), each a direct import of the already-landed agent-klabauter-engine
 equivalent in place of the source's own `sys.path`-inserted, same-directory
 DoE sibling:
   - `_session_hub.session_id_is_real` -> `coordinator_core.hooks.support.

@@ -75,7 +75,7 @@ RESOLUTION PRIMITIVES -- REUSED, NEVER REIMPLEMENTED.
     carries, including its Windows-without-`HOME`-set fix) rather than a
     literal `os.path.join(os.environ["HOME"], ".claude")`. This module does
     NOT call `trusted_root_guard.is_trusted()` -- that predicate also trusts
-    the coordinator-content-repo and claude-klabauter anchors, which would wrongly hand the
+    the coordinator-content-repo and agent-klabauter anchors, which would wrongly hand the
     fleet-recovery hatch to every session launched in either of THIS
     plan's own two working repos. Only the home-resolution helper is
     reused; the trust decision itself is this module's own, narrower one.
@@ -83,7 +83,7 @@ RESOLUTION PRIMITIVES -- REUSED, NEVER REIMPLEMENTED.
     `machine_resolver._load_toml` / `_flatten` over EVERY `repos.*` entry
     in the machine-local registry (`registry.local.toml` takes precedence
     over `registry.toml`, matching every other reader in this package) --
-    not the two named keys (`repos.content_root`, `repos.claude_klabauter`)
+    not the two named keys (`repos.content_root`, `repos.agent_klabauter`)
     `trusted_root_guard.py` reads. Those two are a fixed pair for a fixed
     trust decision; this module's job is "is the target ANY repo the
     operator has registered", which needs the full, open-ended set.

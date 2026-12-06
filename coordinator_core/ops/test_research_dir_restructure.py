@@ -139,6 +139,7 @@ def test_unresolvable_session_id_still_renames_without_claim_bookkeeping(tmp_pat
     documented fallback for a falsy session_id."""
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     worktree = _mk_worktree(tmp_path)
     _mk_substrate(worktree)

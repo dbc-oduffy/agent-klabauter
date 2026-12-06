@@ -36,7 +36,7 @@ def _isolated_tempdir(tmp_path, monkeypatch):
 def test_sidecar_path_resolves_the_producers_settings_home(monkeypatch, tmp_path):
     """The path is the producer's, not a tempdir.
 
-    Regression pin: this resolver was built against a claude-klabauter-side producer
+    Regression pin: this resolver was built against a agent-klabauter-side producer
     that was withdrawn before shipping, leaving it pointed at
     `tempfile.gettempdir()/context-usage-<sid>` — a file nothing writes. The
     live producer is coordinator-content-repo's statusline, publishing to

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-decode-claude-projects-dir.py — CLI trampoline over claude-klabauter
+decode-claude-projects-dir.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.decode_claude_projects_dir.
 
 Decodes ~/.claude/projects/ encoded directory names to repo-shortname
@@ -24,7 +24,7 @@ Usage:
   decode-claude-projects-dir.py [projects-dir]   # default: ~/.claude/projects
 
 Exit codes: 0 — candidates emitted; 1 — projects dir not found, or zero
-candidates decoded (see claude-klabauter module's Negative-spec for the reproduced
+candidates decoded (see agent-klabauter module's Negative-spec for the reproduced
 bash-oracle bug this preserves rather than fixes); 2 — engine-root
 resolution or module import failure.
 
@@ -39,16 +39,16 @@ from __future__ import annotations
 import os
 import sys
 
-def _prepare_claude_klabauter_root() -> None:
+def _prepare_agent_klabauter_root() -> None:
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
 
 
 def main(argv: "list[str] | None" = None) -> int:
     try:
-        _prepare_claude_klabauter_root()
+        _prepare_agent_klabauter_root()
     except RuntimeError as exc:
         print(f"decode-claude-projects-dir.py: engine-root resolution failed: {exc}", file=sys.stderr)
         return 2

@@ -684,6 +684,37 @@ def test_kira_only_sidecar_with_valid_receipt_clears_the_gate(monkeypatch, tmp_p
     assert "jp-review-receipt-block-stamp" not in _depends_on(_stamp_directive(decision_object))
 
 
+def test_staff_game_dev_only_sidecar_with_valid_receipt_clears_the_gate(monkeypatch, tmp_path):
+    _patch_gate(monkeypatch, _gate())
+    _write_clean_plan(tmp_path, "ue-reviewer-only-plan")
+    _write_sidecar(
+        tmp_path,
+        _SID,
+        agent_type="game-dev:staff-game-dev",
+        body="## Findings\n\nNo UE findings.\n",
+    )
+
+    decision_object = wsc.brief(
+        decisions={"governing_plan_slug": "ue-reviewer-only-plan", "subject": "x"},
+        repo_root=tmp_path,
+    )
+
+    assert decision_object["gates"]["review_receipt"]["blocks"] is False
+
+
+def test_staff_game_dev_sidecar_with_blank_body_still_blocks(monkeypatch, tmp_path):
+    _patch_gate(monkeypatch, _gate())
+    _write_clean_plan(tmp_path, "ue-reviewer-blank-plan")
+    _write_sidecar(tmp_path, _SID, agent_type="game-dev:staff-game-dev", body="")
+
+    decision_object = wsc.brief(
+        decisions={"governing_plan_slug": "ue-reviewer-blank-plan", "subject": "x"},
+        repo_root=tmp_path,
+    )
+
+    assert decision_object["gates"]["review_receipt"]["blocks"] is True
+
+
 def test_kira_sidecar_with_foreign_session_id_still_blocks(monkeypatch, tmp_path):
     _patch_gate(monkeypatch, _gate())
     _write_clean_plan(tmp_path, "kira-foreign-sid-plan")

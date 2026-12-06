@@ -208,7 +208,7 @@ def resolve_state_root(coordinator_root: Path, cwd: Path) -> Path:
     coordinator-state-root.sh (DoE 6fb5fb37, 2026-07-22; aggregate-chain-loe.sh's
     own ``source coordinator-state-root.sh; STATE_ROOT="$(coordinator_state_root)"``).
     *coordinator_root* is unused by the native seam (it derives the
-    DoE/claude-klabauter roots via its own resolvers) and is retained only for call-site
+    DoE/agent-klabauter roots via its own resolvers) and is retained only for call-site
     compatibility with existing callers of this function.
 
     *cwd* is threaded explicitly to
@@ -228,7 +228,7 @@ def resolve_state_root(coordinator_root: Path, cwd: Path) -> Path:
     only when the native seam raises ``StateRootError`` — never silently
     returns a wrong-repo path.
     """
-    del coordinator_root  # unused: native seam self-resolves DoE/claude-klabauter roots
+    del coordinator_root  # unused: native seam self-resolves DoE/agent-klabauter roots
     try:
         git_root = resolve_repo_root(cwd)
         out = coordinator_state_root(git_root=str(git_root))
@@ -327,7 +327,7 @@ def extract_frontmatter_field(text: str, field: str) -> str:
     skipped (mirrors the awk ``in_fm && /^[[:space:]]*[^#]/`` guard).
 
     The inline-comment and single-quote handling close a silent
-    misattribution: ``authoring_session: "<uuid>"  # claude-klabauter-51``
+    misattribution: ``authoring_session: "<uuid>"  # agent-klabauter-51``
     returned the quotes AND the comment as the session id, so
     `_session_id_for_ledger` looked up a session that does not exist and the
     chain's LoE was dropped rather than mis-summed -- invisible in every
@@ -731,7 +731,7 @@ def aggregate(
             relative-path display and ``resolve_handoff_path`` tier 2).
         handoffs_dir: the resolved state/handoffs directory (STATE_ROOT/handoffs
             — may differ from repo_root/state/handoffs when the
-            coordinator_state_root seam redirects to a central claude-klabauter state
+            coordinator_state_root seam redirects to a central agent-klabauter state
             root; see ``resolve_state_root``).
         archive_dir: the resolved archive/handoffs directory — ALWAYS
             ``<repo_root>/archive/handoffs`` (mirrors the bash oracle's own

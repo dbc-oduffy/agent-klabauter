@@ -139,6 +139,7 @@ from typing import Any, Optional
 
 from coordinator_core import dag
 from coordinator_core import lifecycle as lifecycle_mod
+from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.artifact_basename import md_fallback_candidates
 from coordinator_core.claim_state import handoff_claim_dir, resolve_claim_state
 from coordinator_core.machine_resolver import registry_get
@@ -218,6 +219,10 @@ CLAIM_CLASS_MEMO = "memo"
 
 class _ArtifactUnreadable(Exception):
     pass
+
+
+class _ArtifactNotFound(_ArtifactUnreadable):
+    """No checkout tier matched the passed artifact; `brief` then looks for a ref that carries it."""
 
 
 class _TransportFailure(Exception):
@@ -942,7 +947,7 @@ def resolve_artifact(artifact_path: str, repo_root: Path) -> dict[str, Any]:
         return _tag_elision(result, elision_resolution)
 
     if total == 0:
-        raise _ArtifactUnreadable(
+        raise _ArtifactNotFound(
             f"{_raw_artifact_path}: not found at the passed path and not in any of "
             f"{', '.join(LIVE_DIRS + ARCHIVE_DIRS)} (basenames tried: {', '.join(repr(b) for b in tried)})"
         )
@@ -1026,20 +1031,46 @@ def gates_claim(abs_artifact_path: Path, repo_root: Path, class_: str, basename:
     a stale `status: claimed`/`claimed_by` mirror with no live ledger entry
     must read `holder: None` here, matching HEAD, not the mirrored sid."""
     claims_dir = _claim_ledger_dir(repo_root, class_, basename)
-    if not claims_dir.is_dir():
-        return {"fetch_state": "not_performed", "holder": None}
     holder_sid = None
-    sid_file = claims_dir / "session_id"
-    if sid_file.is_file():
-        try:
-            holder_sid = sid_file.read_text(encoding="utf-8").strip() or None
-        except OSError:
+    if claims_dir.is_dir():
+        sid_file = claims_dir / "session_id"
+        if sid_file.is_file():
+            try:
+                holder_sid = sid_file.read_text(encoding="utf-8").strip() or None
+            except OSError:
+                holder_sid = None
+        if not _claim_holder_live(claims_dir, str(repo_root), holder_sid):
             holder_sid = None
-    holder_live = _claim_holder_live(claims_dir, str(repo_root), holder_sid)
-    return {
-        "fetch_state": "not_performed",
-        "holder": holder_sid if holder_live else None,
-    }
+    local = {"fetch_state": "not_performed", "holder": holder_sid}
+    if class_ != CLAIM_CLASS_MEMO:
+        return local
+    return _fleet_claim_arm(local, repo_root, basename)
+
+
+def _fleet_claim_arm(local: dict[str, Any], repo_root: Path, basename: str) -> dict[str, Any]:
+    """Memo `gates.claim` fleet arm: read the shared-remote claim ref once and never write it. `fetch_state` is `performed`
+    or `unavailable`; the fleet holder fills `holder` only when the local ledger has no live one and it is
+    not this session; `holder_box` and `claim_sha` name it."""
+    from coordinator_core.session import fleet_memo_claim as _fleet
+
+    out = dict(local)
+    try:
+        state, reason, fleet_holder = _fleet.peek_holder(basename, repo_root)
+    except Exception as exc:  # noqa: BLE001 - a read-only gate never raises into the brief
+        out["fetch_state"] = "unavailable"
+        out["fetch_reason"] = f"{type(exc).__name__}: {exc}"
+        return out
+    out["fetch_state"] = state
+    if state != "performed":
+        out["fetch_reason"] = reason
+        return out
+    if fleet_holder is None:
+        return out
+    out["holder_box"] = fleet_holder.holder_box
+    out["claim_sha"] = fleet_holder.claim_sha
+    if out["holder"] is None and fleet_holder.holder_sid not in _claims.core.session_env_candidates():
+        out["holder"] = fleet_holder.holder_sid
+    return out
 
 
 def _explicitly_scoped_session_id() -> str:
@@ -3642,7 +3673,7 @@ def compute_reply_closure(frontmatter: dict[str, Any], memo_path: str, repo_root
     # Same per-receiver probe `resolve_receiver_inbox` roots its own
     # resolution on — a hardcoded `sender_root / "cross-repo"` here would
     # keep searching a migrated sender's LEGACY tree after that sender
-    # moved to `state/cross-repo/`, inheriting claude-klabauter's own layout rather
+    # moved to `state/cross-repo/`, inheriting agent-klabauter's own layout rather
     # than the sender's actual one.
     corpus_root_str, _ = receiver_inbox_root(str(sender_root))
     cross_repo_dir = Path(corpus_root_str)
@@ -3751,7 +3782,7 @@ def _render_reply_closure(
     status_display = status if status else "unknown"
     inbound_basename = Path(memo_path).name
     cli_hint = (
-        'the cross-repo-memo CLI ("${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}'
+        f'the cross-repo-memo CLI ("${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}'
         '/bin/cross-repo-memo") — never hand-write a memo file into the receiver\'s tree, which '
         "silently bypasses the summary cap and frontmatter shape every engine path enforces."
     )
@@ -4319,6 +4350,146 @@ def _plan_brief(
     }, EXIT_OK)
 
 
+_REF_CARRIER_CAP = 5
+_REF_CARRIER_PATH_CAP = 3
+_REF_TREE_DEPTH = 3
+_FULL_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_REF_NAMESPACES = ("refs/heads/", "refs/remotes/")
+
+
+def _branch_ref_tips(common_dir: Path) -> dict[str, str]:
+    """invariant: symbolic refs (`origin/HEAD`) are dropped, so one tip is never reported twice."""
+    tips: dict[str, str] = {}
+    loose: set[str] = set()
+    for namespace in _REF_NAMESPACES:
+        for dirpath, _dirs, files in os.walk(common_dir / namespace.rstrip("/")):
+            for name in files:
+                if name.endswith(".lock"):
+                    continue
+                full = Path(dirpath) / name
+                ref = full.relative_to(common_dir).as_posix()
+                loose.add(ref)
+                try:
+                    content = full.read_text(encoding="utf-8").strip()
+                except OSError:
+                    continue
+                if _FULL_SHA_RE.fullmatch(content):
+                    tips[ref] = content
+    try:
+        packed_text = (common_dir / "packed-refs").read_text(encoding="utf-8")
+    except OSError:
+        packed_text = ""
+    for line in packed_text.splitlines():
+        if not line or line[0] in "#^":
+            continue
+        sha, _, ref = line.partition(" ")
+        if ref.startswith(_REF_NAMESPACES) and ref not in loose and _FULL_SHA_RE.fullmatch(sha):
+            tips[ref] = sha
+    return tips
+
+
+def _ref_label(ref: str) -> str:
+    if ref.startswith("refs/heads/"):
+        return f"local branch '{ref[len('refs/heads/'):]}'"
+    return f"remote ref '{ref[len('refs/remotes/'):]}'"
+
+
+def _tree_dict(common_dir: Path, sha: str) -> Optional[dict[str, tuple[int, str]]]:
+    obj = _git_state._read_object(common_dir, sha)
+    if obj is None or obj[0] != "tree":
+        return None
+    return _git_state._parse_tree_entries(obj[1])
+
+
+def _tree_named_blobs(
+    common_dir: Path, sha: str, names: frozenset[str], depth: int,
+    memo: dict[tuple[str, int], list[str]],
+) -> list[str]:
+    """invariant: memoised per subtree sha, so a tree shared by many refs is read once."""
+    key = (sha, depth)
+    if key in memo:
+        return memo[key]
+    hits: list[str] = []
+    entries = _tree_dict(common_dir, sha) or {}
+    for name, (mode, child) in entries.items():
+        if mode == 0o40000:
+            if depth > 0:
+                hits.extend(f"{name}/{sub}" for sub in _tree_named_blobs(common_dir, child, names, depth - 1, memo))
+        elif name in names:
+            hits.append(name)
+    memo[key] = hits
+    return hits
+
+
+def _ref_carriers(repo_root: Path, artifact_path: str) -> list[tuple[str, list[str]]]:
+    """invariant: read-only and spawn-free; any failure yields `[]`, so the not-found reply is never replaced."""
+    try:
+        passed = [artifact_path.strip()]
+        sanitized = _sanitize_artifact_path_str(passed[0])
+        if sanitized not in passed:
+            passed.append(sanitized)
+        exact: list[str] = []
+        names: set[str] = set()
+        for raw in passed:
+            rel = raw.replace("\\", "/")
+            if Path(rel).is_absolute():
+                try:
+                    rel = Path(rel).resolve().relative_to(repo_root.resolve()).as_posix()
+                except ValueError:
+                    continue
+            rel = rel.removeprefix("./")
+            if not rel or ".." in rel.split("/"):
+                continue
+            names.update(md_fallback_candidates(rel.rsplit("/", 1)[-1]))
+            if "/" in rel and rel not in exact:
+                exact.append(rel)
+        if not names:
+            return []
+        common_dir = _git_state.resolve_git_common_dir(repo_root)
+        memo: dict[tuple[str, int], list[str]] = {}
+        frozen = frozenset(names)
+        carriers: list[tuple[str, list[str]]] = []
+        for ref, tip in sorted(_branch_ref_tips(common_dir).items(), key=lambda kv: (not kv[0].startswith("refs/heads/"), kv[0])):
+            commit = _git_state.read_commit(repo_root, tip)
+            if commit is None:
+                continue
+            held: list[str] = []
+            if exact:
+                spine = _git_state.read_tree_spine(repo_root, exact, root_tree_sha=commit.tree) or {}
+                for rel in exact:
+                    parent, _, leaf = rel.rpartition("/")
+                    entry = spine.get(parent, {}).get(leaf)
+                    if entry is not None and entry[0] != 0o40000:
+                        held.append(rel)
+            for directory in LIVE_DIRS + ARCHIVE_DIRS:
+                node: Optional[str] = commit.tree
+                for part in directory.split("/"):
+                    entry = (_tree_dict(common_dir, node) or {}).get(part) if node else None
+                    node = entry[1] if entry is not None and entry[0] == 0o40000 else None
+                if node is None:
+                    continue
+                for sub in _tree_named_blobs(common_dir, node, frozen, _REF_TREE_DEPTH, memo):
+                    path = f"{directory}/{sub}"
+                    if path not in held:
+                        held.append(path)
+            if held:
+                carriers.append((ref, held))
+        return carriers
+    except Exception:  # noqa: BLE001 - a failed lookup must never replace the not-found reply
+        return []
+
+
+def _ref_carrier_clause(carriers: list[tuple[str, list[str]]]) -> str:
+    parts = []
+    for ref, paths in carriers[:_REF_CARRIER_CAP]:
+        shown = ", ".join(paths[:_REF_CARRIER_PATH_CAP])
+        extra = len(paths) - _REF_CARRIER_PATH_CAP
+        parts.append(f"{_ref_label(ref)} at {shown}" + (f" (+{extra} more paths)" if extra > 0 else ""))
+    rest = len(carriers) - _REF_CARRIER_CAP
+    clause = "; ".join(parts)
+    return clause + (f"; and {rest} more refs" if rest > 0 else "")
+
+
 def brief(artifact_path: str, decisions: Optional[dict[str, Any]] = None, claim_at_brief: bool = False, repo_root: Optional[Path] = None) -> BriefResult:
     """Computes the pickup decision object for one artifact — exactly the
     kept-set keys (§ pickup oracle), nothing more. `claim_at_brief=True`
@@ -4335,17 +4506,27 @@ def brief(artifact_path: str, decisions: Optional[dict[str, Any]] = None, claim_
     try:
         artifact = resolve_artifact(artifact_path, root)
     except _ArtifactUnreadable as exc:
+        error = str(exc)
+        next_move = (
+            "Confirm the path or basename, then retry — checked "
+            f"{', '.join(LIVE_DIRS + ARCHIVE_DIRS)}."
+        )
+        carriers = _ref_carriers(root, artifact_path) if isinstance(exc, _ArtifactNotFound) else []
+        if carriers:
+            clause = _ref_carrier_clause(carriers)
+            error = f"{error}; held by another ref, absent from this checkout: {clause}"
+            next_move = (
+                f"Not in this checkout; held by {clause}. Bring that ref's baton into the "
+                "checkout (merge or check it out), then retry."
+            )
         return _emit({
             "artifact": {
                 "path": artifact_path, "classification": None,
                 "frontmatter": {}, "resolution": None,
             },
-            "error": str(exc),
-            "narration": f"Could not resolve {artifact_path!r}: {exc}",
-            "next_move": (
-                "Confirm the path or basename, then retry — checked "
-                f"{', '.join(LIVE_DIRS + ARCHIVE_DIRS)}."
-            ),
+            "error": error,
+            "narration": f"Could not resolve {artifact_path!r}: {error}",
+            "next_move": next_move,
         }, EXIT_BUSINESS_FAIL)
     except OutOfRepoPath as exc:
         return _emit({

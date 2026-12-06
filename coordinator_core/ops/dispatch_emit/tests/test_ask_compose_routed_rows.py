@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -23,7 +24,7 @@ _TABLE = {
     "default_agent_type": "coordinator:executor",
     "work_classes": [
         {"id": "ue", "match": {"keywords": ["unreal"]}, "agent_type": "ue:python",
-         "required_tools": ["mcp__example_game_repo-control__*"], "on_mismatch": "redirect"},
+         "required_tools": ["mcp__holodeck-control__*"], "on_mismatch": "redirect"},
     ],
 }
 
@@ -50,6 +51,11 @@ def _block(script: str) -> str:
     return script[start:end] + "\n  }"
 
 
+def _hoisted(script: str) -> str:
+    head = script[: script.index("if (_manifest.fanout) log(")]
+    return "\n".join(re.findall(r"^const (?:_PF|_BB)\w+ = .*;$", head, flags=re.M))
+
+
 def _row(rid: str, **over) -> dict:
     return {"id": rid, "agent_type": "coordinator:executor", "model": "sonnet", "brief_path": f"b/{rid}.md",
             "writes": [f"{rid}.py"], "wave": 0, "deps": [], **over}
@@ -73,6 +79,7 @@ const _briefPrecedenceTail = '';
 const _rowSidecar = () => '';
 const _runBase = 'a'.repeat(40);
 const _rowPlan = {};
+const _widenOf = {};
 const _verdictReports = [];
 const _replies = %(replies)s;
 const agent = async (prompt, opts) => {
@@ -83,6 +90,7 @@ const _runRow = (id, deps, scope, run, commit) => (async () => { const r = await
 const _commitWave = async () => {};
 const _waves = [...new Set(_manifest.rows.map((r) => r.wave))];
 const _rows = {};
+%(hoisted)s
 async function main() {
 %(block)s
   const settled = {};
@@ -94,10 +102,12 @@ main();
 
 
 def _run(repo_root: str, rows: list[dict], replies: dict) -> dict:
+    script = _script(repo_root)
     program = _HARNESS % {
         "manifest": json.dumps({"error": None, "rows": rows}),
         "replies": json.dumps(replies),
-        "block": _block(_script(repo_root)),
+        "block": _block(script),
+        "hoisted": _hoisted(script),
     }
     out = subprocess.run(
         [shutil.which("node"), "-"], input=program, capture_output=True, text=True, timeout=60,

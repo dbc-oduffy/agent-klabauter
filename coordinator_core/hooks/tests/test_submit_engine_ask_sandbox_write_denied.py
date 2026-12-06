@@ -15,7 +15,7 @@ from coordinator_core.ops.dispatch_emit import run_token
 
 DENIED = "Access is denied"
 STALL = "the disk is stalled"
-CODEX_ROUTE = "coordinator-invoke engine_ask.submit"
+CODEX_ROUTE = "coordinator-invoke engine_ask.submit --params-file .coordinator-local/em-submit.json"
 
 
 def _repo(tmp_path: Path) -> Path:
@@ -106,7 +106,7 @@ def test_codex_refusal_names_the_engine_ask_route_and_claude_keeps_workflow(tmp_
     emit = _denied_write_then_slow_followup(monkeypatch, release)
     monkeypatch.setenv("CODEX_THREAD_ID", "0c8eeac3-0000-0000-0000-000000000000")
     text = _reason(mod.evaluate(_payload(_repo(tmp_path)), emit=emit))
-    assert CODEX_ROUTE in text
+    assert f"Instead: run `{CODEX_ROUTE}` from the repository root." in text
     assert "Workflow(" not in text
 
     monkeypatch.delenv("CODEX_THREAD_ID")

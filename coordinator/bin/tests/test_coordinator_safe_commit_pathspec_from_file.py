@@ -183,18 +183,18 @@ class TestReachesCommitOp:
         assert "gen is a directory" in capsys.readouterr().err
         assert calls == []
 
-    def test_an_unknown_path_line_is_still_refused(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    def test_an_unknown_path_line_is_skipped_and_the_rest_commits(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         mod = _load_cli_module()
         _make_files(tmp_path, ["gen/a.txt"])
         calls = _stub_commit_path(monkeypatch, mod, tmp_path)
         monkeypatch.setattr(mod, "_paths_tracked_at_head", lambda root, paths: set())
         listing = _write_list(tmp_path, ["gen/a.txt", "gen/ghost.txt"])
 
-        with pytest.raises(SystemExit):
-            mod.main(["--pathspec-from-file", listing, "bulk regen"])
+        mod.main(["--pathspec-from-file", listing, "bulk regen"])
 
-        assert "gen/ghost.txt is neither in the worktree nor in HEAD" in capsys.readouterr().err
-        assert calls == []
+        assert "skipped gen/ghost.txt -- neither in the worktree nor in HEAD" in capsys.readouterr().err
+        assert len(calls) == 1
+        assert calls[0][1]["paths"] == ["gen/a.txt"]
 
     def test_contest_gate_receives_the_full_merged_list(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         mod = _load_cli_module()
@@ -202,7 +202,7 @@ class TestReachesCommitOp:
         _make_files(tmp_path, names)
         calls = _stub_commit_path(monkeypatch, mod, tmp_path)
         seen: list[list[str]] = []
-        monkeypatch.setattr(mod, "_refuse_contested_pathspec", lambda paths, root: seen.append(list(paths)))
+        monkeypatch.setattr(mod, "_refuse_contested_pathspec", lambda paths, root, **_k: seen.append(list(paths)))
         listing = _write_list(tmp_path, names)
 
         mod.main(["--pathspec-from-file", listing, "bulk regen"])

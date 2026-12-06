@@ -151,7 +151,8 @@ from coordinator_core.git.literal_pathspec import git_pathspec, is_magic_pathspe
 from coordinator_core.git.git_index import IndexParseError, parse_index_stat
 from coordinator_core.git.index_write import IndexStaleAfterCommit, IndexWriteError
 from coordinator_core.ipc import register_op
-from coordinator_core.ops.ceremony.git_native import _git
+from coordinator_core import dispatch_abandon
+from coordinator_core.git.run import GitResult, run_git
 from coordinator_core.ops.review_findings_ledger import LedgerError, targets_add
 from coordinator_core.session.core import resolve_session_id
 from coordinator_core.session.declared_writes import declare_write
@@ -301,6 +302,20 @@ def _read_quoted_token(s: str) -> tuple[str, str]:
     if rest.startswith(" "):
         rest = rest[1:]
     return token, rest
+
+
+def _git(args, *, cwd, input_data=None) -> GitResult:
+    result = run_git(
+        args, cwd=str(cwd), binary=True, wall_cap=dispatch_abandon.remaining(),
+        input=input_data.encode("utf-8") if input_data is not None else None,
+    )
+    if not result.ok:
+        return result
+    try:
+        text = result.stdout_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"git output for review is not UTF-8 at byte {exc.start}") from exc
+    return result._replace(stdout=text.replace("\r\n", "\n").replace("\r", "\n"))
 
 
 def _parse_diff_git_header(rest: str) -> tuple[Optional[str], Optional[str]]:
@@ -1134,7 +1149,7 @@ def _split_diff_tree_stdin_output(stdout: str, header_shas: List[str]) -> List[s
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "review.freeze_diff" handler — read-mostly, sync.
 
-    Sync (not async): the only I/O is subprocess.run (via `git_native._git`)
+    Sync (not async): the only I/O is subprocess.run (via `run_git`)
     plus two plain file writes; ipc.py offloads sync handlers via
     `asyncio.to_thread`.
 

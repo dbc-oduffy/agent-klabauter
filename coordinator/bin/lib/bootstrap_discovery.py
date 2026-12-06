@@ -45,8 +45,8 @@ The actual discriminator, confirmed by surveying every `sys.path.insert`/
 `.append` call site in this tree by hand rather than assumed: a genuine
 engine-root bootstrap's inserted expression is always named with `root`,
 `engine`, or the engine-repo name somewhere in an identifier in its expression tree
-(`claude_klabauter_root` is the dominant idiom, alongside `_ENGINE_ROOT`, `_REPO_ROOT`,
-`_REPO_ROOT_GUESS`, `_CLAUDE_KLABAUTER_ROOT`, `engine_root`, `_engine_root`, or a
+(`agent_klabauter_root` is the dominant idiom, alongside `_ENGINE_ROOT`, `_REPO_ROOT`,
+`_REPO_ROOT_GUESS`, `_AGENT_KLABAUTER_ROOT`, `engine_root`, `_engine_root`, or a
 `str(...)`-wrapped variant of any of those) — while a lib-helper-only insert
 never is. So:
 
@@ -60,15 +60,15 @@ never is. So:
         expression contains an identifier (`ast.Name.id`, `ast.Attribute
         .attr`, or a called function's name) matching `root`, `engine`, or
         the engine-repo name case-insensitively, anywhere in that expression (so
-        `str(_REPO_ROOT)`, `coordinator_claude_klabauter_root()`, and a bare
-        `claude_klabauter_root` Name all match the same way).
+        `str(_REPO_ROOT)`, `coordinator_agent_klabauter_root()`, and a bare
+        `agent_klabauter_root` Name all match the same way).
 
 Negative-spec: does NOT flag a file whose only `coordinator_core` mention is
 in a docstring, comment, or plain string literal — `ast.Import`/
 `ast.ImportFrom` nodes never appear for those, so they are invisible to this
 scan by construction, not by a special-cased exclusion. Does NOT require the
 literal three named helper functions (`ensure_engine_on_path`,
-`resolve_engine_root`, `resolve_colocated_claude_klabauter_root`) — the ~34 hand-rolled
+`resolve_engine_root`, `resolve_colocated_agent_klabauter_root`) — the ~34 hand-rolled
 sites named in the handoff's reconcile use their own local variable names and
 never call those helpers at all; requiring the named calls would flag all of
 them as false positives, which the "verify before flagging" instruction in
@@ -105,7 +105,7 @@ _COORDINATOR_CORE_ROOT = "coordinator_core"
 
 #: Case-insensitive substring match for an engine-root-shaped identifier —
 #: see module docstring for the empirical survey backing this list.
-_ROOT_IDENTIFIER_RE = re.compile(r"root|engine|claude-klabauter", re.IGNORECASE)
+_ROOT_IDENTIFIER_RE = re.compile(r"root|engine|agent-klabauter", re.IGNORECASE)
 
 #: The `cc_invoke.py` seam calls `_has_engine_root_bootstrap` recognizes by
 #: call NAME alone (see that function's docstring for why name, not argument
@@ -116,7 +116,7 @@ _ROOT_IDENTIFIER_RE = re.compile(r"root|engine|claude-klabauter", re.IGNORECASE)
 #:
 #: The fourth name was MISSING until 2026-08-25, and its absence read as ~175
 #: simultaneously-broken CLIs. It is the collapse target for the inline
-#: `_resolve_claude_klabauter_root()` + `sys.path.insert` preamble that population
+#: `_resolve_agent_klabauter_root()` + `sys.path.insert` preamble that population
 #: carried verbatim, so every one of them bootstraps correctly and every one
 #: of them was reported as having no bootstrap at all. A discovery gate that
 #: names 175 files at once is describing its own name list, not the tree.
@@ -130,7 +130,7 @@ _ENGINE_ROOT_BOOTSTRAP_CALL_NAMES = frozenset({
     # raising (its module never exits the process). It delegates to
     # `require_dispatch_engine_on_path` — a caller that uses it HAS bootstrapped,
     # and the surviving `query-*` CLIs all reach the seam only through it.
-    "resolve_claude_klabauter_root_or_exit",
+    "resolve_agent_klabauter_root_or_exit",
     # DoE-sanctioned placement (test_no_hand_rolled_engine_root_placement):
     # `cc_invoke.place_engine_root_on_path` puts an already-resolved engine root
     # on sys.path. It takes a root, so it is not a resolver and has no family.
@@ -144,7 +144,7 @@ _ENGINE_ROOT_BOOTSTRAP_CALL_NAMES = frozenset({
 #: by call name:
 #:   env-first family     — `resolve_engine_root`, `ensure_engine_on_path`,
 #:                           `require_engine_on_path`.
-#:   self-location family  — `resolve_colocated_claude_klabauter_root`,
+#:   self-location family  — `resolve_colocated_agent_klabauter_root`,
 #:                           `require_colocated_engine_on_path`.
 FAMILY_ENV_FIRST = "env_first"
 FAMILY_SELF_LOCATION = "self_location"
@@ -163,7 +163,7 @@ _RESOLVER_CALL_FAMILY: dict[str, str] = {
     "resolve_engine_root": FAMILY_ENV_FIRST,
     "ensure_engine_on_path": FAMILY_ENV_FIRST,
     "require_engine_on_path": FAMILY_ENV_FIRST,
-    "resolve_colocated_claude_klabauter_root": FAMILY_SELF_LOCATION,
+    "resolve_colocated_agent_klabauter_root": FAMILY_SELF_LOCATION,
     "require_colocated_engine_on_path": FAMILY_SELF_LOCATION,
 }
 

@@ -1,6 +1,6 @@
 """Canonical serialisation and revision digest for rea-ledger records.
 
-The unknown-revision rule is owned by example-retrieval-repo (DR-476); claude-klabauter does not
+The unknown-revision rule is owned by example-retrieval-repo (DR-476); agent-klabauter does not
 redefine it. Binding source: example-retrieval-repo ``contracts/unknown-revision/v1/
 vectors.json`` at 1fd7164e7c. Where that file differs from example-retrieval-repo's
 ``unknown_revision.revision_digest`` snippet, vectors.json wins.

@@ -59,7 +59,7 @@ after the first *other* sentinel's END line found in the file; else before a
 `## Examples`/`## example` heading or a `done...preamble` BEGIN sentinel;
 else EOF.
 
-In-fence shell-comment dialect (in_fence_consumers=True, resolve-claude-klabauter-bin
+In-fence shell-comment dialect (in_fence_consumers=True, resolve-agent-klabauter-bin
 ONLY): consumer copies that live INSIDE bash code fences cannot carry the
 HTML sentinel form (an HTML comment inside a fence is executed text), so
 they carry the mechanically-derived shell-comment dialect instead:

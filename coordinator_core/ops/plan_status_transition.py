@@ -78,11 +78,11 @@ node oracle" below.
 
 Divergence from the node oracle (2026-08-06, C2): ``plan-status-transition.js``
 no longer exists on disk in coordinator-content-repo (see cross-repo/archive/2026-07-22-
-Claude-klabauter-em-plan-status-transition-wired-node-spawn-gone.md -- it was
+Agent-klabauter-em-plan-status-transition-wired-node-spawn-gone.md -- it was
 declared deletable once this module's ``stamp-implemented`` had zero
-remaining claude-klabauter callers routed through it). There is therefore no live
+remaining agent-klabauter callers routed through it). There is therefore no live
 oracle to hold byte-parity against for ``stamp-superseded``; this verb is
-Claude-klabauter-native by construction, not a port. Flagged for the EM/PM, not
+Agent-klabauter-native by construction, not a port. Flagged for the EM/PM, not
 decided silently here.
 
 The ``stamp-implemented`` verb performs an atomic replace-not-append flip of the
@@ -107,7 +107,7 @@ Byte-parity with the node oracle (`coordinator/bin/plan-status-transition.js`) h
 2 -- superseded by the docs/plans/2026-08-04-terminal-state-propagation-join-keys.md § C6
 Addendum (Q4, PM-ratified 2026-08-04): hanging a cascade off this CLI's `main()` retires
 that claim deliberately -- this is now the true single writer both DoE's polyglot
-trampoline and claude-klabauter's own ceremony callers meet at, so it owns the third outcome above.
+trampoline and agent-klabauter's own ceremony callers meet at, so it owns the third outcome above.
 
 Port source: coordinator/bin/plan-status-transition.js (coordinator-content-repo)
 Parity oracle: coordinator-content-repo coordinator/bin/plan-status-transition.js (node, hand-run
@@ -128,7 +128,7 @@ Negative-spec:
     - RETIRED (2026-08-04, C6 Addendum Q4, PM-ratified): "no locking, single-writer,
       not a concurrent-mutation hot path" no longer holds now that a successful
       non-no-op flip fires the terminal-state cascade (deliverable.cascade_terminal)
-      off this module's own main() -- both DoE's polyglot trampoline and claude-klabauter's
+      off this module's own main() -- both DoE's polyglot trampoline and agent-klabauter's
       ceremony callers meet here, so the plan's own flip write now routes through
       coordinator_core.locked_write.locked_rmw exactly like every other lifecycle
       frontmatter mutator in this repo (handoff_transition.py's _claim/_unclaim/_ship,

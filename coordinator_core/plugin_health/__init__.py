@@ -19,7 +19,7 @@ ceremony's own resolved "a daily health-status record is due" signal,
 never inferred here — so a caller not passing it is unaffected.
 
 Negative-spec: entirely unrelated to coordinator_core.doctor_envelope, which is
-Claude-klabauter's OWN two-tier doctor for claude-klabauter's own health (see that module's negative-
+Agent-klabauter's OWN two-tier doctor for agent-klabauter's own health (see that module's negative-
 spec for the disambiguation both directions).
 
 Spec backlink: coordinator-content-repo:pln-bash-to-naked-python-engine-mi-c09292 § T3a-g2/T3b

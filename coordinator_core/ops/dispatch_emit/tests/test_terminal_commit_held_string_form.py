@@ -107,3 +107,40 @@ def test_a_stop_rule_fired_chunk_is_not_stamped_coded_without_held(repo):
     plan = _run(repo, _STOP_REPORT)
     assert not _coded(plan, "C1")
     assert _coded(plan, "C2")
+
+
+_C9_LINE = "STOP-RULE-FIRED: none. I did not find or write the `C9.md` sidecar-dir notes beyond this report."
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "STOP-RULE-FIRED: none",
+        "STOP-RULE-FIRED: none.",
+        "**STOP-RULE-FIRED**: none.",
+        "STOP-RULE-FIRED: none. Nothing fired in this row.",
+        "STOP-RULE-FIRED: n/a. Nothing fired in this row.",
+        _C9_LINE,
+    ],
+)
+def test_a_nil_stop_rule_line_leaves_the_chunk_coded(repo, line):
+    plan = _run(repo, f"DONE: C1\n{line}\n")
+    assert _coded(plan, "C1") and _coded(plan, "C2")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "STOP-RULE-FIRED: no reproduction: the op passes",
+        "STOP-RULE-FIRED: premise refuted",
+        "STOP-RULE-FIRED: none, but the premise is refuted",
+    ],
+)
+def test_a_real_stop_rule_line_still_leaves_the_chunk_uncoded(repo, line):
+    plan = _run(repo, f"DONE: C1\n{line}\n")
+    assert not _coded(plan, "C1") and _coded(plan, "C2")
+
+
+def test_a_nil_line_followed_by_a_real_stop_line_still_stops(repo):
+    plan = _run(repo, f"DONE: C1\n{_C9_LINE}\nSTOP-RULE-FIRED: premise refuted\n")
+    assert not _coded(plan, "C1")

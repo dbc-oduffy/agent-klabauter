@@ -6,16 +6,16 @@ RELATIVE to their own `__file__`, not via an import path resolved some other
 way — so what matters for them is not whether `coordinator/lib` is published
 (it always was, allowlist gap aside), but WHERE it lands relative to
 `coordinator/bin` in the published mirror. `setup/publish-targets.portable`'s
-`claude-klabauter-lib` row (row 5) publishes `coordinator/lib` to the mirror's
+`agent-klabauter-lib` row (row 5) publishes `coordinator/lib` to the mirror's
 top-level `lib/` — a sibling of `coordinator/bin`, not of `coordinator/bin`'s
 own parent `coordinator/` — so a CLI doing `<bin>/../lib` never finds it there.
-C4 adds a SECOND row (`claude-klabauter-coordinator-lib`) publishing the same
+C4 adds a SECOND row (`agent-klabauter-coordinator-lib`) publishing the same
 source to `coordinator/lib` instead, so that lookup resolves.
 
 This suite does not republish (no live mirror, no `publish.py` invocation) —
 it builds a throwaway scratch tree shaped like the union of what row 6
-(`claude-klabauter-coordinator-bin`, dest `coordinator/bin`) and the new row
-(`claude-klabauter-coordinator-lib`, dest `coordinator/lib`) would place
+(`agent-klabauter-coordinator-bin`, dest `coordinator/bin`) and the new row
+(`agent-klabauter-coordinator-lib`, dest `coordinator/lib`) would place
 side by side, using real file copies off this checkout's own source tree, and
 asserts the two path computations `cruft-sweep` and `identity-cli` actually
 run resolve inside it.
@@ -109,7 +109,7 @@ def test_row_five_admits_percolate() -> None:
 
 
 def test_both_klabauter_lib_rows_admit_install() -> None:
-    wanted = {"claude-klabauter-lib", "claude-klabauter-coordinator-lib"}
+    wanted = {"agent-klabauter-lib", "agent-klabauter-coordinator-lib"}
     rows = {r[0]: r for r in _rows() if r[0] in wanted}
     assert set(rows) == wanted, f"missing lib rows: {wanted - set(rows)}"
     for name, row in rows.items():

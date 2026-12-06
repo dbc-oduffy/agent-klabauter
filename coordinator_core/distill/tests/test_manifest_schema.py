@@ -25,7 +25,7 @@ Coverage:
 
 Spec backlink:
   coordinator_core/distill/manifest_schema.py
-  docs/plans/2026-07-23-claude-klabauter-driven-ceremony-redesign.md § C9
+  docs/plans/2026-07-23-agent-klabauter-driven-ceremony-redesign.md § C9
 """
 
 from __future__ import annotations

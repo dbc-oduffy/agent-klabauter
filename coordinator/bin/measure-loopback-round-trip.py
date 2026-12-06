@@ -16,7 +16,7 @@ scratch.
 Negative spec -- why this file exists at all rather than a throwaway listener in a session
 scratchpad: the first measurement of this term WAS a throwaway. It produced a bimodal 14-17ms band,
 which was published to a peer repo as `windows_timer_quantum_floor` (~15.6ms/call, read as the
-15.625ms Windows system timer quantum). Claude-klabauter-em refuted it off the published distribution
+15.625ms Windows system timer quantum). Agent-klabauter-em refuted it off the published distribution
 alone -- 33 of 200 samples were sub-millisecond on the same box and the same fresh-connection shape,
 which no real 15ms floor can produce -- and their named-pipe control agreed. Re-measurement here
 found zero of 800 samples in that band. The original harness was gone by then, so its actual defect

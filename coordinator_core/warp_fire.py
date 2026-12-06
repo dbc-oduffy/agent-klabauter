@@ -14,7 +14,8 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Optional
+from sys import platform as _platform
+from typing import Mapping, Optional
 
 from coordinator_core.temp_layout import managed_tempdir
 
@@ -38,17 +39,13 @@ def is_submit_name(name: object) -> bool:
 
 
 #: Hosts with no `Workflow` tool; they submit through the CLI door instead.
-NO_WORKFLOW_HOSTS = frozenset({"codex", "agy", "grok", "mistral"})
+NO_WORKFLOW_HOSTS = frozenset({"codex", "agy", "grok", "mistral", "muse"})
 
-#: The non-Claude route; the same text as the agy allow rule (`unimatrix-install.AGY_ALLOW_RULE`).
-#: No `--params-file`: the invoke CLI errors on a missing file before the op runs, while empty params make
-#: `engine_ask_submit` read (or scaffold) `CANONICAL_PARAMS_PATH` itself.
+#: The CLI submit entry and the exact text of the staged agy allow rule.
 INVOKE_SUBMIT_COMMAND = "coordinator-invoke engine_ask.submit"
+_ISSUED_SUBMIT_COMMAND = f"{INVOKE_SUBMIT_COMMAND} --params-file .coordinator-local/em-submit.json"
 
-#: Appended to `fire_step` for `NO_WORKFLOW_HOSTS`. It must not tell the caller to inspect or prepare
-#: anything before the first call: the agy grant covers only that exact command, so any shell probe
-#: ahead of it is auto-denied. The call itself stages the params file; the only follow-up is a file write
-#: and the same command again.
+#: The agy grant covers the bare command. With empty params the op itself scaffolds the file.
 INVOKE_PARAMS_NOTE = (
     " Run it as your first act, with no inspection or setup before it."
     " If it refuses `No ask staged`, set `ask` (the PM's words verbatim) in `.coordinator-local/em-submit.json`"
@@ -56,13 +53,35 @@ INVOKE_PARAMS_NOTE = (
 )
 
 
-def fire_command(sizing_rel: Optional[str] = None, host: Optional[str] = None) -> str:
+def codex_ask_command(ask: str, session_id: str, *, powershell: bool = False) -> str:
+    """Render an ordinary Codex submit with one JSON operand for POSIX or PowerShell."""
+    operand = json.dumps(
+        {"ask": ask, "ask_source": "pm", "session_id": session_id},
+        ensure_ascii=True,
+        separators=(",", ":"),
+    )
+    # PowerShell also parses Unicode curly quotes as delimiters. ASCII JSON escapes them.
+    operand = operand.replace("'", "''" if powershell else "'\"'\"'")
+    return f"{INVOKE_SUBMIT_COMMAND} '{operand}'"
+
+
+def _host_issued_submit(env: Mapping[str, str]) -> bool:
+    return _platform == "darwin" and "COORDINATOR_HOST_SUBMIT_SOCKET" in env
+
+
+def fire_command(
+    sizing_rel: Optional[str] = None, host: Optional[str] = None, *,
+    codex_env: Mapping[str, str] | None = None,
+) -> str:
     """The submit call: from a routed sizing when one exists, else from the PM's ask.
 
-    A host in `NO_WORKFLOW_HOSTS` gets `INVOKE_SUBMIT_COMMAND` (the params file carries the args);
-    any other host, or none, keeps the `Workflow({...})` call.
-    The sizing is not carried on the CLI route: the params file holds it (`sizing`).
+    Fresh Codex EM surfaces opt in by passing the caller environment. The Darwin
+    host-issued door uses the canonical params file and ordinary Codex uses one JSON operand.
     """
+    if host == "codex" and not sizing_rel and codex_env is not None:
+        if _host_issued_submit(codex_env):
+            return _ISSUED_SUBMIT_COMMAND
+        return codex_ask_command("<verbatim PM ask>", "<CODEX_SESSION_ID>")
     if host in NO_WORKFLOW_HOSTS:
         return INVOKE_SUBMIT_COMMAND
     args = {"sizing": sizing_rel} if sizing_rel else {"ask": _ASK_PLACEHOLDER}
@@ -73,15 +92,69 @@ def minted_step(script_path: Optional[str] = None) -> str:
     """One sentence for a run already minted but not started (a `fire:false` submit): start it, never re-submit."""
     target = f" `{script_path}`" if script_path else ""
     return (
-        f"Next step, the only one: start the minted run by firing its deferred script{target} "
-        "(`coordinator-invoke workflow.fire`), once; do not call engine_ask.submit again."
+        "Keep this mint staged during a Group EM hold. After admission, "
+        f"fire its deferred script{target} with `coordinator-invoke workflow.fire` once. "
+        "Retain the existing receipt and do not call engine_ask.submit again."
     )
 
 
-def fire_step(sizing_rel: Optional[str] = None, host: Optional[str] = None) -> str:
-    """One sentence: make the submit call, once."""
+def staged_step(script_path: Optional[str] = None) -> str:
+    """One sentence for a minted run held back by a recorded admission hold: staged, nothing to fire now."""
+    target = f" `{script_path}`" if script_path else ""
+    return (
+        f"The minted run{target} is staged and fires when the admission hold lifts; "
+        "leave it, and do not fire or re-submit it now."
+    )
+
+
+def staged_pending(
+    session_id: Optional[str],
+    state_dir: Optional[Path] = None,
+    hold_dir: Optional[Path] = None,
+) -> Optional[str]:
+    """The pending minted script path ("" when unreadable) while an admission hold is in force; else None.
+
+    The note's age is ignored while the hold is live and its mtime refreshed, so the mint still fires
+    once after the hold lifts, however long the hold ran. The note is never consumed here."""
+    if not session_id:
+        return None
+    try:
+        f = (state_dir if state_dir is not None else _counter_dir()) / f"{_safe_sid(session_id)}.minted"
+        if not f.is_file():
+            return None
+        from coordinator_core.group_em import box_hold
+
+        if box_hold.read_hold(directory=hold_dir) is None:
+            return None
+        try:
+            f.touch()
+        except OSError:
+            pass
+        try:
+            return f.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+    except Exception:
+        return None
+
+
+def fire_step(
+    sizing_rel: Optional[str] = None, host: Optional[str] = None, *,
+    codex_env: Mapping[str, str] | None = None,
+) -> str:
+    """Give the next submit action for this host."""
+    command = fire_command(sizing_rel, host, codex_env=codex_env)
+    if host == "codex" and not sizing_rel and codex_env is not None:
+        if command == _ISSUED_SUBMIT_COMMAND:
+            return f"From the issued workspace, submit the host-issued ask once with `{command}`."
+        return (
+            f"For a fresh PM execution ask, call `{command}` once with the verbatim PM ask "
+            "and your native `CODEX_SESSION_ID` in the same JSON operand. JSON-encode both values with ASCII "
+            "escapes before shell quoting. Inside the single-quoted operand, "
+            "write an ASCII apostrophe as `'\"'\"'` in POSIX or `''` in PowerShell 7.3+."
+        )
     note = INVOKE_PARAMS_NOTE if host in NO_WORKFLOW_HOSTS else ""
-    return f"Next step, the only one: call `{fire_command(sizing_rel, host)}`, once.{note}"
+    return f"Next step, the only one: call `{command}`, once.{note}"
 
 
 NAG_REPEAT_PREFIX = "[engine-ask nag"
@@ -158,6 +231,8 @@ def nag_text(
     edit_size: Optional[tuple[int, int]] = None,
     edit_size_truncated: bool = False,
     repeat: bool = False,
+    *,
+    codex_env: Mapping[str, str] | None = None,
 ) -> str:
     """The session's nag: full `fire_step` on the first call, then "" (the nag reaches the model once).
 
@@ -169,7 +244,8 @@ def nag_text(
     so the figures are lower bounds and read "at least".
     """
     n = _bump(session_id or "", state_dir)
-    minted = _take_minted(session_id, state_dir) if session_id else None
+    staged = staged_pending(session_id, state_dir)
+    minted = _take_minted(session_id, state_dir) if session_id and staged is None else None
     lead = ""
     if edit_size is not None:
         from coordinator_core.session import xs_lane_budget
@@ -180,10 +256,18 @@ def nag_text(
             f"past the XS bound "
             f"({xs_lane_budget.BUDGET_FILES} files / {xs_lane_budget.BUDGET_LINES} lines). "
         )
+    if staged is not None:
+        return lead + staged_step(staged or None)
     if minted is not None:
         return lead + minted_step(minted or None)
     if n <= 1:
-        return lead + fire_step(sizing_rel, host)
+        return lead + fire_step(sizing_rel, host, codex_env=codex_env)
     if not repeat:
         return ""
-    return f"{NAG_REPEAT_PREFIX} #{n}] {lead}call `{fire_command(sizing_rel, host)}`, once."
+    command = fire_command(sizing_rel, host, codex_env=codex_env)
+    if host in NO_WORKFLOW_HOSTS:
+        return (
+            f"{NAG_REPEAT_PREFIX} #{n}] {lead}Reconcile any prior mint or fire receipt first. "
+            f"For new work after admission, call `{command}` once."
+        )
+    return f"{NAG_REPEAT_PREFIX} #{n}] {lead}call `{command}`, once."

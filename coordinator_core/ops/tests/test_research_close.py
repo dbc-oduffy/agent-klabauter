@@ -1262,6 +1262,8 @@ def rag_env(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(rag_use, "rag_installed", lambda _root: True)
     monkeypatch.setattr(rag_use, "rag_tier", lambda _root, **_kw: rag_use.TIER_RAG)
     monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serves_repo", lambda _cwd=None: True)
+    monkeypatch.setattr(
+        "coordinator_core.ops.dispatch_emit.plugin_review_overlay.installed_plugin_roots", lambda *_a, **_k: [])
     wf = tmp_path / "cfg" / "projects" / "slug" / _RAG_SESSION / "subagents" / "workflows" / "wf_one"
     wf.mkdir(parents=True)
     agents: list[tuple[str, str]] = []
@@ -1276,7 +1278,8 @@ def rag_env(tmp_path: Path, monkeypatch):
         lines += [_tool_use(f"{agent_id}-{i}", "mcp__project-rag__project_symbol") for i in range(n_calls)]
         lines.append(_tool_use(f"{agent_id}-r", "Read"))
         (wf / f"agent-{agent_id}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        (wf / f"agent-{agent_id}.meta.json").write_text(json.dumps({"agentType": "coordinator:scout"}), encoding="utf-8")
+        (wf / f"agent-{agent_id}.meta.json").write_text(
+            json.dumps({"agentType": "coordinator:research-scout"}), encoding="utf-8")
 
     return add
 

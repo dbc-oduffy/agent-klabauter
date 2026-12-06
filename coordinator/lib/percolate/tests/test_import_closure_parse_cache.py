@@ -170,7 +170,7 @@ def test_publish_call_site_caches_in_the_destination_repo_and_reports_progress(t
     assert cold == warm == EXPECTED
     assert parse_calls == []
     assert "[progress] row import closure:" in out.getvalue()
-    assert list((repo / ".git" / "claude-klabauter-gate-result").glob("gate-result-import-closure-*.json"))
+    assert list((repo / ".git" / "agent-klabauter-gate-result").glob("gate-result-import-closure-*.json"))
 
 
 def test_publish_call_site_without_a_destination_repo_runs_uncached(tmp_path):

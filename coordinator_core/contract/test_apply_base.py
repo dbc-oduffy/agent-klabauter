@@ -533,6 +533,73 @@ class TestExecuteDirectives:
         assert report["failed_directive"] == "d2"
 
 
+class TestExecuteDirectivesContinueOnError:
+    def test_default_still_halts_at_the_first_failure(self, tmp_path):
+        directives = [
+            {"id": "d1", "cli": "raising-cli"},
+            {"id": "d2", "cli": "noop-cli"},
+        ]
+        exit_code, report = apply_base.execute_directives(
+            directives, [], tmp_path, _DISPATCH_TABLE
+        )
+        assert exit_code == apply_base.APPLY_EXIT_PARTIAL_MUTATION
+        assert report["failed_directive"] == "d1"
+        assert report["landed"] == []
+        assert "failures" not in report
+
+    def test_continue_on_error_collects_failures_and_lands_the_rest(self, tmp_path):
+        directives = [
+            {"id": "d1", "cli": "noop-cli"},
+            {"id": "d2", "cli": "raising-cli"},
+            {"id": "d3", "cli": "noop-cli"},
+        ]
+        exit_code, report = apply_base.execute_directives(
+            directives, [], tmp_path, _DISPATCH_TABLE, continue_on_error=True
+        )
+        assert exit_code == apply_base.APPLY_EXIT_PARTIAL_MUTATION
+        assert report["landed"] == ["d1", "d3"]
+        assert report["failed_directives"] == ["d2"]
+        assert report["failures"] == [{"directive_id": "d2", "error": "synthetic handler failure"}]
+        assert "failed_directive" not in report
+
+    def test_continue_on_error_never_runs_compensators(self, tmp_path):
+        directives = [
+            {"id": "d1", "cli": "noop-cli"},
+            {"id": "d2", "cli": "raising-cli"},
+        ]
+        called = {"count": 0}
+        compensators = {"d1": lambda directive, repo_root, detail: called.__setitem__("count", 1)}
+        exit_code, report = apply_base.execute_directives(
+            directives, [], tmp_path, _DISPATCH_TABLE, compensators=compensators,
+            continue_on_error=True,
+        )
+        assert exit_code == apply_base.APPLY_EXIT_PARTIAL_MUTATION
+        assert called["count"] == 0
+        assert "compensation" not in report
+
+    def test_continue_on_error_clean_run_is_unchanged_ok(self, tmp_path):
+        directives = [{"id": "d1", "cli": "noop-cli"}]
+        exit_code, report = apply_base.execute_directives(
+            directives, [], tmp_path, _DISPATCH_TABLE, continue_on_error=True
+        )
+        assert exit_code == apply_base.APPLY_EXIT_OK
+        assert report["landed"] == ["d1"]
+        assert "failures" not in report
+
+    def test_continue_on_error_reports_judgment_blocks_alongside_failures(self, tmp_path):
+        directives = [
+            {"id": "d1", "cli": "raising-cli"},
+            {"id": "d2", "cli": "noop-cli", "depends_on": "j1"},
+        ]
+        exit_code, report = apply_base.execute_directives(
+            directives, [_JP_TWO_WAY], tmp_path, _DISPATCH_TABLE, continue_on_error=True
+        )
+        assert exit_code == apply_base.APPLY_EXIT_PARTIAL_MUTATION
+        assert report["failed_directives"] == ["d1"]
+        assert report["unresolved_judgment_points"] == ["j1"]
+        assert report["landed"] == []
+
+
 class TestExecuteDirectivesCompensators:
     def test_fires_on_partial_mutation_in_reverse_landing_order(self, tmp_path):
         directives = [

@@ -1,6 +1,6 @@
 """A session's inbox leg and far registration deliver only to the session they name.
 
-Observed: far senders on the Mini addressed `group-em-56` and `claude-klabauter-66`, and the
+Observed: far senders on the Mini addressed `group-em-56` and `agent-klabauter-66`, and the
 frames landed on example-retrieval-repo-ue-addon-1a's pipe `\\\\.\\pipe\\LOCAL\\cc-msg-d07d...`.
 
 Which hop reproduces (hermetic, at HEAD):
@@ -50,7 +50,7 @@ ADDON = "example-retrieval-repo-ue-addon-1a"
 ADDON_PIPE = r"\\.\pipe\LOCAL\cc-msg-d07d9f0d4bd8ab47b5e3187d7b3bd0fb"
 GROUP_EM = "group-em-56"
 GROUP_EM_PIPE = r"\\.\pipe\LOCAL\cc-msg-8a74c379b5ea7ab9c5e159287ad5288b"
-ENGINE_TREE = "claude-klabauter-66"
+ENGINE_TREE = "agent-klabauter-66"
 PID = 4242
 SENDERS = {GROUP_EM: "example-game-workbench-repo-78", ENGINE_TREE: "example-retrieval-repo-ue-addon-83"}
 
@@ -264,12 +264,12 @@ def test_stale_far_alias_on_addon_socket_is_refused_not_resolved(tmp_path, name)
     assert r.resolve_sender(name, "fallback") == ""
 
 
-FAR_ENDPOINTS = {GROUP_EM: GROUP_EM_SOCK, ENGINE_TREE: "/tmp/cc-socks/unimatrix-claude-klabauter-66.sock",
+FAR_ENDPOINTS = {GROUP_EM: GROUP_EM_SOCK, ENGINE_TREE: "/tmp/cc-socks/unimatrix-agent-klabauter-66.sock",
                  ADDON: ADDON_SOCK}
 
 
 def _mini_view(tmp_path, stale_for=None):
-    """The Mini's roster: group-em-56, claude-klabauter-66 and addon-1a all far names bridged to Machine-a.
+    """The Mini's roster: group-em-56, agent-klabauter-66 and addon-1a all far names bridged to Machine-a.
 
     `stale_for` adds a second addon-1a-derived mirror row carrying that other session's far name.
     """

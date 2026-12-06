@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://claude-klabauter/coordinator_core/benchmarks/schemas/conformance-record.schema.json",
+  "$id": "https://agent-klabauter/coordinator_core/benchmarks/schemas/conformance-record.schema.json",
   "title": "ConformanceRecord",
   "description": "Per-op SLA-conformance measurement emitted by the qsub-01 latency benchmark harness. This is the qsub-01<->qsub-03 contract surface (schema-shape seam) mirroring coordinator_core/benchmarks/record.py:ConformanceRecord. floor_scope='run' means cold_start_floor_ms/floor_cov are measured once per harness run and shared by every record sharing the same run_id -- do not interpret cross-op floor_delta_ms as paired per-op measurements.",
   "type": "object",

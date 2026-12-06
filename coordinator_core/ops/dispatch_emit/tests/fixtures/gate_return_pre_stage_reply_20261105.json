@@ -6,7 +6,7 @@
  "falsifier": {
   "baseline_output": "False",
   "expected_when_true": "True",
-  "how": "cd /Users/example-operator/X/claude-klabauter && PYTHONPATH=. python3 -I -c 'import sys; sys.path.insert(0,\".\"); from coordinator_core.bash_guards import check_test_suite_invocation as g; cmd = \"with-suite-mutex -- zsh -c '\\''cd /x && python3.13 -m pytest -m \\\"not cadence\\\"'\\''\"; print(g._command_wrapped_in_suite_mutex(cmd, None, [\"coordinator_core\"], None, []))'"
+  "how": "cd /Users/example-operator/X/agent-klabauter && PYTHONPATH=. python3 -I -c 'import sys; sys.path.insert(0,\".\"); from coordinator_core.bash_guards import check_test_suite_invocation as g; cmd = \"with-suite-mutex -- zsh -c '\\''cd /x && python3.13 -m pytest -m \\\"not cadence\\\"'\\''\"; print(g._command_wrapped_in_suite_mutex(cmd, None, [\"coordinator_core\"], None, []))'"
  },
  "gated": [],
  "halt": null,

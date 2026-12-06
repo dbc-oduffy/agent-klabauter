@@ -75,7 +75,7 @@ def plugin_home(tmp_path: Path) -> Path:
     home = tmp_path / "home"
     plugins = home / ".claude" / "plugins"
 
-    _write_agent_md(plugins / "example-game-workbench-repo" / "game-dev" / "agents" / "staff-game-dev.md", "staff-game-dev")
+    _write_agent_md(plugins / "claude-unreal-holodeck" / "game-dev" / "agents" / "staff-game-dev.md", "staff-game-dev")
 
     _write_agent_md(
         plugins / "cache" / "claude-plugins-official" / "feature-dev" / "abdaf0fadd68" / "agents" / "code-explorer.md",
@@ -236,7 +236,7 @@ def test_resolve_roster_unions_all_three_sources(content_root: Path, plugin_home
 def test_repo_style_plugin_leg_alone(tmp_path: Path) -> None:
     home = tmp_path / "home"
     _write_agent_md(
-        home / ".claude" / "plugins" / "example-game-workbench-repo" / "example-game-repo-control" / "agents" / "ue-asset-author.md",
+        home / ".claude" / "plugins" / "claude-unreal-holodeck" / "holodeck-control" / "agents" / "ue-asset-author.md",
         "ue-asset-author",
     )
     names = mod._repo_style_plugin_roster(home / ".claude" / "plugins")
@@ -295,7 +295,7 @@ def test_manifest_leg_failure_does_not_blank_filesystem_legs(tmp_path: Path) -> 
     home = tmp_path / "home"
     plugins_root = home / ".claude" / "plugins"
     _write_agent_md(
-        plugins_root / "example-game-workbench-repo" / "game-dev" / "agents" / "staff-game-dev.md",
+        plugins_root / "claude-unreal-holodeck" / "game-dev" / "agents" / "staff-game-dev.md",
         "staff-game-dev",
     )
     plugins_root.mkdir(parents=True, exist_ok=True)
@@ -726,6 +726,56 @@ def test_plugin_qualified_candidates_is_empty_for_unknown_qualified_or_homeless(
     assert mod.plugin_qualified_candidates("missing", home=str(tmp_path)) == []
     assert mod.plugin_qualified_candidates("alpha:likeness", home=str(tmp_path)) == []
     assert mod.plugin_qualified_candidates("likeness", home=None) == []
+
+
+def test_lazy_agent_definitions_match_the_installed_catalog(plugin_home, content_root, tmp_path):
+    plugins = plugin_home / ".claude" / "plugins"
+    manifest_agents = tmp_path / "manifest-installs" / "project-rag" / "plugin" / "agents"
+    repo_agents = plugins / "external-repo" / "project-rag" / "agents"
+    _write_agent_md(repo_agents / "example-retrieval-repo-researcher.md", "lower-precedence")
+    _write_agent_md(repo_agents / "fallback.md", "fallback")
+    _write_agent_md(manifest_agents / "fallback.md", "unparseable")
+    (manifest_agents / "fallback.md").write_text("---\nname: [broken\n---\n", encoding="utf-8")
+    _write_agent_md(plugins / "external-repo" / "coordinator" / "agents" / "alias.md", "plugin-collision")
+    _write_agent_md(content_root / "coordinator" / "agents" / "different-filename.md", "alias")
+
+    options = {"home": str(plugin_home), "content_root": str(content_root)}
+    exhaustive = mod.scan_agent_definitions(**options)
+    lookup = mod.AgentDefinitionLookup(**options)
+    installed = mod._load_plugin_roster(str(plugin_home)) | exhaustive.keys()
+    assert {key: lookup.get(key) for key in installed} == {key: exhaustive.get(key) for key in installed}
+    assert lookup.get("example-retrieval-repo:example-retrieval-repo-researcher")["name"] == "example-retrieval-repo-researcher"
+    assert lookup.get("example-retrieval-repo:fallback")["name"] == "fallback"
+    assert lookup.get("coordinator:alias")["name"] == "alias"
+    assert lookup.get("uninstalled:missing") is None
+
+
+def test_compose_only_reads_frontmatter_for_requested_plugin_keys(plugin_home, content_root, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import agent_route
+
+    monkeypatch.setattr(mod, "_home_dir", lambda: str(plugin_home))
+    monkeypatch.setattr(mod, "read_content_root", lambda: str(content_root))
+    read_frontmatter = mod._frontmatter_of
+    parsed = []
+
+    def record(path):
+        parsed.append(path.stem)
+        return read_frontmatter(path)
+
+    monkeypatch.setattr(mod, "_frontmatter_of", record)
+
+    @agent_route.with_compose_definitions
+    def compose():
+        assert agent_route._Definitions().get("game-dev:staff-game-dev")["name"] == "staff-game-dev"
+        assert agent_route._Definitions().get("game-dev:missing") is None
+        assert agent_route._Definitions().get("game-dev:staff-game-dev")["name"] == "staff-game-dev"
+        assert agent_route._Definitions().get("agent-sdk-dev:sdk-reviewer")["name"] == "sdk-reviewer"
+        return ""
+
+    compose()
+    assert parsed == ["staff-game-dev", "sdk-reviewer"]
+    compose()
+    assert parsed == ["staff-game-dev", "sdk-reviewer"] * 2
 
 
 def test_is_harness_builtin_type():

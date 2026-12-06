@@ -236,6 +236,7 @@ _LIVE_DOCTRINE_PREFIXES = (
 )
 _LIVE_DOCTRINE_FILES = {
     "CLAUDE.md",
+    "AGENTS.md",
     "INSTALL.md",
     "README.md",
     "DIRECTORY.md",
@@ -323,7 +324,7 @@ def _default_registry_keys() -> List[str]:
 
     Enumeration only reads the on-disk files: unlike `registry_get`, the
     `MACHINE_LOCAL_<KEY>` env-override rung cannot participate, because
-    `MACHINE_LOCAL_REPOS_CLAUDE_KLABAUTER_REPO` does not invert to a unique dotted
+    `MACHINE_LOCAL_REPOS_AGENT_KLABAUTER_REPO` does not invert to a unique dotted
     key. Family discovery needs key NAMES, never values, so an env-pinned
     value for an already-declared key is unaffected.
 
@@ -429,8 +430,8 @@ def _locate_family(token: str, families: List[Family]) -> Optional[Tuple[Family,
     match_name equals an ENTIRE path segment of `token`, normalized -- not
     merely a normalized substring. A substring test on the whole token
     cannot tell "true subpath boundary" from "prefix of an unrelated
-    folder" (`claude-klabauter` is a normalized substring of
-    `claude-klabauter-backup-2026` either way); requiring a full-segment
+    folder" (`agent-klabauter` is a normalized substring of
+    `agent-klabauter-backup-2026` either way); requiring a full-segment
     match means the family name must be bounded by `/`, `\\`, or the ends
     of the token on BOTH sides, so a longer sibling name can never be
     mistaken for a shorter one's prefix. Returns the family plus the token

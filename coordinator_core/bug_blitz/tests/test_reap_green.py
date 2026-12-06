@@ -65,6 +65,7 @@ def repo(tmp_path):
     (root / "tests" / "test_bad.py").write_text(
         "def test_nope():\n    assert False\n\ndef test_fine():\n    assert True\n"
     )
+    (root / "coordinator.local.md").write_text(f'---\ntargeted_test_python: "{sys.executable}"\n---\n', encoding="utf-8")
     return root
 
 
@@ -379,16 +380,22 @@ def _pin(repo: Path, tmp_path: Path) -> str:
     return str(fake)
 
 
-def test_reap_spawns_pytest_under_the_repo_pin_and_unpinned_keeps_the_engine_interpreter(
+def test_reap_spawns_pytest_under_the_repo_pin_and_an_engine_root_keeps_the_engine_interpreter(
     repo, tmp_path, monkeypatch
 ):
+    from coordinator_core.ops.dispatch_emit import interpreter_pin
+
+    monkeypatch.setattr(interpreter_pin, "_imports_pytest", lambda command: True)
     argv0 = []
     monkeypatch.setattr(
         targeted_run, "_spawn_pytest_capped", lambda resolved, cwd, timeout: argv0.append(resolved[0]) or (0, "")
     )
+    (repo / "coordinator.local.md").unlink()
+    (repo / "coordinator_core").mkdir()
     _row(repo, "good", "Failing tests:\n- tests/test_good.py::test_ok")
     reap_green.reap(repo)
     assert argv0 == [sys.executable]
+    (repo / "coordinator_core").rmdir()
 
     (repo / "state" / "scratch").mkdir(parents=True, exist_ok=True)
     (repo / reap_record_rel()).unlink(missing_ok=True)
@@ -396,6 +403,17 @@ def test_reap_spawns_pytest_under_the_repo_pin_and_unpinned_keeps_the_engine_int
     _row(repo, "good2", "Failing tests:\n- tests/test_good.py::test_ok")
     reap_green.reap(repo)
     assert argv0[-1] == pin != sys.executable
+
+
+def test_foreign_repo_with_no_pin_and_no_path_pytest_is_unrun_naming_the_defect(repo, monkeypatch):
+    (repo / "coordinator.local.md").unlink()
+    from coordinator_core.ops.dispatch_emit import interpreter_pin
+
+    monkeypatch.setattr(interpreter_pin, "_path_python", lambda name: None)
+    monkeypatch.setattr(targeted_run, "_spawn_pytest_capped", lambda *a, **k: pytest.fail("no spawn"))
+    row = _row(repo, "good", "Failing tests:\n- tests/test_good.py::test_ok")
+    record = reap_green.reap(repo)
+    assert record.unrun[row].startswith("pinned interpreter unresolved: interpreter-pin-defect")
 
 
 def test_unresolved_pin_is_unrun_naming_the_pin_never_the_engine_interpreter(repo, monkeypatch):

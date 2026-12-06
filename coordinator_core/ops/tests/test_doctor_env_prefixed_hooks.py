@@ -81,6 +81,6 @@ def test_layer_names_carry_no_private_names():
             message = message.replace(host_path, "<root>")
         return message
 
-    for private in ("coordinator-content-repo", "claude-klabauter", "claude-klabauter"):
+    for private in ("DoE-claude", "agent-klabauter", "agent-klabauter"):
         assert private not in layer.name
         assert all(private not in scrub(f.message) for f in layer.findings)

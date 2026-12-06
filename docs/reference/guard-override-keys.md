@@ -41,7 +41,7 @@ This section previously read "Human-only affordances — an in-session agent
 cannot exercise these", and that claim was false for the unlock sentinel. The
 sentinel is an ordinary file under the platform temp directory; writing it takes
 a `touch`, which any agent with Bash can do. It was measured, not reasoned
-about: claude-klabauter-em cleared `block-stash-destruction` and
+about: agent-klabauter-em cleared `block-stash-destruction` and
 `bump-foreign-repo-write` with two `touch` calls on 2026-09-02, on PM
 authorisation ("that guard has to be breachable, realistically, for exactly this
 sort of use case"), and dropped a mode-only stash the guard had been refusing.
@@ -396,9 +396,9 @@ excluded from BOTH tables, for the reasons stated in this section.
 Also out of this scope by the same boundary: `COORDINATOR_OVERRIDE_PRECOMMIT_MASS_DELETION`
 and `COORDINATOR_OVERRIDE_PRECOMMIT_STAGED_ROLLBACK` — both named a pre-commit-gate-registry
 override read by `coordinator_core.ops.detect_staged_rollback` and the registry
-(`coordinator_core.ops.install_claude_klabauter_precommit_hook._GATE_REGISTRY`) it hung off, KILLED
+(`coordinator_core.ops.install_agent_klabauter_precommit_hook._GATE_REGISTRY`) it hung off, KILLED
 2026-08-21/2026-08-25 (PM ruling — the staged-rollback gate and its installer are both
-deleted; claude-klabauter ends with no pre-commit hook installed by this repo). Neither var is read
+deleted; agent-klabauter ends with no pre-commit hook installed by this repo). Neither var is read
 anywhere in this repo's non-test Python and both are listed as dead in the "Excluded from
 the table above" section below, not here.
 
@@ -407,8 +407,8 @@ from before this deletion: that hook's gate script(s) are now gone from disk, so
 every commit until removed. This fires at commit time, before any Claude Code session exists,
 so the remediation names a runnable script, never a slash command
 (`coordinator/tests/test_cold_path_remediation_is_runnable.py`'s rule). Run
-`python3 coordinator/bin/remove-claude-klabauter-precommit-hook.py` (Windows:
-`coordinator\bin\remove-claude-klabauter-precommit-hook.cmd`) from the repo root to
+`python3 coordinator/bin/remove-agent-klabauter-precommit-hook.py` (Windows:
+`coordinator\bin\remove-agent-klabauter-precommit-hook.cmd`) from the repo root to
 remove a stale registry-banner-carrying hook cleanly — it refuses to touch
 any hook that does not carry the banner it stamps, so it is always safe to
 run. See that script's own module docstring for the full contract.
@@ -538,7 +538,7 @@ Excluded from the table above (found by the sweep, deliberately not rostered):
 - `COORDINATOR_OVERRIDE_PRECOMMIT_MASS_DELETION` — already covered by the
   "Also out of this scope" paragraph above. `coordinator_core/ops/detect_staged_rollback.py`,
   the module that read it, is deleted (2026-08-25, PM ruling — the staged-rollback gate
-  and its installer are both retired, claude-klabauter ends with no pre-commit hook). No
+  and its installer are both retired, agent-klabauter ends with no pre-commit hook). No
   `os.environ` read site for it exists anywhere in this repo's non-test Python — it is
   dead, not merely undocumented, same class as `COORDINATOR_OVERRIDE_CARRY_GATE` above.
 - `COORDINATOR_OVERRIDE_PRECOMMIT_STAGED_ROLLBACK` — named only in the
@@ -681,7 +681,7 @@ registry; it does not harden any of the three mechanisms.
 | `.coordinator-dev-repo` | `coordinator_core/bash_guards/block_dev_repo_sentinel_removal.py` (Bash-leg, advisory since the 2026-08-06 guard-class census) and `coordinator_core/write_guards/block_dev_repo_sentinel_write.py` (Write/Edit leg); consumed by `coordinator_core/claude_md_budget.py` (`DEV_REPO_SENTINEL`) and `coordinator_core/resolve_coordinator_clone.py`; written at install time by `coordinator_core/install/maximalist.py` | Repo-root discriminant: its mere presence tells the dev doctrine repo apart from an OSS install. Not a bypass token — removing or relocating it silently breaks that discriminant fleet-wide, which is why the two guards above exist. |
 | `.coordinator-hooks-disabled` | `coordinator_core/ops/session/guard_settings_integrity.py` (`_KILL_SWITCH_MARKER_NAME`, owns the marker's own `Since:`/`Expires:`/`Reason:` content format); consumed by `coordinator_core/write_guards/guard_settings_json_write.py` (`_HOOKS_DISABLED_MARKER`) and detected by `coordinator_core/ops/doctor.py` | A machine-wide kill-switch: its presence (armed, per its own parsed content) suppresses hook-delivered guard enforcement outright — the widest-blast-radius marker in this table, which is why `guard_settings_integrity.py` parses and validates its content rather than treating bare presence as sufficient. |
 | `.coordinator-doctrine-edit-approved` | `coordinator_core/bash_guards/block_approval_sentinel_creation.py` (`_TARGET_BASENAME`; lexical Bash-leg denial of creation); DoE-side hook consumes it; no Write/Edit-leg guard in this tree names the basename | Git-dir approval sentinel for edits to always-loaded doctrine surfaces: valid only while under 30 minutes old and touched after the previous PM turn began, then it disarms itself. The PM creates it by hand as the approval act. The creation guard is a lexical classifier over Bash command text: it stops reflexive forging (`touch`, redirect, `cp`, `python3 -c`) but has documented open gaps (dynamic string assembly, glob near-misses, computed basenames; see its "KNOWN OPEN GAP"). Removing it is always safe (it re-locks the boundary). |
-| `.coordinator-override-workflow-model-guard` | `coordinator_core/hooks/block_workflow_unmodeled_agent.py` (`_OVERRIDE_SENTINEL_NAME`) | Repo-root override: its presence at the current repo's top level disables the Workflow unmodeled-agent deny for that repo. |
+| `COORDINATOR_OVERRIDE_WORKFLOW_MODEL_GUARD=<haiku\|sonnet\|opus>` | `coordinator_core/hooks/block_workflow_unmodeled_agent.py` (`FORCED_MODEL_KEY`) | PM-held, set in the hook process's environment before launch: every Workflow agent runs on that one model. Never an EM's call. Any other value is ignored; there is no repo-file form. |
 | `.coordinator-override-dispatch-suite-guard` | `coordinator_core/hooks/block_dispatch_suite_invocation.py` (`_OVERRIDE_SENTINEL_NAME`) | Repo-root override: its presence at the current repo's top level disables the dispatched-suite-invocation deny for that repo. |
 | `.coordinator-content-root` | `coordinator_core/hooks/session_start_register_content_root_root.py` (`_CONTENT_ROOT_POINTER_BASENAME`) | Not an override: the bootstrap pointer under the settings home naming the coordinator-content-repo clone, written at session start and read by every no-launcher fence. |
 | `.last-sweep` | `coordinator_core/bash_guards/_advisory_dedupe.py` (`_LAST_SWEEP_SENTINEL`), under `<gitdir>/advisory-dedupe/` | A dedicated throttle sentinel `_maybe_sweep_stale_session_dirs` writes and reads itself — nothing else ever touches it. Decouples "when did the stale-session-dir sweep last run" from the `advisory-dedupe/` root directory's own mtime, which sibling `mark_advised` traffic bumps continuously under this repo's 50-70-concurrent-session load norm and so cannot serve as the throttle clock. |

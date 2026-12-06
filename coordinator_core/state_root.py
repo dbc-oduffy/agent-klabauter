@@ -2,7 +2,7 @@
 coordinator_core.state_root — canonical state-root seam resolver.
 
 Purpose: single entry point for resolving the coordinator state directory root.
-Encodes the ratified state-placement taxonomy and DoE/claude-klabauter plane routing so
+Encodes the ratified state-placement taxonomy and DoE/agent-klabauter plane routing so
 every state-writing caller resolves a root through one seam instead of
 open-coding a root variable.
 
@@ -16,7 +16,7 @@ dispatches the 5-rule state-root routing on top of the already-native peers:
   - coordinator_core.meta_repo_identity.is_meta_repo()               (bool, raises)
 
 Spec backlinks:
-  docs/plans/2026-07-03-stop-the-rot-claude-klabauter-state-home-placement.md § C2 / AC2
+  docs/plans/2026-07-03-stop-the-rot-agent-klabauter-state-home-placement.md § C2 / AC2
   docs/plans/2026-07-04-doe-authoring-repo-build-subject-matter-.md § W2.3
   docs/plans/2026-07-16-bash-clean-slate-residual-migration.md (de-bash W2)
 
@@ -25,7 +25,7 @@ Five routing rules (verbatim from the bash oracle's header):
   Rule 1  central=True, subject="doctrine"
             -> <content repo root>/state
             Fail-loud (StateRootError) if the content root cannot resolve. Does NOT
-            fall back to claude-klabauter.
+            fall back to agent-klabauter.
 
   Rule 2  central=True, subject="engine"
             -> <coordinator_engine_root()>/state
@@ -33,13 +33,13 @@ Five routing rules (verbatim from the bash oracle's header):
   Rule 3  central=True, artifact=<path>
             -> classify(<path>); map result:
                  doctrine      -> DoE state   (Rule 1)
-                 engine        -> claude-klabauter state (Rule 2)
+                 engine        -> agent-klabauter state (Rule 2)
                  cross-cutting -> fail-loud: raise CrossCuttingStateRoot (rc 2),
                                   do NOT return a state path.
 
   Rule 4  central=True, no subject, no artifact  [BACKWARD-COMPAT DEFAULT]
             -> <coordinator_engine_root()>/state
-            Every existing --central caller resolves to claude-klabauter, unchanged.
+            Every existing --central caller resolves to agent-klabauter, unchanged.
 
   Rule 5  central=False  [BACKWARD-COMPAT DEFAULT]
             -> <coordinator_engine_root()>/state  when cwd git root IS the meta-repo
@@ -48,9 +48,9 @@ Five routing rules (verbatim from the bash oracle's header):
                                                     (see "Published-mirror guard" below)
             Fail-loud on unresolvable git root.
 
-  Published-mirror guard (applies to every rule that resolves claude-klabauter engine
+  Published-mirror guard (applies to every rule that resolves agent-klabauter engine
   state — Rules 2, 4, and 5's meta-repo branch — AND Rule 5's sibling-repo
-  branch): DR-132's two-tier gate means the resolved claude-klabauter root can now be
+  branch): DR-132's two-tier gate means the resolved agent-klabauter root can now be
   a PUBLISHED engine mirror (`RESOLUTION_RESOLVED_ENGINE`), not only a live
   working tree (`RESOLUTION_LIVE_WORKING_TREE`). State must never be written
   into a published mirror — doing so leaks runtime/session artifacts
@@ -64,22 +64,22 @@ Five routing rules (verbatim from the bash oracle's header):
   leg below reads one the machine already registered, or refuses.
 
   Rule 5's sibling-repo branch gets the SAME guard applied to an arbitrary
-  candidate git root rather than only "my own" claude-klabauter root: before treating
+  candidate git root rather than only "my own" agent-klabauter root: before treating
   a non-meta cwd git root as its own state root, it asks
   `coordinator_core.engine_root.published_engine_mirror_path()` (the same
-  `repos.claude_klabauter` discriminator `_claude_klabauter_state()` already uses,
+  `repos.agent_klabauter` discriminator `_agent_klabauter_state()` already uses,
   exposed standalone) whether that git root IS the registered published
-  mirror clone (e.g. a `claude-klabauter` checkout sitting on disk as an
+  mirror clone (e.g. a `agent-klabauter` checkout sitting on disk as an
   otherwise-ordinary sibling repo). If so: fail-loud, same rationale and
   same StateRootError shape as the engine-subject guard above — a mirror
   clone must never become a state root, whether reached via "this is the
-  claude-klabauter engine root" (Rules 2/4/5-meta) or "this is just some sibling repo"
+  agent-klabauter engine root" (Rules 2/4/5-meta) or "this is just some sibling repo"
   (Rule 5 sibling). Bug backlog:
   `state/bug-backlog/2026-08-13-state-root-rule-5-cannot-tell-a-publishe-fd79452138b2.yaml`.
 
   A refusal is the LAST leg, not the only one. Before raising, the guard asks
   `_live_engine_source_root()` whether a live engine tree is registered to
-  write to instead (`engine.source_root`, then `repos.claude_klabauter`, each
+  write to instead (`engine.source_root`, then `repos.agent_klabauter`, each
   mirror-checked). A dual-boot box runs the engine FROM the mirror by
   design, so refusing on the execution root alone made central state
   structurally unresolvable on every box whose session root is a sibling
@@ -106,7 +106,7 @@ Argument rules (mirror the bash oracle):
 Negative-spec (faithfully reproduced — do NOT "fix" mid-port):
     - Does NOT write any state; only resolves the path.
     - Does NOT fall back silently when git root is missing (Rule 5) — fail-loud.
-    - Does NOT fall back to claude-klabauter when doctrine DoE root fails (Rule 1).
+    - Does NOT fall back to agent-klabauter when doctrine DoE root fails (Rule 1).
     - Does NOT auto-route a cross-cutting artifact (Rule 3) — fail-loud rc 2.
     - Does NOT reimplement any of the four sibling resolver ladders.
 """
@@ -139,7 +139,7 @@ _STATE_SUBDIR = "state"
 
 #: Review: code-reviewer — duplicated from the C3 shim's
 #: `RESOLUTION_RESOLVED_ENGINE` module-level string constant
-#: (`coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py`) rather than loading
+#: (`coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py`) rather than loading
 #: the shim just to read one string, mirroring the SAME duplication pattern
 #: `coordinator_core.engine_root` already uses for
 #: `_RESOLUTION_LIVE_WORKING_TREE_LITERAL` (see that module's comment for the
@@ -176,16 +176,16 @@ def _doe_state() -> str:
     if not content:
         raise StateRootError(
             "coordinator_state_root: cannot resolve the content doctrine root — "
-            "repos.content_root is not set. Does NOT fall back to claude-klabauter for the "
+            "repos.content_root is not set. Does NOT fall back to agent-klabauter for the "
             "doctrine subject. Remediate: machine-local set repos.content_root "
             "<path>, or re-run /coordinator:install."
         )
     return _state_of(content)
 
 
-def _claude_klabauter_state() -> str:
-    """Rule 2/4/5 helper: claude-klabauter engine state root. Raises StateRootError on
-    failure OR when the resolved claude-klabauter root is a published engine mirror
+def _agent_klabauter_state() -> str:
+    """Rule 2/4/5 helper: agent-klabauter engine state root. Raises StateRootError on
+    failure OR when the resolved agent-klabauter root is a published engine mirror
     (`RESOLUTION_RESOLVED_ENGINE`) rather than a live working tree — see this
     module's docstring, "Published-mirror guard". Uses
     ``coordinator_engine_root_with_class()`` (not the class-less
@@ -193,27 +193,27 @@ def _claude_klabauter_state() -> str:
     the ``RESOLUTION_LIVE_WORKING_TREE`` path below returns byte-identical to
     the prior class-less resolution."""
     try:
-        claude_klabauter_root, resolution_class = coordinator_engine_root_with_class()
-        if not claude_klabauter_root:
+        agent_klabauter_root, resolution_class = coordinator_engine_root_with_class()
+        if not agent_klabauter_root:
             raise RuntimeError(_load_shim().unresolved_engine_message().rstrip("\n"))
     except RuntimeError as exc:
         raise StateRootError(str(exc)) from exc
     if resolution_class == _RESOLUTION_RESOLVED_ENGINE_LITERAL:
-        live_root = _live_engine_source_root(claude_klabauter_root)
+        live_root = _live_engine_source_root(agent_klabauter_root)
         if live_root:
             return _state_of(live_root)
         raise StateRootError(
             "coordinator_state_root: engine-subject state resolved to a "
-            f"PUBLISHED engine mirror ('{claude_klabauter_root}'), and no live "
+            f"PUBLISHED engine mirror ('{agent_klabauter_root}'), and no live "
             "working tree is registered to write to instead — refusing to "
             "write state into a published mirror. This would leak "
             "runtime/session artifacts (e.g. operator-machine identifiers) "
             "into a public repo and can strand or split a state corpus. "
             "Remediate: register the live engine tree — machine-local set "
-            "engine.source_root <path-to-live-claude-klabauter> — or set "
+            "engine.source_root <path-to-live-agent-klabauter> — or set "
             "COORDINATOR_ENGINE_ROOT explicitly to a working tree."
         )
-    return _state_of(claude_klabauter_root)
+    return _state_of(agent_klabauter_root)
 
 
 def _live_engine_source_root(refused_root: str) -> Optional[str]:
@@ -225,7 +225,7 @@ def _live_engine_source_root(refused_root: str) -> Optional[str]:
     execution routing. State is a write, not an execution: the mirror answer
     is the wrong target but it is not the whole answer, and refusing on it
     alone made central state structurally unresolvable on every box whose
-    session root is a sibling repo rather than claude-klabauter itself — the ceremony
+    session root is a sibling repo rather than agent-klabauter itself — the ceremony
     surfaces that write central state (cruft-sweep's run log among them) then
     fail with no reachable escape hatch, on a box where the live tree is
     sitting in the registry the whole time.
@@ -236,7 +236,7 @@ def _live_engine_source_root(refused_root: str) -> Optional[str]:
       1. `engine.source_root` — the transform-proof key. Carries no repo
          token, so the publish identifier transform leaves it intact and a
          mirror-run engine reaches the live tree through it.
-      2. `repos.claude_klabauter` — correct on a consumer install. Under the
+      2. `repos.agent_klabauter` — correct on a consumer install. Under the
          publish transform this key is rewritten to name the mirror, which is
          why the mirror check below is not optional: the rewritten key
          resolves the mirror to ITSELF, the exact laundering that lost two
@@ -248,7 +248,7 @@ def _live_engine_source_root(refused_root: str) -> Optional[str]:
     it answers False on an unreadable registry or an unstamped mirror, which is
     correct for the refuse-on-True callers it was written for and exactly wrong
     in an accept-on-False position like this one. Under the publish transform
-    `repos.claude_klabauter` is rewritten to name the mirror, so a fail-open there
+    `repos.agent_klabauter` is rewritten to name the mirror, so a fail-open there
     would hand back the mirror path as "the live tree" and land state in the
     published mirror — the precise leak this guard exists to prevent, reopened
     by its own fallback (review: code-reviewer, P1). Comparing against the root
@@ -277,7 +277,7 @@ def _live_engine_source_root(refused_root: str) -> Optional[str]:
         return live
     from coordinator_core.machine_resolver import registry_get
 
-    return _usable(registry_get("repos.claude_klabauter"))
+    return _usable(registry_get("repos.agent_klabauter"))
 
 
 def _resolve_git_root(git_root: Optional[str] = None) -> str:
@@ -311,7 +311,7 @@ def coordinator_state_root(
             if subject == "doctrine":
                 return _doe_state()
             if subject == "engine":
-                return _claude_klabauter_state()
+                return _agent_klabauter_state()
             raise StateRootError(
                 f"coordinator_state_root: unknown subject value '{subject}'; "
                 "expected 'engine' or 'doctrine'"
@@ -322,12 +322,12 @@ def coordinator_state_root(
             if classified == Subject.DOCTRINE:
                 return _doe_state()
             if classified == Subject.ENGINE:
-                return _claude_klabauter_state()
+                return _agent_klabauter_state()
             # Subject.CROSS_CUTTING: fail-loud, preserve exit-2 semantics.
             raise CrossCuttingStateRoot(artifact, remediation_message(artifact))
 
         # Rule 4: central with no subject and no artifact. BACKWARD-COMPAT DEFAULT.
-        return _claude_klabauter_state()
+        return _agent_klabauter_state()
 
     # Rule 5: default branch (central=False). BACKWARD-COMPAT DEFAULT.
     # Call _resolve_git_root() zero-arg when no override is supplied (matches
@@ -340,13 +340,13 @@ def coordinator_state_root(
         raise StateRootError(str(exc)) from exc
 
     if meta:
-        return _claude_klabauter_state()
+        return _agent_klabauter_state()
     _mirror = published_engine_mirror_path()
     if _mirror and os.path.realpath(_mirror) == os.path.realpath(resolved_git_root):
         raise StateRootError(
             "coordinator_state_root: cwd's git root "
             f"('{resolved_git_root}') is the PUBLISHED engine mirror "
-            "(repos.claude_klabauter) — refusing to treat it as a per-repo "
+            "(repos.agent_klabauter) — refusing to treat it as a per-repo "
             "state root. This would leak runtime/session artifacts (e.g. "
             "operator-machine identifiers) into a public repo and can strand "
             "or split a state corpus. Remediate: run from a live working-tree "

@@ -83,11 +83,11 @@ def test_stop_after_key_and_value_domain() -> None:
     assert c.STOP_AFTER_PLAN == "plan"
     from coordinator_core.ops.dispatch_emit import ask_fanout_contract as fc
 
-    assert fc.ASKS_ITEM_KEYS[-2:] == ("writes", c.STOP_AFTER_KEY)
+    assert {"writes", c.STOP_AFTER_KEY} <= set(fc.ASKS_ITEM_KEYS)
 
 
 def test_parked_next_action_text() -> None:
-    tail = "; re-fire the sizing to stage and run it, no baton needed."
+    tail = "; the sizing stages and runs it, no baton needed."
     assert c.parked_next_action("docs/plans/x.md") == "Plan landed: docs/plans/x.md" + tail
     expected = "Plan landed: the run's plan" + tail
     assert c.parked_next_action(None) == expected
@@ -97,7 +97,7 @@ def test_parked_next_action_text() -> None:
 def test_parked_next_action_js_matches_python_form() -> None:
     js = c.parked_next_action_js("_planRel")
     plan_branch, none_branch = js[1:-1].split(" ? ", 1)[1].split(" : ", 1)
-    assert plan_branch == '"Plan landed: " + _planRel + "; re-fire the sizing to stage and run it, no baton needed."'
+    assert plan_branch == '"Plan landed: " + _planRel + "; the sizing stages and runs it, no baton needed."'
     assert js.startswith("(_planRel ? ")
     assert json.loads(none_branch) == c.parked_next_action(None)
     head, tail = plan_branch.split(" + _planRel + ")
@@ -236,26 +236,27 @@ def test_scout_schema_carries_the_closing_act_fields_as_optional() -> None:
         "manifest", "falsifier",
     ):
         assert field in props, field
-    assert c.ASK_SCOUT_SCHEMA["required"] == [*c.SCOUT_SCHEMA["required"], "exit_code"]
-    assert "exit_code" in c.ASK_SCOUT_SCHEMA["required"]
-    assert "exit_code" not in c.SCOUT_SCHEMA["required"]
+    assert c.ASK_SCOUT_SCHEMA["required"] == list(c.SCOUT_SCHEMA["required"])
     assert "exit_code" not in c.SCOUT_SCHEMA["properties"]
     assert not {"manifest", "falsifier"} & set(c.SCOUT_SCHEMA["properties"])
 
 
-def test_ask_scout_schema_requires_integer_exit_code() -> None:
-    assert c.ASK_SCOUT_SCHEMA["required"] == [*c.SCOUT_SCHEMA["required"], "exit_code"]
+def test_ask_scout_schema_admits_a_refused_exec_without_an_exit_code() -> None:
+    assert "exit_code" not in c.ASK_SCOUT_SCHEMA["required"]
     assert c.ASK_SCOUT_SCHEMA["properties"]["exit_code"] == {"type": "integer"}
-    assert "exit_code" not in c.SCOUT_SCHEMA["required"]
+    assert c.ASK_SCOUT_SCHEMA["properties"]["exec_status"]["enum"] == list(c.EXEC_STATUSES)
     jsonschema = pytest.importorskip("jsonschema")
     reply = {
         "tshirt": "S", "intent": "i", "name": "n", "premise_provenance": "read",
         "premise_evidence": "e", "exit_criterion": "x", "writes": [], "exit_code": 0,
     }
     jsonschema.validate(reply, c.ASK_SCOUT_SCHEMA)
-    del reply["exit_code"]
+    refused = {k: v for k, v in reply.items() if k != "exit_code"}
+    jsonschema.validate({**refused, "exec_status": "refused", "exec_refusal": "denied"}, c.ASK_SCOUT_SCHEMA)
     with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(reply, c.ASK_SCOUT_SCHEMA)
+        jsonschema.validate({**reply, "exit_code": "126"}, c.ASK_SCOUT_SCHEMA)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({**refused, "exec_status": "maybe"}, c.ASK_SCOUT_SCHEMA)
 
 
 def test_shim_commands_name_settings_home() -> None:
@@ -441,3 +442,175 @@ def test_commit_halted_record_refuses_causeless_review_blocked_halt(tmp_path: Pa
     reply = commit_halted_record(tmp_path, tmp_path, {"halted_by": {"halted": "review_blocked"}, "run_id": "warp-x"})
     assert reply["committed"] is False and reply["refused"] == c.HALT_NO_CAUSE_REFUSAL
     assert not (tmp_path / c.RECORD_DIR_ROOT).exists()
+
+
+def _stage_file(tmp_path: Path, run_id: str) -> Path:
+    return c.record_dir(tmp_path, run_id) / c.RUN_STAGE_FILE
+
+
+def test_stamp_run_fire_binds_a_live_stage_and_drops_a_prior_generation(tmp_path: Path) -> None:
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-a"), "minted", session_id="s")
+    assert c.stamp_run_fire(tmp_path, "run-a", "f1", "g1") is True
+    data = json.loads(_stage_file(tmp_path, "run-a").read_text())
+    assert (data["fire_id"], data["registration_generation"], data["stage"]) == ("f1", "g1", "minted")
+    assert c.stamp_run_fire(tmp_path, "run-a", "f2") is True
+    data = json.loads(_stage_file(tmp_path, "run-a").read_text())
+    assert data["fire_id"] == "f2" and "registration_generation" not in data
+
+
+def test_stamp_run_fire_refuses_absent_unsafe_and_terminal_stages(tmp_path: Path) -> None:
+    assert c.stamp_run_fire(tmp_path, "absent", "f1", "g1") is False
+    assert c.stamp_run_fire(tmp_path, "../escape", "f1", "g1") is False
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-h"), "halted", session_id="s")
+    before = _stage_file(tmp_path, "run-h").read_bytes()
+    assert c.stamp_run_fire(tmp_path, "run-h", "f1", "g1") is False
+    assert _stage_file(tmp_path, "run-h").read_bytes() == before
+
+
+def test_resume_restamp_over_a_halted_stage_drops_the_superseded_fire_binding(tmp_path: Path) -> None:
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-r"), "minted", session_id="s")
+    c.stamp_run_fire(tmp_path, "run-r", "f1", "g1")
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-r"), "halted")
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-r"), "minted")
+    data = json.loads(_stage_file(tmp_path, "run-r").read_text())
+    assert "fire_id" not in data and "registration_generation" not in data and data["stage"] == "minted"
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-r"), "staged")
+    c.stamp_run_fire(tmp_path, "run-r", "f2", "g2")
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-r"), "staged")
+    assert json.loads(_stage_file(tmp_path, "run-r").read_text())["fire_id"] == "f2"
+
+
+_LEDGER_VIEW = (
+    "# Requirements -- run run-q\n\n"
+    "## T43 (source document)\n\n> the engine should be fixed.\n\n"
+    "## R2 (revision, 2026-12-01T21:57:35Z, from PM)\n\n> engine runs should not stop on a failing test\n\n"
+    "## Revise notes\n\n"
+    "ask-1-fc0d3b N3 at 2026-12-01T21:16:50Z:\n\n> the ledger leg must read requirements.md itself\n"
+)
+
+
+def _write_requirements(root: Path, run_id: str, text: str = _LEDGER_VIEW) -> None:
+    rd = root / "state" / "warp" / run_id
+    rd.mkdir(parents=True)
+    (rd / "requirements.md").write_text(text, encoding="utf-8")
+
+
+def test_a_requirement_absent_from_the_verify_item_is_read_from_requirements_md(tmp_path: Path) -> None:
+    _write_requirements(tmp_path, "run-q")
+    assert c.requirement_line(tmp_path, "run-q", "R2", item_text="") == "engine runs should not stop on a failing test"
+    assert c.requirement_line(tmp_path, "run-q", "N3") == "the ledger leg must read requirements.md itself"
+    assert c.requirement_first_lines(tmp_path, "run-q")["T43"] == "the engine should be fixed."
+
+
+def test_the_verify_items_own_text_wins_and_a_missing_ledger_file_reads_empty(tmp_path: Path) -> None:
+    _write_requirements(tmp_path, "run-q")
+    assert c.requirement_line(tmp_path, "run-q", "R2", item_text="own text\nsecond") == "own text"
+    assert c.requirement_line(tmp_path, "run-none", "R2") == ""
+    assert c.requirement_line(tmp_path, "../escape", "R2") == ""
+    assert c.requirement_line(tmp_path, "run-q", "R9") == ""
+
+
+def test_the_compose_req_text_map_carries_the_run_ledger_rows_the_register_lacks(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    _write_requirements(tmp_path, "run-q")
+    with_run = ask_compose._req_text_by_row(str(tmp_path), None, "run-q")
+    assert with_run["N3"] == "the ledger leg must read requirements.md itself"
+    assert ask_compose._req_text_by_row(str(tmp_path), None) == {}
+    assert ask_compose._req_text_by_row(str(tmp_path), None, "run-none") == {}
+
+
+def test_an_already_satisfied_holder_is_accepted_and_an_owing_one_is_not() -> None:
+    satisfied = "PARTIAL: C7\nwrites already in the tree; no edits needed\n"
+    assert c.row_already_satisfied(satisfied)
+    assert c.row_already_satisfied("BLOCKED: nothing\nalready-satisfied: hunks present\n")
+    assert not c.row_already_satisfied("PARTIAL: C7\nstill owed: the wiring edit\n")
+    assert not c.row_already_satisfied("PARTIAL: C7\nalready satisfied for a.py; FAILED test_x\n")
+    assert not c.row_already_satisfied("PARTIAL: C7\nedits left in b.py\n") and not c.row_already_satisfied(None)
+    assert c.satisfied_holders_accepted({"C7": satisfied, "C8": "PARTIAL: x"}) == {"C7": c.ALREADY_SATISFIED_REASON}
+
+
+_SATISFIED_HARNESS = r"""
+(async () => {
+  const _incompleteChunks = [], _blockedChunks = [], _unansweredBriefs = [], _stoppedBy = [],
+    _notStarted = [], _verifications = [], _landed = {};
+  const _gateOwed = {}, _chunkReason = {};
+  let _halted = null;
+  const _rowPlan = {};
+  const _planHeld = {};
+  const _haltedPlans = new Set(), _haltedPlanReasons = new Map();
+  const _ROW_VERIFY_SCHEMA = {};
+  const agent = () => { throw new Error('no agent'); };
+%(helper)s
+  const calls = [];
+  const replies = %(replies)s;
+  const run = (id) => async () => { calls.push(id); return replies[id] ?? ('DONE: ' + id); };
+  const _rows = {};
+  _rows.H = _runRow('H', [], null, run('H'));
+  _rows.D = _runRow('D', [_rows.H], null, run('D'));
+  for (const id of Object.keys(_rows)) await _rows[id];
+  console.log(JSON.stringify({ calls, heldBy: _heldBy }));
+})();
+"""
+
+
+def _run_satisfied_script(replies, satisfied_seed=None):
+    import shutil
+    import subprocess
+
+    from coordinator_core.ops.dispatch_emit import emit
+    from coordinator_core.win_portability import no_console_creationflags
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    helper = emit._run_row_helper_js(satisfied_seed=satisfied_seed)
+    proc = subprocess.run(
+        [node, "-"],
+        input=_SATISFIED_HARNESS % {"helper": helper, "replies": json.dumps(replies)},
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+        **no_console_creationflags(),
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+@pytest.mark.spawns_process
+def test_an_already_satisfied_blocked_holder_releases_its_dependent_in_the_composed_script() -> None:
+    out = _run_satisfied_script({"H": "BLOCKED: H\nwrites already in the tree; no edits needed\n"})
+    assert out["calls"] == ["H", "D"] and out["heldBy"] == {}
+
+
+@pytest.mark.spawns_process
+def test_a_holder_that_still_owes_or_claims_nothing_keeps_its_dependent_held() -> None:
+    owing = _run_satisfied_script({"H": "BLOCKED: H\nwrites already in the tree; still owed: the wiring edit\n"})
+    assert owing["calls"] == ["H"] and owing["heldBy"] == {"D": "H"}
+    silent = _run_satisfied_script({"H": "BLOCKED: H\nthe sidecar is unwritable\n"})
+    assert silent["calls"] == ["H"] and silent["heldBy"] == {"D": "H"}
+
+
+@pytest.mark.spawns_process
+def test_a_seeded_satisfied_holder_releases_its_dependent_on_the_refire() -> None:
+    seed = {"H": c.ALREADY_SATISFIED_REASON}
+    assert _run_satisfied_script({"H": "BLOCKED: H\nnothing recorded"}, satisfied_seed=seed)["calls"] == ["H", "D"]
+
+
+def test_the_satisfied_seed_reads_the_resumed_runs_returns_and_skips_owing_rows(tmp_path) -> None:
+    from coordinator_core.ops.dispatch_emit import emit
+
+    returns = {
+        "C7": {"text": "PARTIAL: C7\nwrites already in the tree; no edits needed\n"},
+        "C8": {"text": "PARTIAL: C8\nstill owed: edit\n"},
+    }
+    (tmp_path / "returns.json").write_text(json.dumps(returns), encoding="utf-8")
+    assert list(emit._satisfied_seed(tmp_path, None, None)) == ["C7"]
+    assert emit._satisfied_seed(None, None, None) == {}
+    assert emit._satisfied_seed(tmp_path / "absent", None, None) == {}
+
+
+def test_the_composed_helper_carries_the_contracts_satisfied_patterns() -> None:
+    from coordinator_core.ops.dispatch_emit import emit
+
+    claim, refusal = c.already_satisfied_js_regexes()
+    helper = emit._run_row_helper_js()
+    assert claim in helper and refusal in helper

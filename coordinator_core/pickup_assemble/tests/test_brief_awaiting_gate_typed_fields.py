@@ -72,7 +72,7 @@ def _seed_awaiting_gate_handoff(repo: Path, name: str, *, blocked_by_block: str)
         "  legs:\n"
         "    - leg_id: leg-1\n"
         "      kind: commit-sha\n"
-        "      repo: claude_klabauter\n"
+        "      repo: agent_klabauter\n"
         "      ref: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n"
     )
     path.write_text(f"---\n{fm}---\n\n# Handoff\n\nBody.\n", encoding="utf-8")

@@ -135,5 +135,5 @@ class TestAssemblerDagWorktreeRoot:
             "passing repo_root silently scans the wrong tree and returns zero stubs"
         )
         assert captured["worktree_root"] == _FAKE_CENTRAL.parent, (
-            "worktree_root must be central_state_root.parent (the claude-klabauter working tree)"
+            "worktree_root must be central_state_root.parent (the agent-klabauter working tree)"
         )

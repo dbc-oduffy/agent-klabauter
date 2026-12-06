@@ -196,6 +196,19 @@ def test_sweep_orphans_failed_delete_not_counted_as_pruned(tmp_path, monkeypatch
     assert "WARNING: delete failed, not counted as pruned" in capsys.readouterr().err
 
 
+def test_sweep_orphans_keeps_a_directory_holding_only_agents_md(tmp_path):
+    parent_root = tmp_path / "parent"
+    parent_root.mkdir()
+    child = _make_orphan_fixture(parent_root)
+    (child / "AGENTS.md").write_text("# a migrated repo\n")
+
+    total_bytes, total_items = cruft_sweep.sweep_orphans(
+        [parent_root], [], apply=True, json_mode=False, quiet=True,
+    )
+    assert total_items == 0 and total_bytes == 0
+    assert child.exists()
+
+
 def test_sweep_orphans_successful_delete_counted_as_pruned(tmp_path):
     parent_root = tmp_path / "parent"
     parent_root.mkdir()
@@ -602,7 +615,7 @@ _SP_SID_DEAD_OLD = "33333333-3333-3333-3333-333333333333"
 _SP_SID_SELF = "44444444-4444-4444-4444-444444444444"
 
 
-def _build_scratchpad_fixture(tmp_path, project_slug="X--claude-klabauter"):
+def _build_scratchpad_fixture(tmp_path, project_slug="X--agent-klabauter"):
     claude_root = tmp_path / "claude" / project_slug
     claude_root.mkdir(parents=True)
 
@@ -632,7 +645,7 @@ def _sweep_scratchpad_kwargs(tmp_path, **overrides):
     kwargs = dict(
         temp_root=str(tmp_path),
         self_session_id=_SP_SID_SELF,
-        slug_to_root_map={"X--claude-klabauter": "C:/claude-klabauter"},
+        slug_to_root_map={"X--agent-klabauter": "C:/agent-klabauter"},
     )
     kwargs.update(overrides)
     return kwargs
@@ -670,8 +683,8 @@ def test_default_scratch_sweep_removes_dead_pid_claim_and_keeps_live_one(tmp_pat
 
     monkeypatch.setenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT", str(tmp_path / "box-scratch"))
     monkeypatch.setenv("MACHINE_LOCAL_PATHS_BUILD_ROOT", str(tmp_path / "box-build"))
-    live = run_scratch.claim("claude-klabauter", "land", "live")
-    dead = run_scratch.claim("claude-klabauter", "land", "dead", pid=2_000_000_000)
+    live = run_scratch.claim("agent-klabauter", "land", "live")
+    dead = run_scratch.claim("agent-klabauter", "land", "dead", pid=2_000_000_000)
 
     totals = _run_all_scratch_class(tmp_path, apply=True)
 
@@ -685,8 +698,8 @@ def test_dry_run_scratch_sweep_leaves_dead_pid_claim(tmp_path, monkeypatch):
 
     monkeypatch.setenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT", str(tmp_path / "box-scratch"))
     monkeypatch.setenv("MACHINE_LOCAL_PATHS_BUILD_ROOT", str(tmp_path / "box-build"))
-    run_scratch.claim("claude-klabauter", "land", "live")
-    dead = run_scratch.claim("claude-klabauter", "land", "dead", pid=2_000_000_000)
+    run_scratch.claim("agent-klabauter", "land", "live")
+    dead = run_scratch.claim("agent-klabauter", "land", "dead", pid=2_000_000_000)
 
     _run_all_scratch_class(tmp_path, apply=False)
 
@@ -737,7 +750,7 @@ def test_run_all_phases_all_class_includes_scratchpad_in_grand_total(tmp_path, m
 
 def test_sweep_harness_scratchpads_dry_run_deletes_nothing(tmp_path, _patch_scratchpad_liveness):
     _build_scratchpad_fixture(tmp_path)
-    old_scratch = tmp_path / "claude" / "X--claude-klabauter" / _SP_SID_DEAD_OLD / "scratchpad"
+    old_scratch = tmp_path / "claude" / "X--agent-klabauter" / _SP_SID_DEAD_OLD / "scratchpad"
     assert old_scratch.is_dir()
 
     total_bytes, total_items = cruft_sweep.sweep_harness_scratchpads(
@@ -752,8 +765,8 @@ def test_sweep_harness_scratchpads_dry_run_deletes_nothing(tmp_path, _patch_scra
 
 def test_sweep_harness_scratchpads_apply_deletes_real_dead_scratchpad(tmp_path, _patch_scratchpad_liveness):
     _build_scratchpad_fixture(tmp_path)
-    old_scratch = tmp_path / "claude" / "X--claude-klabauter" / _SP_SID_DEAD_OLD / "scratchpad"
-    self_scratch = tmp_path / "claude" / "X--claude-klabauter" / _SP_SID_SELF / "scratchpad"
+    old_scratch = tmp_path / "claude" / "X--agent-klabauter" / _SP_SID_DEAD_OLD / "scratchpad"
+    self_scratch = tmp_path / "claude" / "X--agent-klabauter" / _SP_SID_SELF / "scratchpad"
     assert old_scratch.is_dir()
     assert self_scratch.is_dir()
 
@@ -1632,7 +1645,7 @@ def test_dry_run_counts_owner_dead_without_deleting(owner_world):
 
 def test_keep_set_member_survives_at_any_age(owner_world):
     scratch, keep = owner_world
-    engine = _owned_copy(scratch, "claude-klabauter-publish-engine", "dead", age_secs=400 * 86400)
+    engine = _owned_copy(scratch, "agent-klabauter-publish-engine", "dead", age_secs=400 * 86400)
     holder = _owned_copy(scratch, "mirror-holder", "dead", age_secs=400 * 86400)
     keep["publish-engine"].append(engine)
     keep["clean-mirror"].append(holder / "inner")

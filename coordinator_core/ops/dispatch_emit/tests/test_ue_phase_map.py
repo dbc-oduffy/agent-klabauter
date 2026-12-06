@@ -1,15 +1,108 @@
 import json
+import os
 
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ue_phase_map as m
 
 
+@pytest.fixture(autouse=True)
+def _no_installed_plugins(tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("CLAUDE_HOME", str(tmp_path_factory.mktemp("claude-home")))
+    monkeypatch.delenv("COORDINATOR_PLUGIN_ROOTS", raising=False)
+
+
+def _plugin(base, name, declarations):
+    root = base / name
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+    for filename, selects in declarations.items():
+        schema = "plugin-pre-planning-stage" if filename == "pre-planning-stage.json" else "plugin-end-of-run-research-check"
+        doc = {
+            "schema": schema, "schema_version": 1, "selects": f"{name}:{selects}", "min_sizing": "M",
+            "write_triggers": [{"kind": "ue-territory"}],
+        }
+        if filename != "pre-planning-stage.json":
+            doc["aligns_against"] = "research-found-material"
+        (root / filename).write_text(json.dumps(doc), encoding="utf-8")
+    return root
+
+
+PRE, END = "pre-planning-stage.json", "end-of-run-research-check.json"
+
+
+def _install(monkeypatch, *roots):
+    monkeypatch.setenv("COORDINATOR_PLUGIN_ROOTS", os.pathsep.join(str(r) for r in roots))
+
+
+def test_no_domain_agent_is_in_the_core_map():
+    assert not [k for k in m.AGENT_TYPE_PHASE if "ue-" in k]
+    assert m.phase_of("game-dev:ue-corpus-checker") is None
+    assert m.phase_of("ue-corpus-checker") is None
+
+
+def test_declared_pre_planning_agent_is_planning_full_and_bare(tmp_path, monkeypatch):
+    _install(monkeypatch, _plugin(tmp_path, "game-dev", {PRE: "ue-corpus-checker"}))
+    assert m.phase_of("game-dev:ue-corpus-checker") == "planning"
+    assert m.phase_of("ue-corpus-checker") == "planning"
+    assert m.phase_of("other:ue-corpus-checker") is None
+
+
+def test_declared_end_of_run_agent_is_review(tmp_path, monkeypatch):
+    _install(monkeypatch, _plugin(tmp_path, "game-dev", {END: "ue-research-aligner"}))
+    assert m.phase_of("game-dev:ue-research-aligner") == "review"
+    assert m.phase_of("ue-research-aligner") == "review"
+
+
+def test_two_plugins_sharing_a_bare_name_resolve_only_when_they_agree(tmp_path, monkeypatch):
+    a = _plugin(tmp_path, "game-dev", {END: "ue-research-aligner"})
+    b = _plugin(tmp_path, "ue-addon", {END: "ue-research-aligner"})
+    _install(monkeypatch, a, b)
+    assert m.phase_of("ue-research-aligner") == "review"
+    assert m.phase_of("ue-addon:ue-research-aligner") == "review"
+
+
+def test_two_plugins_disagreeing_on_a_bare_name_leave_it_unresolved(tmp_path, monkeypatch):
+    a = _plugin(tmp_path, "game-dev", {END: "ue-research-aligner"})
+    b = _plugin(tmp_path, "ue-addon", {PRE: "ue-research-aligner"})
+    _install(monkeypatch, a, b)
+    assert m.phase_of("ue-research-aligner") is None
+    assert m.phase_of("game-dev:ue-research-aligner") == "review"
+    assert m.phase_of("ue-addon:ue-research-aligner") == "planning"
+
+
+def test_an_invalid_declaration_maps_nothing(tmp_path, monkeypatch):
+    root = _plugin(tmp_path, "game-dev", {PRE: "ue-corpus-checker"})
+    doc = json.loads((root / PRE).read_text(encoding="utf-8"))
+    doc["selects"] = "foreign:ue-corpus-checker"
+    (root / PRE).write_text(json.dumps(doc), encoding="utf-8")
+    _install(monkeypatch, root)
+    assert m.phase_of("foreign:ue-corpus-checker") is None
+    assert m.phase_of("ue-corpus-checker") is None
+
+
+def test_a_plugin_installed_after_the_first_call_is_seen_by_a_warm_process(tmp_path, monkeypatch):
+    assert m.phase_of("game-dev:ue-corpus-checker") is None
+    _install(monkeypatch, _plugin(tmp_path, "game-dev", {PRE: "ue-corpus-checker"}))
+    assert m.phase_of("game-dev:ue-corpus-checker") == "planning"
+
+
+def test_an_edited_declaration_is_seen_by_a_warm_process(tmp_path, monkeypatch):
+    root = _plugin(tmp_path, "game-dev", {PRE: "ue-corpus-checker"})
+    _install(monkeypatch, root)
+    assert m.phase_of("game-dev:ue-corpus-checker") == "planning"
+    (root / PRE).unlink()
+    (root / END).write_text(json.dumps({
+        "schema": "plugin-end-of-run-research-check", "schema_version": 1, "selects": "game-dev:ue-corpus-checker",
+        "min_sizing": "M", "aligns_against": "research-found-material", "write_triggers": [{"kind": "ue-territory"}],
+    }), encoding="utf-8")
+    assert m.phase_of("game-dev:ue-corpus-checker") == "review"
+
+
 @pytest.mark.parametrize(
     "agent_type,phase",
     [
         ("coordinator:sizing-scout", "sizing"),
-        ("coordinator:ue-corpus-checker", "planning"),
         ("coordinator:plan-author", "planning"),
         ("coordinator:plan-reviewer", "review"),
         ("coordinator:code-reviewer", "review"),

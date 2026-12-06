@@ -509,7 +509,7 @@ def test_an_unreadable_transcript_marks_nothing_and_does_not_raise(tmp_path: Pat
     "/etc/passwd",
     "../../escape.md",
     "state/../../escape.md",
-    "C:/claude-klabauter/state/subagent-share/s/x.md",
+    "C:/agent-klabauter/state/subagent-share/s/x.md",
 ])
 def test_a_marker_that_escapes_the_worktree_resolves_to_nothing(
     tmp_path: Path, value: str,

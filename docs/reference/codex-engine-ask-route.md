@@ -1,20 +1,19 @@
 # Codex route to an engine-ask: submit fires; fire:false opts out
 
-A Codex agent has no `Workflow` tool, so it reaches the engine-ask through two `coordinator-invoke`
-calls. The gates are the ones the Claude PreToolUse hook (`hooks.submit_engine_ask`) runs; both doors
-call one function, `coordinator_core/hooks/_engine_ask_gates.py :: submit_ask`. No gate is relaxed for
-Codex. The ask still enters through the engine-ask contract with `ask_source` `pm` or `relayed`, so the
-PM-verbatim ledger applies unchanged.
+Codex submits an engine ask through `coordinator-invoke`. The Claude PreToolUse hook
+(`hooks.submit_engine_ask`) and the Codex route both call `submit_ask` in
+`coordinator_core/hooks/_engine_ask_gates.py`. The ask enters through the same engine-ask contract.
+The PM-verbatim ledger applies to `ask_source` `pm` and `relayed`.
 
 ## Before submitting
 
-`--repo` is the absolute checkout path, for example `/absolute/path/to/checkout`.
-The JSON `repo` parameter is a separate routing input; do not substitute it for the CLI path.
-Read the thread UUID from `CODEX_THREAD_ID`, then pass that value explicitly as `session_id`.
-Use the peer name announced by the SessionStart hook as `caller`; its binding is in
-`<settings_home>/unimatrix/peers.json` (`vendor: codex`, `target: <thread UUID>`).
-Do not guess a peer name from the UUID. Preserve PM wording in `ask`; keep your own framing
+Run the submit command from the root of the target checkout. Use the authenticated native Codex
+thread ID as `session_id`. Preserve PM wording in `ask` and keep your own framing
 in `em_context`. A sizing submission supplies a path string to `sizing` instead of `ask`.
+
+For an ordinary same-family submission, leave `caller` and `backend` unset so the engine
+resolves them from the authenticated session. Follow the explicit launcher contract on older
+installations that require route parameters.
 
 The commands below require an installed engine exposing `engine_ask.submit`. If the running
 engine predates that op, update it through the host's supported install procedure before submitting.
@@ -28,53 +27,46 @@ Write the params as a UTF-8 JSON object to `.coordinator-local/em-submit.json` u
 {"ask": "<the PM's words verbatim, or the relayed ask>",
  "ask_source": "pm",
  "session_id": "<your Codex thread id>",
- "caller": "<your peer name, e.g. the name peers.json binds>",
- "cwd": "<absolute path of your checkout>",
  "em_context": "<optional EM framing, kept separate from the ask>"}
 ```
 
-Then submit with no params; the op reads that file:
+Run this exact command from the repository root.
 
-```
-coordinator-invoke engine_ask.submit --repo <repo>
+```sh
+coordinator-invoke engine_ask.submit --params-file .coordinator-local/em-submit.json
 ```
 
-- `ask` xor `sizing`; `ask_source` (`pm` | `relayed`) is required with `ask`.
-- `session_id`, `caller` and an absolute `cwd` are required. A launcher-spawned headless EM (its env holds
-  `COORDINATOR_SESSION_ID` and the launcher's grant token) may omit all three: they come from the grant-bound
-  env (`caller` is `<family>-em`, `cwd` the `--repo` checkout). An env session id the grant does not bind is
-  refused as absent; an explicit `session_id` is never overridden.
+- `ask` xor `sizing`. For an ask, `ask_source` must be `pm` for a direct PM ask or `relayed` for a relayed ask.
+- Use the invoking session's native ID. When `cwd` is omitted, the engine uses the invoking checkout.
 - Optional: `repo`, `agent_id`, `em_context`, `context`, `brief`, `brief_file`, `route_preference`, `em_rationale`,
   `em_size`, `stop_after`, `chatty`, `cross_repo_approved`, `supersedes`, `writes`, `fire`, `notify_to`.
 - Unknown params are refused. Full contract: the `coordinator_core/ops/engine_ask_submit.py` docstring.
 
 The CLI normally wraps successful replies as `{"jsonrpc":"2.0","id":...,"result":...}`.
-Read the handle from `result`, or add `--bare` to print just the successful result object.
-An error still prints the full error envelope with a nonzero exit code when `--bare` is used.
+Read the handle from `result`. Errors carry a nonzero exit code.
 A successful transport can return an application refusal: check `refused` before using the handle.
 
 Reply, never `{}`: `{run_id, script_path, sha256}`, or `{refused, reason}` with `refused` one of
 `bad-request`, `gate-refused`, `no-run`. A refusal is the hook's own gate verdict; fix the cause, do
 not retry unchanged.
 
-## 2. Fire
+## 2. Read the fire result
 
-```
-coordinator-invoke workflow.fire '{"script_path": "<script_path>", "expected": "<sha256>", "notify_to": "<your peer name>"}' --repo <repo>
-```
+Submit fires by default. The reply carries `fire` (the registry record) or `fire_error`
+with the run handle kept when the fire failed after a good submit. A requested fire
+failure exits 1, prints its cause on stderr, and keeps the mint receipt on stdout.
+Call `workflow.fire_wait` only with the returned `fire.fire_id`. If a mint receipt
+arrives without a fire ID, reconcile the run before submitting again.
 
-`expected` is the submit reply's `sha256`, passed through as-is; `workflow.fire` refuses the fire if
-the script bytes changed since submit. The PM's ask is itself the authorization, so submit fires by
-default and step 1 does both calls: the reply carries
-`fire` (the registry record), or `fire_error` with the run handle kept when the fire failed
-after a good submit. A requested fire failure exits 1, prints its cause on stderr, and keeps
-the mint receipt on stdout. Call `workflow.fire_wait` only with the returned `fire.fire_id`.
-An intentional mint-only submit exits 0. Pass `"fire": false` to mint without starting, then run this step by hand.
-When submit fires, `notify_to` defaults to `caller`; an explicit peer name overrides it.
-The warm engine observes driver exit and delivers the completion notice. The caller
-waits for that notice without polling or relaying the live run. After a terminal notice,
-`workflow.fire_status` can reconcile the recorded handle and outcome; driver exit and
-`outcome: clean` do not establish phase success.
+An intentional mint-only submit exits 0. Pass `"fire": false` to mint without starting.
+Start that run with `workflow.fire` using the complete returned `fire_params`, including
+the route and `expected` digest. The digest check rejects changes to the script bytes
+after submit. When submit fires, `notify_to` defaults to the submitting session ID. An explicit peer
+name overrides it.
+
+The warm engine observes driver exit and delivers the completion notice. Use
+`workflow.fire_status` or `workflow.fire_wait` to reconcile the same fire handle.
+Verify the phase outcome and delivered product after the driver exits.
 
 A matching verified script already reserved or executed returns its existing fire handle and
 `already_fired`; it does not start another driver. A pending reservation whose owner disappeared

@@ -19,7 +19,7 @@ def _setup(tmp_path: Path, sidecar_root: Path | None) -> tuple[Path, Path]:
     installed = tmp_path / "installed"
     installed.mkdir()
     (home / "machine-local" / "registry.local.toml").write_text(
-        f"[repos]\nclaude_klabauter = '{installed.as_posix()}'\n", encoding="utf-8"
+        f"[repos]\nagent_klabauter = '{installed.as_posix()}'\n", encoding="utf-8"
     )
     (home / "bin").mkdir(parents=True, exist_ok=True)
     if sidecar_root is not None:

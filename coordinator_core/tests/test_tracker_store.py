@@ -138,7 +138,7 @@ def _make_git_repo(root: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "tracker-store-test@claude-klabauter.test")
+    _git("config", "user.email", "tracker-store-test@agent-klabauter.test")
     _git("config", "user.name", "Tracker Store Test")
     _git("config", "commit.gpgsign", "false")
     # Pin the two-way conflict-marker format regardless of the developer's
@@ -874,7 +874,7 @@ class TestAC4PlacementAndDurablePlaneIsolation:
 # — C4's producer-facing tracker.push_suggestion op, the seam a foreign
 # cross-language process (cockpit) uses to push one sovereign-tracker
 # item-event bundle in. RULING 2026-08-20 ("C4 mints the event id; only
-# then is the DR-241 affirmation honest") required claude-klabauter to mint the event
+# then is the DR-241 affirmation honest") required agent-klabauter to mint the event
 # id itself before this affirmation could be truthfully written — see that
 # ruling in docs/plans/2026-08-18-sat-06-cockpit-consumption-seam.md and
 # push_suggestion.py's own `_mint_event_id`. Fresh DR-241 bound-by-bound
@@ -891,7 +891,7 @@ class TestAC4PlacementAndDurablePlaneIsolation:
 #         microsecond timestamp otherwise (C6, review-driven correction,
 #         2026-08-20 — amended at `f86c06c43432`, which replaced the
 #         unconditional timestamp with this two-arm nonce; the key is an
-#         INPUT to our derivation, never a stored key, so claude-klabauter still
+#         INPUT to our derivation, never a stored key, so agent-klabauter still
 #         mints the id itself either way). Content-derived (digest over the
 #         event plus the nonce) satisfies the base half; the `<machine>-`
 #         component, hostname-derived via `machine_slug()`, satisfies the
@@ -1445,7 +1445,7 @@ class TestAffirmationEraBoundedRegistrationGuard:
                 continue
             _confinement_check_for_file(path, rel)
 
-    # -- Bound: per-repo, command-type only, no cross-repo/claude-klabauter-tree --
+    # -- Bound: per-repo, command-type only, no cross-repo/agent-klabauter-tree --
     def test_tracker_ops_are_common_dir_scoped(self):
         from coordinator_core.op_scopes import _OP_KEY_SCOPE
 
@@ -1479,17 +1479,17 @@ class TestAffirmationEraBoundedRegistrationGuard:
             "on the reintroduced surface rather than deleting this check."
         )
 
-    def test_allowlisted_referencers_do_not_cross_repo_or_hardcode_claude_klabauter_tree(self):
+    def test_allowlisted_referencers_do_not_cross_repo_or_hardcode_agent_klabauter_tree(self):
         for rel in sorted(_ALLOWED_TRACKER_STORE_REFERENCERS):
             path = Path(_PROJECT_ROOT) / rel
             if not path.exists():
                 continue  # pre-C5: nothing to check yet, see note above.
             text = path.read_text(encoding="utf-8")
-            for forbidden in ("claude-klabauter", "/Users/", "C:\\\\"):
+            for forbidden in ("agent-klabauter", "/Users/", "C:\\\\"):
                 assert forbidden not in text, (
                     f"{rel} contains {forbidden!r} — DR-241's per-repo bound "
                     "(DEC-11) forbids a tracker.* op from hardcoding the "
-                    "claude-klabauter tree or reaching across repos; writes must land "
+                    "agent-klabauter tree or reaching across repos; writes must land "
                     "in the CONSUMING repo's own state/sovereign-tracker/."
                 )
 
@@ -3952,7 +3952,7 @@ class TestCompareEventsCausalOrderAC8ReadEventsUnaffected:
 # CLAUDE.md's install-surface-completeness rule. On a machine with no
 # cockpit clone (or an cockpit clone missing the fixture), this SKIPS
 # loudly with a named reason; it must never hard-fail (a fresh clean clone
-# of claude-klabauter has no reason to have example-cockpit-repo checked out) and must
+# of agent-klabauter has no reason to have example-cockpit-repo checked out) and must
 # never silently pass.
 
 
@@ -3961,7 +3961,7 @@ _COCKPIT_SKIP_REASON = (
     "'repos.project_opticon' did not resolve a clone with "
     "docs/reference/tracker-well-formedness-vectors.json — "
     "skipping the live conformance check (not a failure; "
-    "claude-klabauter's suite must not depend on a peer repo being present on this box)"
+    "agent-klabauter's suite must not depend on a peer repo being present on this box)"
 )
 
 
@@ -4023,11 +4023,11 @@ class TestWellFormednessConformanceAgainstCockpitOracle:
             sequences = vector["sequences"]  # file order, as given — never sorted
             first_defect, resolves_unknown_from = ts._well_formedness(sequences)
             assert first_defect == vector["first_defect"], (
-                f"vector {name!r}: first_defect mismatch — claude-klabauter returned "
+                f"vector {name!r}: first_defect mismatch — agent-klabauter returned "
                 f"{first_defect!r}, cockpit's oracle says {vector['first_defect']!r}"
             )
             assert resolves_unknown_from == vector["resolves_unknown_from"], (
-                f"vector {name!r}: resolves_unknown_from mismatch — claude-klabauter returned "
+                f"vector {name!r}: resolves_unknown_from mismatch — agent-klabauter returned "
                 f"{resolves_unknown_from!r}, cockpit's oracle says "
                 f"{vector['resolves_unknown_from']!r}"
             )

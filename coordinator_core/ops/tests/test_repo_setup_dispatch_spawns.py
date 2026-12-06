@@ -68,7 +68,19 @@ def test_root_only_dispatch_returns_the_four_verdict_arrays(tmp_path, sandbox) -
     for key in ("created", "already_existed", "open", "needs_attention"):
         assert isinstance(result[key], list), key
     assert result["created"], result
-    assert (repo / "CLAUDE.md").is_file()
+    assert (repo / "AGENTS.md").is_file()
+    assert not (repo / "CLAUDE.md").exists()
+
+
+def test_dispatch_migrates_an_existing_claude_md_byte_for_byte(tmp_path, sandbox) -> None:
+    repo = tmp_path / "target"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    (repo / "CLAUDE.md").write_bytes(b"mine\r\n\xff\n")
+    d = _dispatch({"root": str(repo)}, origin=tmp_path)
+    assert "error" not in d, d
+    assert (repo / "AGENTS.md").read_bytes() == b"mine\r\n\xff\n"
+    assert not (repo / "CLAUDE.md").exists()
 
 
 def test_bad_answers_key_dispatches_to_needs_attention_naming_the_key(tmp_path, sandbox) -> None:
@@ -80,4 +92,5 @@ def test_bad_answers_key_dispatches_to_needs_attention_naming_the_key(tmp_path, 
     items = d["result"]["needs_attention"]
     assert items and items[0]["key"] == "bogus_key"
     assert d["result"]["created"] == []
+    assert not (repo / "AGENTS.md").exists()
     assert not (repo / "CLAUDE.md").exists()

@@ -141,7 +141,7 @@ def test_fleet_session_files_older_than_a_week_are_reaped(tmp_path):
 
 
 def test_publish_engine_keeps_newest_two_and_drops_old(tmp_path):
-    engine = tmp_path / "coordinator" / "_fleet" / "claude-klabauter-publish-engine"
+    engine = tmp_path / "coordinator" / "_fleet" / "agent-klabauter-publish-engine"
     shas = [f"{i:040x}" for i in range(12)]
     for i, sha in enumerate(shas):  # i=0 newest, all older than the surplus grace
         _touch(engine / sha, NOW - 3 * 3600 - i * 60, is_dir=True)
@@ -159,7 +159,7 @@ def test_every_keep_latest_writer_holds_two_after_one_sweep(tmp_path):
     repo = tmp_path / "coordinator" / "somerepo"
     holders = {}
     for w in COORDINATOR_ROOT_WRITERS:
-        if w.keep_latest is None or w.owner == "lease":
+        if w.keep_latest is None or w.owner == "lease" or w.name == "publish-shadow-store":
             continue
         parent = w.directory(fleet if w.scope == SCOPE_FLEET else repo)
         stem = w.prefixes[0] if w.prefixes else "m-"
@@ -171,6 +171,50 @@ def test_every_keep_latest_writer_holds_two_after_one_sweep(tmp_path):
     for name, (parent, w) in holders.items():
         left = [p for p in parent.iterdir() if w.matches(p.name)]
         assert len(left) == w.keep_latest, name
+
+
+def _shadow_entry(store, name, marker_mtime, *, dir_mtime=None):
+    entry = store / name
+    entry.mkdir(parents=True)
+    (entry / "tree.txt").write_text("x")
+    if marker_mtime is not None:
+        marker = entry / ".complete"
+        marker.write_text(name)
+        os.utime(marker, (marker_mtime, marker_mtime))
+    stamp = dir_mtime if dir_mtime is not None else marker_mtime
+    os.utime(entry, (stamp, stamp))
+    return entry
+
+
+def test_publish_shadow_store_reaps_only_the_stale_entry(tmp_path):
+    store = tmp_path / "coordinator" / "somerepo" / "publish-shadow-store"
+    stale = _shadow_entry(store, "a" * 16, NOW - 3 * DAY)
+    newest = _shadow_entry(store, "b" * 16, NOW - 600)
+    in_flight = _shadow_entry(store, "c" * 16, None, dir_mtime=NOW - 10)
+    live_doomed = _shadow_entry(store, f"{'d' * 16}.deleting-4242", None, dir_mtime=NOW - 3 * DAY)
+    report = _coord(tmp_path, alive=lambda pid: pid == 4242)
+    assert not stale.exists()
+    assert newest.exists() and in_flight.exists() and live_doomed.exists()
+    assert report["removed"] == [str(stale)] and report["failed"] == []
+
+
+def test_publish_shadow_store_still_refuses_leased_abandoned_and_dead_doomed(tmp_path):
+    store = tmp_path / "coordinator" / "somerepo" / "publish-shadow-store"
+    newest = _shadow_entry(store, "a" * 16, NOW - 60)
+    leased = _shadow_entry(store, "b" * 16, NOW - 3 * 3600)
+    abandoned = _shadow_entry(store, "c" * 16, None, dir_mtime=NOW - 2 * 3600)
+    dead_doomed = _shadow_entry(store, f"{'d' * 16}.deleting-4243", None, dir_mtime=NOW - 60)
+    _coord(tmp_path)
+    assert newest.exists() and leased.exists()
+    assert not abandoned.exists() and not dead_doomed.exists()
+
+
+def test_publish_shadow_store_keeps_a_sole_stale_complete_entry(tmp_path):
+    store = tmp_path / "coordinator" / "somerepo" / "publish-shadow-store"
+    sole = _shadow_entry(store, "a" * 16, NOW - 3 * DAY)
+    report = _coord(tmp_path)
+    assert sole.exists()
+    assert report["removed"] == [] and report["failed"] == []
 
 
 def test_size_bound_evicts_dead_owned_oldest_first_and_spares_live_and_kept(tmp_path):
@@ -213,7 +257,7 @@ def test_coordinator_root_budget_reads_the_settings_key():
 
 
 def test_publish_engine_surplus_inside_grace_is_kept(tmp_path):
-    engine = tmp_path / "coordinator" / "_fleet" / "claude-klabauter-publish-engine"
+    engine = tmp_path / "coordinator" / "_fleet" / "agent-klabauter-publish-engine"
     for i in range(10):
         _touch(engine / f"{i:040x}", NOW - 60 - i, is_dir=True)
     _coord(tmp_path)
@@ -222,9 +266,9 @@ def test_publish_engine_surplus_inside_grace_is_kept(tmp_path):
 
 def test_fleet_cache_dirs_age_out_after_a_day(tmp_path):
     fleet = tmp_path / "coordinator" / "_fleet"
-    old_inject = _touch(fleet / "claude-klabauter-publish-inject-ab", NOW - 2 * DAY, is_dir=True)
+    old_inject = _touch(fleet / "agent-klabauter-publish-inject-ab", NOW - 2 * DAY, is_dir=True)
     old_tmp = _touch(fleet / "tmpabcd1234", NOW - 2 * DAY, is_dir=True)
-    young_inject = _touch(fleet / "claude-klabauter-publish-inject-cd", NOW - 3600, is_dir=True)
+    young_inject = _touch(fleet / "agent-klabauter-publish-inject-cd", NOW - 3600, is_dir=True)
     unrelated = _touch(fleet / "tmp-not-a-mkdtemp", NOW - 9 * DAY, is_dir=True)
     _coord(tmp_path)
     assert not old_inject.exists() and not old_tmp.exists()

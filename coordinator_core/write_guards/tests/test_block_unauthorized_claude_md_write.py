@@ -228,10 +228,20 @@ class TestRealScopeEqualsStatedScope:
             "global-doctrine/CLAUDE.md",
             "coordinator/templates/CLAUDE.md.tmpl",
             "some/nested/repo/CLAUDE.md",
+            "AGENTS.md",
+            "coordinator/AGENTS.md",
+            "global-doctrine/AGENTS.md",
+            "coordinator/templates/AGENTS.md.tmpl",
+            "some/nested/repo/AGENTS.md",
+            "coordinator\\AGENTS.md",
         ],
     )
     def test_claude_md_class_paths_all_denied(self, monkeypatch, file_path):
         _deny(monkeypatch, file_path)
+
+    @pytest.mark.parametrize("file_path", ["myagents.md", "docs/AGENTS.local.md", "coordinator/xAGENTS.md"])
+    def test_name_merely_ending_in_agents_md_is_allowed(self, monkeypatch, file_path):
+        _allow(monkeypatch, file_path)
 
     def test_self_referential_scope_content_root_own_repo_root_claude_md_denied(self, monkeypatch):
         monkeypatch.setattr(guard, "_is_growth", lambda *a, **kw: True)

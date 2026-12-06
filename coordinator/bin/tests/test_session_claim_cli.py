@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import sys
+import types
 
 import pytest
 
@@ -240,19 +241,26 @@ def test_take_over_claim_dispatches_basename_justification_and_repo_root(stub_im
     assert calls == [("some-basename", "handed off", "/some/repo")]
 
 
-def test_take_over_claim_memo_is_usage_error_and_calls_no_claims_function(monkeypatch):
-    """D2: only the ``plan`` class supports takeover. Any other class token
-    is a usage error at the CLI, never a runtime branch that reaches
-    ``claims.take_over_claim`` -- pinned by making ``_import_module`` itself
-    explode if this subcommand ever reaches it for a non-plan class."""
+def test_take_over_claim_memo_routes_to_fleet_claim_never_to_claims_module(monkeypatch):
+    """The ``memo`` class takes over through the fleet claim ref, never through ``claims.take_over_claim``;
+    the fleet module is stubbed so no real remote is touched."""
 
     def _boom():
-        raise AssertionError("take-over-claim must not import claims for a non-plan class")
+        raise AssertionError("memo takeover must not import the box-local claims module")
 
+    seen = []
+    fleet = types.SimpleNamespace(
+        take_over=lambda *a: seen.append(a) or types.SimpleNamespace(
+            admitted=True, holder_sid="s", holder_box="b", claim_sha="c", fleet_check="performed"
+        ),
+        refusal_text=lambda claim, basename: "refused",
+    )
     monkeypatch.setattr(_cli, "_import_module", _boom)
-    rc = _cli.main(["take-over-claim", "memo", "x", "--justification", "y"])
-    assert rc != 0
-    assert rc == 2  # usage error, not a claims-function refusal (rc 1)
+    monkeypatch.setattr(_cli, "_import_fleet_memo_claim", lambda: fleet)
+    monkeypatch.setattr(_cli, "_import_session_core", lambda: types.SimpleNamespace(resolve_session_id=lambda cwd=None: "sid"))
+    rc = _cli.main(["take-over-claim", "memo", "x", "--justification", "y", "/repo"])
+    assert rc == 0
+    assert seen == [("x", "/repo", "sid", "y")]
 
 
 def test_take_over_claim_no_class_token_exits_2(stub_import_module):
@@ -565,7 +573,7 @@ def test_baton_repo_root_optional_arg_forwarded(stub_import_module):
     assert seen["args"] == ("memo", "foo", "/some/baton/root")
 
 
-def test_runtime_error_from_claude_klabauter_root_resolution_exits_3(stub_import_module):
+def test_runtime_error_from_agent_klabauter_root_resolution_exits_3(stub_import_module):
     def _raise_runtime_error():
         raise RuntimeError("engine root unresolvable in test")
 
@@ -1245,7 +1253,7 @@ def test_who_claims_path_rung1_recorded_name_wins_over_live_registry(
             lookup=lambda paths, cwd=None: _LookupResultStub(
                 {p: ["sess-a"] for p in paths},
                 None,
-                recorded_name={"some/path.txt": {"sess-a": "claude-klabauter-57"}},
+                recorded_name={"some/path.txt": {"sess-a": "agent-klabauter-57"}},
                 edit_ts={"some/path.txt": {"sess-a": ts}},
             )
         )
@@ -1261,7 +1269,7 @@ def test_who_claims_path_rung1_recorded_name_wins_over_live_registry(
     rc = _cli.main(["who-claims-path", "some/path.txt"])
     assert rc == 0
     out = capsys.readouterr().out
-    assert out.startswith("sess-a\tlive\tproject-claude-klabauter-57 (recorded name")
+    assert out.startswith("sess-a\tlive\tproject-agent-klabauter-57 (recorded name")
     assert "held 2.0h" in out
 
 
@@ -1317,7 +1325,7 @@ def test_who_claims_path_rung1_absent_falls_to_rung2_live_registry(
     stub_import_liveness_module(_StubLiveness(session_live=lambda sid, cwd=None: True))
     stub_import_harness_registry_module(
         _StubHarnessRegistry(
-            lookup=lambda sid: _StubRegistryRecord("claude-klabauter-99")
+            lookup=lambda sid: _StubRegistryRecord("agent-klabauter-99")
             if sid == "sess-b"
             else None
         )
@@ -1326,7 +1334,7 @@ def test_who_claims_path_rung1_absent_falls_to_rung2_live_registry(
     assert rc == 0
     out = capsys.readouterr().out
     assert out == (
-        "sess-b\tlive\tproject-claude-klabauter-99 (live harness registry lookup)\t"
+        "sess-b\tlive\tproject-agent-klabauter-99 (live harness registry lookup)\t"
         f"{_cli._UNKNOWN_KIND_MARKER}\tyes\n"
     )
 
@@ -1400,7 +1408,7 @@ def test_who_claims_path_rung1_name_never_asserts_present_tense_reachability(
             lookup=lambda paths, cwd=None: _LookupResultStub(
                 {p: ["sess-e"] for p in paths},
                 None,
-                recorded_name={"some/path.txt": {"sess-e": "claude-klabauter-12"}},
+                recorded_name={"some/path.txt": {"sess-e": "agent-klabauter-12"}},
             )
         )
     )
@@ -1655,7 +1663,7 @@ def test_is_session_live_stale_mirror_reports_diagnosis_not_bare_import_error(
     err = capsys.readouterr().err
     assert "coordinator_core.session.liveness" in err
     assert "publish" in err.lower()
-    assert "CLAUDE_KLABAUTER_ROOT resolution failed" not in err
+    assert "AGENT_KLABAUTER_ROOT resolution failed" not in err
 
 
 def test_list_stale_claim_handoffs_stale_mirror_reports_diagnosis(
@@ -1669,7 +1677,7 @@ def test_list_stale_claim_handoffs_stale_mirror_reports_diagnosis(
     err = capsys.readouterr().err
     assert "coordinator_core.session.stale_claims" in err
     assert "publish" in err.lower()
-    assert "CLAUDE_KLABAUTER_ROOT resolution failed" not in err
+    assert "AGENT_KLABAUTER_ROOT resolution failed" not in err
 
 
 def test_who_claims_path_claim_index_stale_mirror_reports_diagnosis(
@@ -1683,7 +1691,7 @@ def test_who_claims_path_claim_index_stale_mirror_reports_diagnosis(
     err = capsys.readouterr().err
     assert "coordinator_core.session.claim_index" in err
     assert "publish" in err.lower()
-    assert "CLAUDE_KLABAUTER_ROOT resolution failed" not in err
+    assert "AGENT_KLABAUTER_ROOT resolution failed" not in err
 
 
 def test_who_claims_path_name_ladder_stale_mirror_reports_diagnosis_via_backstop(

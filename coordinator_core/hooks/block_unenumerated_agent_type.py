@@ -570,6 +570,21 @@ def _marketplace_style_plugin_roster(plugins_root: Path) -> "set":
     return {key for key, _ in _marketplace_style_plugin_pairs(plugins_root)}
 
 
+def _install_roots(manifest_key: str, install_path: str) -> "list[Path]":
+    """`installPath`, then the nested plugin directory its `marketplace.json` names; never raises."""
+    root = Path(install_path)
+    roots = [root]
+    try:
+        from coordinator_core.ops.dispatch_emit.plugin_review_overlay import _marketplace_entry_root
+
+        nested = _marketplace_entry_root(manifest_key, root) if root.is_dir() else root
+    except Exception:  # noqa: BLE001 -- a roster read never denies the fleet on a lookup failure
+        return roots
+    if nested != root:
+        roots.append(nested)
+    return roots
+
+
 def _manifest_style_plugin_pairs(plugins_root: Path) -> "list[Tuple[str, Path]]":
     """Leg 4 -- the authoritative `installed_plugins.json` manifest
     (`version: 2`): `plugins["<plugin>@<marketplace>"]` -> list of entries
@@ -621,22 +636,36 @@ def _manifest_style_plugin_pairs(plugins_root: Path) -> "list[Tuple[str, Path]]"
             install_path = entry.get("installPath")
             if not isinstance(install_path, str) or not install_path:
                 continue
-            install_root = Path(install_path)
-            for candidate_agents_dir in (install_root / "agents", install_root / "plugin" / "agents"):
-                if not candidate_agents_dir.is_dir():
-                    continue
-                try:
-                    agent_files = list(candidate_agents_dir.glob("*.md"))
-                except OSError:
-                    continue  # unreadable agents dir; skip it
-                for md_path in agent_files:
-                    pairs.append((f"{namespace}:{md_path.stem}", md_path))
+            for install_root in _install_roots(manifest_key, install_path):
+                for candidate_agents_dir in (install_root / "agents", install_root / "plugin" / "agents"):
+                    if not candidate_agents_dir.is_dir():
+                        continue
+                    try:
+                        agent_files = list(candidate_agents_dir.glob("*.md"))
+                    except OSError:
+                        continue  # unreadable agents dir; skip it
+                    for md_path in agent_files:
+                        pairs.append((f"{namespace}:{md_path.stem}", md_path))
     return pairs
 
 
 def _manifest_style_plugin_roster(plugins_root: Path) -> "set":
     """Thin key-only wrapper over `_manifest_style_plugin_pairs`."""
     return {key for key, _ in _manifest_style_plugin_pairs(plugins_root)}
+
+
+def _plugin_agent_pairs(home: Optional[str]) -> "list[Tuple[str, Path]]":
+    if not home:
+        return []
+    plugins_root = Path(home) / ".claude" / "plugins"
+    if not plugins_root.is_dir():
+        return []
+    return (
+        _repo_style_plugin_pairs(plugins_root)
+        + _cache_style_plugin_pairs(plugins_root)
+        + _marketplace_style_plugin_pairs(plugins_root)
+        + _manifest_style_plugin_pairs(plugins_root)
+    )
 
 
 def _scan_plugin_agents_frontmatter(home: Optional[str]) -> Dict[str, Tuple[dict, Path]]:
@@ -659,20 +688,8 @@ def _scan_plugin_agents_frontmatter(home: Optional[str]) -> Dict[str, Tuple[dict
     an agent that may no longer exist, the same stale-cache hazard the
     module docstring already forbids for the roster itself.
     """
-    if not home:
-        return {}
-    plugins_root = Path(home) / ".claude" / "plugins"
-    if not plugins_root.is_dir():
-        return {}
-
-    pairs: "list[Tuple[str, Path]]" = []
-    pairs.extend(_repo_style_plugin_pairs(plugins_root))
-    pairs.extend(_cache_style_plugin_pairs(plugins_root))
-    pairs.extend(_marketplace_style_plugin_pairs(plugins_root))
-    pairs.extend(_manifest_style_plugin_pairs(plugins_root))
-
     entries: Dict[str, Tuple[dict, Path]] = {}
-    for key, md_path in pairs:
+    for key, md_path in _plugin_agent_pairs(home):
         try:
             fm = _frontmatter_of(md_path)
         except OSError:
@@ -825,6 +842,18 @@ def _declared_pin_value(raw: Any, order: Dict[str, int]) -> Optional[str]:
     return value
 
 
+def _declared_model_value(fm: dict, order: Dict[str, int]) -> Optional[str]:
+    """The model pin one frontmatter declares: a present `tier:` resolves through the
+    claude column of the tier table (a malformed tier takes the fallback tier); with no
+    `tier:` the `model:` value is read by `_declared_pin_value` (`inherit` stays unpinned).
+    A resolved alias outside `order` (fable, mythos) is no pin."""
+    if fm.get("tier") is not None:
+        from coordinator_core.agent_pipe.model_tiers import resolve
+
+        return _declared_pin_value(resolve("claude", fm["tier"])[1], order)
+    return _declared_pin_value(fm.get("model"), order)
+
+
 def resolve_model_pins(
     *, content_root: Any = _UNSET, home: Any = _UNSET
 ) -> Tuple[Optional[Dict[str, Dict[str, str]]], Optional[str]]:
@@ -925,7 +954,7 @@ def resolve_model_pins(
     for source in (plugin_scanned, scanned):
         for key, (fm, md_path) in source.items():
             entry: Dict[str, str] = {}
-            model = _declared_pin_value(fm.get("model"), _MODEL_ORDER)
+            model = _declared_model_value(fm, _MODEL_ORDER)
             if model is not None:
                 entry["model"] = model
             effort = _declared_pin_value(fm.get("effort"), _EFFORT_ORDER)
@@ -956,16 +985,54 @@ def scan_agent_definitions(
     if home is _UNSET:
         home = _home_dir()
 
-    defs: Dict[str, dict] = {}
-    for key, (fm, _path) in _scan_plugin_agents_frontmatter(home).items():
-        defs[key] = fm
-    if content_root:
-        try:
-            for key, (fm, _path) in _scan_agents_frontmatter(content_root).items():
-                defs[key] = fm
-        except _RosterError:
-            pass
-    return defs
+    definitions = {key: fm for key, (fm, _) in _scan_plugin_agents_frontmatter(home).items()}
+    definitions.update(_coordinator_definitions(content_root))
+    return definitions
+
+
+def _coordinator_definitions(content_root: Optional[str]) -> Dict[str, dict]:
+    if not content_root:
+        return {}
+    try:
+        return {key: fm for key, (fm, _) in _scan_agents_frontmatter(content_root).items()}
+    except _RosterError:
+        return {}
+
+
+class AgentDefinitionLookup:
+    """Lazily parse agent definitions within one routing request."""
+
+    def __init__(self, *, content_root: Any = _UNSET, home: Any = _UNSET) -> None:
+        self._content_root = read_content_root() if content_root is _UNSET else content_root
+        self._home = _home_dir() if home is _UNSET else home
+        self._coordinator: Optional[Dict[str, dict]] = None
+        self._plugin_paths: Optional[Dict[str, list[Path]]] = None
+        self._definitions: Dict[str, Optional[dict]] = {}
+
+    def get(self, agent_type: str) -> Optional[dict]:
+        if agent_type not in self._definitions:
+            self._definitions[agent_type] = self._read(agent_type)
+        return self._definitions[agent_type]
+
+    def _read(self, agent_type: str) -> Optional[dict]:
+        if agent_type.startswith("coordinator:"):
+            if self._coordinator is None:
+                self._coordinator = _coordinator_definitions(self._content_root)
+            if agent_type in self._coordinator:
+                return self._coordinator[agent_type]
+        if self._plugin_paths is None:
+            self._plugin_paths = {}
+            for key, path in _plugin_agent_pairs(self._home):
+                self._plugin_paths.setdefault(key, []).append(path)
+        # invariant: the exhaustive scan keeps the last readable mapping for a key.
+        for path in reversed(self._plugin_paths.get(agent_type, ())):
+            try:
+                frontmatter = _frontmatter_of(path)
+            except OSError:
+                continue
+            if frontmatter:
+                return frontmatter
+        return None
 
 
 def agent_definition_frontmatter(
@@ -981,7 +1048,7 @@ def declared_model_pin(frontmatter: dict) -> Optional[str]:
     `inherit` or unrankable value (the same rule `resolve_model_pins` applies)."""
     from coordinator_core.hooks.enforce_agent_model_pin import _MODEL_ORDER
 
-    return _declared_pin_value(frontmatter.get("model"), _MODEL_ORDER)
+    return _declared_model_value(frontmatter, _MODEL_ORDER)
 
 
 def _plugin_definition_candidates(plugins_root: Path, plugin: str, stem: str) -> "list[Path]":
@@ -1002,8 +1069,8 @@ def _plugin_definition_candidates(plugins_root: Path, plugin: str, stem: str) ->
             for entry in entries:
                 install = entry.get("installPath") if isinstance(entry, dict) else None
                 if isinstance(install, str) and install:
-                    root = Path(install)
-                    found += [root / "agents" / f"{stem}.md", root / "plugin" / "agents" / f"{stem}.md"]
+                    for root in _install_roots(key, install):
+                        found += [root / "agents" / f"{stem}.md", root / "plugin" / "agents" / f"{stem}.md"]
     try:
         found += sorted((plugins_root / "cache").glob(f"*/{plugin}/*/agents/{stem}.md"), reverse=True)
         found += sorted((plugins_root / "marketplaces").glob(f"*/plugins/{plugin}/agents/{stem}.md"))

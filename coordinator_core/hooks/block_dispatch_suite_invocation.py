@@ -18,7 +18,7 @@ command grammar, ZERO regex over suite invocations.
 
 ADAPTATION, load-bearing: the source script lived DOCTRINE-side and
 resolved `coordinator_core` across a repo boundary (`_engine_root.
-resolve_claude_klabauter_root()` + a `sys.path` insert) before it could import the
+resolve_agent_klabauter_root()` + a `sys.path` insert) before it could import the
 classifier at all — an infra leg that could itself fail open. This module
 now lives INSIDE the engine that ships the classifier, so `_classify`/
 `_classify_precision` import `coordinator_core.bash_guards.

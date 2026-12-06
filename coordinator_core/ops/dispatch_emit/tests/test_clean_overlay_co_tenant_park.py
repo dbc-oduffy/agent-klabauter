@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -46,6 +47,7 @@ def _repo(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     _git(root, "init", "-q")
+    _write(root, "coordinator.local.md", f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n')
     _write(root, "pkg/__init__.py", "")
     _write(root, PEER, "def old():\n    return 1\n")
     _write(root, "pkg/mine.py", "VALUE = 0\n")

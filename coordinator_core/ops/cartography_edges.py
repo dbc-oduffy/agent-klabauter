@@ -32,7 +32,7 @@ Consumption status: UNCONSUMED — neither "cartography.edges" nor
 contract (`coordinator/docs/contracts/arch-engine-scripts.md`) names "cartography.edges"
 under its `arch-callgraph` lane, but the survey's Workflow script does not
 call either op; only `cartography.chunk_table` and `cartography.churn` have
-call sites (docs/plans/2026-08-06-claude-klabauter-ize-the-survey-census.md § "The
+call sites (docs/plans/2026-08-06-agent-klabauter-ize-the-survey-census.md § "The
 survey calls two of nine cartography op names").
 
 Wire params:
@@ -90,7 +90,7 @@ DR-208 five-question affirmation (COMPUTE_ONLY; citing this handler):
   git queries"). No subprocess call is made here at all.
 Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
 
-Spec backlink: pln-claude-klabauter-cartography-substrate-a-26eb2e
+Spec backlink: pln-agent-klabauter-cartography-substrate-a-26eb2e
 § chunk C4 (cartography.edges), AC7.
 """
 

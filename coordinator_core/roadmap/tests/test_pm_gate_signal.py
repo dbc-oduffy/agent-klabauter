@@ -130,7 +130,7 @@ def test_named_stakeholder_floor_does_not_fire_on_a_peer_team_mention(
 ) -> None:
     stub = {
         "stub_id": "dscov-7",
-        "blocking_notes": "coordinate with claude-klabauter-em on rollout",
+        "blocking_notes": "coordinate with agent-klabauter-em on rollout",
     }
     result = detect_stub(fragment, stub)
     if result is not None:

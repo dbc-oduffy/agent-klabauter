@@ -44,7 +44,7 @@ class TestReachableOutcome:
     def test_unique_name_still_resolves_with_ref_qualified_address(self, monkeypatch: pytest.MonkeyPatch) -> None:
         socket = "/tmp/cc-socks/57557.sock"
         snap = {
-            "sid-a": _record("claude-klabauter-57", socket),
+            "sid-a": _record("agent-klabauter-57", socket),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -53,12 +53,12 @@ class TestReachableOutcome:
         assert result.outcome == "reachable"
         assert result.session_id == "sid-a"
         expected_ref = _full12(socket)[:6]
-        assert result.address == f"claude-klabauter-57 [{expected_ref}]"
+        assert result.address == f"agent-klabauter-57 [{expected_ref}]"
 
     def test_shared_name_appends_widened_ref(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
-            "sid-a": _record("claude-klabauter-89", "/tmp/cc-socks/aaa.sock"),
-            "sid-b": _record("claude-klabauter-89", "/tmp/cc-socks/bbb.sock"),
+            "sid-a": _record("agent-klabauter-89", "/tmp/cc-socks/aaa.sock"),
+            "sid-b": _record("agent-klabauter-89", "/tmp/cc-socks/bbb.sock"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -67,8 +67,8 @@ class TestReachableOutcome:
         result_b = reachability.resolve_address("sid-b")
         assert result_a.outcome == "reachable"
         assert result_b.outcome == "reachable"
-        assert result_a.address.startswith("claude-klabauter-89 [")
-        assert result_b.address.startswith("claude-klabauter-89 [")
+        assert result_a.address.startswith("agent-klabauter-89 [")
+        assert result_b.address.startswith("agent-klabauter-89 [")
         assert result_a.address != result_b.address
 
         ref_a = result_a.address.split("[")[1].rstrip("]")
@@ -132,7 +132,7 @@ class TestAmbiguousContractShape:
 
     def test_unresolvable_candidate_address_is_none_not_the_raw_uuid(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
-            "5d3d5763-aaaa": _record("claude-klabauter-a1", "/sock/a.sock"),
+            "5d3d5763-aaaa": _record("agent-klabauter-a1", "/sock/a.sock"),
             "5d3d5763-bbbb": _record(None, None),
         }
         matches = sorted(snap)
@@ -145,13 +145,13 @@ class TestAmbiguousContractShape:
         by_id = {c.session_id: c for c in result.candidates}
         assert by_id["5d3d5763-bbbb"].address is None
         expected_ref = _full12("/sock/a.sock")[:6]
-        assert by_id["5d3d5763-aaaa"].address == f"claude-klabauter-a1 [{expected_ref}]"
+        assert by_id["5d3d5763-aaaa"].address == f"agent-klabauter-a1 [{expected_ref}]"
 
     def test_unresolvable_candidate_name_and_ref_are_empty_string_not_none(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         snap = {
-            "5d3d5763-aaaa": _record("claude-klabauter-a1", "/sock/a.sock"),
+            "5d3d5763-aaaa": _record("agent-klabauter-a1", "/sock/a.sock"),
             "5d3d5763-bbbb": _record(None, None),
         }
         matches = sorted(snap)
@@ -170,7 +170,7 @@ class TestAmbiguousContractShape:
 class TestPrefixRemoved:
     def test_short_prefix_no_longer_matches_is_not_reachable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
-            "5d3d5763-aaaa": _record("claude-klabauter-a1", "/sock/a.sock"),
+            "5d3d5763-aaaa": _record("agent-klabauter-a1", "/sock/a.sock"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -181,8 +181,8 @@ class TestPrefixRemoved:
 
     def test_exact_full_uuid_match_still_resolves(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
-            "abc123": _record("claude-klabauter-e1", "/sock/e.sock"),
-            "abc123-longer-id": _record("claude-klabauter-e2", "/sock/f.sock"),
+            "abc123": _record("agent-klabauter-e1", "/sock/e.sock"),
+            "abc123-longer-id": _record("agent-klabauter-e2", "/sock/f.sock"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -195,7 +195,7 @@ class TestPrefixRemoved:
 class TestOwnSession:
     def test_own_session_id_is_distinguished_from_not_reachable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
-            "self-sid": _record("claude-klabauter-84", "/sock/self.sock"),
+            "self-sid": _record("agent-klabauter-84", "/sock/self.sock"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: ("self-sid", snap["self-sid"]))
@@ -213,7 +213,7 @@ class TestOwnSession:
         # socket env var matches the resolved record's own socket -- must
         # still classify own_session, not silently degrade to reachable.
         snap = {
-            "self-sid": _record("claude-klabauter-84", "/sock/self.sock"),
+            "self-sid": _record("agent-klabauter-84", "/sock/self.sock"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -226,7 +226,7 @@ class TestOwnSession:
 
     def test_socket_env_unset_and_self_record_none_stays_reachable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
-            "sid-a": _record("claude-klabauter-57", "/sock/a.sock"),
+            "sid-a": _record("agent-klabauter-57", "/sock/a.sock"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -238,7 +238,7 @@ class TestOwnSession:
 
     def test_none_socket_record_and_unset_env_never_match(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
-            "sid-a": _record("claude-klabauter-57", None),
+            "sid-a": _record("agent-klabauter-57", None),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -249,7 +249,7 @@ class TestOwnSession:
 
     def test_socket_env_set_but_differs_stays_reachable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
-            "sid-a": _record("claude-klabauter-57", "/sock/a.sock"),
+            "sid-a": _record("agent-klabauter-57", "/sock/a.sock"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -284,7 +284,7 @@ class TestDegradedRegistrySources:
             "sessionId": "good-sid",
             "pid": 42,
             "procStart": good_epoch_ticks,
-            "name": "claude-klabauter-99",
+            "name": "agent-klabauter-99",
             "messagingSocketPath": "/sock/good.sock",
         }
         (sessions_dir / "42.json").write_text(json.dumps(payload), encoding="utf-8")
@@ -297,15 +297,15 @@ class TestDegradedRegistrySources:
         result = reachability.resolve_address("good-sid")
         assert result.outcome == "reachable"
         expected_ref = _full12("/sock/good.sock")[:6]
-        assert result.address == f"claude-klabauter-99 [{expected_ref}]"
+        assert result.address == f"agent-klabauter-99 [{expected_ref}]"
 
 
 class TestResolveCandidates:
 
     def test_resolves_every_live_session_in_the_snapshot(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
-            "sid-a": _record("claude-klabauter-57", "/sock/a.sock"),
-            "sid-b": _record("claude-klabauter-89", "/sock/b.sock"),
+            "sid-a": _record("agent-klabauter-57", "/sock/a.sock"),
+            "sid-b": _record("agent-klabauter-89", "/sock/b.sock"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
 
@@ -314,7 +314,7 @@ class TestResolveCandidates:
 
     def test_omits_a_session_lacking_usable_name_or_socket(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
-            "sid-a": _record("claude-klabauter-57", "/sock/a.sock"),
+            "sid-a": _record("agent-klabauter-57", "/sock/a.sock"),
             "sid-b": _record(None, None),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
@@ -324,8 +324,8 @@ class TestResolveCandidates:
 
     def test_matches_resolve_address_for_the_same_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
-            "sid-a": _record("claude-klabauter-89", "/sock/aaa.sock"),
-            "sid-b": _record("claude-klabauter-89", "/sock/bbb.sock"),
+            "sid-a": _record("agent-klabauter-89", "/sock/aaa.sock"),
+            "sid-b": _record("agent-klabauter-89", "/sock/bbb.sock"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -340,17 +340,17 @@ class TestResolveCandidates:
 class TestResolveAdvisoryAddress:
 
     def test_reachable_returns_bare_address(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        snap = {"sid-a": _record("claude-klabauter-57", "/sock/a.sock")}
+        snap = {"sid-a": _record("agent-klabauter-57", "/sock/a.sock")}
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
 
         expected_ref = _full12("/sock/a.sock")[:6]
         assert reachability.resolve_advisory_address("sid-a") == (
-            f"claude-klabauter-57 [{expected_ref}]"
+            f"agent-klabauter-57 [{expected_ref}]"
         )
 
     def test_own_session_returns_marker_string(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        snap = {"self-sid": _record("claude-klabauter-84", "/sock/self.sock")}
+        snap = {"self-sid": _record("agent-klabauter-84", "/sock/self.sock")}
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: ("self-sid", snap["self-sid"]))
 
@@ -375,8 +375,8 @@ class TestResolveAddressesBulk:
 
     def test_resolves_every_id_off_one_snapshot_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
-            "sid-a": _record("claude-klabauter-57", "/sock/a.sock"),
-            "sid-b": _record("claude-klabauter-89", "/sock/b.sock"),
+            "sid-a": _record("agent-klabauter-57", "/sock/a.sock"),
+            "sid-b": _record("agent-klabauter-89", "/sock/b.sock"),
         }
         calls = {"n": 0}
 
@@ -389,12 +389,12 @@ class TestResolveAddressesBulk:
 
         result = reachability.resolve_addresses_bulk(["sid-a", "sid-b", "sid-a"])
         assert calls["n"] == 1
-        expected_a = f"claude-klabauter-57 [{_full12('/sock/a.sock')[:6]}]"
-        expected_b = f"claude-klabauter-89 [{_full12('/sock/b.sock')[:6]}]"
+        expected_a = f"agent-klabauter-57 [{_full12('/sock/a.sock')[:6]}]"
+        expected_b = f"agent-klabauter-89 [{_full12('/sock/b.sock')[:6]}]"
         assert result == {"sid-a": expected_a, "sid-b": expected_b}
 
     def test_unresolvable_and_absent_ids_map_to_empty_string(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        snap = {"sid-a": _record("claude-klabauter-57", "/sock/a.sock")}
+        snap = {"sid-a": _record("agent-klabauter-57", "/sock/a.sock")}
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
 
@@ -402,7 +402,7 @@ class TestResolveAddressesBulk:
         assert result["sid-missing"] == ""
 
     def test_self_session_id_maps_to_marker_string(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        snap = {"self-sid": _record("claude-klabauter-84", "/sock/self.sock")}
+        snap = {"self-sid": _record("agent-klabauter-84", "/sock/self.sock")}
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: ("self-sid", snap["self-sid"]))
 
@@ -421,7 +421,7 @@ class TestReplayTodayCase:
     def test_claimed_by_uuid_resolves_to_one_address(self, monkeypatch: pytest.MonkeyPatch) -> None:
         claimed_by = "5739c815-7df8-4798-baab-5caa9c19a2d5"
         snap = {
-            claimed_by: _record("claude-klabauter-d8", "/sock/d8.sock"),
+            claimed_by: _record("agent-klabauter-d8", "/sock/d8.sock"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -429,7 +429,7 @@ class TestReplayTodayCase:
         result = reachability.resolve_address(claimed_by)
         assert result.outcome == "reachable"
         expected_ref = _full12("/sock/d8.sock")[:6]
-        assert result.address == f"claude-klabauter-d8 [{expected_ref}]"
+        assert result.address == f"agent-klabauter-d8 [{expected_ref}]"
         assert result.candidates == []
 
 
@@ -439,8 +439,8 @@ class TestNotReachableReasonIsNamed:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         snap = {
-            "sid-live": _record("claude-klabauter-11", None),
-            "sid-other": _record("claude-klabauter-22", None),
+            "sid-live": _record("agent-klabauter-11", None),
+            "sid-other": _record("agent-klabauter-22", None),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -451,7 +451,7 @@ class TestNotReachableReasonIsNamed:
         assert result.reason == reachability.NotReachableReason.MESSAGING_UNAVAILABLE
 
     def test_absent_record_reports_no_live_record(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        snap = {"sid-live": _record("claude-klabauter-11", "/sock/a.sock")}
+        snap = {"sid-live": _record("agent-klabauter-11", "/sock/a.sock")}
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
 
@@ -461,8 +461,8 @@ class TestNotReachableReasonIsNamed:
 
     def test_socketless_peer_among_socketed_peers_is_a_peer_fact(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
-            "sid-bound": _record("claude-klabauter-11", "/sock/a.sock"),
-            "sid-unbound": _record("claude-klabauter-22", None),
+            "sid-bound": _record("agent-klabauter-11", "/sock/a.sock"),
+            "sid-unbound": _record("agent-klabauter-22", None),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -495,8 +495,8 @@ class TestNotReachableReasonIsNamed:
 
     def test_reachable_and_own_session_carry_no_reason(self, monkeypatch: pytest.MonkeyPatch) -> None:
         snap = {
-            "sid-self": _record("claude-klabauter-11", "/sock/self.sock"),
-            "sid-peer": _record("claude-klabauter-22", "/sock/peer.sock"),
+            "sid-self": _record("agent-klabauter-11", "/sock/self.sock"),
+            "sid-peer": _record("agent-klabauter-22", "/sock/peer.sock"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: ("sid-self", snap["sid-self"]))
@@ -521,8 +521,8 @@ class TestFallbackChannel:
         this_repo = tmp_path / "this-repo"
         (this_repo / "subdir").mkdir(parents=True)
         snap = {
-            "sid-live": _record("claude-klabauter-11", None, cwd=str(this_repo / "subdir")),
-            "sid-other": _record("claude-klabauter-22", None),
+            "sid-live": _record("agent-klabauter-11", None, cwd=str(this_repo / "subdir")),
+            "sid-other": _record("agent-klabauter-22", None),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -537,8 +537,8 @@ class TestFallbackChannel:
         this_repo.mkdir()
         other_repo.mkdir()
         snap = {
-            "sid-live": _record("claude-klabauter-11", None, cwd=str(other_repo)),
-            "sid-other": _record("claude-klabauter-22", None),
+            "sid-live": _record("agent-klabauter-11", None, cwd=str(other_repo)),
+            "sid-other": _record("agent-klabauter-22", None),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -557,8 +557,8 @@ class TestFallbackChannel:
         this_repo = tmp_path / "this-repo"
         this_repo.mkdir()
         snap = {
-            "sid-live": _record("claude-klabauter-11", None, cwd=None),
-            "sid-other": _record("claude-klabauter-22", None),
+            "sid-live": _record("agent-klabauter-11", None, cwd=None),
+            "sid-other": _record("agent-klabauter-22", None),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -572,7 +572,7 @@ class TestFallbackChannel:
     ) -> None:
         # NO_LIVE_RECORD: there is no target to compare a working tree
         # against at all -- not this field's arm, no fallback_channel.
-        snap = {"sid-live": _record("claude-klabauter-11", "/sock/a.sock")}
+        snap = {"sid-live": _record("agent-klabauter-11", "/sock/a.sock")}
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
 
@@ -582,8 +582,8 @@ class TestFallbackChannel:
 
     def test_peer_inbox_absent_carries_no_fallback_channel(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         snap = {
-            "sid-bound": _record("claude-klabauter-11", "/sock/a.sock"),
-            "sid-unbound": _record("claude-klabauter-22", None),
+            "sid-bound": _record("agent-klabauter-11", "/sock/a.sock"),
+            "sid-unbound": _record("agent-klabauter-22", None),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -626,15 +626,15 @@ class TestMessagingAvailablePredicate:
 
     def test_false_when_no_record_carries_a_socket(self) -> None:
         snap = {
-            "sid-a": _record("claude-klabauter-11", None),
-            "sid-b": _record("claude-klabauter-22", None),
+            "sid-a": _record("agent-klabauter-11", None),
+            "sid-b": _record("agent-klabauter-22", None),
         }
         assert reachability.messaging_available(snap) is False
 
     def test_true_when_any_record_carries_a_socket(self) -> None:
         snap = {
-            "sid-a": _record("claude-klabauter-11", None),
-            "sid-b": _record("claude-klabauter-22", "/sock/b.sock"),
+            "sid-a": _record("agent-klabauter-11", None),
+            "sid-b": _record("agent-klabauter-22", "/sock/b.sock"),
         }
         assert reachability.messaging_available(snap) is True
 
@@ -646,14 +646,14 @@ class TestNoSubstituteRefWhenSocketAbsent:
 
     def test_socketless_record_is_omitted_from_resolve_candidates(self) -> None:
         snap = {
-            "sid-bound": _record("claude-klabauter-11", "/sock/a.sock"),
-            "sid-unbound": _record("claude-klabauter-22", None),
+            "sid-bound": _record("agent-klabauter-11", "/sock/a.sock"),
+            "sid-unbound": _record("agent-klabauter-22", None),
         }
         resolved = {c.session_id for c in reachability.resolve_candidates(snap)}
         assert resolved == {"sid-bound"}
 
     def test_no_address_string_embeds_the_session_id(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        snap = {"sid-unbound": _record("claude-klabauter-22", None)}
+        snap = {"sid-unbound": _record("agent-klabauter-22", None)}
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: None)
 
@@ -673,8 +673,8 @@ class TestWarmServedOwnSession:
         caller_sid = "11111111-1111-1111-1111-111111111111"
         spawner_sid = "spawner-sid"
         snap = {
-            caller_sid: _record("claude-klabauter-11", "/sock/caller.sock"),
-            spawner_sid: _record("claude-klabauter-22", "/sock/spawner.sock"),
+            caller_sid: _record("agent-klabauter-11", "/sock/caller.sock"),
+            spawner_sid: _record("agent-klabauter-22", "/sock/spawner.sock"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         # The spawner's own ambient CLAUDE_PID still resolves via
@@ -696,8 +696,8 @@ class TestWarmServedOwnSession:
         caller_sid = "11111111-1111-1111-1111-111111111111"
         spawner_sid = "spawner-sid"
         snap = {
-            caller_sid: _record("claude-klabauter-11", "/sock/caller.sock"),
-            spawner_sid: _record("claude-klabauter-22", "/sock/spawner.sock"),
+            caller_sid: _record("agent-klabauter-11", "/sock/caller.sock"),
+            spawner_sid: _record("agent-klabauter-22", "/sock/spawner.sock"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         monkeypatch.setattr(hr, "self_record", lambda: (spawner_sid, snap[spawner_sid]))

@@ -325,6 +325,83 @@ def test_grok_caller_without_verified_interactive_evidence_is_still_refused(grok
         _grok_fire(env)
 
 
+@pytest.fixture
+def vibe_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import json
+    from types import SimpleNamespace
+
+    import psutil
+
+    raw = 'native-vibe-session'
+    sid = core.canonical_session_env_value('VIBE_SESSION_ID', raw)
+    home = tmp_path / 'vibe home'
+    logs = home / 'logs' / 'session'
+    meta = logs / 'unified' / sid / 'meta.json'
+    lock = logs / 'active' / f'{sid}.lock.json'
+    meta.parent.mkdir(parents=True)
+    lock.parent.mkdir(parents=True)
+    meta.write_text(json.dumps({'session_id': sid, 'origin_directory': str(tmp_path)}), encoding='utf-8')
+    lock.write_text(json.dumps({'session_id': raw, 'process_id': 701}), encoding='utf-8')
+    monkeypatch.setenv('VIBE_HOME', str(home))
+    monkeypatch.setenv('COORDINATOR_SETTINGS_HOME', str(tmp_path))
+    monkeypatch.setattr(core, 'attributable_session_id', lambda *a: sid)
+    monkeypatch.setattr(core, 'ensure_session', lambda *a, **k: None)
+    monkeypatch.setattr(core, 'stable_pid_alive', lambda *a, **k: True)
+
+    argv = ['vibe']
+    proc = SimpleNamespace(pid=701, name=lambda: 'vibe', cmdline=lambda: argv,
+                           create_time=lambda: 1.0, is_running=lambda: True, parents=lambda: [])
+    monkeypatch.setattr(psutil, 'Process', {701: proc}.__getitem__)
+    return sid, raw, lock, argv
+
+
+@pytest.mark.parametrize('entry', ['fire', 'queue'])
+def test_interactive_vibe_without_a_registry_row_is_adopted(vibe_session, tmp_path: Path, entry) -> None:
+    sid, raw, _, _ = vibe_session
+    row = tmp_path / 'host-sessions' / 'mistral' / f'{sid}.json'
+    assert not row.exists()
+    with core.warm_served_request(), bind_caller_env({'VIBE_SESSION_ID': raw}):
+        principal = _fire() if entry == 'fire' else authority.require_queue_authority(None, sid)
+    assert principal.role == 'em' and principal.session_id == sid
+    assert authority.fire_record_caller_session_id(principal) == sid
+    assert row.is_file()
+
+
+@pytest.mark.parametrize('case', ['provider-only', 'wrong-session', 'missing-lock', 'headless', 'worker', 'parent'])
+def test_vibe_without_verified_interactive_evidence_is_refused(vibe_session, tmp_path: Path, case) -> None:
+    sid, raw, lock, argv = vibe_session
+    env = {'VIBE_SESSION_ID': raw}
+    if case == 'provider-only':
+        env = {'COORDINATOR_AGENT_PROVIDER': 'mistral'}
+    elif case == 'wrong-session':
+        env['VIBE_SESSION_ID'] = 'different-session'
+    elif case == 'missing-lock':
+        lock.unlink()
+    elif case == 'headless':
+        argv.extend(['-p', 'task'])
+    elif case == 'worker':
+        env['COORDINATOR_AGENT_WORKER'] = '1'
+    elif case == 'parent':
+        env['COORDINATOR_PARENT_SESSION_ID'] = 'parent'
+
+    with core.warm_served_request(), bind_caller_env(env):
+        with pytest.raises(ValueError, match='verified EM'):
+            _fire()
+        with pytest.raises(ValueError, match='verified EM'):
+            authority.require_queue_authority(None, sid)
+    assert not (tmp_path / 'host-sessions' / 'mistral' / f'{sid}.json').exists()
+
+
+def test_vibe_adoption_does_not_override_role_reresolution(vibe_session, monkeypatch: pytest.MonkeyPatch) -> None:
+    sid, raw, _, _ = vibe_session
+    from coordinator_core.session import external_registry
+    monkeypatch.setattr(agent_role, 'role_for_caller', lambda env, session_id: 'unknown')
+    with core.warm_served_request(), bind_caller_env({'VIBE_SESSION_ID': raw}):
+        with pytest.raises(ValueError, match='verified EM'):
+            _fire()
+    assert external_registry.lookup(sid)['role'] == 'em'
+
+
 def test_token_forwarded_via_caller_env_reaches_fire_authority(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from coordinator_core.ops.workflow_fire import headless_em_grant as grant
     monkeypatch.setenv('COORDINATOR_SETTINGS_HOME', str(tmp_path))
@@ -338,3 +415,119 @@ def test_token_forwarded_via_caller_env_reaches_fire_authority(monkeypatch: pyte
     with core.warm_served_request(), bind_caller_env({grant.HEADLESS_EM_TOKEN_ENV: 'forged'}):
         with pytest.raises(ValueError, match='verified EM'):
             authority.require_fire_authority('unused.mjs', None, cwd=None, native=True, backend='codex')
+
+
+_MUSE_SID = '5a1c0de2-1111-4222-8333-444455556666'
+
+
+@pytest.fixture
+def muse_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A registered muse session whose row classified unknown; the live host argv is set per test."""
+    import psutil
+    from types import SimpleNamespace
+    from coordinator_core.session import external_registry
+    monkeypatch.setenv('COORDINATOR_SETTINGS_HOME', str(tmp_path))
+    for var in ('COORDINATOR_AGENT_WORKER', 'COORDINATOR_AGENT_ROLE'):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(core, 'attributable_session_id', lambda *a: _MUSE_SID)
+    monkeypatch.setattr(core, 'stable_pid_alive', lambda *a, **k: True)
+    monkeypatch.setattr(core, 'ensure_session', lambda *a, **k: None)
+    (tmp_path / 'work').mkdir()
+
+    def make(name, argv, running=True):
+        return SimpleNamespace(pid=601, name=lambda: name, cmdline=lambda: list(argv), create_time=lambda: 1.0,
+                               is_running=lambda: running, parents=lambda: [])
+
+    first = make('muse-bin-1.4.25', ['muse-bin-1.4.25', '-p', 'task'])
+    first.parents = lambda: [first]
+    monkeypatch.setattr(psutil, 'Process', lambda p: first)
+    row = external_registry.register_current(
+        {'session_id': _MUSE_SID, 'cwd': str(tmp_path / 'work'), 'provider': 'muse',
+         'hook_event_name': 'SessionStart', 'source': 'startup'})
+    assert row['role'] == 'unknown'
+
+    def host(name, argv, running=True):
+        proc = make(name, argv, running)
+        monkeypatch.setattr(psutil, 'Process', lambda p: proc)
+    return host
+
+
+def _muse_fire(env):
+    with core.warm_served_request(), bind_caller_env(env):
+        return authority.require_fire_authority('unused.mjs', None, cwd=None, native=True, backend='codex')
+
+
+def test_unknown_role_muse_session_with_a_live_interactive_host_fires_as_em(muse_session) -> None:
+    muse_session('muse-bin-1.4.25', ['muse-bin-1.4.25', '--contributor-mode', 'off'])
+    principal = _muse_fire({'MUSE_SESSION_ID': _MUSE_SID})
+    assert principal.role == 'em' and principal.session_id == _MUSE_SID
+
+
+@pytest.mark.parametrize('name,argv,env,running', [
+    ('muse-bin-1.4.25', ['muse-bin-1.4.25', '-p', 'task'], {'MUSE_SESSION_ID': _MUSE_SID}, True),      # headless host
+    ('muse-bin-1.4.25', ['muse-bin-1.4.25', 'exec', 'task'], {'MUSE_SESSION_ID': _MUSE_SID}, True),    # exec host
+    ('muse-bin-1.4.25', ['muse-bin-1.4.25'], {'MUSE_SESSION_ID': _MUSE_SID}, False),                   # dead host
+    ('muse-bin-1.4.25', ['muse-bin-1.4.25'], {}, True),                                                # id not carried as muse's own
+    ('muse-bin-1.4.25', ['muse-bin-1.4.25'], {'MUSE_SESSION_ID': _MUSE_SID, 'COORDINATOR_AGENT_WORKER': '1'}, True),
+    ('muse-bin-1.4.25', ['muse-bin-1.4.25'], {'MUSE_SESSION_ID': _MUSE_SID, 'COORDINATOR_PARENT_SESSION_ID': 'p'}, True),
+])
+def test_muse_caller_without_verified_interactive_evidence_is_still_refused(muse_session, name, argv, env, running) -> None:
+    muse_session(name, argv, running)
+    with pytest.raises(ValueError, match='verified EM'):
+        _muse_fire(env)
+
+
+_CODEX_SID = '019e0000-0000-7000-8000-000000000001'
+
+
+def _session_only(monkeypatch: pytest.MonkeyPatch, env, mapping, calls) -> None:
+    from coordinator_core.session import external_registry
+    monkeypatch.setattr(core, 'attributable_session_id', lambda *a: '')
+    monkeypatch.setattr(agent_role, 'role_for_caller',
+                        lambda e, sid: 'em' if sid and e.get('CODEX_THREAD_ID') == sid else 'unknown')
+
+    def fake(session_id, pid, directory=None):
+        calls.append(session_id)
+        return mapping.get(session_id)
+    monkeypatch.setattr(external_registry, 'codex_thread_for_session', fake)
+    monkeypatch.setattr('coordinator_core.session.caller_env.effective_caller_env', lambda: dict(env))
+
+
+def test_session_id_only_shell_resolves_the_registered_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list = []
+    _session_only(monkeypatch, {'CODEX_SESSION_ID': _CODEX_SID}, {_CODEX_SID: _CODEX_SID}, calls)
+    caller = authority.caller_principal()
+    assert (caller.session_id, caller.role, caller.env['CODEX_THREAD_ID']) == (_CODEX_SID, 'em', _CODEX_SID)
+
+
+@pytest.mark.parametrize('sid', ['00000000-0000-4000-8000-0000000000ff', 'not-a-uuid'])
+def test_foreign_or_unregistered_session_id_stays_unknown(monkeypatch: pytest.MonkeyPatch, sid) -> None:
+    calls: list = []
+    _session_only(monkeypatch, {'CODEX_SESSION_ID': sid}, {_CODEX_SID: _CODEX_SID}, calls)
+    caller = authority.caller_principal()
+    assert caller.session_id == '' and caller.role == 'unknown' and 'CODEX_THREAD_ID' not in caller.env
+
+
+def test_both_ids_set_keeps_the_thread_id_and_skips_the_mapping(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list = []
+    env = {'CODEX_SESSION_ID': _CODEX_SID, 'CODEX_THREAD_ID': 'other-thread'}
+    _session_only(monkeypatch, env, {_CODEX_SID: _CODEX_SID}, calls)
+    caller = authority.caller_principal()
+    assert caller.env['CODEX_THREAD_ID'] == 'other-thread' and calls == [] and caller.role == 'unknown'
+
+
+def test_warm_request_never_maps_the_session_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list = []
+    _session_only(monkeypatch, {'CODEX_SESSION_ID': _CODEX_SID}, {_CODEX_SID: _CODEX_SID}, calls)
+    with core.warm_served_request():
+        caller = authority.caller_principal()
+    assert calls == [] and caller.session_id == '' and caller.role == 'unknown'
+
+
+def test_fallback_keeps_the_role_the_registry_gives(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list = []
+    env = {'CODEX_SESSION_ID': _CODEX_SID, 'COORDINATOR_AGENT_ROLE': 'worker'}
+    _session_only(monkeypatch, env, {_CODEX_SID: _CODEX_SID}, calls)
+    monkeypatch.setattr(agent_role, 'role_for_caller',
+                        lambda e, sid: 'worker' if e.get('COORDINATOR_AGENT_ROLE') == 'worker' else 'em')
+    assert authority.caller_principal().role == 'worker'

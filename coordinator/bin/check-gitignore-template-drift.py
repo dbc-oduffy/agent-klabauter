@@ -35,7 +35,7 @@ meant to be cheap enough to run often. No subprocess, stdlib only.
 
 TEMPLATE RESOLUTION. `templates/dotgitignore.tmpl` is a doctrine asset: it stays in coordinator-content-repo and
 is published, so it is never at a fixed offset from this file's own location once this CLI lands
-here in claude-klabauter (docs/plans/2026-09-18-doe-holds-no-scripts.md § Path resolution). The default
+here in agent-klabauter (docs/plans/2026-09-18-doe-holds-no-scripts.md § Path resolution). The default
 template path resolves through the plugin root
 (`coordinator_core.subagent_sandbox.provision_report.resolve_plugin_root`), never from
 `Path(__file__)`. `--template` always overrides it explicitly, for a caller that already knows
@@ -68,7 +68,7 @@ _AUTO_MEMORY_CHAIN = [
 def _default_template_path() -> "Path | None":
     """Resolve `templates/dotgitignore.tmpl` through the coordinator-claude plugin root.
 
-    Never `Path(__file__)`-derived: this CLI's own directory (coordinator/bin, in claude-klabauter) no
+    Never `Path(__file__)`-derived: this CLI's own directory (coordinator/bin, in agent-klabauter) no
     longer has any `templates/` sibling — that content stays in coordinator-content-repo and reaches an
     install through the publish pipeline. See module docstring § TEMPLATE RESOLUTION.
 

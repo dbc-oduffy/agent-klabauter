@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,8 @@ from coordinator_core.usage.price_table import estimate_usd, RATE_PROVENANCE
 
 ROOT = "01a1b63c-040a-76f2-a9b9-929d9a0d0098"
 CHILD = "01a1b63c-040a-76f2-a9b9-929d9a0d0099"
+
+GAUGE = re.compile(r"[▰▱]{5} \d+%")
 
 
 def metadata(sid, parent=None):
@@ -83,7 +86,7 @@ def test_workflow_canonical_usage_and_unpriced_models_remain_visible():
     ingest(state, record, {})
     value = summary(state)
     assert value["unpriced_events"] == 1
-    assert "coverage incomplete" in render(value)
+    assert render(value).endswith("+")
 
 
 def test_partial_json_lines_and_bounded_progress(tmp_path):
@@ -111,10 +114,10 @@ def test_unknown_route_and_prices_never_render_confident_zero(tmp_path, monkeypa
     assert registered_alias(ROOT) == "actual-route"
     assert registered_alias(CHILD) is None
     text = render(summary(empty(ROOT)))
-    assert text.split(" · ")[:2] == ["unregistered", "model not yet observed"] and text.endswith("unknown") and "0.00" not in text
+    assert text.split(" · ")[:3] == ["unknown", "unknown", "unknown"] and text.endswith("unknown") and "0.00" not in text
     assert "route?" not in text and "context?" not in text and "~$?" not in text
-    assert render({"remaining_percent": 80, "alias": "a"}).count("unknown") >= 2 and "ctx" not in render({"remaining_percent": 80})
-    assert "ctx" in render({"before_compact_percent": 40})
+    assert "▱▱▱▱▱ –" in render({"remaining_percent": 80, "alias": "a"}) and "%" not in render({"remaining_percent": 80})
+    assert "▰▰▱▱▱ 40%" in render({"budget_used_percent": 40})
 
 
 def test_discovery_joins_parent_identity_not_same_repository(tmp_path):
@@ -244,7 +247,8 @@ def test_snapshot_derives_before_compact_from_configured_auto_compact_limit(tmp_
     value = _snapshot_with_config(tmp_path, monkeypatch, "model_auto_compact_token_limit = 380000\n")
     assert value["before_compact_percent"] == pytest.approx(value["remaining_percent"] - 20)
     assert "380000" in value["context_basis"]
-    assert "80% ctx" in value["text"] and value["text"].startswith("unregistered ·")  # no alias is registered here, so the first slot is the label
+    assert GAUGE.search(value["text"]) and value["text"].startswith("unknown ·")  # no alias is registered here
+    assert value["budget_used_percent"] == pytest.approx((100 - value["remaining_percent"]) / 80 * 100)
 
 
 @pytest.mark.parametrize("config", [None, "model = 'x'\n", "model_auto_compact_token_limit = 0\n",
@@ -252,7 +256,7 @@ def test_snapshot_derives_before_compact_from_configured_auto_compact_limit(tmp_
 def test_snapshot_without_a_usable_limit_renders_context_unknown(tmp_path, monkeypatch, config):
     value = _snapshot_with_config(tmp_path, monkeypatch, config)
     assert "before_compact_percent" not in value and "configured" not in value["context_basis"]
-    assert "ctx" not in value["text"] and value["text"].count("unknown") == 1 and value["text"].startswith("unregistered ·")
+    assert "▱▱▱▱▱ –" in value["text"] and not GAUGE.search(value["text"]) and value["text"].startswith("unknown ·")
 
 
 def test_snapshot_uses_selected_profile_limit(tmp_path, monkeypatch):
@@ -287,7 +291,7 @@ def test_footer_uses_matching_compaction_scope(tmp_path, monkeypatch, global_sco
                 out.write(json.dumps(event) + "\n")
         value = snapshot({"session_id": ROOT, "rollouts": [str(path)]})
     assert ("before_compact_percent" in value) is known
-    assert ("80% ctx" if known else "unknown") in value["text"]
+    assert bool(GAUGE.search(value["text"])) is known and ("▱▱▱▱▱ –" in value["text"]) is not known
 
 
 def test_observed_session_limit_overrides_ambient_config(tmp_path, monkeypatch):
@@ -424,3 +428,13 @@ def test_provider_response_overlap(response, events, expected, journal_first):
     assert result["usd"] == pytest.approx(expected)
     assert result["priced_events"] == events
     assert any("overlap" in warning for warning in result["warnings"]) == (response == "broker:1")
+
+
+def test_render_is_the_canonical_line_with_the_workflow_last():
+    base = {"alias": "a", "model": "m", "effort": "e", "usd": 1.0, "priced_events": 1, "backlog_complete": True,
+            "coverage": {"subagents": True}}
+    assert render(base) == "a · m · e · ▱▱▱▱▱ – · ~$1.00"
+    run = {"run_id": "0123456789", "stage": "build", "terminal_outcome": None}
+    assert render({**base, "workflow": run}).split(" · ")[-1] == "wf 0123456789 build"
+    assert render({**base, "workflow": {**run, "terminal_outcome": "halted"}}).split(" · ")[-1] == "wf 0123456789 halted"
+    assert "wf " not in render({**base, "workflow": {"stage": "build"}})

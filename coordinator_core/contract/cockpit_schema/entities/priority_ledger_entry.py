@@ -47,9 +47,9 @@ Envelope/collector surface — verified, not asserted: neither `resolvers.py`
 `FinancialMetricSummary` in `ENTITY_SCHEMAS` with NO `resolvers.py` touch and
 no collector file (grep confirms no `financial_metric` hit anywhere under
 `ops/emit/`); `financial-metric-summary` and this entity both publish a
-schema for external reference/validation without claude-klabauter owning a populated
+schema for external reference/validation without agent-klabauter owning a populated
 array in the emitted snapshot yet. `CommitClosure` is the opposite shape
-(SECMAP + collector, no `ENTITY_SCHEMAS`) precisely because claude-klabauter itself is
+(SECMAP + collector, no `ENTITY_SCHEMAS`) precisely because agent-klabauter itself is
 the sole producer of commit-closure facts; here, `priority.set` writes the
 source-of-truth YAML directly and `priority_resolve.py` already reads it
 in-process for the derived `pm_priority*` fields — there is no producer/

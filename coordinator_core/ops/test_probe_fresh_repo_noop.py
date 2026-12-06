@@ -3,7 +3,7 @@
 Exercises the three-axis freshness check (probe_fresh_repo) directly against
 throwaway directory trees under tmp_path, and the registered JSON-RPC handler
 (_probe_fresh_repo_noop) with a fake repo_root derived under tmp_path — never
-against claude-klabauter's own working tree, and never via a mutating git
+against agent-klabauter's own working tree, and never via a mutating git
 command (this op does not invoke git at all; only pathlib checks).
 
 Spec backlink: pln-coordinator-ops-buildout-from--903224

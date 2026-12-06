@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -13,7 +12,7 @@ import pytest
 pytestmark = pytest.mark.complete
 
 GATE_SCRIPT_PATH = Path(__file__).resolve().parents[1] / "survey-consume-gate.py"
-CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
+AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
 
 
 @pytest.fixture
@@ -42,21 +41,22 @@ def _git_repo(tmp_path: Path, rag: bool) -> Path:
 def _fake_ls_files(monkeypatch):
     """Stands in for the one `git ls-files -z` the tree census spawns: lists the files on disk."""
     from coordinator_core.architecture_survey import tree_census
+    from coordinator_core.git.run import GitResult
 
     def _run(argv, **kwargs):
-        root = Path(argv[2])
+        root = Path(argv[1])
         names = sorted(
             p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and ".project-rag" not in p.parts
         )
-        return subprocess.CompletedProcess(argv, 0, stdout=("\0".join(names) + "\0").encode(), stderr=b"")
+        return GitResult(0, "", "", False, stdout_bytes=("\0".join(names) + "\0").encode())
 
-    monkeypatch.setattr(tree_census.subprocess, "run", _run)
+    monkeypatch.setattr(tree_census, "run_git", _run)
 
 
 def _config(repo: Path, tmp_path: Path) -> dict:
     return {
         "repo_root": str(repo),
-        "claude_klabauter_root": str(CLAUDE_KLABAUTER_ROOT),
+        "agent_klabauter_root": str(AGENT_KLABAUTER_ROOT),
         "run_id": "20261112T000000Z-t",
         "run_dir": str(tmp_path / "run"),
         "census_buckets": [{"bucketId": "A", "dirs": ["a"]}, {"bucketId": "B", "dirs": ["b"]}],

@@ -10,6 +10,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_run, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PARKED, HALTED_RECORD_PARAM, RECORD_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.halt_refire import is_refire_next_action
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -57,15 +58,33 @@ def _parked(root: Path) -> dict:
     )
 
 
-def test_parked_halt_lands_record_dir_plan_and_sizing(repo):
+def test_parked_halt_lands_cross_box_record_plan_and_sizing(repo):
     out = _parked(repo)
 
     assert out["committed"] is True, out
     names = set(_git(["show", "--name-only", "--format=", out["sha"]], repo).split())
-    assert {f"{RECORD_DIR_ROOT}/{RUN}/{n}" for n in ("ask.md", "pm-intent.md", "run.json", "halted.json")} <= names
+    assert f"{RECORD_DIR_ROOT}/{RUN}/halted.json" in names
+    local_only = {f"{RECORD_DIR_ROOT}/{RUN}/{name}" for name in ("ask.md", "pm-intent.md", "run.json", "run-stage.json")}
+    assert names.isdisjoint(local_only)
+    assert all((repo / path).is_file() for path in local_only)
     assert {PLAN, SIZING} <= names
     assert "Halted-By: parked" in _git(["log", "-1", "--format=%B"], repo)
-    assert _git(["status", "--porcelain", "-uall"], repo).strip() == "?? run.mjs"
+    left = [ln for ln in _git(["status", "--porcelain", "-uall"], repo).splitlines() if ".coordinator-local/" not in ln]
+    assert left == sorted(["?? run.mjs", *(f"?? {path}" for path in local_only)])
+
+
+def test_parked_halt_at_default_args_lands_reason_next_action_and_waits_on(repo):
+    halted = {"halted": HALT_PARKED, "plan": PLAN, "sizing": SIZING, "run_id": RUN, "next_action": "Plan landed: x"}
+    out = terminal_commit._handler(
+        {"script_path": "run.mjs", "run_id": RUN, HALTED_RECORD_PARAM: halted}, repo_root=repo / ".git"
+    )
+    assert out["committed"] is True, out
+
+    marker = json.loads((repo / RECORD_DIR_ROOT / RUN / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
+    assert marker["reason"]
+    assert marker[halted_run.HALT_WAITS_ON_FIELD] == {"stop_after": "plan"}
+    assert is_refire_next_action(marker["next_action"])
+    assert marker["next_action"]["resume"]["run_id"] == RUN
 
 
 def test_parked_marker_reads_halted_and_a_refire_resumes_it(repo):

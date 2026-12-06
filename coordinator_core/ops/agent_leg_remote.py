@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Callable, NoReturn, Optional, Sequence
 
 from coordinator_core.atomic_replace import atomic_write_bytes
+from coordinator_core.git.run import run_git
 from coordinator_core.group_em import box_transport, leg_placement, run_delta
 from coordinator_core.ops import test_leg_remote as tlr
 from coordinator_core.ops import test_leg_run
@@ -97,10 +98,10 @@ def apply_diff(root: Path, diff: bytes, writes: Sequence[str]) -> tuple[list[str
     dropped = [p for p in paths if p not in allowed]
     if not keep:
         return [], dropped, ""
-    args = ["git", "-C", str(root), "apply", "--binary", "--whitespace=nowarn", *[f"--include={p}" for p in keep], "-"]
-    done = subprocess.run(args, input=diff, capture_output=True, **no_console_creationflags())
+    args = ["-C", str(root), "apply", "--binary", "--whitespace=nowarn", *[f"--include={p}" for p in keep], "-"]
+    done = run_git(args, input=diff)
     if done.returncode != 0:
-        return [], dropped, done.stderr.decode("utf-8", "replace").strip()[-300:]
+        return [], dropped, done.stderr.strip()[-300:]
     return keep, dropped, ""
 
 
@@ -229,16 +230,51 @@ def main(argv: list[str], *, chooser: Callable[..., dict] = leg_placement.choose
     return 0
 
 
-def _agent_cli() -> Optional[str]:
-    """The far box's headless `claude` executable: PATH first, then the per-user install directories a non-interactive ssh session lacks."""
-    found = shutil.which("claude")
-    if found:
-        return found
-    home = Path.home()
-    for rel in (".local/bin/claude", ".claude/local/claude", ".npm-global/bin/claude", ".local/bin/claude.exe"):
-        cand = home / rel
-        if cand.is_file():
-            return str(cand)
+_SHIM_SUFFIXES = (".cmd", ".bat")
+_NPM_PKG = Path("node_modules") / "@anthropic-ai" / "claude-code"
+
+
+def _shim_target(shim: Path, which: Callable[[str], Optional[str]]) -> Optional[list[str]]:
+    """The native argv behind an npm `claude.cmd` shim: the package's `bin/claude.exe`, else `node cli.js`; None when neither exists."""
+    pkg = shim.parent / _NPM_PKG
+    native = pkg / "bin" / "claude.exe"
+    if native.is_file():
+        return [str(native)]
+    script = pkg / "cli.js"
+    node = which("node")
+    if script.is_file() and node and not node.lower().endswith(_SHIM_SUFFIXES):
+        return [node, str(script)]
+    return None
+
+
+def _agent_cli(*, windows: Optional[bool] = None, which: Callable[[str], Optional[str]] = shutil.which,
+               home: Optional[Path] = None) -> Optional[list[str]]:
+    """The far box's headless `claude` argv prefix: PATH first, then the per-user install directories a non-interactive ssh session lacks.
+
+    On Windows a `.cmd`/`.bat` shim is never returned (CreateProcess would run it through cmd.exe, which re-parses `&`); it is replaced by its native target, or None when none exists."""
+    win = sys.platform == "win32" if windows is None else windows
+    root = Path.home() if home is None else home
+    names = ("claude.exe", "claude") if win else ("claude",)
+    cands: list[str] = []
+    for name in names:
+        found = which(name)
+        if found:
+            cands.append(found)
+    rels = (".local/bin/claude.exe", ".claude/local/claude.exe", ".claude/local/claude", ".local/bin/claude",
+            ".npm-global/bin/claude") if win else (".local/bin/claude", ".claude/local/claude",
+                                                   ".npm-global/bin/claude", ".local/bin/claude.exe")
+    cands += [str(root / rel) for rel in rels if (root / rel).is_file()]
+    if win:
+        npm = root / "AppData" / "Roaming" / "npm"
+        cands += [str(npm / n) for n in ("claude.cmd", "claude.bat") if (npm / n).is_file()]
+    for cand in cands:
+        if not win:
+            return [cand]
+        if not cand.lower().endswith(_SHIM_SUFFIXES):
+            return [cand]
+        target = _shim_target(Path(cand), which)
+        if target:
+            return target
     return None
 
 
@@ -354,7 +390,8 @@ def _wrap(jdir: Path) -> int:
         stage = "run"
         leg, schema = spec["leg"], spec.get("schema")
         mode, tools = _TOOLS[leg]
-        cmd = [spec["cli"], "-p", "--output-format", "json", "--permission-mode", mode, "--allowedTools", tools]
+        cli = spec["cli"]
+        cmd = [*([cli] if isinstance(cli, str) else cli), "-p", "--output-format", "json", "--permission-mode", mode, "--allowedTools", tools]
         if spec.get("model"):
             cmd += ["--model", str(spec["model"])]
         if schema:

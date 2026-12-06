@@ -23,8 +23,4 @@ SETUP_TEMPLATE_EXEC_FILES: list[str] = []
 
 SETUP_TEMPLATE_HOOK_FILES: list[str] = [
     "percolate-hooks/README.md",
-    "percolate-hooks/percolate-store.yaml",
-    "percolate-hooks/coordinator-claude/pre-ci/.gitkeep",
-    "percolate-hooks/coordinator-claude/pre-rsync/.gitkeep",
-    "percolate-hooks/coordinator-claude-toplevel-wiki/post-rsync/publish-native-allowlist.txt",
 ]

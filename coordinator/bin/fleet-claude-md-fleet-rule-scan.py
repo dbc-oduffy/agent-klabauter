@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scan project CLAUDE.md files for fleet rules they state instead of pointing at.
+"""Scan project AGENTS.md and CLAUDE.md files for fleet rules they state instead of pointing at.
 
 Two finding classes, matched per line (CRLF-normalised, case-insensitive, regex only):
 `stale` = a signature of coordinator/contract/retired-claims.json (a retired fleet claim stated as
@@ -108,6 +108,12 @@ def scan_file(path: Path, rules: Sequence[Rule]) -> List[Tuple[int, Rule, str]]:
     return hits
 
 
+def _relpaths(hook) -> Tuple[str, ...]:
+    """trap: the DoE hook's CLAUDE_MD_RELPATHS lacks AGENTS.md; union it here, no duplicate."""
+    rels = tuple(hook.CLAUDE_MD_RELPATHS)
+    return rels if "AGENTS.md" in rels else ("AGENTS.md", *rels)
+
+
 def find_repo_root(start: Path) -> Optional[Path]:
     for d in (start, *start.parents):
         if (d / ".git").exists():
@@ -141,12 +147,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             scanned = hook.fleet_repos(raw)
             skipped = [key for key in raw if key not in scanned]
             for name, root in scanned.items():
-                targets += [(name, root / rel, rel) for rel in hook.CLAUDE_MD_RELPATHS]
+                targets += [(name, root / rel, rel) for rel in _relpaths(hook)]
         else:
             root = Path(args.repo_root) if args.repo_root else find_repo_root(Path.cwd())
             if root is None:
                 raise ContractError("no .git ancestor of cwd; pass --repo-root")
-            targets += [(root.resolve().name, root / rel, rel) for rel in hook.CLAUDE_MD_RELPATHS]
+            targets += [(root.resolve().name, root / rel, rel) for rel in _relpaths(hook)]
     except ContractError as exc:
         print(f"could not check -- {exc}", file=sys.stderr)
         return 2

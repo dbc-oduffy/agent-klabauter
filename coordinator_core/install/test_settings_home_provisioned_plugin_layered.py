@@ -1,13 +1,13 @@
 """Pins that `~/.coordinator-claude-settings` is actually PROVISIONED when the
 install runs in the plugin-layered (OSS) shape.
 
-This is claude-klabauter's half of a declare/prove split agreed with coordinator-content-repo on
+This is agent-klabauter's half of a declare/prove split agreed with coordinator-content-repo on
 2026-08-17 (`cross-repo/inbox/2026-08-17-coordinator-content-repo-em-install-entrypoint-what-
 we-need-from-you.md` § 4b): DoE declares, in `AGENT.md` /
 `agent-install-contract.md`, what an OSS consumer's settings-home must contain
-after install; claude-klabauter owns a test proving the plugin-layered path provisions it.
+after install; agent-klabauter owns a test proving the plugin-layered path provisions it.
 The split is on TREE OWNERSHIP, not on who noticed — DoE's own version of this
-cited claude-klabauter `file:line` anchors they hold no gate over, and one had already
+cited agent-klabauter `file:line` anchors they hold no gate over, and one had already
 drifted (`install_health_run.py` moved to `coordinator_core/ops/`) in a plan
 committed the same day. Behaviour is provable here and survives our refactors;
 a paragraph in their tree citing our line numbers does not.
@@ -27,7 +27,7 @@ DoE's declaration is the content SSOT and is not written yet; pinning a list
 here would mint a second settings-home contract racing theirs, which is
 precisely the divergence risk the machine-first-install-surface plan's reviewer
 flagged (two contracts each claiming to be the one). This pins that provisioning
-HAPPENS, and that the families claude-klabauter itself owns arrive. When DoE's
+HAPPENS, and that the families agent-klabauter itself owns arrive. When DoE's
 post-condition lands, the enumeration belongs there, referenced — not copied.
 """
 from __future__ import annotations
@@ -50,12 +50,12 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 def _use_checkout_as_engine_root(monkeypatch) -> None:
     """Point the installer at this checkout as its engine tree.
 
-    Engine-root resolution refuses an unstamped tree (a claude-klabauter checkout is never
+    Engine-root resolution refuses an unstamped tree (a agent-klabauter checkout is never
     an engine), so `COORDINATOR_ENGINE_ROOT=<checkout>` no longer resolves. The
     installer only reads templates and manifests from the root, so the seam is
     stubbed rather than copying a stamped engine into tmp_path.
     """
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.setattr(
         substrate, "_engine_root_or_raise", lambda: (str(_REPO_ROOT), "test-checkout")
     )
@@ -69,7 +69,7 @@ def _write(path: Path, content: str) -> None:
 def _plugin_layered_sources(tmp_path: Path) -> "tuple[Path, Path]":
     plugin_root = tmp_path / "plugins" / "cache" / "coordinator-claude" / "2.7.0"
     ml_bin = plugin_root / "templates" / "bin"
-    ch_bin = tmp_path / "claude_klabauter_lib" / "claude-home"
+    ch_bin = tmp_path / "agent_klabauter_lib" / "claude-home"
 
     bin_manifest = _load_bin_templates_manifest(_resolve_bin_templates_manifest_root())
     for entry in bin_manifest.install_bin_resolvers_entries():
@@ -142,7 +142,7 @@ def test_plugin_layered_install_provisions_the_settings_home_bin(monkeypatch: py
 
     missing_ch = [name for name, _ in _CH_FAMILY_FILES if name not in installed]
     assert not missing_ch, (
-        f"claude-klabauter-owned claude-home family absent from the provisioned settings-home: "
+        f"agent-klabauter-owned claude-home family absent from the provisioned settings-home: "
         f"{missing_ch} — installed: {sorted(installed)}"
     )
 

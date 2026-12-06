@@ -11,7 +11,7 @@ ENGINE-PROVISIONED and absent from every consumer repo, so
 `merge_assemble.apply` aborted with `UnrecognizedDirective` at its first
 in-process directive (`d1`) in every repo that is not the engine checkout
 — leaving `d1`-`d6` (tag cut, coverage gate, PR body, illegal-path scan,
-portability sweep) unreachable outside `claude-klabauter` itself.
+portability sweep) unreachable outside `agent-klabauter` itself.
 
 What let it through: the pre-existing tests ran with `repo_root` equal to
 the engine root, where the two roots coincide and the wrong join is

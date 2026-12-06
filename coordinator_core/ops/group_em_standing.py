@@ -29,8 +29,28 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from coordinator_core.group_em import nomination, watch_heartbeat
+from coordinator_core.group_em import box_registry, nomination, watch_heartbeat
 from coordinator_core.ipc import register_op
+
+
+def _identity_with_standing(target_root: str) -> dict:
+    """`nomination.identify` plus ``box_id``, ``nominated_at`` and ``entry_status`` of the holder's record.
+
+    All three are None when no record is on file. ``box_id`` is the record's own, else this box's id.
+    """
+    identity = nomination.identify(target_root)
+    record = None
+    if identity.get("holder") is not None:
+        record = nomination.box_holder() if identity.get("source") == "box" else None
+        record = record or nomination.read_record(str(Path(target_root).resolve()))
+    if record is None:
+        return {**identity, "box_id": None, "nominated_at": None, "entry_status": None}
+    return {
+        **identity,
+        "box_id": record.get("box_id") or box_registry.local_box_id(),
+        "nominated_at": record.get("nominated_at"),
+        "entry_status": nomination.entry_status(record)["status"],
+    }
 
 
 @register_op("groupem.standing")
@@ -67,7 +87,7 @@ def _groupem_standing(params: dict, repo_root: Optional[Path] = None) -> dict:
         result["nomination"] = None
         result["nomination_error"] = f"{type(exc).__name__}: {exc}"
     try:
-        result["identity"] = nomination.identify(target_root)
+        result["identity"] = _identity_with_standing(target_root)
     except Exception as exc:  # noqa: BLE001 -- degrade-never-raise
         result["identity"] = None
         result["identity_error"] = f"{type(exc).__name__}: {exc}"

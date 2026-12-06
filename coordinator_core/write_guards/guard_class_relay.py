@@ -79,7 +79,7 @@ def detect_class_transition(
 # Deliberately calls the registered `memo.draft` / `memo.compose` op
 # functions IN-PROCESS (plain Python import + call), never the
 # `cross-repo-memo` CLI — a subprocess on the commit path is brightline-
-# forbidden (claude-klabauter CLAUDE.md § The brightline). `detect_class_transition`
+# forbidden (agent-klabauter CLAUDE.md § The brightline). `detect_class_transition`
 # above stays pure; this is the module's separate, additive emission surface.
 # ---------------------------------------------------------------------------
 
@@ -87,7 +87,7 @@ import re as _re
 
 _MEMO_TO = "coordinator-content-repo-em"
 
-_MEMO_SEAM = "claude-klabauter-guard-semantics / DoE-hooks-and-tests boundary"
+_MEMO_SEAM = "agent-klabauter-guard-semantics / DoE-hooks-and-tests boundary"
 
 _RULING_REFERENCE = (
     "DR-277 (docs/decisions/DR-277-guards-are-advisory-by-default-two-"

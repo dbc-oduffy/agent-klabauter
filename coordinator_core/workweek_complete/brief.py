@@ -308,7 +308,7 @@ def _build_directives(
     from `hard_block_ids`. Vendored-schema drift (formerly 4k) is
     no longer a directive here — the requirement it served was retired by
     PM ruling and is now met by the doctor probe's `vendor_drift` sentinel
-    key (`bin/claude-klabauter-doctor-probe.py`), not by a ceremony-time gate. All
+    key (`bin/agent-klabauter-doctor-probe.py`), not by a ceremony-time gate. All
     Tier-1 directives here are ungated (`depends_on=None`) — unlike C2's
     workday assembler, no Tier-1 workweek step was named in this chunk's
     spec as gated on a specific judgment point.

@@ -99,11 +99,33 @@ def make_verify(box, key=None, *, run=subprocess.run, timeout=8):
     return verify
 
 
-def tcp_connect(address, port=22, timeout=1.0):
+def dial(address, timeout=None) -> socket.socket:
+    """An open socket to `(host, port)` over the first getaddrinfo row that connects; raises OSError when none does."""
+    host, port = address
+    try:
+        return socket.create_connection(address, timeout=timeout)
+    except OverflowError:
+        pass
+    last = OSError(f"{host}:{port}: no address connected")
+    for family, kind, proto, _canon, sockaddr in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
+        sock = None
+        try:
+            sock = socket.socket(family, kind, proto)
+            sock.settimeout(timeout)
+            sock.connect(sockaddr)
+            return sock
+        except (OSError, OverflowError) as ex:
+            last = ex if isinstance(ex, OSError) else OSError(f"{host}:{port}: {type(ex).__name__}: {ex}")
+            if sock is not None:
+                sock.close()
+    raise last
+
+
+def tcp_connect(address, port=22, timeout=1.0) -> bool:
     """TCP pre-filter: True when `address:port` accepts a connection within `timeout` seconds. No process spawn."""
     try:
-        with socket.create_connection((address.split("%", 1)[0], port), timeout=timeout):
-            return True
+        dial((address, port), timeout).close()
+        return True
     except OSError:
         return False
 

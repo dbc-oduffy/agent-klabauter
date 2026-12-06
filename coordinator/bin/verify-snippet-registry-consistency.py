@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-# verify-snippet-registry-consistency — CLI trampoline over claude-klabauter
+# verify-snippet-registry-consistency — CLI trampoline over agent-klabauter
 # coordinator_core.snippet_sync.verify_registry_consistency.
 #
 # Sync-of-syncs verifier for snippets/registry.toml. Confirms registry.toml
@@ -16,7 +16,7 @@ from __future__ import annotations
 #   0 — all checks pass
 #   1 — consistency violation (printed to stderr)
 #   2 — missing dep or file not found (ALSO: missing schema_version — a
-#       faithfully-reproduced oracle quirk, see the claude-klabauter module's own
+#       faithfully-reproduced oracle quirk, see the agent-klabauter module's own
 #       negative-spec docstring)
 #   3 — schema_version present but unsupported. The supported set is
 #       coordinator_core.snippet_sync.registry._SUPPORTED_SCHEMA_VERSIONS and is
@@ -27,7 +27,7 @@ from __future__ import annotations
 #       root (which owns snippets/registry.toml) was unresolvable, or
 #       coordinator_core.snippet_sync.verify_registry_consistency was not
 #       importable. Distinct from business code 2 ("missing dep or file not
-#       found" — a repo-content problem) so a caller can tell "claude-klabauter link is
+#       found" — a repo-content problem) so a caller can tell "agent-klabauter link is
 #       down" apart from "registry.toml is missing on disk".
 #
 # Port of: verify-snippet-registry-consistency.sh (DoE 93887f6f, 2026-07-17)
@@ -50,9 +50,9 @@ def _resolve_plugin_root() -> str:
     <content_root()>/coordinator.
 
     This does NOT derive from this script's own __file__ location. b644d5a9
-    migrated this executable to claude-klabauter while snippets/ (and
+    migrated this executable to agent-klabauter while snippets/ (and
     registry.toml) stayed in coordinator-content-repo — self-location now resolves to
-    <claude-klabauter>/coordinator, which has no snippets/ at all. Content_root() is the
+    <agent-klabauter>/coordinator, which has no snippets/ at all. Content_root() is the
     correct authority for "where is the coordinator content," independent of
     where THIS script happens to run from. Do not "restore" __file__-based
     resolution to regain byte-parity with the retired bash oracle — that
@@ -98,8 +98,8 @@ def _import_main():
 def main(argv: "list[str] | None" = None) -> int:
     # Business codes 0/1/2/3 are all already spoken
     # for here (2 = "missing dep or file not found", a repo-content problem);
-    # a claude-klabauter-link failure is an architecturally distinct failure mode (a
-    # coordinator/claude-klabauter packaging problem) and gets its OWN dedicated
+    # a agent-klabauter-link failure is an architecturally distinct failure mode (a
+    # coordinator/agent-klabauter packaging problem) and gets its OWN dedicated
     # transport-failure code (4), per PORTER-BRIEF-ADDENDUM § A3b's
     # never-reuse-a-business-rc rule — matching the other two trampolines in
     # this slice (coordinator-complete-entry.py, platform-localize.sh), which

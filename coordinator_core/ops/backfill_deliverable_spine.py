@@ -70,7 +70,7 @@ Public API:
         the command line — the ``coordinator/bin/backfill-deliverable-spine.py``
         trampoline resolves coordinator-content-repo's own ``coordinator/`` directory (via
         the shared ``content_root()`` registry helper, NOT its own ``__file__``
-        location — this executable now lives in claude-klabauter while the
+        location — this executable now lives in agent-klabauter while the
         corpus it walks, coordinator-content-repo's ``coordinator/{state,docs,archive}``,
         stayed in coordinator-content-repo) and passes it here. If BOTH ``--root`` and
         ``default_coordinator_root`` are absent (e.g. ``content_root()`` could

@@ -34,7 +34,7 @@ Negative-spec — deliberately NOT ported here: the version-consistency gate
 (Step 10, a bare `check-version-consistency.py` invocation) and the
 post-ceremony command hook (Step 13.5, a bare `coordinator-ceremony-hook.py`
 invocation) are thin single-CLI-invocation fences with no orchestration
-logic of their own beyond the standard resolve-claude-klabauter-bin preamble — both
+logic of their own beyond the standard resolve-agent-klabauter-bin preamble — both
 target scripts already live natively in this repo (coordinator/bin/) and
 are the D1/D2 repoint's concern directly; wrapping them here would just be
 re-indirection, not a port. See the WWC-4 dispatch brief's "what to port vs
@@ -79,15 +79,15 @@ def _import_rel_id():
     # instead of a hand-rolled .as_posix() that would silently drift if
     # rel_id's contract is ever extended.
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
-    from cc_invoke import _resolve_claude_klabauter_root, require_dispatch_engine_on_path  # noqa: WPS433 (deferred, mirrors house style)
+    from cc_invoke import _resolve_agent_klabauter_root, require_dispatch_engine_on_path  # noqa: WPS433 (deferred, mirrors house style)
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.wire_paths import rel_id
 
     return rel_id
 
 
-def _ensure_claude_klabauter_root_on_path() -> None:
+def _ensure_agent_klabauter_root_on_path() -> None:
     """Same lazy coordinator/bin/*.py -> lib/cc_invoke.py -> coordinator_core
     bootstrap as :func:`_import_rel_id` — shared here rather than
     duplicated, since the archive command needs TWO coordinator_core
@@ -110,7 +110,7 @@ def _resolve_session_id_for_relocate() -> str:
     fallback path this same "" also drives at the call site.
     """
     try:
-        _ensure_claude_klabauter_root_on_path()
+        _ensure_agent_klabauter_root_on_path()
         from coordinator_core.session.core import resolve_session_id
 
         return resolve_session_id()
@@ -125,7 +125,7 @@ def _import_relocate_touched_path():
     signal, so an unreachable helper never turns an otherwise-successful
     filesystem-only archive sweep into a hard failure."""
     try:
-        _ensure_claude_klabauter_root_on_path()
+        _ensure_agent_klabauter_root_on_path()
         from coordinator_core.session.scope import relocate_touched_path
 
         return relocate_touched_path
@@ -178,7 +178,7 @@ def _no_console_kw() -> dict:
     window (Review: code-reviewer P2 — matched to the pattern ccbdbecc2 applied
     to sweep-boot.py/standup.py/render-project-tracker/refresh-plugin-live-install.py)."""
     try:
-        _ensure_claude_klabauter_root_on_path()
+        _ensure_agent_klabauter_root_on_path()
         from coordinator_core.win_portability import no_console_creationflags
 
         return no_console_creationflags()
@@ -254,7 +254,7 @@ def _bare_week_date(value: str) -> str | None:
 def _week_window(d: date, week_anchor: date) -> tuple[date, date]:
     """`coordinator_core.cadence.period_mode.week_window`, imported through the
     same lazy bootstrap as the other coordinator_core symbols this CLI needs."""
-    _ensure_claude_klabauter_root_on_path()
+    _ensure_agent_klabauter_root_on_path()
     from coordinator_core.cadence.period_mode import week_window
 
     return week_window(d, week_anchor)
@@ -349,7 +349,7 @@ _HEADER_TEMPLATE = (
 
 def _write_week_summary(archive_dest: Path, week_starting: str) -> Path | None:
     """Create or extend `<archive_dest>/WEEK-SUMMARY.md`; see _week_summary.write_week_summary."""
-    _ensure_claude_klabauter_root_on_path()
+    _ensure_agent_klabauter_root_on_path()
     from coordinator_core.ops._week_summary import write_week_summary
 
     return write_week_summary(archive_dest, week_starting)
@@ -601,7 +601,7 @@ def commit_archive(
     Trap: a path absent from disk is declared in `deleted_paths`, which
     `run_close_commit` also requires it to appear in `stage_paths`.
     """
-    _ensure_claude_klabauter_root_on_path()
+    _ensure_agent_klabauter_root_on_path()
     from coordinator_core.git.git_state import head_blobs
     from coordinator_core.workstream_complete.directives_commit_tail import run_close_commit
 
@@ -635,7 +635,7 @@ def push_current_branch(repo_root: Path) -> int:
     filesystem, and a name pushed from there fails to resolve; `HEAD`
     resolves through the ref file itself. A detached HEAD refuses.
     """
-    _ensure_claude_klabauter_root_on_path()
+    _ensure_agent_klabauter_root_on_path()
     from coordinator_core.git.git_state import head_branch
 
     branch = head_branch(repo_root)

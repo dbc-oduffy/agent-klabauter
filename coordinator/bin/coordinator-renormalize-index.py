@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-coordinator-renormalize-index — CLI trampoline over claude-klabauter
+coordinator-renormalize-index — CLI trampoline over agent-klabauter
 coordinator_core.ops.renormalize_index.
 
 Clears EOL "phantom-dirty" index entries safely under concurrent-EM sessions.
@@ -18,10 +18,10 @@ disclosure, and the negative-spec (never commits; never touches a real edit
 or a sibling's staged blob).
 
 Finish-strangler port: the bash implementation (187 lines) has been fully
-ported to coordinator_core/ops/renormalize_index.py (claude-klabauter), with parity
+ported to coordinator_core/ops/renormalize_index.py (agent-klabauter), with parity
 coverage in the co-located pytest
 (coordinator_core/ops/test_renormalize_index.py). This file is now a thin
-DoE-side trampoline over that claude-klabauter module. Zero production callers of the
+DoE-side trampoline over that agent-klabauter module. Zero production callers of the
 bash original as of this port — tests only, which exec'd this file in place
 and needed no rework: this trampoline preserves the same argv contract (bare /
 `--check`), the same stdout-silent / stderr-messaged behavior, and the same
@@ -63,7 +63,7 @@ def _import_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

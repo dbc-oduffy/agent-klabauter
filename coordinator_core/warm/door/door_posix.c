@@ -484,18 +484,50 @@ static char *read_trimmed_file(const char *path, size_t *out_len, int *why) {
 }
 
 /* Settings home, porting the zero-spawn rungs of
- * `coordinator_core._settings_home.settings_home`: COORDINATOR_SETTINGS_HOME,
- * else <CLAUDE_HOME or HOME>/.coordinator-claude-settings. */
+ * `coordinator_core._settings_home.settings_home`: COORDINATOR_SETTINGS_HOME
+ * verbatim (an override equal to <base>/<legacy> while <base>/<new> exists is
+ * the stale default and resolves to <new>), else <CLAUDE_HOME or HOME>/<new>
+ * when it exists, else <legacy> when it exists, else <new>. No memo: a
+ * long-lived process re-resolves after a box moves. */
+#define SETTINGS_DIR_NAME ".agent-coordinator-settings"
+#define LEGACY_SETTINGS_DIR_NAME ".coordinator-claude-settings"
+
+static int settings_dir_exists(const char *base, const char *name) {
+    char p[4096];
+    struct stat st;
+    int n = snprintf(p, sizeof p, "%s/%s", base, name);
+    return n > 0 && (size_t)n < sizeof p && stat(p, &st) == 0;
+}
+
 static int settings_home_path(char *out, size_t out_size) {
+    const char *base = getenv("CLAUDE_HOME");
+    if (!base || base[0] == '\0') base = getenv("HOME");
     const char *home = getenv("COORDINATOR_SETTINGS_HOME");
     if (home && home[0] != '\0') {
+        /* Lexical compare strips trailing '/' only; the Python resolvers also collapse '//' and '/./'. */
+        size_t len = strlen(home);
+        while (len > 1 && home[len - 1] == '/') len--;
+        if (base && base[0] != '\0' && settings_dir_exists(base, SETTINGS_DIR_NAME)) {
+            char legacy[4096];
+            int ln = snprintf(legacy, sizeof legacy, "%s/%s", base, LEGACY_SETTINGS_DIR_NAME);
+            if (ln > 0 && (size_t)ln < sizeof legacy) {
+                size_t llen = (size_t)ln;
+                while (llen > 1 && legacy[llen - 1] == '/') llen--;
+                if (len == llen && memcmp(home, legacy, len) == 0) {
+                    int n = snprintf(out, out_size, "%s/%s", base, SETTINGS_DIR_NAME);
+                    return n > 0 && (size_t)n < out_size;
+                }
+            }
+        }
         int n = snprintf(out, out_size, "%s", home);
         return n > 0 && (size_t)n < out_size;
     }
-    const char *base = getenv("CLAUDE_HOME");
-    if (!base || base[0] == '\0') base = getenv("HOME");
     if (!base || base[0] == '\0') return 0;
-    int n = snprintf(out, out_size, "%s/.coordinator-claude-settings", base);
+    const char *name = SETTINGS_DIR_NAME;
+    if (!settings_dir_exists(base, SETTINGS_DIR_NAME) &&
+        settings_dir_exists(base, LEGACY_SETTINGS_DIR_NAME))
+        name = LEGACY_SETTINGS_DIR_NAME;
+    int n = snprintf(out, out_size, "%s/%s", base, name);
     return n > 0 && (size_t)n < out_size;
 }
 
@@ -532,7 +564,7 @@ static int accept_candidate(char *root, size_t root_len, int rung, const char *l
  * stamped candidate wins (an unstamped one falls to the next rung):
  *   1. env-var override (`ENGINE_ROOT_ENV_OVERRIDE`)
  *   2. the sidecar file next to this executable
- *   3. <settings-home>/machine-local/.claude-klabauter-root
+ *   3. <settings-home>/machine-local/.agent-klabauter-root
  * No rung resolving makes `fall_through` refuse. Returns 0 with
  * `*out` unwritten when no rung yields a stamped root. */
 static int resolve_engine_root(char **out, size_t *out_len) {
@@ -573,7 +605,7 @@ static int resolve_engine_root(char **out, size_t *out_len) {
     char home[PATH_MAX];
     char pointer_path[PATH_MAX];
     if (settings_home_path(home, sizeof(home)) &&
-        snprintf(pointer_path, sizeof(pointer_path), "%s/machine-local/.claude-klabauter-root",
+        snprintf(pointer_path, sizeof(pointer_path), "%s/machine-local/.agent-klabauter-root",
                  home) < (int)sizeof(pointer_path)) {
         size_t len = 0;
         int why = RUNG_UNREADABLE;
@@ -978,8 +1010,8 @@ static char g_hook_op[128] = "";
 #define DOOR_SUBMIT_ASK_OP "hooks.submit_engine_ask"
 
 static int door_hook_read_deadline_ms(void) {
-    return strcmp(g_hook_op, DOOR_SUBMIT_ASK_OP) == 0 ? DOOR_HOOK_SUBMIT_READ_DEADLINE_MS
-                                                      : DOOR_HOOK_READ_DEADLINE_MS;
+    return door_hook_op_is_submit(g_hook_op) ? DOOR_HOOK_SUBMIT_READ_DEADLINE_MS
+                                             : DOOR_HOOK_READ_DEADLINE_MS;
 }
 
 _Static_assert(DOOR_HOOK_READ_DEADLINE_MS == DOOR_HOOK_PROBE_MS &&
@@ -1038,7 +1070,7 @@ static int read_hook_line(int fd, buf_t *resp) {
 static long long g_call_started_ms = 0;
 
 static int door_hook_total_left_ms(void) {
-    if (!g_door_hook_mode || strcmp(g_hook_op, DOOR_SUBMIT_ASK_OP) != 0 || !g_call_started_ms) return INT_MAX;
+    if (!g_door_hook_mode || !door_hook_op_is_submit(g_hook_op) || !g_call_started_ms) return INT_MAX;
     return remaining_ms(g_call_started_ms, DOOR_HOOK_SUBMIT_TOTAL_MS);
 }
 /* The warm-call leg in flight (connect, deliver, read; "-" before the socket is touched) and when
@@ -1047,10 +1079,148 @@ static const char *g_leg = "-";
 static long long g_leg_started_ms = 0;
 static void door_enter_leg(const char *leg) { g_leg = leg; g_leg_started_ms = monotonic_ms(); }
 
+/* ---- Whole-call watchdog. One alarm bounds every leg before a cold child exists, then bounds the
+ * child the door owns. The handler uses write/kill/waitpid/nanosleep/_exit only. A test build reads
+ * its deadlines from the environment. */
+static volatile sig_atomic_t g_wd_delivered = 0;
+static volatile sig_atomic_t g_wd_reply_read = 0;
+static volatile sig_atomic_t g_wd_child_phase = 0;
+static volatile pid_t g_wd_child = 0;
+static volatile sig_atomic_t g_wd_child_is_group = 0;
+static volatile unsigned g_wd_budget_s = 0;
+
+static unsigned door_wd_seconds(const char *test_env, unsigned production) {
+#ifdef DOOR_TEST_BUILD
+    const char *v = getenv(test_env);
+    if (v && v[0]) {
+        long n = strtol(v, NULL, 10);
+        if (n > 0 && n < 100000) return (unsigned)n;
+    }
+#else
+    (void)test_env;
+#endif
+    return production;
+}
+
+static void wd_put(int fd, const char *s) {
+    size_t len = strlen(s);
+    while (len > 0) {
+        ssize_t w = write(fd, s, len);
+        if (w <= 0) return;
+        s += w;
+        len -= (size_t)w;
+    }
+}
+
+static void wd_put_uint(int fd, unsigned long v) {
+    char digits[24];
+    int i = (int)sizeof digits;
+    digits[--i] = '\0';
+    do { digits[--i] = (char)('0' + v % 10); v /= 10; } while (v > 0 && i > 0);
+    wd_put(fd, digits + i);
+}
+
+static void door_wd_on_alarm(int sig) {
+    (void)sig;
+    const char *leg = g_leg ? g_leg : "-";
+    if (g_wd_child_phase) {
+        pid_t pid = g_wd_child;
+        pid_t target = g_wd_child_is_group ? -pid : pid;
+        int status = 0;
+        kill(target, SIGTERM);
+        for (unsigned i = 0; i < DOOR_COLD_CHILD_TERM_GRACE_S * 10; i++) {
+            if (waitpid(pid, &status, WNOHANG) != 0) goto reaped;
+            struct timespec tick = {0, 100000000L};
+            nanosleep(&tick, NULL);
+        }
+        kill(target, SIGKILL);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+reaped:
+        if (g_wd_child_is_group) kill(target, SIGKILL);
+        wd_put(STDERR_FILENO, "door: cold child pid ");
+        wd_put_uint(STDERR_FILENO, (unsigned long)pid);
+        wd_put(STDERR_FILENO, " did not exit within ");
+        wd_put_uint(STDERR_FILENO, g_wd_budget_s);
+        wd_put(STDERR_FILENO, "s and was stopped. The work may have partly run.\n");
+        _exit(DOOR_DEADLINE_EXIT_CODE);
+    }
+    if (g_wd_reply_read) {
+        wd_put(STDERR_FILENO, "door: stopped in the ");
+        wd_put(STDERR_FILENO, leg);
+        wd_put(STDERR_FILENO, " leg after ");
+        wd_put_uint(STDERR_FILENO, g_wd_budget_s);
+        wd_put(STDERR_FILENO, "s. The op finished; its reply was read but not fully written to stdout.\n");
+        _exit(g_door_hook_mode ? 1 : DOOR_DEADLINE_EXIT_CODE);
+    }
+    if (g_wd_delivered) {
+        if (g_door_hook_mode) {
+            wd_put(STDERR_FILENO, "door: stopped in the ");
+            wd_put(STDERR_FILENO, leg);
+            wd_put(STDERR_FILENO, " leg after the request was delivered; the op may have completed.\n");
+            _exit(1);
+        }
+        wd_put(STDOUT_FILENO, "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32004,\"message\":\""
+                              DOOR_INDETERMINATE_PREFIX "door stopped in the ");
+        wd_put(STDOUT_FILENO, leg);
+        wd_put(STDOUT_FILENO, " leg after ");
+        wd_put_uint(STDOUT_FILENO, g_wd_budget_s);
+        wd_put(STDOUT_FILENO, "s; the door stopped waiting, the engine did not stop working)\"}}\n");
+        _exit(1);
+    }
+    wd_put(STDERR_FILENO, "door: stopped in the ");
+    wd_put(STDERR_FILENO, leg);
+    wd_put(STDERR_FILENO, " leg after ");
+    wd_put_uint(STDERR_FILENO, g_wd_budget_s);
+    wd_put(STDERR_FILENO, "s. The op did not run.\n");
+    _exit(g_door_hook_mode ? 1 : DOOR_DEADLINE_EXIT_CODE);
+}
+
+static void door_wd_arm(unsigned seconds) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = door_wd_on_alarm;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGALRM, &sa, NULL);
+    g_wd_budget_s = seconds;
+    alarm(seconds);
+}
+
+static void door_wd_disarm(void) {
+    alarm(0);
+    g_wd_child_phase = 0;
+}
+
 /* Appends one line per fail-open to <settings>/state/door-fail-open.log so a
  * stall names its cause. One O_APPEND write; every failure here is silent --
  * the log never changes the verdict. The engine's pid/start time are not
  * known to the door and are logged as "-". */
+static char g_fail_log_path[PATH_MAX + 32];
+static char g_looked_in[PATH_MAX];
+static int g_fail_logged[DOOR_FAIL_COUNT];
+
+/* Fills `note` for a failure envelope: the log path, where the engine was sought, and whether this
+ * session already saw this cause (the log's last 16KB; unreadable reads as "not a repeat"). Call
+ * after door_log_fail_open(detail). */
+static void door_fail_note_fill(door_fail_note_t *note, const char *detail) {
+    note->repeat = 0;
+    note->where = g_looked_in[0] ? g_looked_in : NULL;
+    note->log_path = g_fail_log_path[0] ? g_fail_log_path : NULL;
+    if (!g_fail_log_path[0] || !g_hook_payload) return;
+    char session[72];
+    door_hook_session_token(g_hook_payload, g_hook_payload_len, session, sizeof session);
+    if (!session[0]) return;
+    int fd = open(g_fail_log_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    off_t size = lseek(fd, 0, SEEK_END);
+    off_t from = size > 16384 ? size - 16384 : 0;
+    char tail[16384];
+    ssize_t got = pread(fd, tail, sizeof tail, from);
+    close(fd);
+    if (got <= 0) return;
+    int kind = door_hook_failure_kind(detail);
+    note->repeat = door_hook_failure_repeats(tail, (size_t)got, session, kind, g_fail_logged[kind]);
+}
+
 static void door_log_fail_open(const char *cause) {
     char home[PATH_MAX];
     if (!settings_home_path(home, sizeof home)) return;
@@ -1058,6 +1228,7 @@ static void door_log_fail_open(const char *cause) {
     if (snprintf(path, sizeof path, "%s/state", home) >= (int)sizeof path) return;
     (void)mkdir(path, 0700);
     if (snprintf(path, sizeof path, "%s/state/door-fail-open.log", home) >= (int)sizeof path) return;
+    snprintf(g_fail_log_path, sizeof g_fail_log_path, "%s", path);
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
     if (fd < 0) return;
     /* First line of <settings>/state/warm-stall-dir.txt (written by the engine); "unknown" if absent or empty. */
@@ -1081,13 +1252,24 @@ static void door_log_fail_open(const char *cause) {
     if (gmtime_r(&now, &tmv)) strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%SZ", &tmv);
     long long elapsed = g_call_started_ms ? monotonic_ms() - g_call_started_ms : 0;
     long long leg_ms = g_leg_started_ms ? monotonic_ms() - g_leg_started_ms : 0;
-    char line[768];
+    char session[72];
+    if (g_hook_payload) door_hook_session_token(g_hook_payload, g_hook_payload_len, session, sizeof session);
+    else session[0] = '\0';
+    int kind = door_hook_failure_kind(cause);
+    g_fail_logged[kind]++;
+    /* detail= carries the whole cause when cause= clips it at 160. */
+    char whole[DOOR_SERVER_ERROR_DETAIL_CAP * 2 + 16];
+    char detail_field[sizeof whole + 16] = "";
+    door_log_oneline(whole, sizeof whole, cause ? cause : "-");
+    if (strlen(whole) > 160) snprintf(detail_field, sizeof detail_field, "detail=%s ", whole);
+    char line[sizeof detail_field + 1200];
     int n = snprintf(line, sizeof line,
-                     "ts=%s deadline_ms=%d elapsed_ms=%lld op=%s door_pid=%ld leg=%s leg_ms=%lld cause=%.160s stall_dir=%.380s\n",
-                     ts, !g_door_hook_mode ? DOOR_READ_DEADLINE_MS
+                     "ts=%s session=%s kind=%s deadline_ms=%d elapsed_ms=%lld op=%s door_pid=%ld leg=%s leg_ms=%lld %scause=%.160s stall_dir=%.380s\n",
+                     ts, session[0] ? session : "-", door_hook_failure_kind_name(kind),
+                     !g_door_hook_mode ? DOOR_READ_DEADLINE_MS
                          : g_hook_read_total_ms ? g_hook_read_total_ms : door_hook_read_deadline_ms(),
                      elapsed, g_hook_op[0] ? g_hook_op : "-", (long)getpid(),
-                     g_leg, leg_ms, cause ? cause : "-", stall_dir);
+                     g_leg, leg_ms, detail_field, whole, stall_dir);
     if (n > 0) {
         if ((size_t)n >= sizeof line) { n = (int)sizeof line - 1; line[n - 1] = '\n'; }
         write_all_fd(fd, line, (size_t)n);
@@ -1152,6 +1334,23 @@ static void emit_submit_unspooled_advisory(void) {
     write_all_fd(STDOUT_FILENO, DOOR_SUBMIT_UNSPOOLED_ADVISORY, sizeof DOOR_SUBMIT_UNSPOOLED_ADVISORY - 1);
 }
 
+/* A bug-blitz submit the engine gave no answer for: the op may have minted rows, so the remedy is
+ * an identical re-submit. Static bytes, recoverable (never a deny). */
+#define DOOR_SUBMIT_BUG_BLITZ_ADVISORY \
+    "{\"systemMessage\":\"coordinator: the engine gave no answer in time for the bug-blitz submit; " \
+    "rows may be minted under state/scratch/bug-blitz - re-submit the identical call from the same session, it reuses an unfired mint, else it mints afresh.\"," \
+    "\"suppressOutput\":false,\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\"," \
+    "\"additionalContext\":\"coordinator: the engine gave no answer in time for the bug-blitz submit; " \
+    "rows may be minted under state/scratch/bug-blitz - re-submit the identical call from the same session, it reuses an unfired mint, else it mints afresh.\"}}\n"
+
+static int hook_op_is_submit_bug_blitz(void) {
+    return strcmp(g_hook_op, DOOR_HOOK_OP_SUBMIT_BUG_BLITZ) == 0;
+}
+
+static void emit_submit_bug_blitz_advisory(void) {
+    write_all_fd(STDOUT_FILENO, DOOR_SUBMIT_BUG_BLITZ_ADVISORY, sizeof DOOR_SUBMIT_BUG_BLITZ_ADVISORY - 1);
+}
+
 /* A spooled ask whose spooled envelope could not be built: heap-free allow advisory. */
 #define DOOR_SUBMIT_SPOOLED_ADVISORY \
     "{\"systemMessage\":\"coordinator: the ask was spooled; the drain mints it - do not re-submit.\"," \
@@ -1177,9 +1376,16 @@ static int emit_hook_pass_loudly(const char *reason) {
         emit_submit_unspooled_advisory();
         return 0;
     }
+    if (!spooled && hook_op_is_submit_bug_blitz()) {
+        if (have_event) free(event.data);
+        emit_submit_bug_blitz_advisory();
+        return 0;
+    }
+    door_fail_note_t note;
+    door_fail_note_fill(&note, reason);
     int built = buf_init(&out, 1024) &&
         (spooled ? build_hook_spooled_envelope(&out, spool_id, event_name)
-                 : build_hook_pass_loudly_envelope(&out, reason, event_name));
+                 : build_hook_pass_loudly_envelope(&out, reason, event_name, &note));
     if (have_event) free(event.data);
     if (!built) {
         if (spooled) emit_submit_spooled_advisory();
@@ -1256,13 +1462,19 @@ static int emit_indeterminate(const char *detail) {
 /* One-line allow advisory for a post-delivery engine failure of a
  * non-irreversible payload; never carries a permissionDecision. */
 static int door_engine_failure_allow_envelope(buf_t *out, const char *detail, const char *event_name) {
-    return build_hook_engine_failure_allow_envelope(out, detail, event_name);
+    door_fail_note_t note;
+    door_fail_note_fill(&note, detail);
+    return build_hook_engine_failure_allow_envelope(out, detail, event_name, &note);
 }
 
 /* Hook mode, any post-delivery engine failure of a non-irreversible payload:
  * an engine-ask is spooled; everything else is allowed with the one-line
  * advisory. The twin of door.c's. */
 static int emit_hook_post_delivery(const char *full_detail) {
+    if (hook_op_is_submit_bug_blitz()) {
+        emit_submit_bug_blitz_advisory();
+        return 0;
+    }
     buf_t event, out;
     const char *detail = full_detail ? full_detail : "";
     const char *event_name = NULL;
@@ -1306,6 +1518,7 @@ hook_fall_through(int argc, char **argv, const char *engine_root,
 static int emit_post_delivery_failure(const char *detail, int argc, char **argv,
                                       const char *engine_root) {
     door_log_fail_open(detail);
+    if (engine_root) snprintf(g_looked_in, sizeof g_looked_in, "%s", engine_root);
     if (g_door_hook_mode && g_hook_payload &&
         door_payload_is_irreversible(g_hook_payload, g_hook_payload_len)) {
         door_log_cold_leg_kill(1);
@@ -1346,6 +1559,12 @@ static int emit_post_delivery_failure(const char *detail, int argc, char **argv,
  * operation. The two messages this function can print are the genuinely
  * fatal cases: no engine it can name at all, and no interpreter it can
  * launch at all. */
+/* Ends a non-hook failure text with the log pointer; call after door_log_fail_open(detail),
+ * which is where the rung notes, paths and errno go. Hook mode prints its own text. */
+static void door_print_log_pointer(void) {
+    if (g_fail_log_path[0]) fputs("Detail: <settings-home>/state/door-fail-open.log\n", stderr);
+}
+
 /* Resolves the cold entrypoint `fall_through` spawns into `script_path`
  * (`PATH_MAX` bytes): `<engine>/coordinator/bin/<own basename>.py`, or the
  * extensionless sibling. Returns 0 on success; on failure prints the one
@@ -1372,11 +1591,28 @@ static int resolve_fallback_script(const char *engine_root, char *script_path) {
         for (int i = 0; i < 3; i++) {
             notes[i] = g_rung_note[i][0] ? g_rung_note[i] : "not consulted";
         }
+        if (g_door_hook_mode) {
+            fprintf(stderr,
+                "door: no stamped engine root: %s; %s; %s. Write the "
+                ENGINE_ROOT_SIDECAR_FILENAME " sidecar beside this executable "
+                "(coordinator_core/install/door_install.py) or set %s.\n",
+                notes[0], notes[1], notes[2], ENGINE_ROOT_ENV_OVERRIDE);
+            return 1;
+        }
+        char detail[3 * (PATH_MAX + 96) + 64];
+        snprintf(detail, sizeof detail, "no stamped engine root: %s; %s; %s",
+                 notes[0], notes[1], notes[2]);
+        door_log_fail_open(detail);
         fprintf(stderr,
-            "door: no stamped engine root: %s; %s; %s. Write the "
-            ENGINE_ROOT_SIDECAR_FILENAME " sidecar beside this executable "
-            "(coordinator_core/install/door_install.py) or set %s.\n",
-            notes[0], notes[1], notes[2], ENGINE_ROOT_ENV_OVERRIDE);
+            "door: %s did not run because the coordinator engine was not found "
+            "(looked at: " ENGINE_ROOT_ENV_OVERRIDE ", the engine-root sidecar beside "
+            "this executable and the settings-home pointer file).\n"
+            "The work did not run.\n"
+            "Run `python3 <engine repo>/scripts/setup.py` (cloud: "
+            "`python3 <engine repo>/scripts/cloud_setup.py`), or set "
+            ENGINE_ROOT_ENV_OVERRIDE " to the engine folder.\n",
+            door_entrypoint_basename());
+        door_print_log_pointer();
         return 1;
     }
     const char *root = engine_root;
@@ -1414,15 +1650,30 @@ static int resolve_fallback_script(const char *engine_root, char *script_path) {
         if (ext_ok) {
             memcpy(script_path, extensionless_path, PATH_MAX);
         } else {
+            if (g_door_hook_mode) {
+                fprintf(stderr,
+                    "door: this image is named %s, and no matching coordinator/bin "
+                    "CLI exists at %s or %s -- refusing to fall through to a "
+                    "different CLI's argument grammar rather than mis-dispatching "
+                    "silently. Remediation: install a coordinator/bin/%s.py (or "
+                    "extensionless coordinator/bin/%s) for this name, or reinstall "
+                    "the door under a name that already has one.\n",
+                    entrypoint_basename, script_path, extensionless_path,
+                    entrypoint_basename, entrypoint_basename);
+                return 1;
+            }
+            char detail[2 * PATH_MAX + 256];
+            snprintf(detail, sizeof detail,
+                     "no matching coordinator/bin CLI for image %s at %s or %s",
+                     entrypoint_basename, script_path, extensionless_path);
+            door_log_fail_open(detail);
             fprintf(stderr,
-                "door: this image is named %s, and no matching coordinator/bin "
-                "CLI exists at %s or %s -- refusing to fall through to a "
-                "different CLI's argument grammar rather than mis-dispatching "
-                "silently. Remediation: install a coordinator/bin/%s.py (or "
-                "extensionless coordinator/bin/%s) for this name, or reinstall "
-                "the door under a name that already has one.\n",
-                entrypoint_basename, script_path, extensionless_path,
+                "door: %s did not run because the engine has no CLI of that name.\n"
+                "The work did not run.\n"
+                "Install coordinator/bin/%s.py for this name, or reinstall the door "
+                "under a name that already has one.\n",
                 entrypoint_basename, entrypoint_basename);
+            door_print_log_pointer();
             return 1;
         }
     }
@@ -1659,6 +1910,7 @@ static int hook_fall_through(int argc, char **argv, const char *engine_root,
     (void)argc;
     int advisory = g_door_advisory;
     if (budget_ms > door_hook_read_deadline_ms()) budget_ms = door_hook_read_deadline_ms();
+    if (engine_root) snprintf(g_looked_in, sizeof g_looked_in, "%s", engine_root);
 
     char script_path[PATH_MAX];
     if (resolve_fallback_script(engine_root, script_path) != 0) {
@@ -1687,6 +1939,7 @@ static int hook_fall_through(int argc, char **argv, const char *engine_root,
     posix_spawn_file_actions_t actions;
     int actions_ok = spawn_argv != NULL && posix_spawn_file_actions_init(&actions) == 0;
     int rc = -1;
+    int hook_child_is_group = 0;
     pid_t pid = 0;
     if (actions_ok) {
         spawn_argv[0] = (char *)PYTHON_BIN;
@@ -1697,7 +1950,17 @@ static int hook_fall_through(int argc, char **argv, const char *engine_root,
         posix_spawn_file_actions_adddup2(&actions, out_pipe[1], STDOUT_FILENO);
         posix_spawn_file_actions_addclose(&actions, in_pipe[1]);
         posix_spawn_file_actions_addclose(&actions, out_pipe[0]);
-        rc = posix_spawnp(&pid, PYTHON_BIN, &actions, NULL, spawn_argv, environ);
+        door_wd_disarm();
+        posix_spawnattr_t gattr;
+        int gattr_ok = posix_spawnattr_init(&gattr) == 0;
+        if (gattr_ok && !(posix_spawnattr_setpgroup(&gattr, 0) == 0 &&
+                          posix_spawnattr_setflags(&gattr, POSIX_SPAWN_SETPGROUP) == 0)) {
+            posix_spawnattr_destroy(&gattr);
+            gattr_ok = 0;
+        }
+        rc = posix_spawnp(&pid, PYTHON_BIN, &actions, gattr_ok ? &gattr : NULL, spawn_argv, environ);
+        if (gattr_ok) posix_spawnattr_destroy(&gattr);
+        hook_child_is_group = gattr_ok && rc == 0;
         posix_spawn_file_actions_destroy(&actions);
     }
     free(spawn_argv);
@@ -1745,7 +2008,7 @@ static int hook_fall_through(int argc, char **argv, const char *engine_root,
 
     int status = 0;
     if (cold_timed_out) {
-        kill(pid, SIGKILL);
+        kill(hook_child_is_group ? -pid : pid, SIGKILL);
         if (verdict_ok) free(verdict.data);
         while (waitpid(pid, &status, 0) < 0) {
             if (errno != EINTR) break;
@@ -1831,32 +2094,55 @@ static int fall_through(int argc, char **argv, const char *engine_root) {
     posix_spawnattr_t *attrp = NULL;
     sigset_t default_signals;
     int attr_inited = (posix_spawnattr_init(&attr) == 0);
+    int child_is_group = 0;
     if (attr_inited) {
         sigemptyset(&default_signals);
         sigaddset(&default_signals, SIGPIPE);
-        if (posix_spawnattr_setsigdefault(&attr, &default_signals) == 0 &&
-            posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF) == 0) {
-            attrp = &attr;
+        short flags = POSIX_SPAWN_SETSIGDEF;
+        if (posix_spawnattr_setsigdefault(&attr, &default_signals) == 0) {
+            /* trap: a child in its own group is a background group to a tty and takes SIGTTIN. */
+            if (!isatty(STDIN_FILENO) && posix_spawnattr_setpgroup(&attr, 0) == 0) {
+                flags |= POSIX_SPAWN_SETPGROUP;
+                child_is_group = 1;
+            }
+            if (posix_spawnattr_setflags(&attr, flags) == 0) {
+                attrp = &attr;
+            } else {
+                child_is_group = 0;
+            }
         }
     }
 
     pid_t pid = 0;
+    door_wd_disarm();
     int rc = posix_spawnp(&pid, PYTHON_BIN, NULL, attrp, spawn_argv, environ);
     if (attr_inited) posix_spawnattr_destroy(&attr);
     free(spawn_argv);
     if (rc != 0) {
-        
+        char detail[2 * PATH_MAX + 256];
+        snprintf(detail, sizeof detail, "could not launch the fallback (python=%s, script=%s): %s",
+                 PYTHON_BIN, script_path, strerror(rc));
+        door_log_fail_open(detail);
         fprintf(stderr,
-                "door: could not launch the fallback (python=%s, script=%s): "
-                "%s -- cannot fall through\n",
-                PYTHON_BIN, script_path, strerror(rc));
+                "door: %s did not run because the Python interpreter could not be started.\n"
+                "The work did not run.\n"
+                "Put python3 on PATH or reinstall the door with `python3 <engine repo>/scripts/setup.py`.\n",
+                door_entrypoint_basename());
+        door_print_log_pointer();
         return 127;
     }
 
     int status = 0;
+    g_wd_child = pid;
+    g_wd_child_is_group = (attrp != NULL && child_is_group) ? 1 : 0;
+    g_wd_child_phase = 1;
+    if (door_cold_route_is_short(door_entrypoint_basename(), argc, argc > 1 ? argv[1] : NULL)) {
+        door_wd_arm(door_wd_seconds("COORDINATOR_DOOR_TEST_CHILD_S", DOOR_COLD_CHILD_DEADLINE_S));
+    }
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) return 1;
     }
+    door_wd_disarm();
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return 1;
@@ -1918,8 +2204,10 @@ static int issued_host_submit(const char *address, int argc, char **argv) {
 int main(int argc, char **argv) {
     
     signal(SIGPIPE, SIG_IGN);
+    door_enter_leg("start");
+    door_wd_arm(door_wd_seconds("COORDINATOR_DOOR_TEST_CALL_S", DOOR_CALL_DEADLINE_S));
 
-    
+
     {
         int n = door_leading_flag_count(argc, (const char *const *)argv);
         int flag_stdin_hook = door_argv_declares_stdin_hook(argc, (const char *const *)argv);
@@ -1953,6 +2241,7 @@ int main(int argc, char **argv) {
         if (!buf_init(&stdin_payload, 4096)) {
             return emit_hook_deny("coordinator-door: out of memory reading stdin");
         }
+        door_enter_leg("stdin");
         door_stdin_status_t stdin_status = door_drain_stdin_bounded(
             door_stdin_read_chunk, NULL, &stdin_payload, DOOR_STDIN_MAX_BYTES);
         if (stdin_status != DOOR_STDIN_READ_OK) {
@@ -2032,6 +2321,7 @@ int main(int argc, char **argv) {
      * needs it to build the correct script path. */
     char *engine_root = NULL;
     size_t engine_root_len = 0;
+    door_enter_leg("root-resolve");
     if (!resolve_engine_root(&engine_root, &engine_root_len)) {
         return fall_through(argc, argv, NULL);
     }
@@ -2097,6 +2387,7 @@ int main(int argc, char **argv) {
         return rc;
     }
     size_t stamp_len = 0;
+    door_enter_leg("stamp-read");
     char *stamp_bytes = read_whole_file(stamp_path, &stamp_len, 1u << 20);
     if (!stamp_bytes) {
         int rc = fall_through(argc, argv, engine_root);
@@ -2386,9 +2677,11 @@ int main(int argc, char **argv) {
      * write failure, partial write, or write-deadline expiry is the one
      * exception and stays pre-delivery -- a truncated frame is one the
      * server's own `_parse_frame` cannot dispatch. */
+    g_wd_delivered = 1;
     int delivered = write_frame_bounded(fd, req.data, req.len);
     free(req.data);
     if (!delivered) {
+        g_wd_delivered = 0;
         close(fd);
         int rc = fall_through(argc, argv, engine_root);
         free(engine_root);
@@ -2451,7 +2744,14 @@ int main(int argc, char **argv) {
         int success = parse_response_envelope_msg(resp.data, line_len, &rf,
                                                   &have_error, &error_code,
                                                   have_error_message ? &error_message : NULL);
-        if (!success && have_error && error_code == JSONRPC_WARM_DISPATCH_INDETERMINATE &&
+        if (success || !have_error || !is_provably_undispatched(error_code)) {
+            g_wd_reply_read = 1;
+            door_enter_leg("stdout-write");
+        }
+        if (!success && have_error && door_relays_server_error(error_code) &&
+            !(error_code == JSONRPC_POOL_NOT_STARTED &&
+              door_invocation_is_replay_safe(door_entrypoint_basename(), argc,
+                                             (const char *const *)argv)) &&
             !g_precheck_armed && !g_door_hook_mode) {
             write_all_fd(STDOUT_FILENO, resp.data, line_len);
             write_all_fd(STDOUT_FILENO, "\n", 1);

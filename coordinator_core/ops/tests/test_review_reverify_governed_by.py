@@ -30,6 +30,10 @@ def _log(monkeypatch, text: str, spawns: list) -> None:
     monkeypatch.setattr(authorship, "default_runner", fake)
 
 
+def _edit_mod(root) -> None:
+    (root / "pkg" / "mod.py").write_bytes(b"VALUE = 2\n")
+
+
 def _list(root):
     return rr.review_reverify(root, base=FULL_BASE, slice_prefix=PREFIX, session_id=SESSION)
 
@@ -37,6 +41,7 @@ def _list(root):
 def test_agent_code_commit_without_governed_by_is_a_major_row(world, monkeypatch):
     root, _orig, _ = world
     _set_base(root, FULL_BASE)
+    _edit_mod(root)
     spawns: list = []
     _log(monkeypatch, _commit("c" * 40, "edit\n\nSession-Id: sess-1\n", "pkg/mod.py"), spawns)
     monkeypatch.setattr(governed_by, "unresolved_shas", lambda _r, _s: [])
@@ -50,6 +55,7 @@ def test_agent_code_commit_without_governed_by_is_a_major_row(world, monkeypatch
 def test_resolvable_governed_by_clears_and_unresolvable_raises(world, monkeypatch):
     root, _orig, _ = world
     _set_base(root, FULL_BASE)
+    _edit_mod(root)
     log = _commit("c" * 40, f"edit\n\nSession-Id: sess-1\n{GOOD}\n", "pkg/mod.py")
     _log(monkeypatch, log, [])
     monkeypatch.setattr(governed_by, "unresolved_shas", lambda _r, _s: [])
@@ -62,9 +68,10 @@ def test_resolvable_governed_by_clears_and_unresolvable_raises(world, monkeypatc
 def test_human_engine_and_non_code_commits_are_exempt(world, monkeypatch):
     root, _orig, _ = world
     _set_base(root, FULL_BASE)
+    _edit_mod(root)
     log = (
         _commit("1" * 40, "human edit\n", "pkg/mod.py")
-        + _commit("2" * 40, "engine\n\nSession-Id: claude-klabauter-engine\n", "pkg/mod.py")
+        + _commit("2" * 40, "engine\n\nSession-Id: agent-klabauter-engine\n", "pkg/mod.py")
         + _commit("3" * 40, "docs only\n\nSession-Id: sess-1\n", "docs/notes.md")
     )
     _log(monkeypatch, log, [])

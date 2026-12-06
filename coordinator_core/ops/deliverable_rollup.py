@@ -34,7 +34,7 @@ Self-registration: importing this module calls register_op("deliverable.rollup",
 as a side-effect. Add this module to coordinator_core/ops/__init__.py to trigger registration
 at start_server() time.
 
-Spec backlink: pln-claude-klabauter-deliverable-spine-fact--cd004e § C2
+Spec backlink: pln-agent-klabauter-deliverable-spine-fact--cd004e § C2
 Producer contract: coordinator_core/contract/deliverable-rollup-producer-contract.md
 
 Negative-spec (hard-won):
@@ -42,7 +42,7 @@ Negative-spec (hard-won):
     It has no staged-index reads to perform. The ``commit.anchors`` git-subprocess carve-out
     (read-only git show / git diff --cached) does NOT apply here and does NOT transfer.
     A single non-git, env-miss-only machine-local registry subprocess may fire once per
-    process (memoized) to resolve the claude-klabauter central-state root; it neither mutates state
+    process (memoized) to resolve the agent-klabauter central-state root; it neither mutates state
     nor flips COMPUTE_ONLY. Any GIT subprocess is a violation of this op's classification.
     The single non-git, env-miss-only memoized machine-local registry root-resolution
     subprocess is an explicit non-mutating carve-out preserving COMPUTE_ONLY.
@@ -72,7 +72,7 @@ import os
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
-from coordinator_core._claude_klabauter_root import _machine_local_get
+from coordinator_core._agent_klabauter_root import _machine_local_get
 from coordinator_core.dag import _parse_frontmatter, _read_meta
 from coordinator_core.engine_root import (
     coordinator_engine_root_env,
@@ -88,7 +88,7 @@ logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Machine-local registry helpers — _machine_local_get is the shared,
-# process-memoized implementation in coordinator_core._claude_klabauter_root (R4).
+# process-memoized implementation in coordinator_core._agent_klabauter_root (R4).
 # ---------------------------------------------------------------------------
 
 
@@ -106,7 +106,7 @@ def _refuse_published_mirror(root: str) -> Optional[str]:
     this mirrors, for the concrete two-entries-lost history).
 
     Returns None rather than raising: unlike ``queue_append`` (which has a
-    dedicated ``_ClaudeKlabauterUnresolvable`` degrade path), this op's existing
+    dedicated ``_AgentKlabauterUnresolvable`` degrade path), this op's existing
     contract for an unresolvable central root is to return None and let
     ``_central_initiatives_dir`` fall through to its worktree-local
     ``state/initiatives/`` fallback (with its own once-per-process WARN) —
@@ -119,7 +119,7 @@ def _refuse_published_mirror(root: str) -> Optional[str]:
     if not _is_published_engine_mirror(root):
         return root
     logger.warning(
-        "deliverable.rollup: claude-klabauter central-state root resolved to the "
+        "deliverable.rollup: agent-klabauter central-state root resolved to the "
         "PUBLISHED engine mirror (%r), not a live working tree — refusing to "
         "resolve initiatives there (it is gitignored and not visible to "
         "callers). Falling back to worktree-local state/initiatives/.",
@@ -128,8 +128,8 @@ def _refuse_published_mirror(root: str) -> Optional[str]:
     return None
 
 
-def _claude_klabauter_root() -> Optional[str]:
-    """Resolve the claude-klabauter repo root.
+def _agent_klabauter_root() -> Optional[str]:
+    """Resolve the agent-klabauter repo root.
 
     Resolution chain:
         1. ``COORDINATOR_ENGINE_ROOT`` env var (via the accessor) — trusted
@@ -139,11 +139,11 @@ def _claude_klabauter_root() -> Optional[str]:
            registry key) — reached only on the served route, where rung 1 is
            skipped. Already mirror-safe by construction (returns None rather
            than a mirror path — see its own docstring).
-        2. ``machine-local get repos.claude_klabauter``.
+        2. ``machine-local get repos.agent_klabauter``.
         3. Returns None when unresolvable; callers degrade gracefully (WARN+skip).
 
     Rungs 1 and 2 are each wrapped in ``_refuse_published_mirror`` — mirroring
-    ``queue_append._claude_klabauter_root``'s five-rung chain — so a root that resolves
+    ``queue_append._agent_klabauter_root``'s five-rung chain — so a root that resolves
     to the published engine mirror is treated as unresolvable rather than
     returned as a write target (see that function's docstring for why).
 
@@ -160,7 +160,7 @@ def _claude_klabauter_root() -> Optional[str]:
     routes, since it resolves the true repo root rather than a caller-scoped
     override).
 
-    Spec backlink: pln-stop-the-rot-claude-klabauter-state-home-placement-4cc787 § AC13
+    Spec backlink: pln-stop-the-rot-agent-klabauter-state-home-placement-4cc787 § AC13
     """
     override = (coordinator_engine_root_env(__name__) or "").strip()
     if override and op_latency.execution_route() == op_latency.IN_PROCESS:
@@ -172,7 +172,7 @@ def _claude_klabauter_root() -> Optional[str]:
     source_root = _engine_source_root()
     if source_root:
         return source_root
-    val = _machine_local_get("repos.claude_klabauter")
+    val = _machine_local_get("repos.agent_klabauter")
     return _refuse_published_mirror(val) if val else None
 
 
@@ -213,26 +213,26 @@ def _reset_central_root_cache() -> None:
 def _central_initiatives_dir(worktree_root: Path) -> Path:
     """Return the initiatives directory for this process, resolving central-state root.
 
-    Purpose: resolves the claude-klabauter central-state root (COORDINATOR_ENGINE_ROOT env → machine-local
+    Purpose: resolves the agent-klabauter central-state root (COORDINATOR_ENGINE_ROOT env → machine-local
     registry → worktree-local fallback) and returns the initiatives directory path.
     The resolved central root is memoized at module scope so the registry subprocess
     fires at most once per process lifetime (AC10).
 
     Resolution precedence:
         1. COORDINATOR_ENGINE_ROOT env var — fast path, subprocess-free.
-        2. machine-local get repos.claude_klabauter — non-git subprocess, env-miss only.
+        2. machine-local get repos.agent_klabauter — non-git subprocess, env-miss only.
         3. Fallback to worktree-local state/initiatives/ — preserves today's behavior
-           for claude-klabauter's own worktree and un-provisioned environments. Emits a WARN
+           for agent-klabauter's own worktree and un-provisioned environments. Emits a WARN
            once per process on this branch (systemic misconfiguration observable, AC9).
-           WARN is NOT emitted for the coincident-dir case (claude-klabauter's own worktree where
+           WARN is NOT emitted for the coincident-dir case (agent-klabauter's own worktree where
            central root resolves and happens to equal the worktree root).
 
-    Spec backlink: pln-stop-the-rot-claude-klabauter-state-home-placement-4cc787 § AC13
+    Spec backlink: pln-stop-the-rot-agent-klabauter-state-home-placement-4cc787 § AC13
     """
     global _RESOLVED_CENTRAL_ROOT, _CENTRAL_ROOT_RESOLVED, _CENTRAL_ROOT_WARNED
 
     if not _CENTRAL_ROOT_RESOLVED:
-        root = _claude_klabauter_root()
+        root = _agent_klabauter_root()
         if root is not None:
             _RESOLVED_CENTRAL_ROOT = Path(root)
         # else: remains None → fallback branch below
@@ -241,18 +241,18 @@ def _central_initiatives_dir(worktree_root: Path) -> Path:
     if _RESOLVED_CENTRAL_ROOT is not None:
         return _RESOLVED_CENTRAL_ROOT / "state" / "initiatives"
 
-    # Fallback: claude-klabauter root was unresolvable.
+    # Fallback: agent-klabauter root was unresolvable.
     # Concurrent-first-call window: two asyncio.to_thread threads can both read
     # _CENTRAL_ROOT_WARNED=False before either sets it to True, causing WARN to fire twice
     # in the startup window. This is benign/best-effort under CPython's GIL — the once-per-
     # process invariant is sequential, not atomic across threads.
     if not _CENTRAL_ROOT_WARNED:
         logger.warning(
-            "deliverable.rollup: claude-klabauter central-state root is unresolvable "
+            "deliverable.rollup: agent-klabauter central-state root is unresolvable "
             "(COORDINATOR_ENGINE_ROOT unset and machine-local registry lookup returned None). "
             "Falling back to worktree-local state/initiatives/ — systemic "
             "misconfiguration may cause initiative FKs to resolve empty for "
-            "non-claude-klabauter worktrees. Set COORDINATOR_ENGINE_ROOT or configure repos.claude_klabauter "
+            "non-agent-klabauter worktrees. Set COORDINATOR_ENGINE_ROOT or configure repos.agent_klabauter "
             "in the machine-local registry to resolve centrally."
         )
         _CENTRAL_ROOT_WARNED = True
@@ -298,7 +298,7 @@ def _empty_payload(deliverable_id: str = "", scan_incomplete: bool = False) -> d
 # LEG (a) of C10 CLEARED (cross-repo/inbox/2026-08-13-coordinator-content-repo-em-spec-
 # backlink-id-form-ruled-and-rollup-cleared.md): the reader
 # (coordinator_render_rollup.py) is count-agnostic over `artifacts_matched`
-# and, since the finish-strangler port, claude-klabauter-resident — no DoE-side change
+# and, since the finish-strangler port, agent-klabauter-resident — no DoE-side change
 # or sign-off was required. `SIZINGS_ONLY_ROOT` is folded directly into this
 # tuple; `_scan_artifacts_by_deliverable_id` now scans all five roots,
 # including `state/sizings/*.yaml` via a YAML-capable collector (mirrors

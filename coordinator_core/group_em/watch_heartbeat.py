@@ -15,7 +15,7 @@ reader's `stale`/`absent` signal; a correct arm must not produce it.
 THE RECORD SHAPE IS A CROSS-PLANE CONTRACT, not this module's preference. The
 seven keys below are exactly what the DoE reader reads, in the timestamp
 format it parses (`%Y-%m-%dT%H:%M:%SZ`, `calendar.timegm` -- naive UTC). We
-write it rather than import it: the reader lives in a repo claude-klabauter does not
+write it rather than import it: the reader lives in a repo agent-klabauter does not
 own, and file-path importing a sibling's skill module on the watch's poll
 path is the coupling this boundary exists to refuse. `tests/test_watch_heartbeat.py`
 pins the key set, and names the reader it is pinned against.
@@ -794,6 +794,8 @@ def displacement_record(
     holder_session_id: str,
     writer_session_id: Optional[str] = None,
     now_epoch: Optional[float] = None,
+    network_holder: Optional[dict] = None,
+    local_box_id: Optional[str] = None,
 ) -> Optional[dict]:
     """The foreign record that just declined a `stamp()` call for these
     identifiers, IFF that decline was a HOLDER mismatch -- the signal
@@ -820,7 +822,17 @@ def displacement_record(
     arm-time refusal (`group_em.watch._refuse_if_already_armed`) -- one
     predicate, three call sites now, never a second opinion invented here
     about whose record wins.
+
+    NETWORK MODE: a given `network_holder` (the row the caller resolved through
+    `nomination.who_fleet`) is compared by `(box_id, session_id)` against
+    `(local_box_id, holder_session_id)` and the watch file is not read; the
+    stamp-declined precondition does not apply. Only a verified, non-ended row
+    naming another pair displaces, and the returned record is shaped like the
+    watch record (`holder_session_id`, `holder_name`) plus `box_id`. A row with
+    no `box_id` is this box's own; an unknown `local_box_id` never displaces.
     """
+    if network_holder is not None:
+        return _network_displacement(network_holder, holder_session_id, local_box_id)
     now_epoch = time.time() if now_epoch is None else now_epoch
     record = _read_record(watch_path(repo_root))
     if not is_fresh_and_foreign(
@@ -832,6 +844,28 @@ def displacement_record(
     if record.get("holder_session_id") == holder_session_id:
         return None
     return record
+
+
+def _network_displacement(
+    row: dict, holder_session_id: str, local_box_id: Optional[str]
+) -> Optional[dict]:
+    """The `displacement_record` shape for a network holder naming another `(box_id, session_id)`, else None."""
+    if not isinstance(row, dict) or not holder_session_id or not local_box_id:
+        return None
+    sid = row.get("session_id")
+    if not isinstance(sid, str) or not sid:
+        return None
+    if row.get("entry_status") != "verified" or row.get("live") is False:
+        return None
+    box_id = row.get("box_id") or local_box_id
+    if (box_id, sid) == (local_box_id, holder_session_id):
+        return None
+    return {
+        "holder_session_id": sid,
+        "holder_name": row.get("peer_name"),
+        "box_id": box_id,
+        "source": "network",
+    }
 
 
 VERDICT_ABSENT = "absent"

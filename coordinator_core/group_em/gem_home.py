@@ -17,8 +17,9 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Callable
 
-from coordinator_core import machine_resolver
+from coordinator_core import machine_resolver, project_doctrine
 from coordinator_core._settings_home import settings_home
 from coordinator_core.git.run import run_git
 from coordinator_core.session import record_homes
@@ -35,6 +36,7 @@ REMOTE_DECLINED_KEY = "coordinator.group_em_home_remote_declined"
 DEFAULT_REMOTE_BRANCH = "main"
 SEEDED_RECORD = ".coordinator-local/home-CLAUDE.last-seeded.md"
 DIVERGED_DIR = ".coordinator-local/diverged-home-CLAUDE"
+MIGRATION_PENDING = ".coordinator-local/claude-md-migration-pending"
 KNOWN_VERSIONS_MANIFEST = "home-CLAUDE.known-versions.sha256"
 OPT_OUTS = ("gh-absent", "gh-unauthenticated", "declined")
 # Per-box runtime the home never commits; `state/cross-repo/` stays tracked (the memo inbox).
@@ -339,19 +341,22 @@ def ensure_home_outcome(template: Path | None = None, refresh: bool = False) -> 
 
 def ensure_home_report(template: Path | None = None, refresh: bool = False) -> dict:
     """Migrate a legacy home when safe, then create the home, `git init` it, attach the recorded
-    remote when the home has no commits, add `state/`, write the ignore list, seed CLAUDE.md when
-    absent (or on refresh, which always writes the current template; a CLAUDE.md that equals
-    none of the template, the last-seeded copy at `<home>/` + `SEEDED_RECORD` or a prior shipped
-    version in the `KNOWN_VERSIONS_MANIFEST` beside the template is first saved under
-    `DIVERGED_DIR`).
+    remote when the home has no commits, add `state/`, write the ignore list, turn a CLAUDE.md
+    into AGENTS.md (`project_doctrine.migrate`; a CLAUDE.md equal to the last-seeded copy or a
+    known template version is dropped, not appended; the rename is committed in the home's repo),
+    seed AGENTS.md when absent (or on refresh, which always writes the current template; an
+    AGENTS.md that equals none of the template, the last-seeded copy at `<home>/` +
+    `SEEDED_RECORD` or a prior shipped version in the `KNOWN_VERSIONS_MANIFEST` beside the
+    template, or is not UTF-8, is first saved under `DIVERGED_DIR`).
 
     Returns `{home, seed, remote, remote_opt_out}`, plus `diverged_copy` when replaced-diverged.
-    The template defaults to `default_template()`. `seed` is one of seeded, kept (CLAUDE.md
-    present, no refresh), replaced-diverged (refresh replaced a locally edited CLAUDE.md after
-    saving it), kept-diverged (the save failed, so the edited CLAUDE.md is left in place; the one
-    departure from "refresh always writes"), no-template (none resolved or not a file; nothing
-    written). `remote` is the recorded URL or None; with no URL, `remote_opt_out` names why
-    (see `remote_status`) and the home stays local-only."""
+    The template defaults to `default_template()`. `seed` is one of seeded, kept (AGENTS.md
+    present, no refresh; or a blocked migration, both files left), replaced-diverged (refresh
+    replaced a locally edited AGENTS.md after saving it), kept-diverged (the save or read failed,
+    so the edited AGENTS.md is left in place; the one departure from "refresh always writes"),
+    no-template (none resolved or not a file; nothing written). `remote` is the recorded URL or
+    None; with no URL, `remote_opt_out` names why (see `remote_status`) and the home stays
+    local-only."""
     migrate_legacy_home()
     home = resolve_home()
     home.mkdir(parents=True, exist_ok=True)
@@ -367,7 +372,26 @@ def ensure_home_report(template: Path | None = None, refresh: bool = False) -> d
     (home / "state").mkdir(exist_ok=True)
     _ensure_ignored(home)
     report = {"home": home, "seed": "no-template", "remote": url, "remote_opt_out": opt_out}
-    seed = home / "CLAUDE.md"
+    record = home / SEEDED_RECORD
+    outcome = project_doctrine.migrate(home, discard=_migration_discard(record, template))
+    if outcome == "blocked":
+        print(
+            f"group-em home: {home / project_doctrine.CLAUDE_MD} could not be migrated to "
+            f"{project_doctrine.AGENTS_MD}; both files left in place",
+            file=sys.stderr,
+        )
+        report["seed"] = "kept"
+        return report
+    pending = home / MIGRATION_PENDING
+    if outcome in ("moved", "merged", "removed"):
+        try:
+            pending.parent.mkdir(parents=True, exist_ok=True)
+            pending.write_text("", encoding="utf-8")
+        except OSError:
+            pass
+    if pending.exists() and _record_migration(home):
+        pending.unlink(missing_ok=True)
+    seed = home / project_doctrine.AGENTS_MD
     if not refresh and seed.exists():
         report["seed"] = "kept"
         return report
@@ -375,20 +399,28 @@ def ensure_home_report(template: Path | None = None, refresh: bool = False) -> d
     if src is None or not src.is_file():
         return report
     text = src.read_text(encoding="utf-8")
-    record = home / SEEDED_RECORD
     if refresh and seed.exists():
         try:
-            current = seed.read_text(encoding="utf-8")
-            known = {text}
-            if record.is_file():
-                known.add(record.read_text(encoding="utf-8"))
-            prior = _known_version_hashes(src)
-        except (OSError, UnicodeDecodeError):
-            current, known, prior = None, set(), set()
-        if current is not None and _text_hash(current) in prior:
-            known.add(current)
-        if current is not None and current not in known:
-            saved = _save_diverged(home, seed, current)
+            raw = seed.read_bytes()
+        except OSError as exc:
+            print(f"group-em home: kept {seed}, not replaced: it could not be read ({exc})", file=sys.stderr)
+            report["seed"] = "kept-diverged"
+            return report
+        known = {text}
+        try:
+            current = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            current = None
+        if current is not None:
+            try:
+                if record.is_file():
+                    known.add(record.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                pass
+            if _text_hash(current) in _known_version_hashes(src):
+                known.add(current)
+        if current is None or current not in known:
+            saved = _save_diverged(home, seed, raw)
             if saved is not None:
                 report["seed"] = "replaced-diverged"
                 report["diverged_copy"] = saved
@@ -403,20 +435,75 @@ def ensure_home_report(template: Path | None = None, refresh: bool = False) -> d
     return report
 
 
-def _save_diverged(home: Path, seed: Path, current: str) -> Path | None:
-    """Copy a locally edited home CLAUDE.md to `DIVERGED_DIR/<first 16 hex of its hash>.md`,
-    written only when absent, and name the copy on stderr. None when the copy cannot be written
-    (the caller then leaves the edited file in place)."""
-    dest = home / DIVERGED_DIR / f"{_text_hash(current)[:16]}.md"
+def _save_diverged(home: Path, seed: Path, raw: bytes) -> Path | None:
+    """Copy a locally edited home AGENTS.md's raw bytes to `DIVERGED_DIR/<first 16 hex of their
+    sha256>.md`, written only when absent, and name the copy on stderr. None when the copy cannot
+    be written (the caller then leaves the edited file in place)."""
+    dest = home / DIVERGED_DIR / f"{hashlib.sha256(raw).hexdigest()[:16]}.md"
     try:
         if not dest.exists():
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(seed.read_bytes())
+            dest.write_bytes(raw)
     except OSError as exc:
         print(f"group-em home: kept {seed}, not replaced: it differs from every known template version and saving its copy to {dest} failed ({exc})", file=sys.stderr)
         return None
-    print(f"group-em home: CLAUDE.md differed from every known template version; saved to {dest}", file=sys.stderr)
+    print(f"group-em home: {seed.name} differed from every known template version; saved to {dest}", file=sys.stderr)
     return dest
+
+
+def _migration_discard(record: Path, template: Path | None) -> Callable[[bytes], bool]:
+    # trap: never default_template here; a plain ensure beside an AGENTS.md must not raise TemplateDiverged.
+
+    def discard(claude: bytes) -> bool:
+        try:
+            current = claude.decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+        sources = [template] if template else [_content_root_template(), _plugin_template()]
+        hashes: set[str] = set()
+        for src in sources:
+            if src is None:
+                continue
+            try:
+                hashes.add(_text_hash(src.read_text(encoding="utf-8")))
+            except (OSError, UnicodeDecodeError):
+                continue
+            hashes |= _known_version_hashes(src)
+        try:
+            hashes.add(_text_hash(record.read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError):
+            pass
+        return _text_hash(current) in hashes
+
+    return discard
+
+
+def _record_migration(home: Path) -> bool:
+    """True when nothing is left to record (done or not applicable); False when a git step failed."""
+    # invariant: only the two migrated paths are staged and committed; other staged paths stay out.
+    claude = project_doctrine.CLAUDE_MD
+    agents = project_doctrine.AGENTS_MD
+    if os.path.lexists(home / claude) or not (home / agents).is_file():
+        return True
+    cwd = str(home)
+    held = run_git(["ls-tree", "--name-only", "HEAD", "--", claude], cwd=cwd)
+    if held.returncode != 0 or claude not in held.stdout.split():
+        return True
+    paths = ["--", claude, agents]
+    for args in (
+        ["rm", "-q", "--cached", "--ignore-unmatch", "--", claude],
+        ["add", "-A", "--", agents],
+        ["commit", "-q", "-m", f"group-em home: {claude} migrated to {agents}", *paths],
+    ):
+        res = run_git(args, cwd=cwd)
+        if res.returncode != 0:
+            print(
+                f"group-em home: recording the {claude} migration failed at git {args[0]}: "
+                f"{(res.stderr or res.stdout).strip()}",
+                file=sys.stderr,
+            )
+            return False
+    return True
 
 
 _receiver_ids_cache: frozenset[str] | None = None

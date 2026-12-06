@@ -54,7 +54,7 @@ Negative-spec:
       ~2000-line, corpus-calibrated, multi-pass-tuned detector living in
       the doctrine repo (coordinator-content-repo) against a fixed guarded-tree scope
       (skills/commands/agents/pipelines/snippets) and is out of scope for
-      this repo (claude-klabauter) to depend on or duplicate. This module is
+      this repo (agent-klabauter) to depend on or duplicate. This module is
       a lighter-weight, WARN-only, surface-agnostic heuristic — false
       positives cost nothing (WARN, non-blocking) so precision is
       deliberately traded for simplicity and cross-surface reuse.

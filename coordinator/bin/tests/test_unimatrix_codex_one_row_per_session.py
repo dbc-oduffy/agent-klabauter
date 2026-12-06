@@ -17,7 +17,7 @@ import pytest
 pytestmark = pytest.mark.complete
 
 BIN = Path(__file__).resolve().parents[1]
-KLABAUTER_CWD = "C:/dev/claude-klabauter"
+KLABAUTER_CWD = "C:/dev/agent-klabauter"
 MACHINE_A_FACES = ("codex161-codex-machine-a-2289", "codex161-codex-machine-a-2290", "coordinator-content-repo-codex-machine-a-2329")
 CODEX_A, CODEX_B = 424201, 424202
 THREAD_A, THREAD_B = "019a0000-aaaa-7000-8000-000000000001", "019a0000-bbbb-7000-8000-000000000002"
@@ -339,7 +339,7 @@ def test_recovered_binding_is_adopted_and_resolves_to_the_exact_codex_face(tmp_p
     sessions.mkdir()
     claude_path = sessions / "claude.json"
     claude = {
-        "name": THREAD_A, "sessionId": THREAD_B, "vendor": "claude", "box": "another-box",
+        "name": THREAD_A, "sessionId": THREAD_B, "vendor": "claude", "box": box,
         "cwd": str(tmp_path),
         "procStart": router._roster().proc_start(os.getpid()),
         "pid": os.getpid(), "messagingSocketPath": "unrelated-claude-endpoint",

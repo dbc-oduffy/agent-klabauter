@@ -17,9 +17,9 @@ from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_DIR_ROOT, R
 from coordinator_core.session.declared_writes import declare_write
 
 __all__ = [
-    "REVISIONS_MARKER", "FINISHED_REL", "emitted_pipeline_run", "run_name", "revisions_rel", "finished_rel",
-    "pipeline_run_state", "reads_revisions", "append_revision", "asks_peer_relay", "executing_run",
-    "stage_mailboxes", "mail_revision",
+    "REVISIONS_MARKER", "FINISHED_REL", "HALTED_REL", "emitted_pipeline_run", "run_name", "revisions_rel", "finished_rel",
+    "halted_rel", "mark_halted", "newest_run_for_sizing", "pipeline_run_state", "reads_revisions", "append_revision", "asks_peer_relay", "executing_run",
+    "stage_mailboxes", "mail_revision", "carry_halted_revisions",
 ]
 
 #: The preamble sentence an emitted pipeline script carries when its stages read the revisions file.
@@ -65,14 +65,35 @@ def finished_rel(run_id: str) -> str:
     return f"{RUN_DIR_ROOT}/{run_id}/{FINISHED_REL}"
 
 
-def pipeline_run_state(root: Path, run_id: str) -> str:
-    """"unknown" (no receipt or bad id), "finished" (terminal marker present) or "live".
+#: Marker a halting gate writes under the run dir; its presence (without ``finished.md``) means the run halted.
+HALTED_REL = "halted.md"
 
-    Trap: "live" means no marker yet, not running; a failed final stage never writes it.
+
+def halted_rel(run_id: str) -> str:
+    """Repo-relative path of the run's halt marker."""
+    return f"{RUN_DIR_ROOT}/{run_id}/{HALTED_REL}"
+
+
+def mark_halted(root: Path, run_id: str, cause: str) -> Path:
+    """Write the run's halt marker carrying ``cause`` (utf-8); idempotent, an existing marker is kept. Returns its path."""
+    path = Path(root) / halted_rel(run_id)
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{str(cause).strip()}\n", encoding="utf-8")
+        declare_write(path)
+    return path
+
+
+def pipeline_run_state(root: Path, run_id: str) -> str:
+    """"unknown" (no receipt or bad id), "finished", "halted" (halt marker, no terminal marker) or "live".
+
+    Trap: "live" means no marker yet, not running; a failed final stage never writes one. ``finished.md`` wins over ``halted.md``.
     """
     if emitted_pipeline_run(root, run_id) is None:
         return "unknown"
-    return "finished" if (Path(root) / finished_rel(run_id)).is_file() else "live"
+    if (Path(root) / finished_rel(run_id)).is_file():
+        return "finished"
+    return "halted" if (Path(root) / halted_rel(run_id)).is_file() else "live"
 
 
 def reads_revisions(script: str) -> bool:
@@ -102,11 +123,11 @@ def asks_peer_relay(text: str) -> bool:
     return _PEER_RELAY.search(str(text)) is not None
 
 
-def executing_run(root: Path, sizing_rel: str) -> Optional[str]:
-    """The live research ``pipeline-`` run id whose emitted script closes against ``sizing_rel``, else None.
+def newest_run_for_sizing(root: Path, sizing_rel: str) -> Optional[str]:
+    """The newest research ``pipeline-`` run id whose emitted script closes against ``sizing_rel``, in any state, else None.
 
-    The script carries its ``research.close`` params (``"sizing": <rel>``), so the ask run that
-    reached it through a sizing is found by that path alone; newest script wins.
+    The script carries its ``research.close`` params (``"sizing": <rel>``), so the run is found by that
+    path alone; newest script wins.
     """
     base = Path(root) / RUN_DIR_ROOT
     needle = f'"sizing": {json.dumps(sizing_rel)}'
@@ -118,13 +139,53 @@ def executing_run(root: Path, sizing_rel: str) -> Optional[str]:
         return None
     for script in scripts[:EXECUTING_SCAN_CAP]:
         run_id = script.name[: -len(_SCRIPT_SUFFIX)]
-        if pipeline_run_state(root, run_id) != "live":
+        if pipeline_run_state(root, run_id) == "unknown":
             continue
         try:
             if needle in script.read_text(encoding="utf-8"):
                 return run_id
         except OSError:
             continue
+    return None
+
+
+def carry_halted_revisions(repo_root: str | None, sizing_rel: str, name: str) -> None:
+    """Copy the sizing's newest halted run's revisions into the new run's file, each heading prefixed `carried from <run_id>`.
+
+    Trap: an existing target file is never overwritten, so a recompose does not re-carry.
+    """
+    if not repo_root or not sizing_rel:
+        return
+    root = Path(repo_root)
+    prior = newest_run_for_sizing(root, sizing_rel)
+    if prior is None or prior == name or pipeline_run_state(root, prior) != "halted":
+        return
+    source = root / revisions_rel(prior)
+    target = root / revisions_rel(name)
+    try:
+        text = source.read_text(encoding="utf-8").strip("\n")
+    except OSError:
+        return
+    if not text or target.exists():
+        return
+    prefix = f"carried from {prior}"
+    carried = re.sub(r"(?m)^## ", f"## {prefix}: ", text)
+    if not carried.startswith("## "):
+        carried = f"## {prefix}\n\n{carried}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(carried + "\n\n", encoding="utf-8")
+    declare_write(target)
+
+
+def executing_run(root: Path, sizing_rel: str) -> Optional[str]:
+    """The live research ``pipeline-`` run id whose emitted script closes against ``sizing_rel``, else None.
+
+    Trap: only the newest run of the sizing can be live; an older run a newer emitted script superseded is
+    never returned, marker or not.
+    """
+    run_id = newest_run_for_sizing(root, sizing_rel)
+    if run_id is not None and pipeline_run_state(root, run_id) == "live":
+        return run_id
     return None
 
 

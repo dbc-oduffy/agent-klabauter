@@ -11,7 +11,7 @@ Registering this structural fact lets bin/check-plugin-drift.sh surface it as
 Spec: example-retrieval-repo archive/specs/2026-05/2026-05-21-plugin-source-live-mirror-doctrine.md § Chunk 5 / AC-7
 Port of: register-coordinator-mirror.sh (DoE 6fb5fb37, 2026-07-22)
 
-Division of labor (DR-047 — DoE owns contract, claude-klabauter owns engine): the DoE-side
+Division of labor (DR-047 — DoE owns contract, agent-klabauter owns engine): the DoE-side
 trampoline resolves the DoE-local "coordinator live path" fact (via
 `resolve-coordinator-clone.sh --for-content`, with a `claude-home plugins` fallback —
 both DoE-specific path computations this engine-tree module has no business

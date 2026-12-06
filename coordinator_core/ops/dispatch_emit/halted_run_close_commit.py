@@ -52,7 +52,7 @@ def commit_close_records(
     root: Path, run_id: str, record_dir: Path, subject: str, *,
     closed: bool = True, allow_empty: bool = False, extra_trailers: str = "", covered=None,
 ) -> dict:
-    """Commit the run's record files (halted.json, run-stage.json) plus every other changed or untracked path in *record_dir* (prompts/, resume.json) in one scoped commit headed by *subject*.
+    """Commit the run's cross-box record files (`is_cross_box_record`: halted.json, kept.json) from *record_dir* in one scoped commit headed by *subject*; every other file there stays local.
 
     *closed* appends ``Checkpoint-Run-Closed:`` trailers for the run's bases, then *extra_trailers*
     (newline-joined trailer lines, or ``""``). ``allow_empty`` anchors the commit on the run's
@@ -66,6 +66,7 @@ def commit_close_records(
     from coordinator_core.ops.dispatch_emit import halted_run
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_STAGE_FILE
     from coordinator_core.ops.dispatch_emit.run_artifacts import record_dir_residue
+    from coordinator_core.ops.state_commit_policy import is_cross_box_record
 
     try:
         fixed = [
@@ -73,13 +74,15 @@ def commit_close_records(
             for name in (halted_run.HALTED_FILE, RUN_STAGE_FILE)
             if (record_dir / name).is_file()
         ]
+        fixed = [p for p in fixed if is_cross_box_record(p)]
     except ValueError:
         return {}
     if allow_empty:
         fixed.append((record_dir / "manifest.json").relative_to(root).as_posix())
     elif not fixed or not fixed[0].startswith("state/"):
         return {}
-    rels = sorted(set(fixed) | set(record_dir_residue(root, run_id)))
+    cross_box = (p for p in record_dir_residue(root, run_id) if is_cross_box_record(p))
+    rels = sorted(set(fixed) | set(cross_box))
     tail = _closed_trailers(root, run_id, record_dir, covered) if closed else ""
     if extra_trailers:
         tail += ("\n" if tail else "\n\n") + extra_trailers

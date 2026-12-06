@@ -156,6 +156,44 @@ def test_a_stop_rule_reply_still_halts_without_widening():
     assert out["stoppedBy"] == ["A"]
 
 
+_C9_LINE = "STOP-RULE-FIRED: none. I did not find or write the `C9.md` sidecar-dir notes beyond this report."
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "DONE: x\nSTOP-RULE-FIRED: none",
+        "DONE: x\nSTOP-RULE-FIRED: none.",
+        "STOP-RULE-FIRED: none",
+        "DONE: x\nSTOP-RULE-FIRED: none. Nothing fired in this row.",
+        "DONE: x\nSTOP-RULE-FIRED: n/a. Nothing fired in this row.",
+        "DONE: x\nSTOP-RULE-FIRED: no. Nothing fired in this row.",
+        "DONE: x\n" + _C9_LINE,
+        "DONE: x\n" + _C9_LINE + "\nPlease review the report.",
+        "DONE: x\nSTOP-RULE-FIRED: none. Nothing fired.\nROW-LOCAL-BLOCK: none. No block.",
+    ],
+)
+def test_a_nil_stop_rule_value_with_or_without_trailing_prose_does_not_halt(reply):
+    out = _go({"A": [reply]})
+    assert out["calls"] == ["A"]
+    assert out["stoppedBy"] == [] and out["halted"] is None
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "DONE: x\nSTOP-RULE-FIRED: no reproduction: the op passes",
+        "DONE: x\nSTOP-RULE-FIRED: premise refuted",
+        "DONE: x\nSTOP-RULE-FIRED: none, but the premise is refuted",
+        "DONE: x\nSTOP-RULE-FIRED: none. Nothing here.\nSTOP-RULE-FIRED: premise refuted",
+        "DONE: x\nSTOP-RULE-FIRED: premise refuted\nROW-LOCAL-BLOCK: none. No block.",
+    ],
+)
+def test_a_real_stop_rule_value_still_halts(reply):
+    out = _go({"A": [reply]})
+    assert out["calls"] == ["A"] and out["stoppedBy"] == ["A"]
+
+
 def test_executor_brief_asks_for_the_exact_in_ask_path():
     assert "re-dispatches the row once" in emit._stop_rule_clause()
 

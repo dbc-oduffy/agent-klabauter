@@ -201,7 +201,7 @@ def cold_engine(tmp_path_factory):
     try:
         clone = parent / "clone"
         isolated_clone.clone_engine(repo, clone, entrypoint="hook-run")
-        shim = Path("coordinator") / "lib" / "resolve-claude-klabauter"
+        shim = Path("coordinator") / "lib" / "resolve-agent-klabauter"
         isolated_clone._link_tree(repo / shim, clone / shim)
         clone = clone.resolve()
         settings = parent / "settings"

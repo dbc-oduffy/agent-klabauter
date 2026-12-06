@@ -18,6 +18,7 @@ from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any, Optional
 
+from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.frontmatter.primitives import (
     replace_fm_field_raw,
     serialize_yaml_scalar,
@@ -244,7 +245,7 @@ def _restore_uncommitted(worktree: Path, written: dict[str, tuple[bytes, int]], 
         target = Path(worktree) / rel
         try:
             if target.read_bytes() == data:
-                target.write_bytes(originals[rel])
+                atomic_write_bytes(target, originals[rel])
         except OSError:
             continue
 

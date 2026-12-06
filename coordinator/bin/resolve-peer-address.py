@@ -23,7 +23,7 @@ NEGATIVE SPEC -- what this deliberately does NOT do, and why each absence is loa
 
   - It does NOT cache, stamp, or return an address for later replay. An address is per-process, and
     a session id churns INSIDE one session's lifetime: a resume or `/clear` mints a new `sessionId`
-    while the peer name and pid persist (measured by claude-klabauter-22, 2026-08-25). A sid stamped
+    while the peer name and pid persist (measured by agent-klabauter-22, 2026-08-25). A sid stamped
     forty minutes ago can resolve to nothing while its author runs on under the same name. Resolve
     at point of use, every time. A `claimed_by_name`-style stamped field was proposed, built, and
     reverted for exactly this reason (`2000aab5a`); do not reintroduce one.

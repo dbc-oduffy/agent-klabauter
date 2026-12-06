@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from unittest import mock
 
 import pytest
@@ -14,22 +15,30 @@ from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit import leg_register as lr
 from coordinator_core.ops.dispatch_emit.ask_contract import FANOUT_RECORD_PARAM
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _compose as _compose_raw
-from coordinator_core.ops.dispatch_emit import prompt_fragments
+from coordinator_core.ops.dispatch_emit import prompt_fragments, script_minify, script_rename
 from coordinator_core.ops.dispatch_emit.tests.test_ask_roadmap import _compose as _compose_standalone_raw, _put, repo  # noqa: F401
 
 _RB_TEXT = "export const meta = { name: 'rb', description: 'd', phases: [{ title: 'RB' }] };\nreturn {};\n"
 _CUT = ("waves", "execute", "workstream-complete")
 
 
+def _hoisted_readable():
+    """The production hoist pass on, with renaming and minifying left out: these tests read the script by its source spelling."""
+    stack = contextlib.ExitStack()
+    stack.enter_context(mock.patch.object(prompt_fragments, "HOIST_ENABLED", True))
+    stack.enter_context(mock.patch.object(script_rename, "shorten_identifiers", lambda script, _reserved: script))
+    stack.enter_context(mock.patch.object(script_minify, "minify_code", lambda script, _protected: script))
+    return stack
+
+
 def _compose_standalone(repo, **over) -> str:
-    """Composed as a real ask fires it: with the production hoist pass on (the dispatch_emit conftest forces it off)."""
-    with mock.patch.object(prompt_fragments, "HOIST_ENABLED", True):
+    with _hoisted_readable():
         return _compose_standalone_raw(repo, **over)
 
 
 def _compose_in_run(**over) -> str:
     """The in-run roadmap leg rides only a script that embeds plan-blitz, i.e. an M+ re-fire."""
-    with mock.patch.object(prompt_fragments, "HOIST_ENABLED", True), mock.patch.object(
+    with _hoisted_readable(), mock.patch.object(
         ask_compose, "_known_arm", lambda *_: ask_compose.ARM_M_PLUS
     ):
         return _compose_raw(**over)

@@ -283,7 +283,7 @@ def _doe_family_stage_prompt():
 
     from coordinator_core.machine_resolver import registry_get
 
-    root = registry_get("repos.doe_claude")
+    root = registry_get("repos.content_root")
     path = Path(root) / "coordinator" / "scripts" / "family_stage_prompt.py" if root else None
     return path if path is not None and path.is_file() else None
 
@@ -301,7 +301,7 @@ def test_doe_family_stage_prompt_preamble_matches_live():
     tree = ast.parse(path.read_text(encoding="utf-8"))
     values = [ast.literal_eval(n.value) for n in ast.walk(tree)
               if isinstance(n, ast.Assign) and any(getattr(t, "id", None) == "PREAMBLE" for t in n.targets)]
-    assert values == [PREAMBLE], f"{path} PREAMBLE differs from claude-klabauter's worker_preamble.PREAMBLE: port it, or memo claude-klabauter"
+    assert values == [PREAMBLE], f"{path} PREAMBLE differs from agent-klabauter's worker_preamble.PREAMBLE: port it, or memo agent-klabauter"
 
 
 def test_sizing_brief_states_usage_so_worker_never_probes_help():

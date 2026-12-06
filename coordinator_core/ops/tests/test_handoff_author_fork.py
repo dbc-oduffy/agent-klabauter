@@ -44,7 +44,7 @@ Coverage:
 Import guard: ``import coordinator_core.ops`` MUST precede all test functions so that ALL op
 registrations fire (CBR #12 — import-ordering floor).
 
-Spec backlink: pln-claude-klabauter-fork-provenance-creatio-01c09f § C3
+Spec backlink: pln-agent-klabauter-fork-provenance-creatio-01c09f § C3
 """
 
 from __future__ import annotations
@@ -120,7 +120,7 @@ def _make_git_repo(root: Path) -> Path:
         creationflags=_NO_WIN,
     )
     subprocess.run(
-        ["git", "config", "user.email", "author-fork-test@claude-klabauter.test"],
+        ["git", "config", "user.email", "author-fork-test@agent-klabauter.test"],
         cwd=str(root),
         capture_output=True,
         check=True,

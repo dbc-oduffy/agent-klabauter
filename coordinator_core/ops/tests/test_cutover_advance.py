@@ -53,7 +53,7 @@ def git_repo_root(tmp_path: Path) -> Path:
     repo_root.mkdir()
     subprocess.run(["git", "init", "-b", "main"], cwd=str(repo_root), capture_output=True, check=True, **no_console_creationflags())
     subprocess.run(
-        ["git", "config", "user.email", "cutover-advance-test@claude-klabauter.test"],
+        ["git", "config", "user.email", "cutover-advance-test@agent-klabauter.test"],
         cwd=str(repo_root), capture_output=True, check=True,
     **no_console_creationflags(),
 )

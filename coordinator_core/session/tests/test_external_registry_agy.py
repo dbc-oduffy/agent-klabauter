@@ -69,7 +69,7 @@ def test_agy_register_lookup_snapshot_harness_and_unregister(tmp_path: Path, mon
     monkeypatch.setattr(core, "ensure_session", lambda *a, **k: None)
     monkeypatch.setattr(harness_registry, "registry_dir", lambda: None)
 
-    cwd = tmp_path / "coordinator-content-repo"
+    cwd = tmp_path / "DoE-claude"
     cwd.mkdir()
 
     # Register Agy with router-provided name
@@ -127,7 +127,7 @@ def test_agy_without_preferred_name_allocates_sequence_address(tmp_path: Path, m
     monkeypatch.setattr(core, "stable_pid_alive", lambda *a, **k: True)
     monkeypatch.setattr(core, "ensure_session", lambda *a, **k: None)
     monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(parents=lambda: [proc("agy", ["agy"], pid=401)]))
-    cwd = tmp_path / "claude-klabauter"
+    cwd = tmp_path / "agent-klabauter"
     cwd.mkdir()
     rec = registry.register_current({
         "conversationId": SID_AGY,
@@ -136,7 +136,7 @@ def test_agy_without_preferred_name_allocates_sequence_address(tmp_path: Path, m
         "hook_event_name": "SessionStart",
         "source": "startup",
     })
-    assert re.fullmatch(r"claude-klabauter-agy-[a-z0-9-]+-[1-9][0-9]*", rec["name"])
+    assert re.fullmatch(r"agent-klabauter-agy-[a-z0-9-]+-[1-9][0-9]*", rec["name"])
 
 
 _LAUNCHES = {

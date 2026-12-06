@@ -38,7 +38,7 @@ Exit codes (parity-critical — both callers branch on these):
       manifest; these print to STDERR, matching the bash oracle's `>&2`
       usage-error convention — everything else prints to stdout).
 
-Cross-repo note: this op lives in claude-klabauter but the manifest it checks
+Cross-repo note: this op lives in agent-klabauter but the manifest it checks
 (coordinator/skills/parallel-code-review/SKILL.md) and the agent files it
 verifies live in the coordinator-content-repo repo — the bash oracle never needed this
 resolution step because it ran FROM inside that repo (SCRIPT_DIR-relative).

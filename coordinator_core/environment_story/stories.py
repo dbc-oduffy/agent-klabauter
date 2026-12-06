@@ -95,7 +95,7 @@ The resolver this story feeds runs at session start (see
 `_environment_story.py`'s module docstring), and the register is a single
 ~22,000-line YAML file -- reading it there would breach the 500ms
 brightline (`docs/decisions/DR-344-the-brightline-process-budget-for-
-Claude-klabauter.md`) on every session start, for every session, forever. So the id
+Agent-klabauter.md`) on every session start, for every session, forever. So the id
 set below is a CHECKED-IN CONSTANT, derived once at build time by the
 DoE-resident regenerator (see PORTING NOTE above -- it does not live in
 this module). That generator is a stdlib-only LINE SCAN over the register's

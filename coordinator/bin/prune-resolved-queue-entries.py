@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# prune-resolved-queue-entries.py — CLI trampoline over claude-klabauter
+# prune-resolved-queue-entries.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.prune_resolved_queue_entries.
 #
 # Strips resolved-state bloat (8 pattern rules: entry-shape, section-body,
@@ -25,10 +25,10 @@
 #   0 — file pruned and atomically replaced (or no changes needed)
 #   1 — usage error, disallowed basename, or file-not-found (business
 #       failure — fails loud with a stderr message, never skips silently)
-#   2 — claude-klabauter-link transport failure (the engine root unresolvable, or
+#   2 — agent-klabauter-link transport failure (the engine root unresolvable, or
 #       coordinator_core.ops.prune_resolved_queue_entries not importable) —
 #       a DEDICATED code, distinct from both business codes above, so a
-#       caller (e.g. /update-docs) cannot mistake a claude-klabauter outage for a
+#       caller (e.g. /update-docs) cannot mistake a agent-klabauter outage for a
 #       legitimate "nothing to prune" / "bad input" result. This is a
 #       fail-loud validator script (it mutates a queue file in place), not a
 #       best-effort/never-block script like coordinator-auto-push — so
@@ -40,7 +40,7 @@
 # Port of: prune-resolved-queue-entries.sh (DoE b5a4192c, 2026-07-20) — the
 #          8-rule awk program's fixture-diff regression net
 #          (prune-resolved-queue-entries.test.sh, DoE 3a561713, 2026-07-22)
-#          was ported to pytest claude-klabauter-side as
+#          was ported to pytest agent-klabauter-side as
 #          coordinator_core/ops/test_prune_resolved_queue_entries.py.
 
 import os
@@ -50,7 +50,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main
@@ -61,7 +61,7 @@ def main(argv: "list[str] | None" = None) -> int:
         run_op_main = _import_runner()
     except RuntimeError as exc:
         print(
-            f"prune-resolved-queue-entries.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"prune-resolved-queue-entries.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
         return 2

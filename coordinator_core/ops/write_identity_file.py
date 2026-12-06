@@ -8,7 +8,7 @@ Purpose: native port of the ad hoc `mktemp ~/.claude/coordinator-identity.yaml.X
 `operator_name` (Step 3) and again for `engagement_posture` (Step 3b-4) — to
 persist `~/.claude/coordinator-identity.yaml`. Both call sites fold into this
 ONE `write_identity_file(claude_home, fields)` op per the oracle's own note
-(distinct-ops-new.tsv row "write-identity-file-atomic": "the claude-klabauter helper
+(distinct-ops-new.tsv row "write-identity-file-atomic": "the agent-klabauter helper
 should take a fields dict, not be two call sites"), so a caller that wants to
 set both keys in one install run passes ``{"operator_name": ..., "engagement_
 posture": ...}`` and gets one write, not two.

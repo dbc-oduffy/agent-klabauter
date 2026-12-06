@@ -18,7 +18,7 @@ Both polarities are real and were both live before this test:
     shell syntax counted as an operand silences the check.
 
   - FALSE POSITIVE: a correctly scoped `... -- <paths>` denied, because the
-    shattered residue sits BEFORE the separator. Reported by claude-klabauter-24,
+    shattered residue sits BEFORE the separator. Reported by agent-klabauter-24,
     who hit it twice on a commit carrying a correct pathspec and got through
     only by removing the inner quotes -- which teaches the reader that the
     pathspec form does not work.

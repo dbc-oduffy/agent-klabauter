@@ -26,7 +26,7 @@ if str(_REPO_ROOT) not in sys.path:
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 TRIPWIRE = "A-PUBLISH-IS-REPRODUCIBLE-ONLY-FROM-PUSHED-SOURCE"
-MIRROR_KEY = "claude_klabauter"
+MIRROR_KEY = "agent_klabauter"
 TRACK_REF = "origin/candidate"
 
 
@@ -44,7 +44,10 @@ def _load_publish_module():
 publish = _load_publish_module()
 publish._bootstrap_engine()
 
-from coordinator_core.git.git_state import format_source_sha_suffix  # noqa: E402
+from coordinator_core.git.git_state import (  # noqa: E402
+    format_publish_trailers,
+    format_source_sha_suffix,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -115,7 +118,12 @@ class _World:
         self.mirror = tmp_path / "mirror"
         subjects = mirror_subjects
         if subjects is None:
-            subjects = ["older round", "round" + format_source_sha_suffix(self.sha_a)]
+            subjects = [
+                "older round",
+                "round"
+                + format_source_sha_suffix(self.sha_a)
+                + format_publish_trailers(round_id="r1", source_head=self.sha_a, signature=None),
+            ]
         self.mirror_tip = _mirror(self.mirror, subjects)
 
         self.content = tmp_path / "content"
@@ -128,7 +136,7 @@ class _World:
 
     def plugin_row(self, allowlist: str = "bin,lib"):
         return publish.ResolvedTarget(
-            name="coordinator-claude",
+            name=publish._PLUGIN_PAYLOAD_ROW,
             mode="mirror",
             source_dir=self.content,
             dest_dir=self.plugin_dest,
@@ -138,7 +146,7 @@ class _World:
 
     def klabauter_row(self):
         return publish.ResolvedTarget(
-            name="claude-klabauter",
+            name="agent-klabauter",
             mode="mirror",
             source_dir=self.engine_coord,
             dest_dir=self.mirror,
@@ -220,7 +228,7 @@ def test_dirty_tree_with_pushed_head_passes_with_one_advisory_and_ships_pushed_b
     _write(work, "hooks/h.py", "dirty edit\n")
     _write(work, "hooks/k.py", "dirty k\n")
     row = publish.ResolvedTarget(
-        name="coordinator-claude", mode="mirror", source_dir=work,
+        name=publish._PLUGIN_PAYLOAD_ROW, mode="mirror", source_dir=work,
         dest_dir=tmp_path / "plugin-dest", allowlist="hooks",
     )
     root = tmp_path / "gate-root"
@@ -247,7 +255,7 @@ def test_round_read_path_ships_pushed_bytes_from_a_dirty_root(tmp_path, monkeypa
     dest = tmp_path / "plugin-dest"
     dest.mkdir()
     row = publish.ResolvedTarget(
-        name="coordinator-claude", mode="mirror", source_dir=work, dest_dir=dest, allowlist="hooks",
+        name=publish._PLUGIN_PAYLOAD_ROW, mode="mirror", source_dir=work, dest_dir=dest, allowlist="hooks",
     )
     monkeypatch.setattr(publish, "check_live_install_clobber", lambda *a, **k: True)
     monkeypatch.setattr(publish, "check_marketplace_version_regression", lambda *a, **k: True)
@@ -273,7 +281,7 @@ def test_whole_round_on_a_dirty_tree_gates_with_advisory_then_ships_pushed_bytes
     dest = tmp_path / "plugin-dest"
     dest.mkdir()
     row = publish.ResolvedTarget(
-        name="coordinator-claude", mode="mirror", source_dir=work, dest_dir=dest, allowlist="hooks",
+        name=publish._PLUGIN_PAYLOAD_ROW, mode="mirror", source_dir=work, dest_dir=dest, allowlist="hooks",
     )
     root = tmp_path / "gate-root"
     gate_err, gate_out = io.StringIO(), io.StringIO()
@@ -306,7 +314,7 @@ def test_advisory_line_is_capped_for_a_large_dirty_tree(tmp_path):
     for i in range(publish._DIRTY_ADVISORY_MAX_PATHS + 5):
         _write(work, f"hooks/many{i}.py", "dirty\n")
     row = publish.ResolvedTarget(
-        name="coordinator-claude", mode="mirror", source_dir=work,
+        name=publish._PLUGIN_PAYLOAD_ROW, mode="mirror", source_dir=work,
         dest_dir=tmp_path / "plugin-dest", allowlist="hooks",
     )
     root = tmp_path / "gate-root"
@@ -327,7 +335,7 @@ def test_unpushed_head_still_refuses_even_when_clean(tmp_path):
     _write(work, "hooks/h.py", "second\n")
     _commit(work, "unpushed")
     row = publish.ResolvedTarget(
-        name="coordinator-claude", mode="mirror", source_dir=work,
+        name=publish._PLUGIN_PAYLOAD_ROW, mode="mirror", source_dir=work,
         dest_dir=tmp_path / "plugin-dest", allowlist="hooks",
     )
     root = tmp_path / "gate-root"

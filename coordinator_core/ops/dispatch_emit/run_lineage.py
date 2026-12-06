@@ -28,12 +28,24 @@ def chain_kin(
     still owns the runs bound to the one it replaced; an `ask-` run with no recorded sizing at all is
     kin when its trailing hex is the hex a sizing of this run carries.
     Trap: a run with no bound sizing has no kin by sizing."""
+    candidates = list(candidates)
+    if not candidates:
+        return set()
+    from coordinator_core.git import call_io_scope
     from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
     from coordinator_core.ops.dispatch_emit import run_token
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
+    # trap: `owner_of` calls this once per path of a landing; `held_records` stats every token, so an
+    # unmemoized read made a few-hundred-path joint land cost minutes.
+    def sizing_by_run(records) -> dict:
+        return {r.get("run_id"): r.get("sizing_rel") for r in records}
+
     try:
-        tokens = {r.get("run_id"): r.get("sizing_rel") for r in run_token.held_records(root)}
+        tokens = (
+            sizing_by_run(held_records) if held_records is not None
+            else call_io_scope.memo("chain-kin-held-tokens", str(root), lambda: sizing_by_run(run_token.held_records(root)))
+        )
     except (OSError, ValueError, KeyError, TypeError):
         tokens = {}
 

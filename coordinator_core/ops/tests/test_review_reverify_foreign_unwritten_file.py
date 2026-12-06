@@ -107,7 +107,7 @@ def test_unwritten_red_reaching_a_written_module_through_another_import_stays_bl
 ) -> None:
     (run / "pkg/__init__.py").write_bytes(b"")
     (run / "helper.py").write_bytes(b"from pkg import mod\n")
-    _peer_test(run, monkeypatch, "import helper\n\n\ndef test_input_shape():\n    assert helper\n", head="clean")
+    _peer_test(run, monkeypatch, "import helper\n\n\ndef test_input_shape():\n    assert helper.mod.VALUE == 1\n", head="clean")
     out = _reverify(run, PLAIN_TEXT)
     assert out["foreign_red"] == {} and out["unattributed"] == [NODE]
 

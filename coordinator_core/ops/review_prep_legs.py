@@ -26,6 +26,7 @@ LEGS: tuple[str, ...] = (
     "handler.declared_paths",
     "handler.undeclared_edits",
     "handler.halted_withheld",
+    "handler.peer_hunks",
     "parse_gate",
     "peer_bases",
     "stored_reply",

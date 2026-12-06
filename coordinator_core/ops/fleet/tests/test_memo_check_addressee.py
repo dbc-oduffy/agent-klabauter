@@ -2,7 +2,7 @@
 Tests for coordinator_core.ops.fleet.memo_check_addressee — memo.check_addressee
 COMPUTE_ONLY UDS op.
 
-Ratifying spinoff: state/handoffs/2026-07-21_184526_claude_klabauter-check-addressee-verb.md
+Ratifying spinoff: state/handoffs/2026-07-21_184526_agent_klabauter-check-addressee-verb.md
 
 Cover:
   - MATCH — self_root resolves to the same repo as `to`.
@@ -18,7 +18,7 @@ Cover:
 Harness: asyncio.run() in sync test functions — no pytest-asyncio dependency
 (mirrors test_memo_list.py).
 
-Spec backlink: state/handoffs/2026-07-21_184526_claude_klabauter-check-addressee-verb.md
+Spec backlink: state/handoffs/2026-07-21_184526_agent_klabauter-check-addressee-verb.md
 """
 
 from __future__ import annotations
@@ -115,16 +115,16 @@ def _git_common_dir(repo_root: Path) -> Path:
 
 class TestMatch:
     def test_self_resolves_to_same_repo_as_to(self, tmp_path, monkeypatch):
-        self_repo = tmp_path / "claude-klabauter"
+        self_repo = tmp_path / "agent-klabauter"
         self_repo.mkdir()
-        claude_home = _make_claude_home(tmp_path, {"claude_klabauter": str(self_repo)})
+        claude_home = _make_claude_home(tmp_path, {"agent_klabauter": str(self_repo)})
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
 
         common_dir = _git_common_dir(self_repo)
 
         result = _run(
             _memo_check_addressee(
-                {"dry_run": True, "to": "claude-klabauter-em"}, repo_root=common_dir
+                {"dry_run": True, "to": "agent-klabauter-em"}, repo_root=common_dir
             )
         )
 
@@ -143,13 +143,13 @@ class TestMatch:
 
 class TestMismatch:
     def test_to_resolves_to_a_different_registered_repo(self, tmp_path, monkeypatch):
-        self_repo = tmp_path / "claude-klabauter"
+        self_repo = tmp_path / "agent-klabauter"
         other_repo = tmp_path / "project-rag"
         self_repo.mkdir()
         other_repo.mkdir()
         claude_home = _make_claude_home(
             tmp_path,
-            {"claude_klabauter": str(self_repo), "project_rag": str(other_repo)},
+            {"agent_klabauter": str(self_repo), "project_rag": str(other_repo)},
         )
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
 
@@ -170,13 +170,13 @@ class TestMismatch:
         assert "not self" in candidate["note"]
 
     def test_absent_dry_run_defaults_to_read_only_verdict(self, tmp_path, monkeypatch):
-        self_repo = tmp_path / "claude-klabauter"
+        self_repo = tmp_path / "agent-klabauter"
         other_repo = tmp_path / "project-rag"
         self_repo.mkdir()
         other_repo.mkdir()
         claude_home = _make_claude_home(
             tmp_path,
-            {"claude_klabauter": str(self_repo), "project_rag": str(other_repo)},
+            {"agent_klabauter": str(self_repo), "project_rag": str(other_repo)},
         )
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
 
@@ -199,11 +199,11 @@ class TestUnresolvedWithSuggestion:
     def test_near_miss_receiver_gets_did_you_mean_suggestion(self, tmp_path, monkeypatch):
         self_repo = tmp_path / "some-self-repo"
         self_repo.mkdir()
-        claude_klabauter_repo = tmp_path / "claude-klabauter"
-        claude_klabauter_repo.mkdir()
+        agent_klabauter_repo = tmp_path / "agent-klabauter"
+        agent_klabauter_repo.mkdir()
         claude_home = _make_claude_home(
             tmp_path,
-            {"some_self_repo": str(self_repo), "claude_klabauter": str(claude_klabauter_repo)},
+            {"some_self_repo": str(self_repo), "agent_klabauter": str(agent_klabauter_repo)},
         )
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
 
@@ -211,7 +211,7 @@ class TestUnresolvedWithSuggestion:
 
         result = _run(
             _memo_check_addressee(
-                {"dry_run": True, "to": "claude-klabauter-em"}, repo_root=common_dir
+                {"dry_run": True, "to": "agent-klabauter-em"}, repo_root=common_dir
             )
         )
 
@@ -221,7 +221,7 @@ class TestUnresolvedWithSuggestion:
         assert candidate["resolved"] is False
         assert candidate["to_repo"] is None
         assert "Did you mean" in candidate["note"]
-        assert "claude-klabauter-em" in candidate["note"]
+        assert "agent-klabauter-em" in candidate["note"]
 
 
 class TestSetupErrors:

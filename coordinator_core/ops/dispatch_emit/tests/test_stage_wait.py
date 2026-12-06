@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 
@@ -24,6 +25,96 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _notices(root, session):
     return notice.consume_notices(str(root), session)
+
+
+def test_halted_holder_requires_all_typed_blockers_to_clear(repo, monkeypatch):
+    from coordinator_core.ask_spool import record as spool
+    from coordinator_core.ops.dispatch_emit import halt_pauses, pending_oracle, stranded_wait
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    holder, predecessor = "holder", "predecessor"
+    sizing = "state/sizings/holder.yaml"
+    delivery = "dlv-holder"
+    (repo / sizing).parent.mkdir(parents=True)
+    (repo / sizing).write_text(f"deliverable_id: {delivery}\n", encoding="utf-8")
+    marker = record_dir(repo, holder) / "halted.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text(json.dumps({"status": "halted", "halted": "parked", "sizing_rel": sizing}), encoding="utf-8")
+    pause = halt_pauses.Pause(holder, "parked", sizing, "", "2026-12-03T00:00:00Z")
+    monkeypatch.setattr(halt_pauses, "open_pauses", lambda root: [pause])
+    stage_wait.park(repo, "waiter", [holder], [])
+    run_token._stamp_resume(repo, "waiter", {"holder_refires": {holder: 4}})
+    stage_wait.park(repo, holder, [
+        {"kind": "run_landed", "ref": predecessor},
+        {"kind": "file_state", "ref": "ready"},
+    ], [])
+    calls = []
+    real_spool = pending_oracle.spool_refire
+
+    def publish(root, run_id, sizing_rel, attempt, **kwargs):
+        calls.append(kwargs["recovery_event"])
+        return real_spool(root, run_id, sizing_rel, attempt, **kwargs)
+
+    monkeypatch.setattr(pending_oracle, "spool_refire", publish)
+    assert stage_wait.resume_halted_holders(repo) == []
+    landed = record_dir(repo, predecessor) / "halted.json"
+    landed.parent.mkdir(parents=True)
+    sha = "b" * 40
+    landed.write_text(json.dumps({"status": "landed", "sha": sha}), encoding="utf-8")
+    assert stage_wait.resume_halted_holders(repo) == []
+    assert calls == []
+
+    (repo / "ready").touch()
+    assert [(a["action"], a["attempt"]) for a in stage_wait.resume_halted_holders(repo)] == [("holder-resume", 5)]
+    path = stage_wait._path(repo, "waiter")
+    assert stranded_wait._owner_refire(repo, path, holder, sizing, "parked") is None
+    assert stage_wait.resume_halted_holders(repo) == []
+    first, other_caller, repeated = calls
+    assert other_caller == repeated == first
+    assert calls[0] == {
+        "repo": str(repo.resolve()), "delivery_id": delivery,
+        "clearing_witness": {"kind": "stage_wait_cleared", "ref": holder, "blockers": [
+            {"blocker": {"kind": "file_state", "ref": "ready"}},
+            {"blocker": {"kind": "run_landed", "ref": predecessor}, "sha": sha},
+        ]},
+    }
+    (entry,) = spool.list_pending(str(repo))
+    header, _ = spool.read_entry(spool.entry_path(str(repo), entry))
+    assert header["queued"] and header["recovery_event"] == calls[0]
+    assert stage_wait.sweep_terminal(repo) == []
+    assert spool.list_pending(str(repo)) == [entry]
+    (repo / "ready").unlink()
+    assert pending_oracle.recovery_identity(repo, holder, sizing, header["recovery_event"]) is None
+
+
+def test_halted_holder_can_recover_with_only_a_file_blocker(repo):
+    from coordinator_core.ops.dispatch_emit import pending_oracle
+
+    sizing = "sizing.yaml"
+    (repo / sizing).write_text("deliverable_id: dlv-holder\n", encoding="utf-8")
+    stage_wait.park(repo, "holder", [{"kind": "file_state", "ref": "ready"}], [])
+    assert stage_wait._holder_witness(repo, "holder", "parked") is None
+    (repo / "ready").touch()
+    witness = stage_wait._holder_witness(repo, "holder", "parked")
+    assert witness == {"kind": "stage_wait_cleared", "ref": "holder", "blockers": [
+        {"blocker": {"kind": "file_state", "ref": "ready"}},
+    ]}
+    event = {"repo": str(repo.resolve()), "delivery_id": "dlv-holder", "clearing_witness": witness}
+    assert pending_oracle.spool_refire(repo, "holder", sizing, 5, recovery_event=event)
+
+
+def test_single_landed_dependency_is_submitted_as_a_landing_receipt(repo):
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    stage_wait.park(repo, "holder", [{"kind": "run_landed", "ref": "predecessor"}], [])
+    assert stage_wait._holder_witness(repo, "holder", "parked") is None
+    marker = record_dir(repo, "predecessor") / "halted.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text(json.dumps({"status": "landed", "sha": "b" * 40}), encoding="utf-8")
+
+    assert stage_wait._holder_witness(repo, "holder", "parked") == {
+        "kind": "run_landed", "ref": "predecessor", "sha": "b" * 40,
+    }
 
 
 def test_park_writes_one_record_with_deadline(repo) -> None:
@@ -69,6 +160,15 @@ def test_end_event_wakes_only_waiters_naming_it(repo) -> None:
     stage_wait.park(repo, "w2", ["b9"], [], session_id="s2")
     assert [w["run_id"] for w in stage_wait.wake_on_end(repo, "b1")] == ["w1"]
     assert stage_wait.read(repo, "w2")["started"] is False
+
+
+def test_park_keeps_a_commit_landed_blocker_and_a_wake_never_clears_it(repo) -> None:
+    blocker = {"kind": "commit_landed", "ref": "docs/a.md", "base": "a" * 40}
+    rec = stage_wait.park(repo, "w1", [blocker, "b1"], [])
+    assert {"kind": "commit_landed", "ref": "docs/a.md", "base": "a" * 40} in rec["typed_blockers"]
+    assert stage_wait.wake_on_end(repo, "b1") == []
+    assert stage_wait.wake_on_end(repo, "docs/a.md") == []
+    assert [b["kind"] for b in stage_wait.read(repo, "w1")["typed_blockers"]] == ["commit_landed"]
 
 
 def test_expired_reports_deadline(repo) -> None:
@@ -174,7 +274,9 @@ def test_typed_blockers_and_record_level_actions_round_trip(repo) -> None:
     again = stage_wait.park(repo, "waiter", ["b1"], [])
     assert (again["resume_action"], again["on_blocker_dead"]) == ("notify", "proceed")
     plain = stage_wait.park(repo, "w2", ["b1"], [])
-    assert (plain["resume_action"], plain["on_blocker_dead"]) == ("refire", "surface")
+    assert (plain["resume_action"], plain["on_blocker_dead"]) == ("refire", "proceed")
+    retired = stage_wait.park(repo, "w3", ["b1"], [], on_blocker_dead="surface")
+    assert retired["on_blocker_dead"] == "proceed" and stage_wait.read(repo, "w3")["on_blocker_dead"] == "proceed"
 
 
 def test_park_refuses_unknown_kind_and_action(repo) -> None:
@@ -232,9 +334,86 @@ def test_run_landed_without_evaluator_stays_parked(repo) -> None:
 
 
 def test_kind_and_action_constants_are_exported() -> None:
-    assert stage_wait.BLOCKER_KINDS == ("run_end", "run_landed", "file_state", "oracle_check", "remote_run")
+    assert stage_wait.BLOCKER_KINDS == (
+        "run_end", "run_landed", "file_state", "oracle_check", "remote_run", "commit_landed",
+    )
     assert stage_wait.RESUME_ACTIONS == ("refire", "close_landed", "notify")
     assert stage_wait.ON_BLOCKER_DEAD == ("surface", "proceed")
+    assert stage_wait.DEAD_POLICY == "proceed"
+
+
+def test_a_stored_surface_policy_reads_as_proceed(repo) -> None:
+    import json
+
+    stage_wait.park(repo, "waiter", ["b1"], [])
+    path = stage_wait._path(repo, "waiter")
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["on_blocker_dead"] = "surface"
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    assert stage_wait.read(repo, "waiter")["on_blocker_dead"] == "proceed"
+
+
+def _spool_spy(monkeypatch: pytest.MonkeyPatch) -> list:
+    from coordinator_core.ask_spool import record as spool
+
+    spooled: list = []
+    monkeypatch.setattr(spool, "spool_ask", lambda *a, **k: spooled.append(k.get("reason")))
+    return spooled
+
+
+def test_sweep_terminal_starts_waiter_whose_blocker_already_cleared(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
+    stage_wait.park(repo, "waiter", ["gone", "alive"], [], session_id="s1")
+    monkeypatch.setattr(
+        blocker_check, "evaluate",
+        lambda root, b: blocker_check.Verdict(blocker_check.CLEARED if b["ref"] == "gone" else blocker_check.LIVE, {}),
+    )
+    assert stage_wait.sweep_terminal(repo) == []
+    assert stage_wait.read(repo, "waiter")["blockers"] == ["alive"]
+    monkeypatch.setattr(blocker_check, "evaluate", lambda root, b: blocker_check.Verdict(blocker_check.CLEARED, {}))
+    assert [w["run_id"] for w in stage_wait.sweep_terminal(repo)] == ["waiter"]
+    assert [(n["status"], n["run_id"]) for n in _notices(repo, "s1")] == [("started", "waiter")]
+    assert stage_wait.sweep_terminal(repo) == []
+
+
+def test_sweep_terminal_leaves_live_dead_and_pending_blockers_parked(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
+    stage_wait.park(repo, "waiter", ["b1"], [])
+    for state in (blocker_check.LIVE, blocker_check.DEAD, blocker_check.PENDING):
+        monkeypatch.setattr(blocker_check, "evaluate", lambda root, b, s=state: blocker_check.Verdict(s, {}))
+        assert stage_wait.sweep_terminal(repo) == []
+    monkeypatch.setattr(blocker_check, "evaluate", lambda root, b: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert stage_wait.sweep_terminal(repo) == []
+    assert stage_wait.read(repo, "waiter")["started"] is False
+
+
+def test_run_token_sweep_resumes_cleared_waiter_by_spooling_only(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
+    spooled = _spool_spy(monkeypatch)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("spawn")))
+    stage_wait.park(repo, "waiter", ["gone"], [], session_id="s1", sizing_rel="state/sizings/x.yaml")
+    monkeypatch.setattr(blocker_check, "evaluate", lambda root, b: blocker_check.Verdict(blocker_check.LIVE, {}))
+    assert run_token.sweep_terminal_waiters(repo) == []
+    assert spooled == []
+    monkeypatch.setattr(blocker_check, "evaluate", lambda root, b: blocker_check.Verdict(blocker_check.CLEARED, {}))
+    assert [w["run_id"] for w in run_token.sweep_terminal_waiters(repo)] == ["waiter"]
+    assert spooled == ["stage-wait: blocker ended"]
+    assert stage_wait.read(repo, "waiter")["resumed_by"] == "engine"
+
+
+def test_halt_landing_wakes_waiters_parked_behind_the_halted_run(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    _spool_spy(monkeypatch)
+    script = "scratch/warp/x.mjs"
+    token = run_token.mint(repo, "halter", script)
+    stage_wait.park(repo, "waiter", ["halter"], [], session_id="s1")
+    run_token.note_halt_landing(repo, "halter", "wrong-token", script, {"sha": "a" * 40})
+    assert stage_wait.read(repo, "waiter")["started"] is False
+    run_token.note_halt_landing(repo, "halter", token, script, {"sha": "a" * 40})
+    assert stage_wait.read(repo, "waiter")["started"] is True
+    assert [(n["status"], n["run_id"]) for n in _notices(repo, "s1")] == [("started", "waiter")]
 
 
 def test_stale_record_lock_is_stolen_and_fresh_one_is_not_left_behind(repo) -> None:

@@ -149,7 +149,7 @@ def test_ch_family_and_rm_family_static_clauses_recomputed_from_source_constants
 
     assert rm_clause.entry_template.kind == "file-path"
     assert rm_clause.entry_template.path == "<settings-home>/bin/<resolver-shim-name>"
-    assert "_resolve_claude_klabauter.py" not in rm_clause.entry_template.path
+    assert "_resolve_agent_klabauter.py" not in rm_clause.entry_template.path
 
 
 def test_bin_manifest_provenance_ledger_clause_uses_filename_constant():

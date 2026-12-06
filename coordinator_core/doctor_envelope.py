@@ -10,7 +10,7 @@ The two doctor tiers share this single source so the envelope shape is authorita
 and consistent regardless of which transport delivers the result.
 
 Negative-spec:
-    This module is the probe-VERDICT envelope for the claude-klabauter two-tier doctor.  It is
+    This module is the probe-VERDICT envelope for the agent-klabauter two-tier doctor.  It is
     entirely unrelated to coordinator_core.hooks._envelope, which is the hook-PAYLOAD
     domain (PreToolUse/PostToolUse return shapes).  Do NOT import or extend that module
     from here, and do NOT import this module from there.
@@ -20,11 +20,11 @@ Negative-spec:
     plugin ecosystem (live-install git-state, venv-state, sentinel/scan health).
     It does NOT use this envelope schema (ProbeResult/BROKEN|DEGRADED|INFO|PASS)
     and is not a third tier
-    of claude-klabauter's own two-tier doctor. Do NOT import either module from the other.
+    of agent-klabauter's own two-tier doctor. Do NOT import either module from the other.
 
     stdlib-only: no third-party imports anywhere in this module.
 
-Spec backlink: pln-claude-klabauter-install-doctor-system-f-537d61 § C0
+Spec backlink: pln-agent-klabauter-install-doctor-system-f-537d61 § C0
 """
 
 from __future__ import annotations
@@ -94,7 +94,7 @@ class ProbeResult:
                      Overrides the worst-of path per the required/optional split described
                      in reduce_overall().
 
-    Spec backlink: pln-claude-klabauter-install-doctor-system-f-537d61 § C0
+    Spec backlink: pln-agent-klabauter-install-doctor-system-f-537d61 § C0
     """
 
     probe: str
@@ -135,7 +135,7 @@ def reduce_overall(results: List[ProbeResult]) -> str:
     Returns:
         One of the STATUS_VOCAB strings: BROKEN, DEGRADED, INFO, or PASS.
 
-    Spec backlink: pln-claude-klabauter-install-doctor-system-f-537d61 § C0
+    Spec backlink: pln-agent-klabauter-install-doctor-system-f-537d61 § C0
     """
     best: Optional[str] = None
 
@@ -196,7 +196,7 @@ def build_envelope(results: List[ProbeResult]) -> Dict[str, Any]:
     Returns:
         A dict that is JSON-serialisable with the standard library json module.
 
-    Spec backlink: pln-claude-klabauter-install-doctor-system-f-537d61 § C0
+    Spec backlink: pln-agent-klabauter-install-doctor-system-f-537d61 § C0
     """
     overall = reduce_overall(results)
 

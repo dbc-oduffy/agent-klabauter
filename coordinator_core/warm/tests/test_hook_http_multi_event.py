@@ -104,7 +104,7 @@ def _ctx(body):
 
 
 def test_additional_context_is_nested_where_the_harness_reads_it():
-    """MEASURED against harness 2.1.245 (claude-klabauter-0e): the top-level key is IGNORED
+    """MEASURED against harness 2.1.245 (agent-klabauter-0e): the top-level key is IGNORED
     and the nested one is honoured, discriminated by sending each shape alone. A top-level
     copy is not a harmless duplicate -- it is the injection silently going nowhere."""
     frame = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"additionalContext": "sentinel"}}).encode("utf-8")
@@ -209,3 +209,100 @@ def test_unserved_stop_family_never_feeds_context_back_to_the_model():
         assert "additionalContext" not in json.dumps(body)
         assert "decision" not in body
         assert body["systemMessage"]
+
+
+_ROUTING_KEY_ERROR = (
+    "Missing required routing key: op hooks.x scope=common_dir requires _origin_worktree"
+)
+
+
+def _use_settings_home(monkeypatch, tmp_path):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    return tmp_path / "state" / "door-fail-open.log"
+
+
+def _assert_no_loop(body):
+    assert "additionalContext" not in json.dumps(body)
+    assert "decision" not in body
+    assert "guard did not run" in body["systemMessage"]
+
+
+def test_unreachable_response_on_a_continuation_event_never_feeds_context(monkeypatch, tmp_path):
+    _use_settings_home(monkeypatch, tmp_path)
+    for event in ("Stop", "SubagentStop"):
+        _assert_no_loop(hook_http.unreachable_response(event, "listener down"))
+    body = hook_http.unreachable_response("PostToolUse", "listener down")
+    assert "did not run" in _ctx(body)
+
+
+def test_a_jsonrpc_routing_key_error_on_stop_is_plain_and_logged_whole(monkeypatch, tmp_path):
+    log = _use_settings_home(monkeypatch, tmp_path)
+    frame = json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": _ROUTING_KEY_ERROR}}
+    ).encode("utf-8")
+    for event in ("Stop", "SubagentStop"):
+        body = hook_http.interpret_result(event, frame)
+        _assert_no_loop(body)
+        assert "not inside a git project" in body["systemMessage"]
+        assert str(log) in body["systemMessage"]
+        for leaked in ("routing key", "_origin_worktree"):
+            assert leaked not in body["systemMessage"]
+    assert _ROUTING_KEY_ERROR in log.read_text()
+    context = _ctx(hook_http.interpret_result("PostToolUse", frame))
+    assert "routing key" not in context and "_origin_worktree" not in context
+
+
+def test_evaluate_cold_failure_on_stop_never_feeds_context(monkeypatch, tmp_path):
+    _use_settings_home(monkeypatch, tmp_path)
+    monkeypatch.setattr(hook_http, "route_for_event", lambda event_name: hook_http.DEFAULT_OP_NAME)
+
+    def _boom(event, *args):
+        raise ImportError("no module named guard_chain")
+
+    monkeypatch.setattr(hook_http, "payload_from_event", _boom)
+    for event in ("Stop", "SubagentStop"):
+        body = hook_http.evaluate_cold({"hook_event_name": event})
+        _assert_no_loop(body)
+        assert "broken or too old" in body["systemMessage"]
+    assert _ctx(hook_http.evaluate_cold({"hook_event_name": "PreToolUse"})) is not None
+
+
+def test_each_cause_has_its_own_plain_message_naming_the_log(monkeypatch, tmp_path):
+    log = _use_settings_home(monkeypatch, tmp_path)
+    details = {
+        "not git": (_ROUTING_KEY_ERROR, "not inside a git project"),
+        "not found": ("clone root /e has no live listener", "was not found or is not running"),
+        "broken": ("engine error -32601: Method not found", "broken or too old"),
+        "timeout": ("hook op gave no answer: timed out", "did not answer in time"),
+        "other": ("engine error -32000: something", "reported an error"),
+    }
+    messages = set()
+    for detail, phrase in details.values():
+        message = hook_http.unreachable_response("Stop", detail)["systemMessage"]
+        assert phrase in message
+        assert str(log) in message
+        messages.add(message)
+    assert len(messages) == len(details)
+    assert "(looked in /where)" in hook_http.unreachable_response(
+        "Stop", "x", cause=hook_http.CAUSE_NOT_FOUND, where="/where"
+    )["systemMessage"]
+
+
+def test_a_repeat_of_a_cause_in_a_session_is_one_short_line(monkeypatch, tmp_path):
+    _use_settings_home(monkeypatch, tmp_path)
+    first = hook_http.unreachable_response("Stop", "listener down", session_id="s1")["systemMessage"]
+    again = hook_http.unreachable_response("Stop", "listener down", session_id="s1")["systemMessage"]
+    other_session = hook_http.unreachable_response("Stop", "listener down", session_id="s2")["systemMessage"]
+    other_cause = hook_http.unreachable_response("Stop", "timed out", session_id="s1")["systemMessage"]
+    assert "again" in again and len(again) < len(first) - 100
+    assert other_session == first
+    assert "again" not in other_cause
+
+
+def test_an_unwritable_log_never_changes_the_answer(monkeypatch, tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(blocker))
+    body = hook_http.unreachable_response("Stop", "listener down", session_id="s1")
+    _assert_no_loop(body)
+    assert "Details:" not in body["systemMessage"]

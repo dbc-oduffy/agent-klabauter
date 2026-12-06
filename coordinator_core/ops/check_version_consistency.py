@@ -1,8 +1,8 @@
 """
-coordinator_core.ops.check_version_consistency — assert the coordinator-claude
+coordinator_core.ops.check_version_consistency — assert the agent-coordinator
 version surfaces agree.
 
-Purpose (RAG-bait): the coordinator-claude release has FOUR independent version
+Purpose (RAG-bait): the agent-coordinator release has FOUR independent version
 surfaces — the plugin manifest, the marketplace catalog manifest, the CHANGELOG,
 and the git tag. They drifted apart historically (plugin.json 2.7.1 / marketplace
 2.1.1 / CHANGELOG 2.8.1 on 2026-06-22) because the cut ceremony only stamped the
@@ -13,35 +13,36 @@ Invariant (steady-state, holds BETWEEN releases too):
   plugin.json .version
     == marketplace.json .metadata.version
     == latest *released* CHANGELOG `## [X.Y.Z]` section (Unreleased is skipped)
-  [advisory, with --check-tag] == latest `v*` git tag
+  [advisory, with --check-tag] == latest `<tag_prefix>v*` git tag (bare `v*` when
+  the owning repo's coordinator.local.md declares no tag_prefix)
 
 SSOT is plugin.json's version — every other surface tracks it. See the
 convention doc for which number ships and how a bump moves all surfaces together.
 
 Layout-agnostic: resolves every path RELATIVE TO marketplace.json, so it runs
-unchanged in the meta-repo source layout (plugins/coordinator-claude/...) and in
+unchanged in the meta-repo source layout (plugins/agent-coordinator/...) and in
 the flat OSS publish-repo layout (repo root). Auto-discovers the bundle root.
 
 Caller identity (P124-C1): with no `--root`, this gate no longer assumes its
-caller HOLDS the coordinator-claude bundle just because a marketplace.json
+caller HOLDS the agent-coordinator bundle just because a marketplace.json
 happens to sit somewhere under it — example-retrieval-repo's own root marketplace.json
 (name "project-rag") is not the subject. `--repo-root <dir>` names the repo
 being closed (default: the caller's cwd, via git toplevel, same as before);
 every non-`--root` discovery rung is rooted at THAT value only, never cwd
 directly, and accepts a candidate marketplace.json only when its `name` is
-literally `"coordinator-claude"`. A repo whose root carries no such candidate,
+`"agent-coordinator"` (BUNDLE_NAME). A repo whose root carries no such candidate,
 or none whose name matches, is genuinely NOT the gate's subject: the gate
 prints a stated not-applicable line and exits 0, rather than failing a caller
 on a fact it cannot act on. This is a DELIBERATE departure from the retired
 bash oracle, which exited 1 from every repo on the box (no caller ever exits 0
-having "checked nothing" any more; see docs/decisions/ for the claude-klabauter DR this
+having "checked nothing" any more; see docs/decisions/ for the agent-klabauter DR this
 implements). An explicit `--root` is unaffected: it stays fail-loud, exactly
 as it always has, because the release callers (DoE's own ceremony step,
 `publish.py`) depend on that behaviour.
 
 Exit codes (parity-critical — the trampoline and callers branch on these):
   0 — all surfaces agree, or a stated not-applicable (no `--root`, no
-      coordinator-claude bundle in `--repo-root`), or --help
+      agent-coordinator bundle in `--repo-root`), or --help
   1 — mismatch, OR a required surface missing/unparseable (fail-loud)
   2 — unrecognised CLI argument
 
@@ -80,8 +81,11 @@ from typing import List, Optional
 
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.git.repo_root import show_toplevel
+from coordinator_core.release_tag_prefix import TagPrefixError, read_tag_prefix, tag_stem
 
 _PROG = "check-version-consistency"
+
+BUNDLE_NAME = "agent-coordinator"
 
 _USAGE = """\
 check-version-consistency.sh [--root <dir>] [--repo-root <dir>] [--check-tag] [--strict] [--quiet]
@@ -90,12 +94,14 @@ check-version-consistency.sh [--root <dir>] [--repo-root <dir>] [--check-tag] [-
   --repo-root <dir>  the repo being closed (default: cwd's git toplevel).
                       Ignored when --root is given. Auto-discovery is rooted
                       at this value only (never cwd) and only recognises a
-                      marketplace.json whose "name" is "coordinator-claude" —
-                      a repo with no such candidate exits 0 with a stated
-                      not-applicable line, rather than failing.
-  --check-tag        additionally compare the latest v* git tag (advisory: a
-                      mismatch WARNs, does not fail — source_is_live repos
-                      never tag)
+                      marketplace.json whose "name" is "agent-coordinator" —
+                      a repo with no such candidate
+                      exits 0 with a stated not-applicable line, rather than
+                      failing.
+  --check-tag        additionally compare the latest <tag_prefix>v* git tag
+                      (tag_prefix from coordinator.local.md; absent: v*;
+                      advisory: a mismatch WARNs, does not fail —
+                      source_is_live repos never tag)
   --strict           implies --check-tag; a tag mismatch exits 3
   --quiet            suppress the OK line (failures and N/A always print)
 """
@@ -173,11 +179,10 @@ def _discover_bundle_for_repo_root(repo_root: str) -> Optional[str]:
     for candidate in (
         f"{repo_root}/.claude-plugin/marketplace.json",
         f"{repo_root}/coordinator/.claude-plugin/marketplace.json",
-        f"{repo_root}/plugins/coordinator-claude/.claude-plugin/marketplace.json",
     ):
         if not os.path.isfile(candidate):
             continue
-        if _read_bundle_name(candidate) == "coordinator-claude":
+        if _read_bundle_name(candidate) == BUNDLE_NAME:
             return candidate[: -len("/.claude-plugin/marketplace.json")]
     return None
 
@@ -254,10 +259,11 @@ def _extract_changelog_version(path: str) -> str:
     return ""
 
 
-def _latest_v_tag(bundle_root: str) -> Optional[str]:
+def _latest_v_tag(bundle_root: str, stem: str = "v") -> Optional[str]:
+    """Highest tag of the form `<stem><digit>...`; `stem` is `tag_stem(read_tag_prefix(owner))`."""
     try:
         res = subprocess.run(
-            ["git", "-C", bundle_root, "tag", "--list", "v*", "--sort=-v:refname"],
+            ["git", "-C", bundle_root, "tag", "--list", f"{stem}*", "--sort=-v:refname"],
             capture_output=True,
             text=True,
             **no_console_creationflags(),
@@ -267,7 +273,10 @@ def _latest_v_tag(bundle_root: str) -> Optional[str]:
         return None
     if res.returncode != 0:
         return None
-    lines = [ln for ln in res.stdout.splitlines() if ln.strip()]
+    lines = [
+        ln for ln in res.stdout.splitlines()
+        if ln.startswith(stem) and ln[len(stem):len(stem) + 1].isdigit()
+    ]
     return lines[0] if lines else None
 
 
@@ -276,9 +285,10 @@ def locate_surfaces(repo_root: str) -> Optional[dict]:
 
     Returns ``{"plugin_json", "marketplace_json", "changelog"}``; ``changelog``
     is ``None`` when absent. Returns ``None`` when the repo holds no
-    coordinator-claude bundle (the module's not-applicable case).
+    agent-coordinator bundle (the module's not-applicable case).
 
-    Consumer: ``workweek_complete/release/declared.py``.
+    Consumers: ``workweek_complete/release/declared.py``,
+    ``merge_assemble._declared_bundle_version``.
     """
     repo_root = str(repo_root).replace("\\", "/")
     bundle_root = _discover_bundle_for_repo_root(repo_root)
@@ -304,7 +314,7 @@ def _run(root_arg: str, repo_root_arg: str, check_tag: bool, quiet: bool, strict
         discovered = _discover_bundle_for_repo_root(repo_root)
         if discovered is None:
             print(
-                f"{_PROG}: N/A — {repo_root} holds no coordinator-claude bundle "
+                f"{_PROG}: N/A — {repo_root} holds no agent-coordinator bundle "
                 "(looked for .claude-plugin/ and coordinator/.claude-plugin/)"
             )
             return 0
@@ -344,9 +354,15 @@ def _run(root_arg: str, repo_root_arg: str, check_tag: bool, quiet: bool, strict
         return 1
 
     if check_tag:
-        latest_tag = _latest_v_tag(bundle_root)
+        owner = _git_toplevel(bundle_root) or bundle_root
+        try:
+            stem = tag_stem(read_tag_prefix(owner))
+        except TagPrefixError as exc:
+            _fail(str(exc))
+            raise AssertionError("unreachable")  # pragma: no cover
+        latest_tag = _latest_v_tag(bundle_root, stem)
         if latest_tag:
-            tag_ver = latest_tag[1:] if latest_tag.startswith("v") else latest_tag
+            tag_ver = latest_tag[len(stem):]
             if tag_ver != plugin_ver:
                 if strict:
                     print(

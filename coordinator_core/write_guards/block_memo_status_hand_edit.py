@@ -294,7 +294,7 @@ def _resolve_git_common_dir(cwd: Optional[str]) -> Optional[str]:
     via join/normpath with no ``.resolve()`` — its output is absolute only
     when the ``repo_root`` argument already is. ``resolve_repo_root`` (the
     peer-landed shared seam, C2-C4 of
-    docs/plans/2026-08-06-eliminate-claude-klabauter-s-non-test-subprocess-spawn-population.md)
+    docs/plans/2026-08-06-eliminate-agent-klabauter-s-non-test-subprocess-spawn-population.md)
     always returns an already-``Path.resolve()``d absolute string or
     ``None``, so the semantic trap does not materialize here — the result
     stays absolute exactly as the prior subprocess-plus-join did.

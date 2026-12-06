@@ -1,6 +1,6 @@
 """
 coordinator_core.ops.tests.test_producer_axis_creation_seam — producer-axis
-engine-half coverage (state/sizings/2026-08-12-producer-axis-claude-klabauter-engine-half.yaml).
+engine-half coverage (state/sizings/2026-08-12-producer-axis-agent-klabauter-engine-half.yaml).
 
 Covers:
   1. `resolve_producer_for_creation` degrades a malformed session-shape record
@@ -22,7 +22,7 @@ Covers:
      `HandoffSummary` — the test that would have caught the original
      three-way token mismatch.
 
-Spec backlink: state/sizings/2026-08-12-producer-axis-claude-klabauter-engine-half.yaml
+Spec backlink: state/sizings/2026-08-12-producer-axis-agent-klabauter-engine-half.yaml
 Spec backlink (cross-repo contract): coordinator-content-repo
     docs/plans/2026-08-12-producer-axis-on-the-baton-contract.md
 
@@ -102,6 +102,7 @@ def test_both_creation_doors_emit_machine_minted(tmp_path, monkeypatch):
         session_core, "sessions_dir", lambda cwd=None: str(tmp_path / HUB_NAME)
     )
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
 
@@ -166,6 +167,7 @@ def test_unresolvable_session_id_resolves_to_none_not_unresolved(monkeypatch, tm
         session_core, "sessions_dir", lambda cwd=None: str(tmp_path / HUB_NAME)
     )
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
 

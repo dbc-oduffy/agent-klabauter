@@ -6,10 +6,10 @@ orchestration, direct-import Python port of coordinator-archive-stamp.sh
 Purpose: the single authorized-writer family for claimed/shipped handoff frontmatter,
 cross-repo memo lifecycle frontmatter, and plan-implemented stamping. Each public
 function here is a thin orchestration wrapper — SHA/session-id resolution, JSON param
-building, ownership-liveness gating — over ALREADY-NATIVE claude-klabauter ops
+building, ownership-liveness gating — over ALREADY-NATIVE agent-klabauter ops
 (handoff.stamp, handoff.transition, memo.transition, session.record_pickup). Unlike the
 bash oracle, this module calls those op handlers DIRECTLY IN-PROCESS (no cc_invoke
-subprocess hop, no strangler-facade legacy fallback) — this module IS the claude-klabauter engine,
+subprocess hop, no strangler-facade legacy fallback) — this module IS the agent-klabauter engine,
 so the "route to native or fall back to legacy node CLI" State-1/2/3 distinction the
 bash oracle carried is now moot: there is no legacy path to fall back to.
 

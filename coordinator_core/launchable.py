@@ -51,7 +51,7 @@ Negative-spec:
       extension map exactly as before.
     - **Never returns a shell-interpreter prefix.** A ``.sh``/``.bash`` target or a
       bash/sh-shebanged file resolves to its bare path; on Windows the loud
-      WinError 193 is the caller's. Claude-klabauter launches no shell script.
+      WinError 193 is the caller's. Agent-klabauter launches no shell script.
     - Does NOT validate that the interpreter exists, that the script exists, or that
       the script is executable. It is a pure argv-shape function -- callers keep their
       own existence checks and their own error reporting.

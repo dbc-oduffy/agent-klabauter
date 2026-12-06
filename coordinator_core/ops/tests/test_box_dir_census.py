@@ -70,7 +70,7 @@ def test_live_owner_reads_true_and_kept_follows_the_keep_set(tmp_path):
     owner_mark.write_mark(root / "mine", "pid", os.getpid())
 
     out = _census(
-        [bdc.Root("warp", root, repo="claude-klabauter")],
+        [bdc.Root("warp", root, repo="agent-klabauter")],
         alive=lambda mark: True if mark else None,
         keep=lambda p: Path(p).name == "publish",
     )
@@ -78,7 +78,7 @@ def test_live_owner_reads_true_and_kept_follows_the_keep_set(tmp_path):
 
     assert rows["mine"]["live"] is True and rows["mine"]["kept"] is False
     assert rows["publish"]["live"] is None and rows["publish"]["kept"] is True
-    assert rows["publish"]["owner_repo"] == "claude-klabauter"
+    assert rows["publish"]["owner_repo"] == "agent-klabauter"
 
 
 def test_warm_hit_walks_nothing_below_an_unchanged_mtime(tmp_path, monkeypatch):
@@ -167,7 +167,7 @@ def test_the_cache_drops_dirs_that_left_the_enumeration(tmp_path):
 
 
 def test_default_keep_set_marks_members_their_descendants_and_ancestors_only(tmp_path, monkeypatch):
-    member = tmp_path / "fleet" / "claude-klabauter-publish-engine"
+    member = tmp_path / "fleet" / "agent-klabauter-publish-engine"
     for p in (member, member / "inner", tmp_path / "fleet" / "other", tmp_path / "unrelated"):
         p.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(owner_mark, "keep_paths", lambda: {"publish-engine": [member]})

@@ -257,6 +257,7 @@ def test_alias_rows_of_one_host_collapse_to_the_freshest(tmp_path, monkeypatch):
 
 def test_gather_on_the_raw_registry_samples_the_local_box_once(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
+    monkeypatch.setattr(fl.socket, "gethostname", lambda: "machine-a")
     local = box_registry.local_box_id(home)
     _reg(home, "machine-a", str(home), "u@machine-a.local", 5)
     samples = []
@@ -353,6 +354,7 @@ def _specs(home, **data):
 
 def test_known_boxes_adds_each_box_specs_peer_once_and_folds_the_local_box(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
+    monkeypatch.setattr(fl.socket, "gethostname", lambda: "machine-a")
     local = box_registry.local_box_id(home)
     _reg(home, "machine-a", str(home), "u@machine-a.local", 5)
     _reg(home, "Mac-mini", "/far/root", "u@Mac-mini.local", 4)
@@ -422,6 +424,22 @@ def test_a_relay_key_box_reads_its_own_maxima_over_the_specs_route(tmp_path, mon
     assert row["cores"] == 18 and row["ram_total_mb"] == 64 * 1024 and row["ram_free_mb"] == 39.5 * 1024
     assert row["gpus"][0]["name"] == "Apple M5 Pro" and row["maxima_source"] == "relay_specs"
     assert row["sampled_at"] == MAC_EPOCH and row["jobs"] is None
+
+
+def test_a_relay_reply_carries_a_macs_load_and_top_cpu_into_the_row(tmp_path, monkeypatch):
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(MAC_REC)])
+    top = [{"pid": 41, "comm": "ffmpeg", "pcpu": 380.0, "session": "s1", "repo": "x"}]
+    reply = {**MAC_SPECS, "os": "Darwin", "cpu_pct": 97.5, "load5": 23.4, "top_cpu": top}
+    row = _gather_far(MAC_REC, tmp_path, specs=_relay_specs(reply))["Mac-mini"]
+    assert (row["os"], row["cpu_pct"], row["load5"], row["cores"]) == ("Darwin", 97.5, 23.4, 18)
+    assert row["top_cpu"] == top
+
+
+def test_an_old_relay_reply_without_load_keys_gives_none(tmp_path, monkeypatch):
+    monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [dict(MAC_REC)])
+    row = _gather_far(MAC_REC, tmp_path, specs=_relay_specs(MAC_SPECS))["Mac-mini"]
+    assert row["state"] == "ok"
+    assert row["cpu_pct"] is None and row["load5"] is None and row["top_cpu"] is None
 
 
 def test_a_relay_reply_naming_another_box_is_an_error_row_never_its_maxima(tmp_path, monkeypatch):

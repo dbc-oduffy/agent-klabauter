@@ -655,12 +655,12 @@ def test_lookup_value_shape_is_byte_compatible_plain_dict_of_lists(tmp_path: Pat
 def test_lookup_recorded_name_carries_name_for_claimant(tmp_path: Path) -> None:
     base = str(tmp_path)
     _session_touched_named(
-        base, "sess-a", [(_touch_line("T", "foo.py"), "claude-klabauter-57")]
+        base, "sess-a", [(_touch_line("T", "foo.py"), "agent-klabauter-57")]
     )
 
     result = claim_index.lookup(["foo.py"], sessions_dir=base)
 
-    assert result.recorded_name["foo.py"] == {"sess-a": "claude-klabauter-57"}
+    assert result.recorded_name["foo.py"] == {"sess-a": "agent-klabauter-57"}
 
 
 def test_lookup_recorded_name_absent_when_event_carries_no_name(tmp_path: Path) -> None:
@@ -676,7 +676,7 @@ def test_lookup_recorded_name_absent_when_event_carries_no_name(tmp_path: Path) 
 def test_lookup_recorded_name_absent_for_unclaimed_path(tmp_path: Path) -> None:
     base = str(tmp_path)
     _session_touched_named(
-        base, "sess-a", [(_touch_line("T", "foo.py"), "claude-klabauter-57")]
+        base, "sess-a", [(_touch_line("T", "foo.py"), "agent-klabauter-57")]
     )
 
     result = claim_index.lookup(["never/touched.py"], sessions_dir=base)
@@ -690,7 +690,7 @@ def test_lookup_recorded_name_removed_on_release(tmp_path: Path) -> None:
         base,
         "sess-a",
         [
-            (_touch_line("T", "foo.py", when="2026-08-13T10:00:00.000000Z"), "claude-klabauter-57"),
+            (_touch_line("T", "foo.py", when="2026-08-13T10:00:00.000000Z"), "agent-klabauter-57"),
             (_touch_line("R", "foo.py", when="2026-08-13T10:00:05.000000Z"), None),
         ],
     )
@@ -707,16 +707,16 @@ def test_lookup_recorded_name_survives_reclaim_after_release_by_new_name(tmp_pat
         base,
         "sess-a",
         [
-            (_touch_line("T", "foo.py", when="2026-08-13T10:00:00.000000Z"), "claude-klabauter-57"),
+            (_touch_line("T", "foo.py", when="2026-08-13T10:00:00.000000Z"), "agent-klabauter-57"),
             (_touch_line("R", "foo.py", when="2026-08-13T10:00:05.000000Z"), None),
-            (_touch_line("T", "foo.py", when="2026-08-13T10:00:10.000000Z"), "claude-klabauter-99"),
+            (_touch_line("T", "foo.py", when="2026-08-13T10:00:10.000000Z"), "agent-klabauter-99"),
         ],
     )
 
     result = claim_index.lookup(["foo.py"], sessions_dir=base)
 
     assert result["foo.py"] == ["sess-a"]
-    assert result.recorded_name["foo.py"] == {"sess-a": "claude-klabauter-99"}
+    assert result.recorded_name["foo.py"] == {"sess-a": "agent-klabauter-99"}
 
 
 def test_lookup_recorded_name_no_extra_io_no_git_spawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -730,12 +730,12 @@ def test_lookup_recorded_name_no_extra_io_no_git_spawn(tmp_path: Path, monkeypat
 
     base = str(tmp_path)
     _session_touched_named(
-        base, "sess-a", [(_touch_line("T", "foo.py"), "claude-klabauter-57")]
+        base, "sess-a", [(_touch_line("T", "foo.py"), "agent-klabauter-57")]
     )
 
     result = claim_index.lookup(["foo.py"], sessions_dir=base)
 
-    assert result.recorded_name["foo.py"] == {"sess-a": "claude-klabauter-57"}
+    assert result.recorded_name["foo.py"] == {"sess-a": "agent-klabauter-57"}
 
 
 if __name__ == "__main__":

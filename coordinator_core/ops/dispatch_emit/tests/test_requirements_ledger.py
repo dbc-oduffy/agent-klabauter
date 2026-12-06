@@ -389,15 +389,16 @@ def test_withheld_by_naming_no_gated_chunk_fails(run, gated):
     ]
 
 
-def test_withheld_by_a_mended_chunk_fails_as_not_withheld_never_as_a_phantom_gate(run):
-    """0db00a: a remnant pass repaired C1's recovery block, so C1 left the gate set while the verdict still
-    named it; the refusal must say the row is not withheld, not that C1 is no gated chunk."""
-    verdict = _verdict(("R1", "met"), ("R2", "not_met", {"withheld_by": "C1"}), ("R3", "met"))
-    out = rl.judge(_ledger(run), verdict, gated=[], mended={"C1"})
-    assert not out["pass"] and out["open"] == []
-    (failure,) = out["failures"]
-    assert failure["id"] == "R2" and "names no gated chunk" not in failure["reason"]
-    assert "repaired by a later remnant pass" in failure["reason"]
+def test_mended_still_withholding_names_only_chunks_a_not_met_row_still_cites():
+    verdict = _verdict(
+        ("R1", "met", {"withheld_by": "C2"}), ("R2", "not_met", {"withheld_by": "C1"}), ("R3", "not_met"),
+    )
+    assert rl.mended_still_withholding({"C1", "C2", "C3"}, verdict) == {"C1"}
+    assert rl.mended_still_withholding(set(), verdict) == set()
+    assert rl.mended_still_withholding({"C1"}, None) == set()
+    assert rl.mended_still_withholding({"C1"}, _verdict(("R1", "met"))) == set()
+    listed = _verdict(("R1", "not_met", {"withheld_by": ["C1"]}), ("R2", "not_met", {"withheld_by": {"C1": 1}}))
+    assert rl.mended_still_withholding({"C1"}, listed) == set()
 
 
 def test_an_essential_not_met_row_still_fails_beside_a_withheld_one(run):
@@ -597,7 +598,7 @@ def test_annotated_root_read_entry_names_the_owed_root(run, tmp_path):
 
 
 def test_cockpit_r1_shape_gated_withheld_with_annotated_klabauter_root(run):
-    owed = "E:/claude-klabauter"  # abs-path-ok: fixture data reproducing the reported verdict
+    owed = "E:/agent-klabauter"  # abs-path-ok: fixture data reproducing the reported verdict
     verdict = _verdict(
         ("R1", "not_met", {"withheld_by": "C2", "root_read": [owed + " (engine repo, owed)"]}),
         ("R2", "met"), ("R3", "met"),
@@ -786,3 +787,50 @@ def test_revise_of_a_run_halted_for_another_cause_is_not_refused_as_failed(run):
     _halt(d, "refusal", sizing_rel=REL)
     out = _revise(repo, verbatim="a later word")
     assert "failed (halted" not in str(out.get("error", ""))
+
+
+def _revise_by_sizing(root, **params):
+    return rl._handler(params, repo_root=root)
+
+
+def _halt_indexed(d):
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    halted_run.write_halt_marker(d, halted="refusal", sizing_rel=REL)
+
+
+def test_revise_by_sizing_resolves_the_halted_run(run):
+    repo, d = run
+    _halt_indexed(d)
+    out = _revise_by_sizing(repo, sizing=REL, verbatim="a word sent by sizing")
+    assert out["ok"] is True and out["run_id"] == RUN and out["sizing"] == REL
+    assert _rows(repo)[-1]["source_text"] == "a word sent by sizing"
+
+
+def test_revise_by_sizing_with_no_halted_run_refuses_by_name(run):
+    repo, _d = run
+    out = _revise_by_sizing(repo, sizing=REL, verbatim="a word")
+    assert "no halted run for sizing" in out["error"] and REL in out["error"]
+
+
+def test_revise_by_sizing_with_run_id_refuses(run):
+    repo, d = run
+    _halt_indexed(d)
+    out = _revise_by_sizing(repo, sizing=REL, run_id=RUN, verbatim="a word")
+    assert "`run_id` or `sizing`" in out["error"]
+
+
+def test_revise_by_sizing_refuses_an_ambiguous_sizing_naming_the_runs(run, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    repo, d = run
+    other = "ask-20261013T000100-def456"
+    _halt_indexed(d)
+
+    def _ambiguous(*_a, **_k):
+        raise halted_run.AmbiguousHaltedRuns(REL, (RUN, other))
+
+    monkeypatch.setattr(halted_run, "halted_run_to_resume", _ambiguous)
+    out = _revise_by_sizing(repo, sizing=REL, verbatim="a word")
+    assert RUN in out["error"] and other in out["error"] and "pass `run_id`" in out["error"]
+    assert len(_rows(repo)) == 3

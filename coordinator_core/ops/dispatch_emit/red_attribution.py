@@ -4,8 +4,70 @@ reverify so the two never diverge. Pure text matching over captured output; no s
 
 from __future__ import annotations
 
+import ast
 import re
-from typing import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping, Optional, Sequence
+
+KIND_OWN = "own"
+KIND_FOREIGN = "foreign"
+KIND_FOREIGN_LIVE_EDITED = "foreign-live-edited"
+
+
+@dataclass(frozen=True)
+class RedAttribution:
+    """Who a red belongs to: ``kind`` is ``own`` (the node's file or the code under it is in the run's
+    writes), ``foreign-live-edited`` (the test file is uncommitted in another live run's footprint;
+    ``holder_run`` names it) or ``foreign``. Every kind is the run's to fix; the kind only picks
+    retest-first and wait-for-holder."""
+
+    kind: str
+    holder_run: Optional[str] = None
+
+
+def _imported_paths(root: Path, test_rel: str) -> set[str]:
+    """Repo-relative ``.py`` paths a test file imports (``import a.b`` / ``from a.b import c``) that exist under ``root``."""
+    try:
+        tree = ast.parse((Path(root) / test_rel).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return set()
+    mods: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            mods.update(a.name for a in n.names)
+        elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+            mods.add(n.module)
+            mods.update(f"{n.module}.{a.name}" for a in n.names)
+    out: set[str] = set()
+    for m in mods:
+        rel = m.replace(".", "/")
+        for cand in (f"{rel}.py", f"{rel}/__init__.py"):
+            if (Path(root) / cand).is_file():
+                out.add(cand)
+    return out
+
+
+def attribute(root: Path, run_id: str, node_id: str, run_writes: Sequence[str]) -> RedAttribution:
+    """Attribute the failing ``node_id`` for ``run_id``: ``own`` when its test file, or a module that file
+    imports, is in ``run_writes`` (a directory entry covers what is under it); else ``foreign-live-edited``
+    when ``co_tenant_owner.owner_of`` names another live run holding the test file uncommitted (a halted or
+    ended holder is not live); else ``foreign``. Reads only; spawns nothing beyond ``owner_of``'s reads."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    writes = [w.rstrip("/") for w in _posix(run_writes)]
+    test_rel = node_id.replace("\\", "/").split("::")[0]
+
+    def _covered(path: str) -> bool:
+        return any(path == w or path.startswith(w + "/") for w in writes)
+
+    if test_rel and (_covered(test_rel) or any(_covered(p) for p in _imported_paths(root, test_rel))):
+        return RedAttribution(KIND_OWN)
+    if test_rel:
+        holder = co_tenant_owner.owner_of(Path(root), test_rel, exclude_run_id=run_id).get("run_id")
+        if holder:
+            return RedAttribution(KIND_FOREIGN_LIVE_EDITED, holder)
+    return RedAttribution(KIND_FOREIGN)
 
 
 def _posix(paths: Sequence[str]) -> list[str]:

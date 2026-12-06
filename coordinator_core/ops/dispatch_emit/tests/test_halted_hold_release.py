@@ -500,7 +500,7 @@ def test_corrupt_marker_halted_run_landed_refuses_with_reason(tmp_path: Path) ->
     h = _rid("ask", 300, "aaaaaa")
     _run(root, h)
     _corrupt(root, h)
-    out = halted_run_landed._handler({"run_id": h, "sha": "abc1234"}, root)
+    out = halted_run_landed._handler({"run_id": h, "sha": "a" * 40}, root)
     assert out["ok"] is False
     assert f"unreadable-halt-record:{h}" in out["error"]
     assert "never ran" not in out["error"]

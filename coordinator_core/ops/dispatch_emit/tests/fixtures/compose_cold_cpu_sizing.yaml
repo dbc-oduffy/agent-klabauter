@@ -1,0 +1,222 @@
+deliverable_id: dlv-claim-state-desync-across-branch-switch-d3a836
+schema: sizing-object
+intent: |
+  Claim state has two halves that desynchronize on a branch switch, and only one surface has been
+  repaired.
+
+  A handoff claim is recorded in two places:
+  - the claim ledger under `.git/coordinator-sessions/handoff-claims/<basename>/` — lives in the git
+    *directory*, therefore **branch-independent** and survives any checkout;
+  - its frontmatter mirror on the handoff file (`status: claimed` / `claimed_by` / `claimed_at`) — a
+    **tracked file**, therefore **branch-dependent**.
+
+  Switching branches reverts the frontmatter half to whatever that branch last recorded, while the
+  ledger half persists untouched. The two halves then disagree, silently, with no error anywhere.
+
+  Verified incident (2026-08-07, this repo — treat as established, do not re-derive):
+  - A session claimed `state/handoffs/2026-08-07-no-window-subprocess-primitive-fleet-offer.md`; the
+    claim was stamped in commit `11fe08d51` on branch `two-tier-engine-root`.
+  - A concurrent peer session moved the shared worktree to `main`, which never carried `11fe08d51`.
+    `git merge-base --is-ancestor 11fe08d51 HEAD` returns false.
+  - The on-disk handoff therefore read `status: open` / `deployment_state: ready_to_fire` with no
+    claim fields — byte-identical to its pre-claim state — while the ledger dir still held the claim.
+  - At execution-handoff time, `baton-assemble`'s `brief()` resolved the predecessor *from the ledger*
+    and armed `d6` (`handoff.supersede_predecessor`); `d6`'s DR-242 gate read the *frontmatter* half
+    and correctly declined with `predecessor-not-claimed-or-shipped`. The manual
+    `handoff-archive-transition supersede` verb refused for the same reason.
+  - Operational harm: a fully-worked baton was left `status: open` / `pickup_ready: true`, advertising
+    itself for pickup with an entire session's work already done. A peer could have claimed it and
+    redone everything.
+
+  What has already been fixed — do not re-scope this: commit `d3a97202e` fixed the supersede path
+  only: when the frontmatter gate fails, it now consults the predecessor-side ledger and, if a claim
+  is recorded there, re-stamps frontmatter through the existing single writer
+  (`handoff.transition verb=claim`) before superseding. DR-242 was deliberately not weakened.
+  Regression tests added and verified non-vacuous.
+
+  The unfixed surface — this is what you are sizing: at least three other consumers read the
+  branch-dependent frontmatter half and none consult the ledger — `/pickup`'s own idempotency /
+  competing-claim gate; `/workstream-complete`'s Detector A (the `claimed_by == my-session-id` scan
+  over `state/handoffs/`); `baton-drift-sweep`. Verify that list against disk yourself and extend or
+  correct it — it came from one agent's reading and may be incomplete or wrong.
+
+  Open questions the sizing should engage with (not answer definitively):
+  - Is the right shape (a) teach every consumer to consult the ledger, (b) make one reconcile
+    primitive every consumer routes through, (c) make the frontmatter half not branch-dependent at
+    all, or (d) something else?
+  - Does this generalize beyond handoff claims to other tracked-file state paired with `.git`-dir
+    state (plan claims, memo claims, review claims)?
+  - Is any of this coordinator-content-repo's surface rather than agent-klabauter's?
+  - Standing constraint: concurrent sessions share one worktree and branch switches are a normal,
+    PM-sanctioned event — "stop switching branches" is not an available remedy.
+
+appetite: large
+estimate:
+  tshirt: M
+  provisional: true
+route: plan
+detents:
+  - appetite_conform
+fork: raise_appetite
+xl_exit: null
+status: sized
+
+superseded_note: |
+  RE-SIZED 2026-08-07. Prior routing: estimate XL, route shape, detents
+  [route_boundary_crossed, appetite_exceeded, scope_boundary_acknowledged].
+  Probe signal: collapse. Assembler narration: "Resolved tshirt M (probe collapsed from L)
+  against appetite=large -> route=plan." Evidence:
+  docs/research/2026-08-07-claim-state-desync-across-branch-switch-factfind.md
+
+  WHY THE SHAPE ROUTE DISSOLVED:
+    Both bases for `route: shape` were discharged by executed fact-finding, not by preference.
+
+    Condition (b) — "well-trodden space, ask wants a step-change" — no longer holds. It held while
+    shape (c) (make the frontmatter half non-branch-dependent) was live, because (c) changes what
+    work-state IS. (c) is now closed on cost: it requires editing
+    `coordinator_core/frontmatter/schemas/handoff.schema.json` v6.1.0, a vendored copy of DoE's
+    canonical schema carrying a conditional-required `allOf` rule — MAJOR by that file's own
+    `x-bump-note`, HOLDING unconditionally, DR-097 notification duty, 7-repo corpus sweep, plus
+    doctrinal collisions with DR-274 and DR-247. What remains is an INCREMENT on existing
+    substrate: generalize `baton_assemble/apply.py::_reconcile_claim_from_ledger` (which already
+    implements this remedy for one call path), add a leg to an existing op, add a detection bucket.
+
+    The `appetite_exceeded` detent dissolved on the PM's `large` ruling (see pm_resolution).
+
+    The estimate fell XL -> M rather than XL -> L because the class-generic pass the XL assumed
+    turned out to be impossible, not merely deferrable: memo and plan claims have no frontmatter
+    mirror to revert, so there is nothing there to fix. Appetite was NOT an input to this read —
+    the large budget would equally have accommodated the XL.
+
+  SCOPE REMOVED BY THE RE-SIZE:
+    - Class-generic fix across handoff/plan/memo claims — no plan or memo frontmatter claim
+      writer exists, so the defect is structurally handoff-only.
+    - Shape (c) frontmatter untracking — closed on 7-repo bilateral schema cost.
+
+pm_resolution:
+  decided_on: "2026-08-07"
+  appetite_fork: |
+    PM ruled raise_appetite over cut_to_fit, dissolving the appetite_exceeded detent. Recorded in
+    `fork`. Note the stated rationale did not survive the fact-find: the EM recommended raising to
+    buy the class-generic fix in one pass, and that fix turned out not to exist. The large budget
+    still stands and is still earned — by the 30-site accessor migration, not by class generality.
+  shape_vs_plan: |
+    PM declined the shape room up front ("I don't know that it needs a shaping, that might
+    dissolve after you fact-find") and authorized fact-finding first. The prediction held: both
+    shape-entry conditions were discharged by evidence and the assembler re-resolved to `plan`.
+  ownership_boundary: |
+    Not escalated. docs/reference/boundary-and-data-planes.md records coordinator/bin/cross-repo-memo
+    as agent-klabauter-owned since the 8a28a6ca executable-surface adoption — precedent, not a blanket
+    ruling, but enough to start without a cross-repo memo. The bin-side claim readers
+    (wsc-session-disposition.py et al.) are in scope as agent-klabauter surfaces.
+
+premise:
+  provenance: executed
+  evidence: |
+    TWO independently executed premises, both cited inline rather than spun into a spike record.
+
+    (1) The incident itself was executed, not read — supplied to this sizing as established fact and
+    consistent with disk. Executed artifacts: commit `11fe08d51` (claim stamp on branch
+    `two-tier-engine-root`); `git merge-base --is-ancestor 11fe08d51 HEAD` returning false on `main`;
+    `baton-assemble` d6 declining with `predecessor-not-claimed-or-shipped`; the manual
+    `handoff-archive-transition supersede` verb refusing identically; the residual handoff left
+    `status: open` / `pickup_ready: true`. Repair already landed as `d3a97202e` (supersede path only).
+
+    (2) The consumer-surface claim in the ask was NOT taken on trust — it was re-derived by executed
+    greps against this worktree on 2026-08-07, and the ask's list turned out to be both an
+    undercount and wrong in one particular. Commands run and what they returned:
+
+      grep -rln 'claimed_by' coordinator_core --include=*.py | grep -v '/tests/\|test_' | wc -l
+        -> 34 non-test modules.
+      grep -rln 'claimed_by\|status: claimed' coordinator/bin/*.py
+        -> 4 scripts: wsc-session-disposition.py, reap-orphaned-in-flight-handoffs.py,
+           day-coverage-sweep.py, assert-no-terminal-plans-in-live.py.
+      grep -n '^def ' coordinator_core/session/claims.py
+        -> the ledger API: claim_artifact / claim_handoff / claim_memo / claim_plan over one
+           `_claim_base`, plus release_artifact, clear_claim_if_dead,
+           reconcile_dead_handoff_claim_frontmatter (claims.py:792), list_claims_by_session,
+           my_agent_touched, self_claim.
+      grep -n 'claim\|competing\|idempot' coordinator_core/pickup_assemble/__init__.py
+        -> `compute_claim_gate` (pickup_assemble/__init__.py, ~line 3081) reads
+           `repo_root/.git/coordinator-sessions/<class>-claims/<basename>` — the LEDGER — and
+           `compute_claim_grant` resolves the competing-claim verdict off the same dir plus
+           `session.liveness`. This CONTRADICTS the ask's first bullet.
+      sed -n '460,499p' coordinator_core/ops/baton_drift_sweep.py
+        -> confirms baton_drift_sweep buckets off `claimed_or_shipped_at_path(path)` and
+           `meta.get("claimed_by") or meta.get("consumed_by")` — frontmatter only, ledger never
+           consulted. The ask's third bullet is CONFIRMED.
+      sed -n '405,440p' coordinator_core/workstream_complete/__init__.py
+        -> Detector A is not implemented in coordinator_core at all: `SessionShapeGate` documents it
+           as "`wsc-session-disposition.py`'s OWN unanchored local-scan detector set
+           (state/handoffs/, `(claimed_by|consumed_by):\s*<sid>`)". The implementation lives in
+           coordinator/bin/wsc-session-disposition.py, deployed to
+           ~/.coordinator-claude-settings/bin/wsc-session-disposition. The ask's second bullet is
+           CONFIRMED as frontmatter-only, but sits on a different plane than assumed.
+
+scout_evidence:
+  - "CONSUMER SURFACE IS AN UNDERCOUNT: 34 non-test modules under coordinator_core/ reference the frontmatter claim mirror (`claimed_by`), plus 4 scripts under coordinator/bin/. Not all 34 are claim-GATE readers (many are emit/validate/migrate paths), but the triage of which of the 34 are decision-bearing has not been done and is itself a chunk of the work. The ask's 3-consumer list is a floor, not the set."
+  - "CORRECTION TO THE ASK, bullet 1: `/pickup`'s competing-claim gate is LEDGER-based, not frontmatter-based. `coordinator_core/pickup_assemble/__init__.py` `compute_claim_gate` / `compute_claim_grant` read `.git/coordinator-sessions/<class>-claims/<basename>` and `session.liveness`, never frontmatter, and `apply.py:_resolve_claim_grant` re-resolves fresh before mutating. Pickup DOES read frontmatter `status` separately (e.g. the `status in {active, consumed, open, claimed}` readiness branch), so on the incident's facts pickup desyncs in the OPPOSITE direction from the one the ask predicts: the ledger gate would correctly report the claim while the frontmatter-driven readiness advertises the baton as open. That inverted failure mode is the one that produced the actual operational harm and it is NOT what a naive 'teach pickup to read the ledger' fix addresses."
+  - "CONFIRMED, bullet 3: `coordinator_core/ops/baton_drift_sweep.py` buckets purely off frontmatter — `claimed_or_shipped_at_path(path)` and `meta.get('claimed_by') or meta.get('consumed_by')` — with no ledger consultation anywhere in the module."
+  - "CONFIRMED BUT CROSS-PLANE, bullet 2: `/workstream-complete`'s Detector A is not in coordinator_core. `workstream_complete/__init__.py`'s `SessionShapeGate` docstring names `wsc-session-disposition.py` as the owner of the unanchored `(claimed_by|consumed_by):\\s*<sid>` scan over state/handoffs/. The implementation is `coordinator/bin/wsc-session-disposition.py`, deployed to the settings-home bin. Any fix here is a bin-script fix, not an engine-op fix."
+  - "SHAPE (b) HAS EXISTING MACHINERY, NOT GREENFIELD: a ledger->frontmatter reconciler already exists as `coordinator_core/session/claims.py::reconcile_dead_handoff_claim_frontmatter` (claims.py:792) — but it is scoped to the DEAD-holder case (reaper path, per archive/specs/2026-08/2026-08-05-reaper-preserves-closure-evidence.md), which is the opposite polarity from the branch-switch case (holder alive, ledger right, frontmatter reverted). `coordinator_core/ops/normalize_claimed_frontmatter.py` is a second existing frontmatter-stamping surface. `coordinator_core/ops/handoff_reconcile.py` (2118 lines, the `handoff.reconcile_open` op, name RATIFIED by DoE 2026-07-13) is the existing per-handoff reconcile orchestrator and the most plausible host for a branch-switch leg. Shape (b) is therefore an extension of three existing surfaces, and the design question is which one owns it rather than whether to build one."
+  - "FALSIFIED 2026-08-07 by the fact-find — retained as the record of a wrong probe read. The
+     ledger side is class-generic but the frontmatter side has NO plan or memo writer at all, so
+     there is no unexercised defect in those classes. See the RE-SIZE entries below. Original text:
+     GENERALIZES BY CONSTRUCTION: `session/claims.py` exposes `claim_handoff`, `claim_memo`, and `claim_plan` over a single `_claim_base(class_, baton_repo_root, cwd)` — one ledger shape, three artifact classes, all mirrored into tracked frontmatter. Handoff claims are the instance that bit; plan claims and memo claims are the same defect unexercised. `pickup_assemble.compute_claim_gate` already takes `class_` as a parameter, so the ledger side is already class-generic and the frontmatter side is not."
+  - "TWO PLANES, so the ownership question in the ask has a concrete answer shape: the ledger, the ops, and the reconcile primitives are agent-klabauter (`coordinator_core/`); Detector A and 3 other frontmatter-claim readers are `coordinator/bin/` scripts deployed to `~/.coordinator-claude-settings/bin/`. Whether `coordinator/bin/` in agent-klabauter's tree is agent-klabauter-owned or DoE-owned was NOT resolved by this probe and is the load-bearing unknown for scoping — see surfaced_to_pm."
+  - "SUPERSEDED 2026-08-07 by the fact-find — the step-change half of this no longer holds once
+     shape (c) is closed on cost; what remains is an increment. The well-trodden half stands and its
+     DR constraints are live. Original text:
+     SPACE IS RECENTLY WELL-TRODDEN, which is what promoted this to `shape` over `plan`: DR-084 (claimed_by/consumed_by vocabulary migration, still in transitional dual-read across coverage.py, resolver.py, boot_sweep.py, completion_ops.py), DR-242 (the claimed-or-shipped predicate), DR-096 (`stamp_shipped_in` as sole writer of the shipped_in grammar, which collapsed four independent writers), and archive/specs/2026-08/2026-08-05-reaper-preserves-closure-evidence.md all rework this exact machinery within the last month. Shapes (b) and (c) are step-changes to that substrate, not increments on it."
+
+  # --- RE-SIZE probe, 2026-08-07. Four executed read-only sweeps against this worktree.
+  # Full record: docs/research/2026-08-07-claim-state-desync-across-branch-switch-factfind.md
+
+  - "SHAPE (c) CLOSED ON COST, not preference: removing tracked claim frontmatter requires editing `coordinator_core/frontmatter/schemas/handoff.schema.json` v6.1.0, a vendored copy of DoE's canonical schema carrying a conditional-required `allOf` rule (`status: claimed` + `claimed_at` => `claimed_by`). MAJOR by its own `x-bump-note` (enum narrowing + rule deletion): HOLDING unconditionally, DR-097 push-side notification duty, pre-flight corpus sweep across all 7 coordinator repos. Doctrinal collisions with DR-274 (possession replaces authorship as the handoff identity axis) and DR-247 (bounded body-write carve-out gated on a readable `status: claimed`). The cockpit-schema hazard the prior probe cited is a FALSE ALARM: `HandoffSummary.claimed_by`/`claimed_at` are wire-record fields, and re-pointing `ops/emit/sections/handoffs.py` from `fm.get(...)` to the ledger changes zero emitted bytes."
+  - "CLASS-GENERIC PREMISE WAS WRONG. All four frontmatter writers of `status: claimed`/`claimed_by` in coordinator_core are handoff-scoped: `handoff_transition._claim` (the single writer), `handoff_transition._supersede`, `handoff_archive_transition` (supersede mode), `normalize_claimed_frontmatter.normalize_one`. `clear_claim_if_dead` guards its frontmatter reconcile with `if class_ == handoff:` and has no memo or plan branch. Memo and plan claims have NO mirror to revert — the defect is structurally handoff-only."
+  - "CONSUMER SURFACE IS 30 DECISION-BEARING FRONTMATTER-ONLY READERS, not 3-4. Frontmatter is the DEFAULT claim oracle here; ledger-first exists at only four sites (`ops/ownership_index.build_ownership_index`, `session/claims.py` primitives, `baton_assemble._resolve_held_handoff_for_session`, `baton_assemble._reconcile_claim_from_ledger`). `ceremony/commit_gates._build_known_scope` and `ops/dirty_tree_gate._build_known_scope` are independent copies of the same predicate, so fixing one does not fix the other. CORRECTION: `coordinator/bin/assert-no-terminal-plans-in-live.py` is NOT a claim reader."
+  - "REPAIR HOST IS DETERMINED, NOT AN OPEN FORK. DR-212 sanctions exactly three ops to write `state/handoffs/*.md` frontmatter in place (`handoff.transition`, `handoff.stamp`, `handoff.normalize`), so a new leg must delegate to `handoff.transition verb=claim`. `ops/handoff_reconcile.py` is the only surface already built that way — both existing legs delegate, it runs at op-scope `common_dir` where the ledger lives, it already does the ledger probe in `_ancestor_liveness_blocked`, and branch-switch victims ALREADY land in its enumeration (they revert to `status: open`, so `_collect_open_handoffs` admits them and they fall through to an uninformative surfaced row). Rejected hosts: `reconcile_dead_handoff_claim_frontmatter` is the opposite polarity with deadness hard-encoded and no trigger for the alive case; `normalize_claimed_frontmatter` is not an op, sources from body markers, and already bypasses the RMW path; `baton_drift_sweep` is read-only by contract."
+  - "WORK IS AN INCREMENT, NOT A STEP-CHANGE — this is what dissolved shape-entry condition (b). `baton_assemble/apply.py::_reconcile_claim_from_ledger` already implements the reconcile-from-ledger remedy and documents this exact incident by commit sha, but is wired into one call path (d6 supersede). `ownership_index` is the reference ledger-authoritative posture; `archive_handoffs._is_terminal` shows the ledger-primary/frontmatter-fallback OR shape that survives the incident. DR-084 (one-way writer cutover, dual-tolerant reads), DR-242/DR-251 (reuse `claimed_or_shipped_at_path`, never re-derive) and DR-096 (`stamp_shipped_in` sole owner of the `shipped_in` grammar) are all satisfiable without new abstraction beyond the accessor."
+  - "SEPARATELY-SURFACED DEFECT, DELIBERATELY OUT OF THIS SCOPE: the ledger does not protect the baton either. `pickup_assemble.compute_claim_grant` denies only while the claiming session's PROCESS is live; after holder exit plus `CLAIM_STALE_AFTER_MINUTES` (30) it returns `granted-with-warning`, which is in `GRANTED_VERDICTS`, so `apply` dispatches. A lineage row can also grant outright, and it resolves lineage from the REVERTED frontmatter. Root cause: the ledger records `session_id` and `claimed_at` and no work-done evidence, so liveness stands in for progress. Needs its own sizing."
+
+surfaced_to_pm:
+  - item: >-
+      No appetite was stated in the ask. This sizing recorded `appetite: medium` as the neutral read,
+      which is what produced the `appetite_exceeded` detent against an XL estimate. If the PM's real
+      budget is `large`, the detent and the cut-vs-raise fork below both dissolve and the routing
+      question narrows to shape-vs-plan only. Confirm or correct the budget before treating the fork
+      as live.
+    why_not_decided: >-
+      Appetite is the PM's budget by definition and is never inferred from the work — inferring it is
+      exactly the appetite-moves-the-estimate failure the lobby guards against.
+  - item: >-
+      `appetite_exceeded` fork: cut_to_fit vs raise_appetite. cut_to_fit has a genuinely defensible
+      cut line — fix the handoff class only, leave plan/memo claims recorded as known-live defects —
+      because handoff claims are the only class with a demonstrated incident. raise_appetite buys the
+      class-generic fix in one pass, which is materially cheaper than three passes given the ledger
+      side is already class-generic.
+    why_not_decided: >-
+      A budget decision, not a correctness one. Both branches leave a correct system; they differ in
+      how many known-live latent defects ship unfixed and for how long.
+  - item: >-
+      Ownership boundary: is `coordinator/bin/` (in agent-klabauter's tree, deployed to
+      `~/.coordinator-claude-settings/bin/`) agent-klabauter's surface or coordinator-content-repo's? At least 4 of the
+      frontmatter-claim readers live there, including `wsc-session-disposition.py`, which IS Detector
+      A. If those scripts are DoE's, part of this work is a cross-repo memo rather than a agent-klabauter fix,
+      and the shape session must be scoped accordingly.
+    why_not_decided: >-
+      Another owner's surface is a named reason to surface rather than fix, and this probe did not
+      establish which plane owns those files. CLAUDE.md names coordinator-claude as the doctrine and
+      skills owner and agent-klabauter as the engine, but `coordinator/bin/` sits ambiguously across that line.
+  - item: >-
+      Shape (c) — "make the frontmatter half not branch-dependent at all" — is the only option that
+      removes the defect class rather than reconciling it, but it is a change to what work-state is,
+      not to how it is read: it would move claim state out of tracked files entirely, or make the
+      claim fields untracked, and every consumer, the cockpit schema
+      (`contract/cockpit_schema/entities/summaries.py` carries `claimed_by` as a D9 nullable-never-
+      optional field), and DoE's frozen schema emission are downstream of that. This is the single
+      biggest fork in the work and it is product-direction-weight, not an engineering call.
+    why_not_decided: >-
+      Changing what work-state IS, versus how it is read, is architectural direction with an external
+      consequence — the cockpit contract is a hard external dependency of DoE's release capability
+      per CLAUDE.md. Not an EM call, and specifically the thing the shape room exists to converge on.

@@ -71,6 +71,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import List, Optional, Sequence, TextIO
 
+from coordinator_core.git.git_state import published_stamp
 from coordinator_core.git.run import GitResult, LOCAL_PLUMBING_BUDGET_SECS, run_git
 from percolate.interrupted_op import (
     inspect_in_progress,
@@ -103,6 +104,7 @@ class RefreshResult:
     pending_abort: bool = False
     subsumed: tuple = ()
     refresh_head: Optional[str] = None
+    deferred_to_roll: bool = False
 
 
 def _git(repo_root: Path, args: List[str], *, remote: bool = False) -> GitResult:
@@ -385,20 +387,21 @@ def _no_upstream_base(
 def _subsumed_by_source(
     repo_root: Path, upstream: str, source_root: Optional[Path], source_ref: str
 ) -> Optional[List[str]]:
-    """The upstream-only commits' source stamps when every one is already in
-    `source_ref`'s history in `source_root`; `None` when any is not (or cannot be told)."""
+    """The upstream-only commits' shipped heads when every one carries a round-written stamp and
+    is already in `source_ref`'s history in `source_root`; `None` when any is not (or cannot be
+    told). A subject-only stamp is not one."""
     if source_root is None:
         return None
-    log = _git(repo_root, ["log", "--format=%s", "HEAD.." + upstream])
+    log = _git(repo_root, ["log", "--format=%x1e%B", "HEAD.." + upstream])
     if log.returncode != 0:
         return None
-    subjects = [line for line in log.stdout.splitlines() if line.strip()]
+    messages = [rec.strip() for rec in log.stdout.split("\x1e") if rec.strip()]
     stamps: List[str] = []
-    for subject in subjects:
-        match = _SOURCE_HEAD_STAMP.search(subject)
-        if match is None:
+    for message in messages:
+        published = published_stamp(message)
+        if published is None:
             return None
-        stamps.append(match.group(1))
+        stamps.append(published.shipped_head)
     if not stamps:
         return None
     for stamp in stamps:
@@ -411,7 +414,8 @@ def _subsumed_by_source(
 def _stamps_missing_from_source(
     repo_root: Path, upstream: str, source_root: Optional[Path], source_ref: str
 ) -> List[str]:
-    """Upstream-only `[source-head]` stamps the source ref in `source_root` does not contain.
+    """Upstream-only stamps the source ref in `source_root` does not contain: a round-written
+    stamp's shipped head, else a subject `[source-head]` stamp.
 
     TRAP: a fast-forward over a peer's publish is not safe on its own. The round
     then writes this source's whole surface over the peer's bytes, so a source
@@ -419,12 +423,22 @@ def _stamps_missing_from_source(
     """
     if source_root is None:
         return []
-    log = _git(repo_root, ["log", "--format=%s", "HEAD.." + upstream])
+    log = _git(repo_root, ["log", "--format=%x1e%B", "HEAD.." + upstream])
     if log.returncode != 0:
         return []
     missing: List[str] = []
-    for match in _SOURCE_HEAD_STAMP.finditer(log.stdout):
-        stamp = match.group(1)
+    for record in log.stdout.split("\x1e"):
+        message = record.strip()
+        if not message:
+            continue
+        published = published_stamp(message)
+        if published is not None:
+            stamp = published.shipped_head
+        else:
+            match = _SOURCE_HEAD_STAMP.search(message.split("\n", 1)[0])
+            if match is None:
+                continue
+            stamp = match.group(1)
         probe = _git(Path(source_root), ["merge-base", "--is-ancestor", stamp, source_ref])
         if probe.returncode != 0 and stamp not in missing:
             missing.append(stamp)
@@ -735,6 +749,11 @@ def fast_forward_dest(result: RefreshResult, *, out: TextIO, err: TextIO) -> Ref
     repo_root, branch, upstream = result.repo_root, result.branch, result.upstream
     ahead, behind = result.ahead, result.behind
 
+    if result.pending_abort or result.subsumed or behind:
+        refusal = live_engine_refusal(repo_root)
+        if refusal is not None:
+            return replace(result, ok=False, reason=refusal, deferred_to_roll=True)
+
     if result.pending_abort:
         refusal = _abort_own_peer_merge(repo_root, upstream, out=out)
         if refusal is not None:
@@ -842,6 +861,54 @@ def _handover_held(repo_root: Path) -> bool:
         return True
 
 
+DEFERRED_TO_ROLL = "deferred to roll"
+
+
+def _hold_live(repo_root: Path) -> bool:
+    """Whether a publish marker or handover-pending hold is positively read live; unreadable reads False."""
+    try:
+        from coordinator_core.warm import breadcrumb
+
+        return bool(
+            breadcrumb.publish_marker_held(breadcrumb.svc_dir(repo_root))
+            or breadcrumb.handover_pending_held(repo_root)
+        )
+    except Exception:  # noqa: BLE001 -- fail closed: an unreadable hold grants nothing
+        return False
+
+
+def live_engine_refusal(repo_root: Path) -> Optional[str]:
+    """The reason `repo_root` must not be fast-forwarded, or None when it may be.
+
+    None for a non-engine root, and for the running engine checkout while the
+    publish handover hold is positively live. A running engine is the clone this
+    interpreter runs from or one whose warm breadcrumb file exists. Spawns nothing.
+
+    TRAP: fails closed -- an unreadable breadcrumb or engine check reads as live,
+    and `_handover_held` is not reused because it reads an unreadable hold as held.
+    """
+    root = Path(repo_root)
+    cause = ""
+    try:
+        from coordinator_core.warm import breadcrumb
+        from coordinator_core.warm.engine_root import current_engine_clone, is_engine_root
+
+        if not is_engine_root(root):
+            return None
+        live = root.resolve() == current_engine_clone().resolve()
+        if not live:
+            live = breadcrumb.breadcrumb_path(root).exists()
+    except Exception as exc:  # noqa: BLE001 -- fail closed: treat as the live engine
+        live, cause = True, " (live check unreadable: {0})".format(exc)
+    if not live or _hold_live(root):
+        return None
+    return (
+        "{0} is the running engine checkout; fast-forward {1} (publish handover){2}. "
+        "Fix: run python3 coordinator/bin/publish.py, which holds the publish handover "
+        "and moves the engine".format(root, DEFERRED_TO_ROLL, cause)
+    )
+
+
 def _put_back(repo_root: Path, saved: "dict[str, Optional[bytes]]") -> None:
     """Atomically rewrite each saved path to its original bytes; best effort, never raises."""
     for rel, data in saved.items():
@@ -924,6 +991,9 @@ def fast_forward_consumer(repo_root: Path, *, ignore_dirty: Sequence[str] = ()) 
                 repo_root, branch, upstream, ahead, behind))
         if not behind:
             return result(True)
+        refusal = live_engine_refusal(repo_root)
+        if refusal is not None:
+            return replace(result(False, refusal), deferred_to_roll=True)
         saved: "dict[str, Optional[bytes]]" = {}
         if ignored_dirty:
             if _handover_held(repo_root):

@@ -52,6 +52,28 @@ def test_undeclared_is_none():
     assert em_owed_test_criterion([{"id": "A", "writes": ["a.cpp"]}], ["a.cpp"]) is None
 
 
+_EM_RUN_ROW = {"id": "T1", "em_run": True, "change_kind": "code-edit"}
+_DISCHARGED = {"T1": {"evidence": "22/22 UE automation tests passed", "recorded_at": "x"}}
+
+
+def test_em_discharged_row_with_evidence_is_owed_for_cpp_only():
+    got = em_owed_test_criterion([_EM_RUN_ROW], ["Source/A.cpp"], _DISCHARGED)
+    assert got == {"row": "T1", "kind": "em-discharged", "tests": []}
+
+
+def test_em_discharge_without_evidence_or_without_record_is_not_owed():
+    assert em_owed_test_criterion([_EM_RUN_ROW], ["Source/A.cpp"], {"T1": {"evidence": "  "}}) is None
+    assert em_owed_test_criterion([_EM_RUN_ROW], ["Source/A.cpp"], {"T1": {"text": "ran"}}) is None
+    assert em_owed_test_criterion([_EM_RUN_ROW], ["Source/A.cpp"], {}) is None
+    assert em_owed_test_criterion([_EM_RUN_ROW], ["Source/A.cpp"]) is None
+
+
+def test_em_discharge_never_exempts_a_python_write_or_a_non_em_row():
+    assert em_owed_test_criterion([_EM_RUN_ROW], ["Source/A.cpp", "x.py"], _DISCHARGED) is None
+    plain = {"id": "T1", "change_kind": "code-edit"}
+    assert em_owed_test_criterion([plain], ["Source/A.cpp"], _DISCHARGED) is None
+
+
 def _report(tmp_path, tests):
     p = tmp_path / "index.json"
     p.write_text(json.dumps({"tests": tests}), encoding="utf-8")

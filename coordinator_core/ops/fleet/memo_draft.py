@@ -4,14 +4,14 @@ coordinator_core.ops.fleet.memo_draft — memo.draft native UDS op handler.
 Purpose: Stage a NEW schema-valid outbox draft memo (status: draft) into the
 CALLING repo's own .coordinator-local/memo-outbox/ tree — a local, non-cross-tree write.
 Ported from the DoE cross-repo-memo CLI's `draft` verb per the 2026-07-17
-DR-210 Option-A boundary move (claude-klabauter owns receiver-resolution + compose/
+DR-210 Option-A boundary move (agent-klabauter owns receiver-resolution + compose/
 draft/list, not just send). UDS-only (no HTTP surface). Registered as
 "memo.draft" via @register_op; classification and _OP_KEY_SCOPE entry are
 wired in C7.
 
 Spec backlink:
     docs/plans/2026-07-21-memo-tool-rebuild-full-ownership.md § C5 (AC5)
-    DR-210: docs/decisions/DR-210-claude-klabauter-native-tooling-ownership-strangler.md
+    DR-210: docs/decisions/DR-210-agent-klabauter-native-tooling-ownership-strangler.md
         § Amendment 2026-07-21 (receiver-resolution + compose/draft/list move)
     Parity source: DoE coordinator/bin/cross-repo-memo.py _cmd_draft /
         _compose_outbox_frontmatter (~line 1900-2090); footgun #4 source:
@@ -278,8 +278,8 @@ def _validate_discharges(dry_run: bool, value: Any):
 
 
 _KNOWN_REPO_PREFIXES = (
-    "project-rag", "claude-klabauter", "coordinator-content-repo", "coordinator-claude",
-    "claude-klabauter",
+    "project-rag", "agent-klabauter", "coordinator-content-repo", "coordinator-claude",
+    "agent-klabauter",
 )
 
 @functools.lru_cache(maxsize=1)
@@ -362,7 +362,7 @@ def _classify_receiver_for_draft(to: str, dry_run: bool):
       - `str` — 2026-07-24 papercut fix (sibling-EM report): when `to` does
         NOT resolve as typed but `_memo_resolver.unique_nearest_receiver`
         finds EXACTLY ONE registered candidate within similarity cutoff (e.g.
-        'claude-klabauter-em' -> 'claude-klabauter-em'), that candidate is auto-accepted
+        'agent-klabauter-em' -> 'agent-klabauter-em'), that candidate is auto-accepted
         rather than rejected — the caller MUST substitute this string for the
         original `to` before proceeding (see `_memo_draft`'s call site). A
         one-line "resolved 'X' -> 'Y'" note belongs on stderr at the CLI

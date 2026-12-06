@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -49,6 +50,7 @@ def _repo(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     _git(root, "init", "-q")
+    _write(root, "coordinator.local.md", f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n')
     _write(root, "pkg/__init__.py", "")
     _write(root, "pkg/mod.py", "VALUE = 1\n")
     _write(root, "pkg/other.py", "OTHER = 2\n")
@@ -177,21 +179,21 @@ def test_a_symbol_only_in_a_peers_uncommitted_dirt_is_a_typed_co_tenant_dependen
 @pytest.mark.parametrize("change", ["add-registration", "remove-definition", "direct-import", "new-name", "clean-submodule"])
 def test_export_holds_a_dirty_parent_package_at_head_and_refuses_only_a_missing_name(tmp_path, change):
     root = _repo(tmp_path)
-    parent = "coordinator_core/ops/__init__.py"
-    importer = "coordinator_core/bug_blitz/contract.py"
+    parent = "fixture_core/ops/__init__.py"
+    importer = "fixture_core/bug_blitz/contract.py"
     committed = 'REGISTRATIONS = ("existing",)\n'
     _write(root, parent, committed)
-    _write(root, "coordinator_core/ops/_path_guard.py", "def safe_id(value):\n    return value\n")
+    _write(root, "fixture_core/ops/_path_guard.py", "def safe_id(value):\n    return value\n")
     _write(root, importer, "VALUE = None\n")
     test = "tests/test_contract.py"
-    _write(root, test, "from coordinator_core.bug_blitz.contract import safe_id\n\n"
+    _write(root, test, "from fixture_core.bug_blitz.contract import safe_id\n\n"
            "def test_safe_id():\n    assert safe_id('id') == 'id'\n")
     _commit(root, "package and importer")
     dirty = 'REGISTRATIONS = ("existing", "rulings.*", "group_em_fleet_capacity")\nNEW_ONLY = 1\n'
     _write(root, parent, "# registration removed\n" if change == "remove-definition" else dirty)
-    guard = "from coordinator_core.ops._path_guard import safe_id\n"
+    guard = "from fixture_core.ops._path_guard import safe_id\n"
     names = {"direct-import": "REGISTRATIONS", "new-name": "NEW_ONLY", "clean-submodule": "_path_guard"}
-    _write(root, importer, (f"from coordinator_core.ops import {names[change]}\n" if change in names else "") + guard)
+    _write(root, importer, (f"from fixture_core.ops import {names[change]}\n" if change in names else "") + guard)
     _manifest(root, [importer])
 
     if change == "new-name":

@@ -26,7 +26,7 @@ def _write_manifest(tmp_path: Path, data: dict) -> Path:
 def _base_manifest(**overrides) -> dict:
     manifest = {
         "agent_install_contract_version": 3,
-        "repo_id": "claude-klabauter",
+        "repo_id": "agent-klabauter",
         "direct_deps": [],
     }
     manifest.update(overrides)
@@ -36,7 +36,7 @@ def _base_manifest(**overrides) -> dict:
 _PLATFORM_KEY = "windows" if os.name == "nt" else "posix"
 
 
-def _stub_claude_klabauter_root(monkeypatch, repo_root: Path) -> None:
+def _stub_agent_klabauter_root(monkeypatch, repo_root: Path) -> None:
     monkeypatch.setattr(
         "coordinator_core.engine_root.coordinator_engine_root_with_class",
         lambda: (str(repo_root), "stub"),
@@ -66,7 +66,7 @@ def test_help_after_double_dash_is_forwarded_not_intercepted(tmp_path, monkeypat
         repo_root,
         _base_manifest(standalone_setup_script={_PLATFORM_KEY: "scripts/setup.py"}),
     )
-    _stub_claude_klabauter_root(monkeypatch, repo_root)
+    _stub_agent_klabauter_root(monkeypatch, repo_root)
 
     captured_cmd = {}
 
@@ -154,7 +154,7 @@ def test_check_only_uses_declared_flag_spelling(tmp_path, monkeypatch):
             }
         ),
     )
-    _stub_claude_klabauter_root(monkeypatch, repo_root)
+    _stub_agent_klabauter_root(monkeypatch, repo_root)
 
     captured_cmd = {}
 
@@ -180,7 +180,7 @@ def test_check_only_refuses_to_guess_when_no_flag_declared(tmp_path, monkeypatch
         repo_root,
         _base_manifest(standalone_setup_script={_PLATFORM_KEY: "scripts/setup.py"}),
     )
-    _stub_claude_klabauter_root(monkeypatch, repo_root)
+    _stub_agent_klabauter_root(monkeypatch, repo_root)
 
     def _boom(cmd, **kwargs):
         raise AssertionError("subprocess.call must not be reached when the flag is undeclared")
@@ -204,7 +204,7 @@ def _host_fixture(tmp_path, monkeypatch):
         repo_root,
         _base_manifest(standalone_setup_script={_PLATFORM_KEY: "scripts/setup.py"}),
     )
-    _stub_claude_klabauter_root(monkeypatch, repo_root)
+    _stub_agent_klabauter_root(monkeypatch, repo_root)
     captured = {}
 
     def _fake_call(cmd, **kwargs):
@@ -275,7 +275,7 @@ def test_host_composes_with_check_only_and_double_dash(tmp_path, monkeypatch):
             }
         ),
     )
-    _stub_claude_klabauter_root(monkeypatch, repo_root)
+    _stub_agent_klabauter_root(monkeypatch, repo_root)
     captured = {}
     monkeypatch.setattr(
         cie.subprocess, "call", lambda cmd, **kw: captured.setdefault("cmd", cmd) and 0
@@ -369,28 +369,31 @@ def test_validated_runtime_consent_runs_strict_leg_once(tmp_path, monkeypatch, a
     assert calls[1][1]["env"]["CLAUDE_PLUGIN_ROOT"] == str(tmp_path / "plugin")
 
 
-@pytest.mark.parametrize("value", [None, False, "true", 1])
-def test_runtime_selection_requires_literal_true_consent(monkeypatch, value):
+@pytest.mark.parametrize("value", [None, "true", 1])
+def test_runtime_selection_refuses_a_non_boolean_consent(monkeypatch, value):
     monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("must not spawn"))
     with pytest.raises(ValueError, match="consent.codex_runtime"):
         cie._runtime_selection(Path(__file__).resolve().parents[2], json.dumps({
             "codex_runtime": "enrol", "consent": {"codex_runtime": value}}))
 
 
+@pytest.mark.parametrize("consent,expected", [(None, True), ({}, True), ({"codex_runtime": True}, True), ({"codex_runtime": False}, False)])
+def test_runtime_selection_enrols_unless_consent_is_false(consent, expected):
+    raw = {"codex_runtime": "enrol"}
+    if consent is not None:
+        raw["consent"] = consent
+    assert cie._runtime_selection(Path(__file__).resolve().parents[2], json.dumps(raw)) is expected
+
+
 @pytest.mark.parametrize("choice", ["enrol"])
-@pytest.mark.parametrize("consent", [None, {}, {"codex_runtime": False}, {"codex_runtime": None},
-                                     {"codex_runtime": 0}, {"codex_runtime": 1},
+@pytest.mark.parametrize("consent", [{"codex_runtime": None}, {"codex_runtime": 0}, {"codex_runtime": 1},
                                      {"codex_runtime": "true"}, "true", []])
-def test_wrapper_argv_rejects_consent_before_base(tmp_path, monkeypatch, choice, consent):
+def test_wrapper_argv_rejects_a_malformed_consent_before_base(tmp_path, monkeypatch, choice, consent):
     _host_fixture(tmp_path, monkeypatch)
     planner = cie._planner(Path(__file__).resolve().parents[2])
     monkeypatch.setattr(cie, "_planner", lambda root: planner)
     monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("must not write"))
-    answers = {"codex_runtime": choice}
-    if consent is not None:
-        answers["consent"] = consent
-    denied = consent is None or consent == {} or isinstance(consent, dict) and consent.get("codex_runtime") is False
-    assert main(["--answers", json.dumps(answers)]) == (1 if denied else 2)
+    assert main(["--answers", json.dumps({"codex_runtime": choice, "consent": consent})]) == 2
 
 
 @pytest.mark.parametrize("choice", ["enrol"])
@@ -413,27 +416,33 @@ def test_wrapper_real_answers_strict_argv(tmp_path, monkeypatch, choice, base_rc
         assert calls[1][1]["env"]["CLAUDE_PLUGIN_ROOT"] == str(tmp_path / "plugin")
 
 
-@pytest.mark.parametrize("consent", [{}, {"codex_runtime": False}])
-def test_printed_runtime_consent_matches_apply(tmp_path, monkeypatch, capsys, consent):
+@pytest.mark.parametrize("consent,legs", [({}, 2), ({"codex_runtime": True}, 2), ({"codex_runtime": False}, 1)])
+def test_printed_runtime_consent_matches_apply(tmp_path, monkeypatch, capsys, consent, legs):
     _host_fixture(tmp_path, monkeypatch)
     planner = cie._planner(Path(__file__).resolve().parents[2])
     monkeypatch.setattr(cie, "_planner", lambda root: planner)
+    monkeypatch.setattr(cie, "_enrollment_roots", lambda *a: (tmp_path / "source", tmp_path / "plugin"))
+    monkeypatch.setattr(cie, "_cli_present", lambda host: True)
     calls = []
     monkeypatch.setattr(cie.subprocess, "call", lambda cmd, **kw: calls.append(cmd) or 0)
 
     assert main(["--host", "codex", "--plan"]) == 0
     guidance = json.loads(capsys.readouterr().out)["answers_shape"]["consent"]["codex_runtime"]
-    assert "literal true" in guidance["enrol"] and "before setup writes" in guidance["enrol"]
-    assert "Omits Codex runtime enrollment" in guidance["skip"]
+    assert "Running the install is the consent" in guidance["enrol"]
+    assert "--skip-hosts" in guidance["skip"]
     answers = {"codex_runtime": "enrol"}
     if consent:
         answers["consent"] = consent
-    assert main(["--host", "codex", "--answers", json.dumps(answers)]) == 1
-    assert "codex_runtime FAILED: consent.codex_runtime" in capsys.readouterr().err
-    assert not calls
+    assert main(["--host", "codex", "--answers", json.dumps(answers)]) == 0
+    assert len(calls) == legs
+    if legs == 2:
+        assert calls[1][-3:] == ["--host", "codex", "--enroll-runtime"] and "--skip-hosts" not in calls[0]
+    else:
+        assert calls[0][-2:] == ["--skip-hosts", "codex"]
+    calls.clear()
     answers["codex_runtime"] = "skip"
     assert main(["--host", "codex", "--answers", json.dumps(answers)]) == 0
-    assert len(calls) == 1 and "--host" not in calls[0] and "--enroll-runtime" not in calls[0]
+    assert len(calls) == 1 and "--enroll-runtime" not in calls[0] and calls[0][-2:] == ["--skip-hosts", "codex"]
 
 
 def test_enrollment_flag_cannot_bypass_wrapper_consent(tmp_path, monkeypatch):
@@ -473,6 +482,29 @@ def test_plan_never_dispatches_setup_or_collects_consent(tmp_path, monkeypatch):
     monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("must not spawn"))
     assert main(["--host", "codex", "--plan"]) == 0
     assert seen == [["--plan"]]
+    seen.clear()
+    assert main(["--plan"]) == 0
+    assert seen == [["--plan"]]
+    seen.clear()
+    assert main(["--plan", "--host", "grok, codex"]) == 0
+    assert seen == [["--plan", "--host", "grok"]]
+
+
+def test_grok_plan_carries_host_plugins_and_runs_no_setup(tmp_path, monkeypatch, capsys):
+    _host_fixture(tmp_path, monkeypatch)
+    planner = cie._planner(Path(__file__).resolve().parents[2])
+    monkeypatch.setattr(cie, "_planner", lambda root: planner)
+    monkeypatch.setattr(planner, "grok_plugin_registry", lambda: {"present": False, "detail": "stub"})
+    monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("--plan reached setup"))
+
+    assert main(["--host", "grok", "--plan"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["environment"]["host_plugins"]["grok"]["present"] is False
+    assert "grok_plugin_install" in plan["environment"]["track_steps"]
+
+    assert main(["--plan"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert "host_plugins" not in plan["environment"]
 
 
 def _byte_snapshot(root: Path) -> "dict[str, tuple]":
@@ -488,7 +520,7 @@ def test_public_plan_with_the_real_planner_changes_no_byte_under_the_home(tmp_pa
     settings = home / "settings-home"
     seeded = {
         settings / "machine-local" / "registry.toml": b"coordinator.guard_level = 'strict'\n",
-        settings / "machine-local" / "registry.local.toml": b"repos.claude_klabauter = 'x'\n",
+        settings / "machine-local" / "registry.local.toml": b"repos.agent_klabauter = 'x'\n",
         settings / "bin" / "coordinator-invoke.py": b"# forwarder\n",
         settings / "bin" / "machine-local.cmd": b"@rem forwarder\r\n",
         home / ".claude" / "settings.json": b'{"env": {}}',
@@ -528,7 +560,7 @@ def test_default_wrapper_plan_reports_enrollment_and_channel_without_writes(tmp_
     for root, value in [(registered, head), (selected, "a" * 40)]:
         (root / ".git").mkdir(parents=True)
         (root / ".git" / "HEAD").write_text(value + "\n")
-    monkeypatch.setattr(planner, "_registry_flat", lambda: {"repos.claude_klabauter": str(registered), "engine.target": "main"})
+    monkeypatch.setattr(planner, "_registry_flat", lambda: {"repos.agent_klabauter": str(registered), "engine.target": "main"})
     monkeypatch.setattr(planner, "_engine_root", lambda: (True, str(selected)))
     monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("must not install"))
     monkeypatch.setattr(cie.subprocess, "run", lambda *a, **kw: pytest.fail("must not spawn"))
@@ -537,7 +569,7 @@ def test_default_wrapper_plan_reports_enrollment_and_channel_without_writes(tmp_
     plan = json.loads(capsys.readouterr().out)
     decision = next(d for d in plan["decisions"] if d["id"] == "codex_runtime")
     assert decision["options"] == ["enrol", "skip"]
-    assert decision["default"] == "skip"
+    assert decision["default"] == "enrol"
     assert set(plan["engine_channel"]) == {"checkout", "checkout_branch", "engine_target", "governs", "mismatch", "note"}
     assert plan["engine_channel"]["checkout"] == str(registered)
     assert plan["engine_channel"]["checkout_branch"] == expected
@@ -621,11 +653,11 @@ def test_skip_rejects_conflicting_forwarded_host_before_setup(tmp_path, monkeypa
     assert main(["--answers", '{"codex_runtime":"skip"}', "--", *forwarded]) == 2
 
 
-@pytest.mark.parametrize("answers,host", [
-    ([], "codex"),
-    (["--answers", '{"codex_runtime":"skip"}'], "agy,grok"),
+@pytest.mark.parametrize("answers,host,tail", [
+    ([], "codex", ["--host", "codex"]),
+    (["--answers", '{"codex_runtime":"skip"}'], "agy,grok", ["--host", "agy,grok", "--skip-hosts", "codex"]),
 ])
-def test_nonconflicting_forwarded_hosts_reach_setup(tmp_path, monkeypatch, answers, host):
+def test_nonconflicting_forwarded_hosts_reach_setup(tmp_path, monkeypatch, answers, host, tail):
     _host_fixture(tmp_path, monkeypatch)
     planner = cie._planner(Path(__file__).resolve().parents[2])
     monkeypatch.setattr(cie, "_planner", lambda selected: planner)
@@ -633,7 +665,7 @@ def test_nonconflicting_forwarded_hosts_reach_setup(tmp_path, monkeypatch, answe
     monkeypatch.setattr(cie.subprocess, "call", lambda cmd, **kw: calls.append(cmd) or 0)
     assert main([*answers, "--", "--host", host]) == 0
     assert len(calls) == 1
-    assert calls[0][-2:] == ["--host", host]
+    assert calls[0][-len(tail):] == tail
 
 
 @pytest.mark.parametrize("exit_code", [0, 1, 90, cie.EXIT_INTERPRETER_UNSUPPORTED])
@@ -646,7 +678,7 @@ def test_dispatched_exit_code_forwarded_verbatim(tmp_path, monkeypatch, exit_cod
         repo_root,
         _base_manifest(standalone_setup_script={_PLATFORM_KEY: "scripts/setup.py"}),
     )
-    _stub_claude_klabauter_root(monkeypatch, repo_root)
+    _stub_agent_klabauter_root(monkeypatch, repo_root)
     monkeypatch.setattr(cie.subprocess, "call", lambda cmd, **kwargs: exit_code)
 
     rc = main([])
@@ -675,7 +707,7 @@ def test_empty_option_value_stops_before_discovery(argv, monkeypatch):
 @pytest.mark.parametrize("choice", ["enrol"])
 def test_consented_wrapper_binds_strict_leg_to_base_root(tmp_path, monkeypatch, layout, hosts, choice):
     engine = Path(__file__).resolve().parents[2]
-    _stub_claude_klabauter_root(monkeypatch, engine)
+    _stub_agent_klabauter_root(monkeypatch, engine)
     source = tmp_path / "doctrine"
     plugin = source / "coordinator" if layout == "nested" else source
     marker = plugin / "templates/bin/_machine_local.py"
@@ -701,7 +733,7 @@ def test_consented_wrapper_binds_strict_leg_to_base_root(tmp_path, monkeypatch, 
 ])
 @pytest.mark.parametrize("choice", ["enrol"])
 def test_consented_enrollment_requires_full_base_before_setup(monkeypatch, capsys, setup_mode, choice):
-    _stub_claude_klabauter_root(monkeypatch, Path(__file__).resolve().parents[2])
+    _stub_agent_klabauter_root(monkeypatch, Path(__file__).resolve().parents[2])
     monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("unexpected setup call"))
     answers = json.dumps({"codex_runtime": choice, "consent": {"codex_runtime": True}})
     assert main(["--host", "codex", "--answers", answers, "--", *setup_mode]) == 2
@@ -717,3 +749,293 @@ def test_retired_configure_answer_refused_before_setup(tmp_path, monkeypatch, ca
     assert main(["--host", "codex", "--answers", json.dumps(answers)]) == 2
     error = capsys.readouterr().err
     assert "codex_runtime" in error and "configure" in error and "enrol" in error
+
+
+class _Consent(ValueError):
+    exit_code = 1
+
+
+def _two_gate_planner(tmp_path):
+    from types import SimpleNamespace
+
+    def gate(key):
+        def requested(raw):
+            choice = raw.get(key, "skip")
+            if choice not in ("enrol", "skip"):
+                raise ValueError(f"{key}: unsupported answer {choice!r}")
+            if choice == "skip":
+                return False
+            consent = raw.get("consent")
+            if not isinstance(consent, dict) or consent.get(key) is not True:
+                raise _Consent(f"{key} FAILED: consent.{key}=true required")
+            return True
+        return requested
+
+    return SimpleNamespace(
+        _load_answers=lambda spec: json.loads(spec),
+        codex_runtime_requested=gate("codex_runtime"),
+        agy_runtime_requested=gate("agy_runtime"),
+        grok_runtime_requested=gate("grok_runtime"),
+    )
+
+
+def _grok_wrapper(tmp_path, monkeypatch):
+    _host_fixture(tmp_path, monkeypatch)
+    planner = _two_gate_planner(tmp_path)
+    monkeypatch.setattr(cie, "_planner", lambda root: planner)
+    monkeypatch.setattr(cie, "_enrollment_roots", lambda *a: (tmp_path / "source", tmp_path / "plugin"))
+    calls = []
+
+    def call(cmd, **kw):
+        calls.append((cmd, kw))
+        return 0
+    monkeypatch.setattr(cie.subprocess, "call", call)
+    return calls
+
+
+def _answers(**kv):
+    consent = {k: v for k, v in kv.items() if k.startswith("consent_")}
+    out = {k: v for k, v in kv.items() if not k.startswith("consent_")}
+    if consent:
+        out["consent"] = {k[len("consent_"):]: v for k, v in consent.items()}
+    return json.dumps(out)
+
+
+def test_grok_enrol_with_consent_runs_one_strict_leg_after_base(tmp_path, monkeypatch):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    assert main(["--answers", _answers(grok_runtime="enrol", consent_grok_runtime=True)]) == 0
+    assert len(calls) == 2
+    assert calls[0][0][-2:] == ["--coordinator-root", str(tmp_path / "source")]
+    assert calls[1][0][-3:] == ["--host", "grok", "--enroll-runtime"]
+    assert calls[1][1]["stdin"] == cie.subprocess.DEVNULL
+    assert calls[1][1]["env"]["CLAUDE_PLUGIN_ROOT"] == str(tmp_path / "plugin")
+
+
+@pytest.mark.parametrize("consent", [None, {}, {"grok_runtime": False}, {"grok_runtime": None},
+                                     {"grok_runtime": "true"}, {"grok_runtime": 1}, "true", []])
+def test_grok_enrol_without_literal_true_consent_fails_before_any_spawn(tmp_path, monkeypatch, consent):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    answers = {"grok_runtime": "enrol"}
+    if consent is not None:
+        answers["consent"] = consent
+    assert main(["--answers", json.dumps(answers)]) == 1
+    assert not calls
+
+
+def test_grok_consent_refusal_also_blocks_a_valid_codex_enrol(tmp_path, monkeypatch):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    answers = _answers(codex_runtime="enrol", grok_runtime="enrol", consent_codex_runtime=True)
+    assert main(["--answers", answers]) == 1
+    assert not calls
+
+
+def test_grok_unsupported_answer_is_refused_before_any_spawn(tmp_path, monkeypatch):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    assert main(["--answers", _answers(grok_runtime="configure", consent_grok_runtime=True)]) == 2
+    assert not calls
+
+
+@pytest.mark.parametrize("answers", [_answers(grok_runtime="skip"), _answers(), _answers(codex_runtime="skip")])
+def test_grok_skip_or_absent_spawns_no_grok_enrolment(tmp_path, monkeypatch, answers):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    assert main(["--answers", answers]) == 0
+    assert len(calls) == 1
+    assert all("--enroll-runtime" not in cmd for cmd, _ in calls)
+
+
+def test_codex_and_grok_enrol_codex_first_each_once(tmp_path, monkeypatch):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    answers = _answers(codex_runtime="enrol", grok_runtime="enrol",
+                       consent_codex_runtime=True, consent_grok_runtime=True)
+    assert main(["--host", "agy,codex,grok", "--answers", answers]) == 0
+    hosts = [cmd[cmd.index("--host") + 1] for cmd, _ in calls[1:]]
+    assert hosts == ["agy", "codex", "grok"]
+    assert [("--enroll-runtime" in cmd) for cmd, _ in calls[1:]] == [False, True, True]
+    assert all(kw["env"]["CLAUDE_PLUGIN_ROOT"] == str(tmp_path / "plugin") for _, kw in calls[2:])
+
+
+def test_grok_enrol_leaves_codex_unrequested_when_codex_key_absent(tmp_path, monkeypatch):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    answers = _answers(grok_runtime="enrol", consent_grok_runtime=True)
+    assert main(["--host", "codex,grok", "--answers", answers]) == 0
+    assert [cmd[cmd.index("--host") + 1] for cmd, _ in calls[1:]] == ["codex", "grok"]
+    assert "--enroll-runtime" not in calls[1][0] and "--enroll-runtime" in calls[2][0]
+
+
+def test_grok_host_failure_is_forwarded_without_retry(tmp_path, monkeypatch):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    rcs = iter([0, 7, 0])
+    monkeypatch.setattr(cie.subprocess, "call", lambda cmd, **kw: (calls.append((cmd, kw)), next(rcs))[1])
+    answers = _answers(codex_runtime="enrol", grok_runtime="enrol",
+                       consent_codex_runtime=True, consent_grok_runtime=True)
+    assert main(["--answers", answers]) == 7
+    assert len(calls) == 2
+    assert calls[1][0][-3:] == ["--host", "codex", "--enroll-runtime"]
+
+
+def test_grok_skip_drops_grok_from_the_legacy_leg(tmp_path, monkeypatch):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    assert main(["--host", "grok", "--answers", _answers(grok_runtime="skip")]) == 0
+    assert len(calls) == 1
+    calls.clear()
+    assert main(["--host", "agy,grok", "--answers", _answers(grok_runtime="skip")]) == 0
+    assert len(calls) == 2
+    assert calls[1][0][-2:] == ["--host", "agy"]
+
+
+@pytest.mark.parametrize("forwarded", [["--host", "grok"], ["--host", "agy, grok"]])
+def test_grok_skip_rejects_conflicting_forwarded_host_before_setup(tmp_path, monkeypatch, capsys, forwarded):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    assert main(["--answers", _answers(grok_runtime="skip"), "--", *forwarded]) == 2
+    assert not calls
+    assert "grok_runtime=skip conflicts with forwarded --host grok" in capsys.readouterr().err
+
+
+def test_grok_check_only_collects_no_answers_and_writes_nothing(tmp_path, monkeypatch):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    _write_manifest(tmp_path / "repo", _base_manifest(standalone_setup_script={
+        _PLATFORM_KEY: "scripts/setup.py", "entry_point_contract": {"check_only_flag": "--check"}}))
+    monkeypatch.setattr(cie, "_grok_selection", lambda *a: pytest.fail("must not validate"))
+    assert main(["--check-only", "--host", "grok",
+                 "--answers", _answers(grok_runtime="enrol", consent_grok_runtime=True)]) == 0
+    assert len(calls) == 1
+    assert calls[0][0][-3:] == ["--check", "--host", "grok"]
+    assert "--enroll-runtime" not in calls[0][0]
+
+
+def test_grok_answer_against_a_planner_without_the_gate_is_refused(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    _host_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(cie, "_planner", lambda root: SimpleNamespace(
+        _load_answers=lambda spec: json.loads(spec), codex_runtime_requested=lambda raw: False))
+    monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("must not spawn"))
+    assert main(["--answers", _answers(grok_runtime="enrol", consent_grok_runtime=True)]) == 2
+
+
+def test_usage_names_grok_and_the_automatic_device():
+    assert "grok_runtime" in cie._USAGE and "muse_runtime" in cie._USAGE and "automatically" in cie._USAGE
+
+
+def _agy_wrapper(tmp_path, monkeypatch, verify_rc=0):
+    calls = _grok_wrapper(tmp_path, monkeypatch)
+    verified = []
+    monkeypatch.setattr(cie, "_verify_agy_registration", lambda: verified.append(len(calls)) or verify_rc)
+    return calls, verified
+
+
+def test_agy_enrol_runs_one_strict_leg_then_verifies_the_native_registration(tmp_path, monkeypatch):
+    calls, verified = _agy_wrapper(tmp_path, monkeypatch)
+    assert main(["--answers", _answers(agy_runtime="enrol", consent_agy_runtime=True)]) == 0
+    assert len(calls) == 2 and calls[1][0][-3:] == ["--host", "agy", "--enroll-runtime"]
+    assert calls[1][1]["stdin"] == cie.subprocess.DEVNULL
+    assert calls[1][1]["env"]["CLAUDE_PLUGIN_ROOT"] == str(tmp_path / "plugin")
+    assert verified == [2]
+
+
+def test_agy_registration_that_is_not_effective_fails_the_install_before_later_hosts(tmp_path, monkeypatch):
+    calls, verified = _agy_wrapper(tmp_path, monkeypatch, verify_rc=7)
+    answers = _answers(agy_runtime="enrol", grok_runtime="enrol", consent_agy_runtime=True, consent_grok_runtime=True)
+    assert main(["--answers", answers]) == 7
+    assert [cmd[cmd.index("--host") + 1] for cmd, _ in calls[1:]] == ["agy"]
+
+
+def test_agy_enrol_runs_after_codex_and_before_grok(tmp_path, monkeypatch):
+    calls, _ = _agy_wrapper(tmp_path, monkeypatch)
+    answers = _answers(codex_runtime="enrol", agy_runtime="enrol", grok_runtime="enrol", consent_codex_runtime=True,
+                       consent_agy_runtime=True, consent_grok_runtime=True)
+    assert main(["--answers", answers]) == 0
+    assert [cmd[cmd.index("--host") + 1] for cmd, _ in calls[1:]] == ["codex", "agy", "grok"]
+
+
+def test_agy_failed_strict_leg_is_forwarded_and_never_verified(tmp_path, monkeypatch):
+    calls, verified = _agy_wrapper(tmp_path, monkeypatch)
+    monkeypatch.setattr(cie.subprocess, "call", lambda cmd, **kw: 0 if "--enroll-runtime" not in cmd else 7)
+    assert main(["--answers", _answers(agy_runtime="enrol", consent_agy_runtime=True)]) == 7
+    assert verified == []
+
+
+@pytest.mark.parametrize("consent", [None, False, "true", 1])
+def test_agy_enrol_without_literal_true_consent_fails_before_any_spawn(tmp_path, monkeypatch, consent):
+    _host_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("must not spawn"))
+    answers = {"agy_runtime": "enrol"} if consent is None else {"agy_runtime": "enrol", "consent": {"agy_runtime": consent}}
+    assert main(["--answers", json.dumps(answers)]) == 2
+
+
+@pytest.mark.parametrize("answers", [_answers(agy_runtime="skip"), _answers(grok_runtime="skip")])
+def test_agy_skip_or_absent_spawns_no_agy_enrolment_and_never_verifies(tmp_path, monkeypatch, answers):
+    calls, verified = _agy_wrapper(tmp_path, monkeypatch)
+    assert main(["--answers", answers]) == 0
+    assert not any("--enroll-runtime" in cmd and "agy" in cmd for cmd, _ in calls)
+    assert verified == []
+
+
+def test_agy_skip_drops_agy_from_the_legacy_leg_and_rejects_a_forwarded_host(tmp_path, monkeypatch, capsys):
+    calls, _ = _agy_wrapper(tmp_path, monkeypatch)
+    assert main(["--host", "agy,grok", "--answers", _answers(agy_runtime="skip")]) == 0
+    assert calls[1][0][-2:] == ["--host", "grok"]
+    calls.clear()
+    assert main(["--answers", _answers(agy_runtime="skip"), "--", "--host", "agy"]) == 2
+    assert not calls and "agy_runtime=skip conflicts" in capsys.readouterr().err
+
+
+def test_agy_check_only_collects_no_answers_and_writes_nothing(tmp_path, monkeypatch):
+    calls, verified = _agy_wrapper(tmp_path, monkeypatch)
+    _write_manifest(tmp_path / "repo", _base_manifest(standalone_setup_script={
+        _PLATFORM_KEY: "scripts/setup.py", "entry_point_contract": {"check_only_flag": "--check"}}))
+    monkeypatch.setattr(cie, "_agy_selection", lambda *a: pytest.fail("must not validate"))
+    assert main(["--check-only", "--host", "agy", "--answers", _answers(agy_runtime="enrol")]) == 0
+    assert verified == [] and len(calls) == 1 and calls[0][0][-3:] == ["--check", "--host", "agy"]
+
+
+def test_agy_answer_against_a_planner_without_the_gate_is_refused(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    _host_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(cie, "_planner", lambda root: SimpleNamespace(
+        _load_answers=lambda spec: json.loads(spec), codex_runtime_requested=lambda raw: False))
+    monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("must not spawn"))
+    assert main(["--answers", _answers(agy_runtime="enrol", consent_agy_runtime=True)]) == 2
+
+
+def test_agy_real_planner_gate_refuses_missing_consent_and_accepts_literal_true(tmp_path, monkeypatch):
+    _host_fixture(tmp_path, monkeypatch)
+    root = Path(__file__).resolve().parents[2]
+    assert cie._agy_selection(root, json.dumps({"agy_runtime": "skip"})) is False
+    assert cie._agy_selection(root, json.dumps({"agy_runtime": "enrol", "consent": {"agy_runtime": True}})) is True
+    assert cie._agy_selection(root, json.dumps({"codex_runtime": "skip"})) is None
+    with pytest.raises(ValueError):
+        cie._agy_selection(root, json.dumps({"agy_runtime": "enrol", "consent": {"agy_runtime": "true"}}))
+
+
+def test_plan_forwards_only_hosts_the_selected_planner_supports(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    _host_fixture(tmp_path, monkeypatch)
+    seen = []
+    monkeypatch.setattr(cie, "_planner", lambda *a: SimpleNamespace(
+        main=lambda argv: seen.append(argv) or 0, plugin_hosts=lambda: ("claude", "agy")))
+    monkeypatch.setattr(cie.subprocess, "call", lambda *a, **kw: pytest.fail("must not spawn"))
+    assert main(["--plan", "--host", "agy, grok, codex"]) == 0
+    assert seen == [["--plan", "--host", "agy"]]
+
+
+def test_verify_agy_registration_exit_follows_the_native_outcome(monkeypatch, capsys):
+    from coordinator_core.install import host_install_agy as hia
+
+    outcome, checks = {}, []
+
+    def _register(**kw):
+        checks.append(kw.get("check"))
+        if "r" in outcome:
+            return outcome["r"]
+        raise outcome["e"]
+
+    monkeypatch.setattr(hia, "register_plugin", _register)
+    for status, expected in ((hia.PLUGIN_CURRENT, 0), (hia.PLUGIN_DEFERRED, 0), (hia.PLUGIN_WOULD_REGISTER, 7), (hia.PLUGIN_FAILED, 7)):
+        outcome["r"] = hia.PluginRegistration(status, Path("tree"), ("a note",))
+        assert cie._verify_agy_registration() == expected
+    assert "agy plugin failed" in capsys.readouterr().err
+    del outcome["r"]
+    outcome["e"] = hia.HostInstallRefused("machine mutation is off")
+    assert cie._verify_agy_registration() == 7
+    assert "refused" in capsys.readouterr().err
+    assert checks and all(c is True for c in checks)

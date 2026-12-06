@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-check-pcli-drift-gate.py — CLI trampoline over claude-klabauter
+check-pcli-drift-gate.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.check_pcli_drift_gate.
 
 Detects divergence between the `dispatch_feed` contract and the captured

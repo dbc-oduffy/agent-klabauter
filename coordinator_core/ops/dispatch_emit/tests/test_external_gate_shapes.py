@@ -91,9 +91,9 @@ def _two_row_body(gated_row_extra: str = "") -> str:
 def test_frontmatter_row_gate_withholds_the_row_from_every_wave(tmp_path: Path) -> None:
     extra_frontmatter = (
         "external_gate:\n"
-        "  - id: claude-klabauter-inbox-delivery\n"
+        "  - id: agent-klabauter-inbox-delivery\n"
         "    row: T1b\n"
-        "    owner_repo: claude-klabauter\n"
+        "    owner_repo: agent-klabauter\n"
         "    requires: commit-in-owner-repo\n"
         "    cleared: false\n"
     )

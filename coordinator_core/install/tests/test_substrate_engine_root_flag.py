@@ -21,7 +21,7 @@ from coordinator_core.install import substrate
 @pytest.fixture(autouse=True)
 def _clean_engine_root_env(monkeypatch):
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     yield
 
 
@@ -84,13 +84,13 @@ _SHIM_PATH = (
     Path(__file__).resolve().parents[3]
     / "coordinator"
     / "lib"
-    / "resolve-claude-klabauter"
-    / "_resolve_claude_klabauter.py"
+    / "resolve-agent-klabauter"
+    / "_resolve_agent_klabauter.py"
 )
 
 
 def _load_shim():
-    spec = importlib.util.spec_from_file_location("_resolve_claude_klabauter_test_load", _SHIM_PATH)
+    spec = importlib.util.spec_from_file_location("_resolve_agent_klabauter_test_load", _SHIM_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -103,14 +103,14 @@ def test_resolution_error_leads_with_bootstrap_remedies(tmp_path, monkeypatch):
     ml_dir = tmp_path / "machine-local"
     ml_dir.mkdir()
 
-    with pytest.raises(shim.ClaudeKlabauterResolutionError) as excinfo:
-        shim._resolve_claude_klabauter_root(ml_dir)
+    with pytest.raises(shim.AgentKlabauterResolutionError) as excinfo:
+        shim._resolve_agent_klabauter_root(ml_dir)
 
     message = str(excinfo.value)
 
     bootstrap_flag_idx = message.index("--engine-root")
     bootstrap_env_idx = message.index("COORDINATOR_ENGINE_ROOT")
-    assert ".claude-klabauter-live-root" not in message
+    assert ".agent-klabauter-live-root" not in message
     post_bootstrap_idx = message.index("machine-local set")
 
     assert bootstrap_flag_idx < post_bootstrap_idx
@@ -121,7 +121,7 @@ def test_env_var_bootstrap_remedy_actually_resolves(monkeypatch, tmp_path):
     """The ordering-only test above never
     proved the printed remedies actually work. Round-trips through the same
     shim: set COORDINATOR_ENGINE_ROOT per the message's own remedy text,
-    then re-call `_resolve_claude_klabauter_root` and confirm it now succeeds instead
+    then re-call `_resolve_agent_klabauter_root` and confirm it now succeeds instead
     of raising, closing the "message names X" / "X actually works" gap.
     """
     shim = _load_shim()
@@ -132,7 +132,7 @@ def test_env_var_bootstrap_remedy_actually_resolves(monkeypatch, tmp_path):
 
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(engine_dir))
 
-    resolved = shim._resolve_claude_klabauter_root(ml_dir)
+    resolved = shim._resolve_agent_klabauter_root(ml_dir)
 
     assert resolved == str(engine_dir)
 
@@ -149,7 +149,7 @@ def test_engine_root_flag_bootstrap_remedy_resolves_via_substrate(
     captured = {}
 
     def _fake_run(setup_only=False, check_only=False):
-        captured["resolved"] = shim._resolve_claude_klabauter_root(ml_dir)
+        captured["resolved"] = shim._resolve_agent_klabauter_root(ml_dir)
         return 0
 
     monkeypatch.setattr(substrate, "run", _fake_run)

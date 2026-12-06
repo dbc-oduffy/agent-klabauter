@@ -4,7 +4,7 @@ JSONL emitted from Check 5 of ``check_validate_commit``.
 Spec backlink: state/sizings/2026-08-04-forward-instrumentation-for-commit-scope.yaml
 
 Every row runs against a real, isolated ``tmp_path`` git repo — never the
-Claude-klabauter checkout, whose index carries whatever the live session
+Agent-klabauter checkout, whose index carries whatever the live session
 happens to have staged (see test_git_commit_safe_commit_deny_escalation.py's
 header for the same constraint stated at length).
 

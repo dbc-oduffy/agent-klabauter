@@ -79,12 +79,12 @@ def test_every_live_bin_inventory_entry_lands_in_a_real_install(monkeypatch: pyt
     # (called inside `_install_bin_resolvers`) scans the real `coordinator/bin/`,
     # exactly the tree `bin-inventory.json` was seeded from, matching
     # `test_bin_family_freshness.py`'s own precedent for this same reason.
-    # C14 retired CLAUDE_KLABAUTER_ROOT from Rung 1; deleted rather than left alone so
+    # C14 retired AGENT_KLABAUTER_ROOT from Rung 1; deleted rather than left alone so
     # an inherited ancestor-process value cannot reintroduce the
     # retired-name advisory.
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(_REPO_ROOT))
-    # The env var only answers for a stamped published engine; a claude-klabauter checkout
+    # The env var only answers for a stamped published engine; a agent-klabauter checkout
     # carries no stamp, so resolve the root directly for this same-repo test.
     monkeypatch.setattr(substrate, "_engine_root_or_raise", lambda: (str(_REPO_ROOT), "test"))
 

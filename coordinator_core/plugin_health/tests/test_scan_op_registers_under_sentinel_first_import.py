@@ -37,7 +37,7 @@ pytestmark = [
     pytest.mark.cadence,
 ]
 
-_CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _PROBE = """
@@ -55,7 +55,7 @@ def test_scan_op_registers_when_sentinel_is_imported_first():
         [sys.executable, "-c", _PROBE],
         capture_output=True,
         text=True,
-        cwd=str(_CLAUDE_KLABAUTER_ROOT),
+        cwd=str(_AGENT_KLABAUTER_ROOT),
         creationflags=_NO_WINDOW,
     )
 

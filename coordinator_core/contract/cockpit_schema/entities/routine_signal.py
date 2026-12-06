@@ -50,7 +50,7 @@ class RoutineSignal(BaseModel):
     content_hash: ContentHash | None = None
     """
     R5 content-hash change-signal (optional; sibling of provenance). Omitted by
-    claude-klabauter for records with no resolvable single source file (rolled-up aggregates,
+    agent-klabauter for records with no resolvable single source file (rolled-up aggregates,
     empty-path computed records). Version-neutral optional — absent on all existing
     records. Spec: producer-contract § 3.3.
     """

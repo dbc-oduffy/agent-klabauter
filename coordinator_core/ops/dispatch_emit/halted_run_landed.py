@@ -2,15 +2,22 @@
 
 Params: ``run_id`` (string, required: the halted run), ``sha`` (string: one commit sha), ``shas``
 (list of strings: further commit shas, unioned with ``sha``; at least one of the two is required),
-``met_by`` (object, optional: ``{blocking row id: sha}``; each sha an ancestor-or-equal of HEAD and equal to or after the
-halt commit, else the op refuses naming the row; recorded on the landed marker and echoed in the reply),
+``met_by`` (object, optional: ``{blocking row id: sha or {sha, command, observed}}``; each sha an ancestor-or-equal of HEAD
+and equal to or after the halt commit, else the op refuses naming the row; recorded on the landed marker and echoed in the
+reply). A row is credited only when its ``command`` re-runs green through ``requirements_ledger._rerun_wired_commands`` (the
+judge's own re-run, at the main worktree root, under its shared 0.3s budget) and is a live path (``not-a-live-path``: a head
+of ``true``/``echo``/``date``/``env``/``printenv``/``git``, or a head other than ``python``/``python3`` when the row's commit
+changes a ``.py`` file); the proof is stored as ``met_by_wired: {row: {command, output}}`` beside ``met_by`` on every route and
+echoed. A bare sha, a missing field or a failed re-run credits nothing and is echoed under ``met_by_unwired: {row: reason}``;
+a blocking row left uncredited refuses ``halt reason stands`` with a pasteable ``met_by`` and the run stays halted and
+refirable. ``keep_open`` with every row unproved refuses with those reasons. A route with no standing halt lands without the
+credit. Abbreviated ``sha``/``shas``/met_by shas resolve once, in ``_handler``,
 ``pending_oracle`` (object, optional: ``{blocking row id: {owner, closing_check: {command: argv list, expect},
 requester_citation}}``; a row held open for an external oracle: stamped on the halt marker, one PM flag per new
 entry, a row also in ``met_by`` refused, ``accepted_partial`` refused; each stamped row's closing check runs once per
 call before the gate, and a pass stamps ``met_by_oracle`` and credits the row like ``met_by``; any row still pending
 refuses ``pending external oracle`` with ``{ok: false, error, pending_oracle_rows, refire: {resume_run_id}}`` and the
-marker stays ``halted`` and refirable, never landed; each such refusal spools the ``resume_run_id`` refire when the run names a
-sizing, at most ``pending_oracle.MAX_AUTO_REFIRES`` times, and sets ``refire.spooled``),
+marker stays ``halted`` and refirable. Verified closure can queue one ``resume_run_id`` refire for the delivery),
 a marker whose ``blocking`` rows lack a ``met_by`` credit refuses ``halt reason stands``, and a marker whose
 reason starts ``completion gate:`` refuses unless the run-outcome ``inline_review`` leaves ``completion_blockers`` empty,
 ``keep_open`` (bool, optional: with ``met_by``, credit those rows on a ``halted`` run's marker, merged into
@@ -42,7 +49,7 @@ ledger names it as ``resumed_from``. The write and the release of ``after`` succ
 ``run_close.sibling_release``'s; this op never writes the sibling status file itself. A solo run has
 no sibling status: its halt marker (``halted_run``) is read and rewritten to ``landed`` instead, and
 the reply names that tracked path as ``recorded``; a sibling run's still-``halted`` marker is flipped
-the same way. The records the flip writes (``halted.json``, ``run-stage.json``, under ``state/``) are
+the same way. The cross-box record the flip writes (``halted.json``, under ``state/``; ``run-stage.json``, ``resume.json`` and ``prompts/`` stay local) is
 committed in the same op as one scoped commit naming the run; the reply carries ``records_commit`` (its
 sha), or ``records_commit_error`` when the commit refused (the landed write stands). That commit also
 carries ``Checkpoint-Run-Closed:`` for the run's own checkpoint bases (``landing_integrity.closing_bases``: manifest,
@@ -74,7 +81,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
@@ -90,8 +97,19 @@ MET_BY_FIELD = "met_by"
 PENDING_ORACLE_FIELD = "pending_oracle"
 #: Halt-marker key: ``{row id: {owner}}`` for each pending row whose closing check has passed.
 MET_BY_ORACLE_FIELD = "met_by_oracle"
-#: Halt-marker key: automatic refires spooled so far for the run's still-pending rows.
-ORACLE_REFIRES_FIELD = "oracle_refires"
+#: Reply and halt-marker key: ``{row id: {command, output}}`` for each ``met_by`` row whose command re-ran green.
+MET_BY_WIRED_FIELD = "met_by_wired"
+#: Reply key: ``{row id: reason}`` for each ``met_by`` row that credited nothing.
+MET_BY_UNWIRED_FIELD = "met_by_unwired"
+NOT_A_LIVE_PATH = "not-a-live-path"
+EVIDENCE_BEFORE_COMMIT = "evidence-before-commit"
+EVIDENCE_TIME_UNREADABLE = "evidence-time-unreadable"
+COMMIT_TIME_UNREADABLE = "commit-time-unreadable"
+MISSING_RECORDED_AT = "missing-recorded-at"
+_TARGET_MISSING = re.compile(r"not found|no such file|not resolvable|cannot find|can't open file|no module named", re.I)
+_INERT_HEADS = frozenset({"true", "echo", "date", "env", "printenv", "git"})
+_COMMAND_PLACEHOLDER = "<read-only command that exercises the row>"
+_OBSERVED_PLACEHOLDER = "<its output>"
 
 
 #: Close detail for a landing recorded on a run that never halted (stalled or staged): no marker exists to flip.
@@ -293,7 +311,7 @@ def _commit_records(
     root: Path, run_id: str, record_dir: Path, sha: str, verified: bool = False, allow_empty: bool = False,
     claims: Optional[dict] = None, covered: Optional[set] = None,
 ) -> dict:
-    """Commit the landed flip's record files (halted.json, run-stage.json) plus every other changed or untracked path in the run's record dir (prompts/, resume.json) in one scoped commit naming *run_id*, via ``commit_close_records``.
+    """Commit the landed flip's cross-box records (`is_cross_box_record`: halted.json, kept.json; run-stage.json, resume.json and prompts/ stay local) in one scoped commit naming *run_id*, via ``commit_close_records``.
 
     ``verified`` (the sha was checked an ancestor of HEAD) adds ``Checkpoint-Run-Closed:`` trailers for the run's bases.
     *claims* (a ``_verify`` echo) adds ``Withheld-Dropped:`` / ``Withheld-Foreign:`` trailers for the paths the caller voided.
@@ -1278,11 +1296,52 @@ def _ruled_out_rows(root: Path, marker: dict) -> set:
         return set()
 
 
-def _standing_halt_problem(root: Path, run_id: str, credited: dict) -> Optional[str]:
+def _repair_entry(marker: dict, row: str, sha: str) -> dict:
+    """The full ``{sha, command, observed}`` entry to paste for *row*: command and observed from the halt item or the marker's earlier proof, else named placeholders."""
+    command, observed = _COMMAND_PLACEHOLDER, _OBSERVED_PLACEHOLDER
+    for key in ("blocking_items", "items"):
+        seq = marker.get(key)
+        for item in seq if isinstance(seq, list) else ():
+            if isinstance(item, dict) and item.get("id") == row:
+                if isinstance(item.get("command"), str) and item["command"].strip():
+                    command = item["command"]
+                if isinstance(item.get("observed"), str) and item["observed"].strip():
+                    observed = item["observed"]
+    earlier = marker.get(MET_BY_WIRED_FIELD)
+    earlier = earlier.get(row) if isinstance(earlier, dict) else None
+    if isinstance(earlier, dict):
+        command = earlier.get("command") or command
+        observed = earlier.get("output") or observed
+    return {"sha": sha, "command": command, "observed": observed}
+
+
+def _unwired_problem(marker: dict, run_id: str, uncredited: list, named: dict, unwired: dict) -> str:
+    """The ``halt reason stands`` refusal for blocking rows no proved ``met_by`` credits, with the pasteable call and the alternatives."""
+    reasons = [f"{row}: {unwired[row]}" for row in uncredited if row in unwired]
+    stamped = marker.get(MET_BY_FIELD)
+    stamped = stamped if isinstance(stamped, dict) else {}
+    shape = json.dumps({
+        row: _repair_entry(marker, row, named.get(row) or stamped.get(row) or "<sha>") for row in uncredited
+    })
+    return (
+        f"halt reason stands: blocking rows {', '.join(uncredited)} carry no met_by credit"
+        f"{'; not credited: ' + '; '.join(reasons) if reasons else ''}; "
+        f"pass met_by={shape} (sha an ancestor of HEAD at or after the halt commit; command read-only, single-stage, "
+        "under 0.3s and not pytest, re-run by the op; `coordinator-invoke` is not an admitted head, write "
+        "`python -m coordinator_core.invoke <read op>`); any other check goes through the refire "
+        f"(resume_run_id: {run_id}), or pending_oracle when an outside owner holds it"
+    )
+
+
+def _standing_halt_problem(
+    root: Path, run_id: str, credited: dict, named: Optional[dict] = None, unwired: Optional[dict] = None,
+) -> Optional[str]:
     """Refusal while the run's halt marker states a reason no evidence discharges, else None.
 
-    Blocking rows (``_withheld``) owe a ``met_by`` credit, from this call (*credited*) or already
-    stamped on the marker; a row a revise ruled out of scope (``_ruled_out_rows``) owes none. A marker
+    Blocking rows (``_withheld``) owe a proved ``met_by`` credit, from this call (*credited*) or already
+    stamped on the marker with its ``met_by_wired`` proof (a bare earlier credit does not count); a row a
+    revise ruled out of scope (``_ruled_out_rows``) owes none. *named* is every ``{row: sha}`` the caller
+    named and *unwired* the ``{row: reason}`` each left uncredited; both only shape the refusal text. A marker
     whose ``reason``/``halted`` starts ``completion gate:`` also owes a
     review record whose ``completion_blockers`` (halt marker excluded) is empty. A marker-less run
     (``in_run``, ``landed_under``, never halted) has nothing standing.
@@ -1296,14 +1355,31 @@ def _standing_halt_problem(root: Path, run_id: str, credited: dict) -> Optional[
     if marker is None:
         return None
     stamped = marker.get(MET_BY_FIELD)
-    have = set(credited) | (set(stamped) if isinstance(stamped, dict) else set()) | _ruled_out_rows(root, marker)
+    proved = marker.get(MET_BY_WIRED_FIELD)
+    proved = proved if isinstance(proved, dict) else {}
+    earlier: set = set()
+    unwired = dict(unwired or {})
+    if isinstance(stamped, dict):
+        from coordinator_core.git.git_dir import resolve_git_common_dir
+
+        common = resolve_git_common_dir(root)
+        for row in stamped:
+            if not isinstance(proved.get(row), dict):
+                continue
+            recorded = proved[row].get("recorded_at")
+            sha = stamped[row]
+            problem = (
+                MISSING_RECORDED_AT if recorded is None
+                else _evidence_problem(common, sha, recorded) if isinstance(sha, str) else COMMIT_TIME_UNREADABLE
+            )
+            if problem is None:
+                earlier.add(row)
+            elif row not in credited:
+                unwired.setdefault(row, problem)
+    have = set(credited) | earlier | _ruled_out_rows(root, marker)
     uncredited = [b for b in _blocking_rows(marker) if b not in have]
     if uncredited:
-        shape = "{" + ", ".join(f'"{b}": "<sha>"' for b in uncredited) + "}"
-        return (
-            f"halt reason stands: blocking rows {', '.join(uncredited)} carry no met_by credit; "
-            f"pass met_by={shape} (row id to the commit that met it, an ancestor of HEAD at or after the halt commit)"
-        )
+        return _unwired_problem(marker, run_id, uncredited, named or {}, unwired)
     if any(
         isinstance(marker.get(k), str) and marker[k].lstrip().startswith(_COMPLETION_GATE_PREFIX)
         for k in (halted_run.HALT_REASON_FIELD, "halted")
@@ -1426,19 +1502,172 @@ def _shas_param(params: dict) -> tuple[list, Optional[str]]:
     return list(dict.fromkeys(shas)), None
 
 
-def _met_by_param(params: dict) -> tuple[dict, Optional[str]]:
-    """``({row_id: sha}, None)`` from the optional ``met_by`` param, else ``({}, refusal)``."""
+def _met_by_param(params: dict) -> tuple[dict, dict, Optional[str]]:
+    """``({row_id: sha}, {row_id: {command, observed}}, None)`` from the optional ``met_by`` param, else ``({}, {}, refusal)``.
+
+    A value is a sha or ``{sha, command, observed}``; the proof map holds the string fields a dict value carries.
+    """
     raw = params.get(MET_BY_FIELD)
     if raw is None:
-        return {}, None
+        return {}, {}, None
     if not isinstance(raw, dict):
-        return {}, f"{OP_NAME} requires met_by to be an object of row id to sha"
-    for row, sha in raw.items():
+        return {}, {}, f"{OP_NAME} requires met_by to be an object of row id to sha or {{sha, command, observed}}"
+    shas: dict = {}
+    proofs: dict = {}
+    for row, value in raw.items():
         if not isinstance(row, str) or not row:
-            return {}, f"{OP_NAME} requires every met_by key to be a non-empty row id"
+            return {}, {}, f"{OP_NAME} requires every met_by key to be a non-empty row id"
+        sha = value.get("sha") if isinstance(value, dict) else value
         if not isinstance(sha, str) or not _SHA_PREFIX.fullmatch(sha):
-            return {}, f"{OP_NAME} requires met_by row {row} to be a lowercase hex sha of 4 to 40 characters"
-    return dict(raw), None
+            return {}, {}, f"{OP_NAME} requires met_by row {row} to be a lowercase hex sha of 4 to 40 characters"
+        shas[row] = sha
+        if isinstance(value, dict):
+            proofs[row] = {k: value[k] for k in ("command", "observed") if isinstance(value.get(k), str)}
+            if value.get("recorded_at") is not None:
+                proofs[row]["recorded_at"] = value["recorded_at"] if isinstance(value["recorded_at"], str) else ""
+    return shas, proofs, None
+
+
+def _resolve_once(root: Path, shas: list, met_by: dict) -> tuple[list, dict, Optional[str]]:
+    """``(full shas, {row: full sha}, None)`` with every abbreviation resolved by one ``resolve_commit_prefixes`` call, else ``([], {}, refusal)``."""
+    from coordinator_core import git_ancestry
+
+    abbreviated = [s for s in [*shas, *met_by.values()] if not _FULL_SHA.fullmatch(s)]
+    resolved, problem = git_ancestry.resolve_commit_prefixes(abbreviated, cwd=str(root))
+    if problem:
+        return [], {}, problem
+    return list(dict.fromkeys(resolved.get(s, s) for s in shas)), {r: resolved.get(s, s) for r, s in met_by.items()}, None
+
+
+def _commit_changes_py(common, sha: str) -> bool:
+    """True when *sha*'s first-parent tree diff holds a ``.py`` blob change; False for an unreadable commit. In-process, no spawn."""
+    from coordinator_core.git.commit_walk import commit_meta
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.git.git_state import _parse_tree_entries
+
+    meta = commit_meta(common, sha)
+    if not meta or not meta.get("tree"):
+        return False
+    parents = meta.get("parents")
+    parent_meta = commit_meta(common, parents[0]) if parents else None
+
+    def _dir(tree_sha: str) -> Optional[dict]:
+        got = read_object(common, tree_sha)
+        return _parse_tree_entries(got[1]) if got and got[0] == "tree" else None
+
+    return bool(_tree_py_delta(_dir, parent_meta.get("tree") if parent_meta else None, meta["tree"]))
+
+
+def _live_path_problem(common, sha: str, command: str) -> Optional[str]:
+    """``NOT_A_LIVE_PATH`` when *command* is an inert head, or a non-python head over a commit that changes ``.py``; else None."""
+    from coordinator_core.ops.dispatch_emit import wired_check
+    from coordinator_core.roadmap import census
+
+    argv = wired_check._single_stage_argv(command)
+    if not argv:
+        return None
+    head = Path(argv[0]).name
+    if head in _INERT_HEADS:
+        return NOT_A_LIVE_PATH
+    if head not in census._PY_HEADS and _commit_changes_py(common, sha):
+        return NOT_A_LIVE_PATH
+    return None
+
+
+def _iso_utc(epoch: int) -> str:
+    """Whole-second UTC ISO-8601 with a ``Z`` for *epoch*."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+def _evidence_epoch(recorded_at: object) -> Optional[int]:
+    """Whole-second epoch of an ISO-8601 *recorded_at* that carries an offset or ``Z``, floored; None when unreadable or offset-less."""
+    from datetime import datetime
+
+    if not isinstance(recorded_at, str) or not recorded_at.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(recorded_at.strip())
+    except ValueError:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return int(parsed.replace(microsecond=0).timestamp())
+
+
+def _evidence_problem(common, sha: str, recorded_at: object) -> Optional[str]:
+    """Reason a record dated *recorded_at* cannot credit *sha*, else None: unreadable date, unreadable commit, or a record before the commit.
+
+    Compares whole seconds (``recorded_at`` floored) with the commit's committer epoch from ``commit_meta``,
+    in process; a record in the same second as the commit credits.
+    """
+    from coordinator_core.git.commit_walk import commit_meta
+
+    evidence = _evidence_epoch(recorded_at)
+    if evidence is None:
+        return EVIDENCE_TIME_UNREADABLE
+    committed = (commit_meta(common, sha) or {}).get("committer_epoch")
+    if not isinstance(committed, int):
+        return COMMIT_TIME_UNREADABLE
+    if evidence < committed:
+        return f"{EVIDENCE_BEFORE_COMMIT}: recorded_at {_iso_utc(evidence)} is before commit {sha[:12]} at {_iso_utc(committed)}"
+    return None
+
+
+def _rerun_failure(got: dict) -> str:
+    """The ``met_by_unwired`` reason for a failed re-run; names the repair when the output or reason shows the target missing."""
+    reason = got.get("reason") or "re-run failed"
+    if _TARGET_MISSING.search(f"{reason}\n{got.get('output') or ''}"):
+        return (
+            f"{reason}: the command's target is missing; restore the installed copy and run again, "
+            "or use pending_oracle when an outside owner holds it"
+        )
+    return reason
+
+
+def _prove_met_by(root: Path, met_by: dict, proofs: dict) -> tuple[dict, dict, dict]:
+    """``(credited {row: sha}, wired {row: {command, output, recorded_at}}, unwired {row: reason})`` for the full-sha *met_by* rows.
+
+    A row credits only when its ``command`` and ``observed`` are given, it is a live path, its evidence is not
+    dated before its commit (``_evidence_problem``; an omitted ``recorded_at`` is this call's start time, and a
+    supplied one never replaces the re-run), and ``requirements_ledger._rerun_wired_commands`` (the judge's
+    re-run, once for every distinct command) passes.
+    """
+    started = int(time.time())
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops import requirement_register as rr
+    from coordinator_core.ops.dispatch_emit import requirements_ledger
+
+    credited: dict = {}
+    wired: dict = {}
+    unwired: dict = {}
+    items: dict = {}
+    stamps: dict = {}
+    common = resolve_git_common_dir(root) if met_by else None
+    for row, sha in met_by.items():
+        proof = proofs.get(row) or {}
+        if not proof:
+            unwired[row] = "bare-sha: no command and observed"
+        elif not (proof.get("command") or "").strip():
+            unwired[row] = "missing-command"
+        elif not (proof.get("observed") or "").strip():
+            unwired[row] = "missing-observed"
+        else:
+            problem = _live_path_problem(common, sha, proof["command"])
+            problem = problem or _evidence_problem(common, sha, proof["recorded_at"] if "recorded_at" in proof else _iso_utc(started))
+            if problem:
+                unwired[row] = problem
+            else:
+                items[row] = {"wired": True, "command": proof["command"], "observed": proof["observed"]}
+                stamps[row] = _iso_utc(_evidence_epoch(proof["recorded_at"]) if "recorded_at" in proof else started)
+    reruns = requirements_ledger._rerun_wired_commands(root, items.values()) if items else {}
+    for row, item in items.items():
+        got = reruns.get(item["command"]) or {}
+        if got.get("passed"):
+            credited[row] = met_by[row]
+            wired[row] = {**rr.wired_evidence(item), "recorded_at": stamps[row]}
+        else:
+            unwired[row] = _rerun_failure(got)
+    return credited, wired, unwired
 
 
 def _foreign_param(params: dict, key: str = "foreign") -> tuple[frozenset, Optional[str]]:
@@ -1451,18 +1680,29 @@ def _foreign_param(params: dict, key: str = "foreign") -> tuple[frozenset, Optio
     return frozenset(_tree_path(p).replace("\\", "/").casefold() for p in raw), None
 
 
-def _stamp_met_by(root: Path, run_id: str, met_by: dict) -> None:
-    """Record *met_by* on the run's halt marker; ``mark_landed`` carries it into the landed marker."""
+def _merged_marker(marker: dict, met_by: dict, wired: Optional[dict]) -> dict:
+    """*marker* with *met_by* and *wired* merged over its prior ``met_by`` and ``met_by_wired`` entries, none dropped."""
+    out = {**marker}
+    for key, new in ((MET_BY_FIELD, met_by), (MET_BY_WIRED_FIELD, wired or {})):
+        prior = marker.get(key)
+        merged = {**(prior if isinstance(prior, dict) else {}), **new}
+        if merged:
+            out[key] = merged
+    return out
+
+
+def _stamp_met_by(root: Path, run_id: str, met_by: dict, wired: Optional[dict] = None) -> None:
+    """Merge *met_by* and its *wired* proof into the run's halt marker; ``mark_landed`` carries them into the landed marker."""
     from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
 
     record_dir = ask_contract.record_dir(root, run_id)
     marker = halted_run._read(record_dir)
     if marker is not None:
-        halted_run._write(record_dir, {**marker, MET_BY_FIELD: met_by})
+        halted_run._write(record_dir, _merged_marker(marker, met_by, wired))
 
 
-def _merge_met_by(root: Path, run_id: str, met_by: dict) -> Optional[dict]:
-    """Merge *met_by* into the halted marker's ``met_by`` under the marker's lock; the merged map, or None when the marker is no longer ``halted``."""
+def _merge_met_by(root: Path, run_id: str, met_by: dict, wired: Optional[dict] = None) -> Optional[dict]:
+    """Merge *met_by* and *wired* into the halted marker under the marker's lock; the merged ``met_by``, or None when the marker is no longer ``halted``."""
     from coordinator_core.locked_write import held_lock
     from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
 
@@ -1471,17 +1711,21 @@ def _merge_met_by(root: Path, run_id: str, met_by: dict) -> Optional[dict]:
         marker = halted_run._read(record_dir)
         if marker is None or marker.get("status") != halted_run.STATUS_HALTED:
             return None
-        prior = marker.get(MET_BY_FIELD)
-        merged = {**(prior if isinstance(prior, dict) else {}), **met_by}
-        halted_run._write(record_dir, {**marker, MET_BY_FIELD: merged})
-    return merged
+        merged = _merged_marker(marker, met_by, wired)
+        halted_run._write(record_dir, merged)
+    return merged.get(MET_BY_FIELD, {})
 
 
-def _keep_open(root: Path, run_id: str, met_by: dict) -> dict:
-    """Credit the *met_by* rows on a ``halted`` run's marker and leave the run halted; a landing sha is not needed.
+def _keep_open(
+    root: Path, run_id: str, met_by: dict, wired: Optional[dict] = None, unwired: Optional[dict] = None,
+    named: Optional[dict] = None,
+) -> dict:
+    """Credit the proved *met_by* rows on a ``halted`` run's marker and leave the run halted; a landing sha is not needed.
 
-    Verifies the shas as ``_verify`` does for ``met_by`` (prefix resolve, ancestry of HEAD,
-    ``_met_by_problem``), then merges them into the marker's existing credits.
+    *met_by* holds full shas (``_resolve_once``) whose proof passed (``_prove_met_by``); *wired* is that proof and
+    *unwired* the ``{row: reason}`` of the rows that credited nothing. With no proved row the call refuses naming
+    those reasons and the pasteable call. Verifies ancestry of HEAD and ``_met_by_problem``, then merges into the
+    marker's existing credits.
     """
     from coordinator_core import git_ancestry
     from coordinator_core.git.commit_walk import commit_meta
@@ -1489,7 +1733,8 @@ def _keep_open(root: Path, run_id: str, met_by: dict) -> dict:
     from coordinator_core.git.git_state import head_sha
     from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
 
-    if not met_by:
+    unwired = unwired or {}
+    if not met_by and not unwired:
         return _refuse(f"{OP_NAME} keep_open requires met_by naming the rows to credit")
     try:
         marker = halted_run.read_strict_run(ask_contract.record_dir(root, run_id))
@@ -1499,28 +1744,33 @@ def _keep_open(root: Path, run_id: str, met_by: dict) -> dict:
         return _refuse(f"{run_id} has no halt record; keep_open credits a halted run")
     if marker.get("status") != halted_run.STATUS_HALTED:
         return _refuse(f"{run_id} is {marker.get('status')}, not halted; keep_open credits only a halted run")
+    if not met_by:
+        return {**_refuse(_unwired_problem(marker, run_id, list(unwired), named or {}, unwired)), MET_BY_UNWIRED_FIELD: unwired}
     common = resolve_git_common_dir(root)
     for sha in met_by.values():
-        if _FULL_SHA.fullmatch(sha) and commit_meta(common, sha) is None:
+        if commit_meta(common, sha) is None:
             return _refuse(f"{sha} is not a commit in this repo; pass the commit that met the row")
     head = head_sha(root)
     if not head:
         return _refuse("HEAD is unreadable; retry")
-    abbreviated = [s for s in met_by.values() if not _FULL_SHA.fullmatch(s)]
-    resolved, problem = git_ancestry.resolve_commit_prefixes(abbreviated, cwd=str(root))
-    if problem:
-        return _refuse(problem)
-    full_met = {row: resolved.get(s, s) for row, s in met_by.items()}
-    read_ok, reached = git_ancestry.ancestors_of(list(dict.fromkeys(full_met.values())), head, cwd=str(root))
+    read_ok, reached = git_ancestry.ancestors_of(list(dict.fromkeys(met_by.values())), head, cwd=str(root))
     if not read_ok:
         return _refuse("ancestry of the met_by shas could not be read; retry")
-    problem = _met_by_problem(root, run_id, full_met, reached)
+    problem = _met_by_problem(root, run_id, met_by, reached)
     if problem:
         return _refuse(problem)
-    merged = _merge_met_by(root, run_id, full_met)
+    merged = _merge_met_by(root, run_id, met_by, wired)
     if merged is None:
         return _refuse(f"{run_id} halt marker changed under the write; retry")
-    return {"ok": True, "run_id": run_id, "written": False, "kept_open": True, MET_BY_FIELD: merged}
+    return {
+        "ok": True, "run_id": run_id, "written": False, "kept_open": True, MET_BY_FIELD: merged,
+        **_proof_echo(wired, unwired),
+    }
+
+
+def _proof_echo(wired: Optional[dict], unwired: Optional[dict]) -> dict:
+    """The reply keys for a call's proof: ``met_by_wired`` and ``met_by_unwired``, each only when non-empty."""
+    return {k: v for k, v in ((MET_BY_WIRED_FIELD, wired), (MET_BY_UNWIRED_FIELD, unwired)) if v}
 
 
 def _pending_oracle_param(params: dict, met_by: dict) -> tuple[dict, Optional[str]]:
@@ -1542,6 +1792,14 @@ def _pending_oracle_param(params: dict, met_by: dict) -> tuple[dict, Optional[st
     return dict(raw), None
 
 
+def _oracle_clearance(run_id: str, marker: dict) -> Optional[dict]:
+    """Return the clearance recorded for the current set of oracle checks."""
+    stamped, credited = marker.get(PENDING_ORACLE_FIELD), marker.get(MET_BY_ORACLE_FIELD)
+    if not isinstance(stamped, dict) or not stamped or not isinstance(credited, dict) or stamped.keys() - credited.keys():
+        return None
+    return {"kind": "oracle_closed", "ref": run_id, "rows": sorted(stamped)}
+
+
 def _oracle_gate(
     root: Path, run_id: str, entries: dict, met_by: dict,
 ) -> tuple[dict, Optional[dict]]:
@@ -1550,9 +1808,10 @@ def _oracle_gate(
     Stamps new *entries* on the halt marker, writes one PM flag per new entry, then runs each stamped
     pending row's closing check once (a row *met_by* credits this call is skipped). A passing check stamps
     ``met_by_oracle`` on the marker; the credited rows (this and earlier calls) are returned for the gate.
-    A row whose check does not pass yields a refusal that leaves the marker ``halted`` and the run refirable.
+    An open row leaves the run halted with its recorded owner. Closing checks that pass can
+    admit a successor when other ledger work remains.
     """
-    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, pending_oracle
+    from coordinator_core.ops.dispatch_emit import ask_contract, blocker_check, halted_run, pending_oracle, stage_wait
 
     record_dir = ask_contract.record_dir(root, run_id)
     marker = halted_run._read(record_dir)
@@ -1571,6 +1830,7 @@ def _oracle_gate(
     new = {row: e for row, e in entries.items() if stamped.get(row) != e}
     stamped.update(new)
     for row, entry in new.items():
+        credited.pop(row, None)
         pending_oracle.write_pm_flag(root, run_id, row, entry)
     open_rows: list = []
     deadline = time.monotonic() + pending_oracle.CLOSING_CHECK_TIMEOUT_S
@@ -1581,30 +1841,30 @@ def _oracle_gate(
             credited[row] = {"owner": entry.get("owner")}
         else:
             open_rows.append(row)
-    refires = marker.get(ORACLE_REFIRES_FIELD)
-    refires = refires if isinstance(refires, int) and refires >= 0 else 0
-    spooled = False
-    if open_rows and refires < pending_oracle.MAX_AUTO_REFIRES:
-        sizing = _resume_sizing(root, run_id, marker)
-        if sizing and pending_oracle.spool_refire(root, run_id, sizing, refires):
-            spooled = True
-            refires += 1
-    if new or spooled or credited != marker.get(MET_BY_ORACLE_FIELD, {}):
-        halted_run._write(
-            record_dir,
-            {**marker, PENDING_ORACLE_FIELD: stamped, MET_BY_ORACLE_FIELD: credited, ORACLE_REFIRES_FIELD: refires},
-        )
+    updated = {**marker, PENDING_ORACLE_FIELD: stamped, MET_BY_ORACLE_FIELD: credited}
+    if new or credited != marker.get(MET_BY_ORACLE_FIELD, {}):
+        halted_run._write(record_dir, updated)
     if not open_rows:
+        witness = _oracle_clearance(run_id, updated)
+        if (witness and set(blocking) - met_by.keys() - credited.keys()
+                and marker.get("status") == halted_run.STATUS_HALTED
+                and marker.get("halted") != ask_contract.SAME_REASON_REHALT):
+            sizing = _resume_sizing(root, run_id, marker)
+            owner = blocker_check._run_end(root, run_id) if sizing else None
+            if owner and owner.state == blocker_check.LIVE and owner.payload.get("sizing_rel"):
+                witness = stage_wait._holder_witness(root, run_id, marker.get("halted"))
+                if witness:
+                    stage_wait._spool_holder_recovery(
+                        root, run_id, sizing, 1, source="pending-oracle", reason="pending-oracle: checks passed",
+                        witness=witness,
+                    )
         return credited, None
     owners = ", ".join(f"{r} owned by {stamped[r].get('owner')}" for r in open_rows)
-    refire: dict = {"resume_run_id": run_id}
-    if spooled:
-        refire["spooled"] = True
     return credited, {
         "ok": False,
         "error": f"pending external oracle: {owners}; run stays halted and refirable (resume_run_id: {run_id})",
         "pending_oracle_rows": open_rows,
-        "refire": refire,
+        "refire": {"resume_run_id": run_id},
     }
 
 
@@ -1784,7 +2044,37 @@ def _carried_paths(root: Path, shas: list) -> set:
     return {n.strip().casefold() for n in done.stdout.splitlines() if n.strip()} if done.returncode == 0 else set()
 
 
-def _close_checkpointed(root: Path, run_id: str, shas: list, session_id: Optional[str]) -> Optional[dict]:
+def _chain_off_head_problem(
+    root: Path, run_id: str, foreign: frozenset = frozenset(), dropped: frozenset = frozenset()
+) -> Optional[str]:
+    """The refusal when a kept or evicted blob in the run's chain is not at HEAD (``land_run.chain_blobs_off_head``), else None.
+
+    A path the caller names in *foreign* or *dropped* is exempt; the refusal names that route. So is a path the
+    run's marker releases (``halted_hold_release.released_path_reasons``): only its holder's release passes it."""
+    from coordinator_core.ops.dispatch_emit.land_run import chain_blobs_off_head
+
+    named = foreign | dropped
+    off = [p for p in chain_blobs_off_head(root, run_id) if _tree_path(p).replace("\\", "/").casefold() not in named]
+    if off:
+        from coordinator_core.ops.dispatch_emit import halted_hold_release
+
+        released = {p.casefold() for p in halted_hold_release.released_path_reasons(root, run_id)}
+        off = [p for p in off if _tree_path(p).replace("\\", "/").casefold() not in released]
+    if not off:
+        return None
+    return (
+        f"{run_id} is not at HEAD: its kept or evicted blob differs from HEAD for {', '.join(off)}; "
+        "refire the run so its successor adopts that work, or name the path under foreign=[<path>, ...] "
+        "(a peer's hunks) or dropped=[<path>, ...] (left out of the landing), or, when a reviewed commit "
+        "supersedes the kept snapshot, release it first: dispatch.release_halted_path "
+        "{run_id, path, reason}"
+    )
+
+
+def _close_checkpointed(
+    root: Path, run_id: str, shas: list, session_id: Optional[str],
+    foreign: frozenset = frozenset(), dropped: frozenset = frozenset(),
+) -> Optional[dict]:
     """Close a run that has no halt record but stamped wave checkpoints still run-open, given a landing sha carrying every checkpoint path.
 
     ``None`` when the run has no run-open checkpoint (the "never ran" refusal stands). A refusal when the
@@ -1799,7 +2089,10 @@ def _close_checkpointed(root: Path, run_id: str, shas: list, session_id: Optiona
     open_bases, live = _open_run_checkpoints(root, bases)
     if not open_bases:
         return None
-    sha, problem, echo = _verify(root, run_id, shas)
+    sha, problem, echo = _verify(root, run_id, shas, None, foreign, dropped)
+    if problem:
+        return _refuse(problem)
+    problem = _chain_off_head_problem(root, run_id, foreign, dropped)
     if problem:
         return _refuse(problem)
     carried = _carried_paths(root, echo["shas"])
@@ -1844,10 +2137,23 @@ def _name_halt(out: dict, halt: dict) -> dict:
     return {**out, "halted": halt["halted"], "halt_reason": halt["reason"], **({"close": close} if close is not None else {})}
 
 
+class _HandProof(NamedTuple):
+    """What ``_prove_met_by`` found for a call: every ``named`` row's full sha, the ``wired`` proof of the credited rows and the ``unwired`` reason of each uncredited row."""
+
+    named: dict = {}
+    wired: dict = {}
+    unwired: dict = {}
+
+
+def _unproved(problem: str, proof: _HandProof) -> dict:
+    """A ``halt reason stands`` refusal that also carries the call's ``met_by_unwired`` reasons."""
+    return {**_refuse(problem), **_proof_echo(None, proof.unwired)}
+
+
 def _record_solo(
     root: Path, run_id: str, shas: list, session_id: Optional[str] = None, in_run: bool = False,
     met_by: Optional[dict] = None, landed_under: Optional[str] = None, foreign: frozenset = frozenset(),
-    dropped: frozenset = frozenset(), pending: Optional[dict] = None,
+    dropped: frozenset = frozenset(), pending: Optional[dict] = None, proof: _HandProof = _HandProof(),
 ) -> dict:
     """Solo run (no sibling status): record landed on its halt marker; the caller commits ``recorded``.
 
@@ -1871,10 +2177,13 @@ def _record_solo(
         return _refuse(f"{exc.reason}: halt marker unreadable; {run_id} is not recorded landed")
     if marker is None and in_run:
         sha, problem, echo = _verify(root, run_id, shas, met_by, foreign, dropped)
-        problem = problem or _in_run_unclean(root, run_id)
+        problem = problem or _chain_off_head_problem(root, run_id, foreign, dropped) or _in_run_unclean(root, run_id)
         if problem:
             return _refuse(problem)
-        return {"ok": True, "run_id": run_id, "sha": sha, "written": True, **echo, **_close_landed(root, run_id, sha, session_id)}
+        return {
+            "ok": True, "run_id": run_id, "sha": sha, "written": True, **echo, **_proof_echo(proof.wired, proof.unwired),
+            **_close_landed(root, run_id, sha, session_id),
+        }
     if marker is None and landed_under:
         landed = _landed_sha(root, landed_under, shas)
         if landed:
@@ -1883,9 +2192,10 @@ def _record_solo(
                 **_close_landed(root, run_id, landed, session_id),
             }
     if marker is None:
-        closed = _close_checkpointed(root, run_id, shas, session_id)
+        closed = _close_checkpointed(root, run_id, shas, session_id, foreign, dropped)
         if closed is None and _land_committed(record_dir):
             sha, problem, echo = _verify(root, run_id, shas, met_by, foreign, dropped)
+            problem = problem or _chain_off_head_problem(root, run_id, foreign, dropped)
             if problem:
                 return _refuse(problem)
             credited = echo.get(MET_BY_FIELD)
@@ -1893,9 +2203,12 @@ def _record_solo(
                 # The credit's carrier is the landed marker (`ask_gate._landed_met_by`); a run that never halted has none.
                 halted_run._write(record_dir, {
                     "run_id": run_id, "status": halted_run.STATUS_LANDED, "sha": sha, MET_BY_FIELD: credited,
-                    "credited_from": "land-legs.json",
+                    **({MET_BY_WIRED_FIELD: proof.wired} if proof.wired else {}), "credited_from": "land-legs.json",
                 })
-            return {"ok": True, "run_id": run_id, "sha": sha, "written": bool(credited), **echo, **_close_landed(root, run_id, sha, session_id)}
+            return {
+                "ok": True, "run_id": run_id, "sha": sha, "written": bool(credited), **echo,
+                **_proof_echo(proof.wired, proof.unwired), **_close_landed(root, run_id, sha, session_id),
+            }
         if closed is not None:
             return closed
         halt = halted_run.unrecorded_halt(root, run_id, record_dir)
@@ -1905,12 +2218,15 @@ def _record_solo(
 
         if run_token.is_live(root, run_id):
             return _refuse(f"{run_id} still holds a live run token; it has not ended, so no halt is recorded")
-        _, problem, _ = _verify(root, run_id, shas, met_by, foreign, dropped)
+        _, problem, echo = _verify(root, run_id, shas, met_by, foreign, dropped)
+        problem = problem or _chain_off_head_problem(root, run_id, foreign, dropped)
         if problem:
             return _refuse(problem)
         if not halted_run.record_unrecorded_halt(record_dir, halt):
             return _refuse(f"{run_id}: the halt marker could not be written")
-        return _name_halt(_record_solo(root, run_id, shas, session_id, in_run, met_by, landed_under, foreign, dropped, pending), halt)
+        return _name_halt(
+            _record_solo(root, run_id, shas, session_id, in_run, met_by, landed_under, foreign, dropped, pending, proof), halt,
+        )
     status = marker.get("status")
     if status == halted_run.STATUS_LANDED:
         landed = marker.get("sha")
@@ -1927,18 +2243,20 @@ def _record_solo(
     elif status != halted_run.STATUS_HALTED:
         return _refuse(f"{run_id} is {status}; only a halted or resumed run is recorded landed")
     sha, problem, echo = _verify(root, run_id, shas, met_by, foreign, dropped)
+    problem = problem or _chain_off_head_problem(root, run_id, foreign, dropped)
     if problem:
         return _refuse(problem)
     oracle, refusal = _oracle_gate(root, run_id, pending or {}, met_by)
     if refusal:
         return refusal
-    problem = _standing_halt_problem(root, run_id, {**echo.get(MET_BY_FIELD, {}), **oracle})
+    problem = _standing_halt_problem(root, run_id, {**echo.get(MET_BY_FIELD, {}), **oracle}, proof.named, proof.unwired)
     if problem:
-        return _refuse(problem)
+        return _unproved(problem, proof)
     if oracle:
         echo = {**echo, MET_BY_ORACLE_FIELD: oracle}
     if met_by:
-        _stamp_met_by(root, run_id, echo[MET_BY_FIELD])
+        _stamp_met_by(root, run_id, echo[MET_BY_FIELD], proof.wired)
+    echo = {**echo, **_proof_echo(proof.wired, proof.unwired)}
     without_verdict = _landed_without_verdict(root, run_id, session_id)
     if not halted_run.mark_landed(record_dir, sha, without_verdict=without_verdict):
         return _refuse(f"{run_id} halt marker changed under the write; retry")
@@ -1968,18 +2286,23 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         if not isinstance(params[KEEP_OPEN], bool):
             return _refuse(f"{OP_NAME} requires {KEEP_OPEN} to be a boolean")
         if params[KEEP_OPEN]:
-            met_by, problem = _met_by_param(params)
+            named, proofs, problem = _met_by_param(params)
             if problem:
                 return _refuse(problem)
-            return _keep_open(main_worktree_root(Path(repo_root)), run_id, met_by)
+            keep_root = main_worktree_root(Path(repo_root))
+            _, named, problem = _resolve_once(keep_root, [], named)
+            if problem:
+                return _refuse(problem)
+            credited, wired, unwired = _prove_met_by(keep_root, named, proofs)
+            return _keep_open(keep_root, run_id, credited, wired, unwired, named)
     derive = params.get("in_run") is True and params.get("sha") is None and params.get("shas") is None
     shas, problem = ([], None) if derive else _shas_param(params)
     if problem:
         return _refuse(problem)
-    met_by, problem = _met_by_param(params)
+    named, proofs, problem = _met_by_param(params)
     if problem:
         return _refuse(problem)
-    pending, problem = _pending_oracle_param(params, met_by)
+    pending, problem = _pending_oracle_param(params, named)
     if problem:
         return _refuse(problem)
     foreign, problem = _foreign_param(params)
@@ -2005,10 +2328,19 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         if problem:
             return _refuse(problem)
         shas = [derived]
+    resolved_shas, resolved_named, problem = _resolve_once(root, shas, named)
+    if problem and landed_under and not named:
+        problem = None
+    else:
+        shas, named = resolved_shas, resolved_named
+    if problem:
+        return _refuse(problem)
+    met_by, wired, unwired = _prove_met_by(root, named, proofs)
+    proof = _HandProof(named, wired, unwired)
     try:
         prior = json.loads((root / contract.status_rel(run_id)).read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return _record_solo(root, run_id, shas, session_id, bool(in_run), met_by, landed_under, foreign, dropped, pending)
+        return _record_solo(root, run_id, shas, session_id, bool(in_run), met_by, landed_under, foreign, dropped, pending, proof)
     except (OSError, ValueError):
         return _refuse(f"{run_id} sibling status is unreadable")
     status = prior.get("status") if isinstance(prior, dict) else None
@@ -2027,14 +2359,15 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _refuse(f"{run_id} is {status}, not halted; only a halted run is recorded landed")
 
     sha, problem, echo = _verify(root, run_id, shas, met_by, foreign, dropped)
+    problem = problem or _chain_off_head_problem(root, run_id, foreign, dropped)
     if problem:
         return _refuse(problem)
     oracle, refusal = _oracle_gate(root, run_id, pending, met_by)
     if refusal:
         return refusal
-    problem = _standing_halt_problem(root, run_id, {**echo.get(MET_BY_FIELD, {}), **oracle})
+    problem = _standing_halt_problem(root, run_id, {**echo.get(MET_BY_FIELD, {}), **oracle}, proof.named, proof.unwired)
     if problem:
-        return _refuse(problem)
+        return _unproved(problem, proof)
     if oracle:
         echo = {**echo, MET_BY_ORACLE_FIELD: oracle}
     if in_run:
@@ -2042,7 +2375,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         if problem:
             return _refuse(problem)
     if met_by:
-        _stamp_met_by(root, run_id, echo[MET_BY_FIELD])
+        _stamp_met_by(root, run_id, echo[MET_BY_FIELD], proof.wired)
+    echo = {**echo, **_proof_echo(proof.wired, proof.unwired)}
     reply = run_close.sibling_release(root, run_id, sha)
     out: dict = {"ok": True, "run_id": run_id, "sha": sha, "written": True, **echo}
     if reply is not None:

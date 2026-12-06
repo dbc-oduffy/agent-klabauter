@@ -13,7 +13,7 @@ when any of:
    `owner_repo` casefolds into `ENGINE_OWNER_REPOS`.
 2. Plan row: a `writes`/`writes_under`/`surface` path, or an evidence-sidecar entry for the row,
    naming `coordinator_core`.
-3. Register row: `source_text` or `met_by` naming `coordinator_core`, `claude-klabauter` or
+3. Register row: `source_text` or `met_by` naming `coordinator_core`, `agent-klabauter` or
    `klabauter`. A mention is not a delivery: when the plan rows declare paths and none of them
    (nor any evidence entry) is engine-owned, the run delivers in its own repo and rule 3 is
    not applied.
@@ -31,7 +31,7 @@ import yaml
 
 from coordinator_core import engine_root
 
-ENGINE_OWNER_REPOS = ("claude-klabauter", "claude-klabauter")
+ENGINE_OWNER_REPOS = ("agent-klabauter", "agent-klabauter")
 
 UNRESOLVED_CLASS = "unresolved"
 
@@ -56,7 +56,7 @@ def engine_owner_rows(
 ) -> list[dict]:
     """Rows delivered in the engine plane, per the module's ownership rule.
 
-    Each is `{id, owner_repo: "claude-klabauter", owner_root: <posix root, "" when unresolved>,
+    Each is `{id, owner_repo: "agent-klabauter", owner_root: <posix root, "" when unresolved>,
     root_class, engine: True}`. Empty when `cwd_root` is itself an engine checkout or no row
     carries an engine signal. `owner_root` comes only from `resolve_engine_root`, called once
     and only when at least one row classifies."""
@@ -87,7 +87,7 @@ def engine_owner_rows(
     return [
         {
             "id": i,
-            "owner_repo": "claude-klabauter",
+            "owner_repo": "agent-klabauter",
             "owner_root": root,
             "root_class": root_class,
             "engine": True,
@@ -97,7 +97,7 @@ def engine_owner_rows(
 
 
 _ENGINE_PATH = "coordinator_core"
-_REGISTER_TOKENS = (_ENGINE_PATH, "claude-klabauter", "klabauter")
+_REGISTER_TOKENS = (_ENGINE_PATH, "agent-klabauter", "klabauter")
 _OWNER_LISTS = ("external_gate", "external_reads_ungated")
 _PATH_FIELDS = ("writes", "writes_under", "surface")
 

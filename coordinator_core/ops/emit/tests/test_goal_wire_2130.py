@@ -1,7 +1,7 @@
 """2.13.0 goal-wire coverage — new Goal fields + InitiativeSummary.goals[] join.
 
 Covers plan § C5 items (a)-(g) for
-docs/plans/2026-07-13-claude-klabauter-emit-goal-wire-2130-projection.md:
+docs/plans/2026-07-13-agent-klabauter-emit-goal-wire-2130-projection.md:
 
   (a) new-field emit round-trips green against the vendored 2.13.0 "goal" schema.
   (b) an old goal record carrying none of the new OPTIONAL keys still validates, and the
@@ -18,7 +18,7 @@ docs/plans/2026-07-13-claude-klabauter-emit-goal-wire-2130-projection.md:
       (envelope._stamp_initiative_goals was reachable only from envelope.build). The
       section still stages _goal_ids; nothing pops it, and no live consumer wanted it —
       initiatives_serve.py has always had its own collector. Coverage went with the code.
-      omit-on-unresolvable, and the claude-klabauter-live omit-on-every-initiative path; also that no
+      omit-on-unresolvable, and the agent-klabauter-live omit-on-every-initiative path; also that no
       staging _goal_ids key survives to the wire record.
   (g) per-repo keying (FOLDS C4, plan AC6): a non-meta consumer repo's own goals_current +
       initiatives key on its own owner-qualified repo + declared_by_machine anchor, with no

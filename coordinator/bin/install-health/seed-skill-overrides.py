@@ -1,6 +1,6 @@
 from __future__ import annotations
 """
-seed-skill-overrides.py — CLI trampoline over claude-klabauter
+seed-skill-overrides.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.seed_skill_overrides.
 
 Renamed off the `.sh` suffix (POSIX-exec drain, 2026-08-14): the stated reason
@@ -37,11 +37,11 @@ Exit codes:
   0 — helper ran successfully, OR the helper script was not found (degrades
       gracefully — does not fail the whole install-health orchestrator)
   1 — the resolved plugin root failed the trusted-root-guard check, OR
-      engine-root resolution / the claude-klabauter module import itself failed
+      engine-root resolution / the agent-klabauter module import itself failed
   N — helper's own exit code on failure
 
 Fail-loud convention: matches coordinator/bin/generate-repomap.py — the
-untrusted-root and claude-klabauter-link-failure branches exit 1 (gate/config-writer
+untrusted-root and agent-klabauter-link-failure branches exit 1 (gate/config-writer
 shape), while the missing-helper branch is the ONE deliberate exit-0
 degrade, preserved verbatim from the original bash body.
 
@@ -63,7 +63,7 @@ from cc_invoke import require_dispatch_engine_on_path  # noqa: E402
 
 
 def _import_main():
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.seed_skill_overrides import main as _op_main
 
     return _op_main
@@ -73,7 +73,7 @@ def main() -> None:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"seed-skill-overrides.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"seed-skill-overrides.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         sys.exit(1)
     except ImportError as exc:
         print(

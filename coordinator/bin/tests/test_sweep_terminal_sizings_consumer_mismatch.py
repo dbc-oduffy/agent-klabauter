@@ -31,7 +31,7 @@ def _run(consumer: bool) -> tuple[int, str, str]:
     with unittest.mock.patch.object(
         repo_identity, "resolve_checked_repo_root", return_value=("/nonexistent-root", verdict)
     ), unittest.mock.patch.object(mod, "_is_consumer_box", return_value=consumer), \
-            unittest.mock.patch.object(mod, "_ensure_claude_klabauter_on_path", return_value="."), \
+            unittest.mock.patch.object(mod, "_ensure_agent_klabauter_on_path", return_value="."), \
             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         rc = mod.main(["--dry-run"])
     return rc, out.getvalue(), err.getvalue()
@@ -53,7 +53,7 @@ def test_act_path_calls_drain_once_without_candidate_ids_and_prints_counters(tmp
     out = io.StringIO()
     with unittest.mock.patch.object(
         repo_identity, "resolve_checked_repo_root", return_value=(str(tmp_path), {"verdict": "OK"})
-    ), unittest.mock.patch.object(mod, "_ensure_claude_klabauter_on_path", return_value="."), \
+    ), unittest.mock.patch.object(mod, "_ensure_agent_klabauter_on_path", return_value="."), \
             unittest.mock.patch.object(mod, "_stamp_archive_sweeps_liveness"), \
             unittest.mock.patch("coordinator_core.git.repo_root.git_common_dir", return_value=str(tmp_path / ".git")), \
             unittest.mock.patch.object(terminal_sizing_drain, "drain", fake_drain), \

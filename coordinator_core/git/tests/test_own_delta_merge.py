@@ -104,3 +104,9 @@ def test_deletion_only_delta() -> None:
     post = b"a\nc\n"
     head = b"Z\na\nb\nc\n"
     assert apply_own_delta(pre, post, head) == b"Z\na\nc\n"
+
+
+def test_a_delta_already_at_head_past_the_cap_returns_head() -> None:
+    big = b"".join(b"line %d\n" % i for i in range(3000))
+    head = big.replace(b"line 5\n", b"line five\n")
+    assert apply_own_delta(big, head, head) == head

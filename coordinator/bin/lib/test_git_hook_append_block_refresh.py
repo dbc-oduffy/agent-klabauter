@@ -271,7 +271,7 @@ def test_stamp_bump_is_required_for_append_block_shape_changes(monkeypatch: pyte
     # Hermetic: the candidate rungs are machine state (a checkout or mirror
     # path that exists on one box and not another), and hashing them made this
     # guard red on any box other than the one that last updated the constant.
-    monkeypatch.setattr(ghi, "_resolve_claude_klabauter_bin_sh", lambda bin_dir, script_name: None)
+    monkeypatch.setattr(ghi, "_resolve_agent_klabauter_bin_sh", lambda bin_dir, script_name: None)
     monkeypatch.setattr(ghi, "_resolve_klabauter_bin_sh", lambda script_name: None)
     block = ghi._append_block("/fake/coord/bin", _SCRIPT, _HEADER, _INVOKE)
     checksum = hashlib.sha256(

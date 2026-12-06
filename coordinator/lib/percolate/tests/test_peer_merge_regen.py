@@ -20,6 +20,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 STAMP = "coordinator_core/_engine_stamp"
 PUBLISHED = "coordinator_core/_engine_published_at"
+SOURCE_HEAD = "coordinator_core/_engine_source_head"
 CONTRACT = "coordinator_core/contract/a.md"
 
 
@@ -57,6 +58,7 @@ def repo(tmp_path):
     assert git(["init", "-b", "main"]).ok
     _write(r, STAMP, "base\n")
     _write(r, PUBLISHED, "base\n")
+    _write(r, SOURCE_HEAD, "base\n")
     _write(r, CONTRACT, "base\n")
     _manifest(r, "base-head", {STAMP: blob_sha(b"base\n")})
     _commit(git, "base")
@@ -72,28 +74,31 @@ def test_derived_only_conflict_is_regenerated(repo):
     r, git = repo
     _write(r, STAMP, "ours\n")
     _write(r, PUBLISHED, "ours\n")
+    _write(r, SOURCE_HEAD, "ours-head\n")
     _manifest(r, "ours-head", {STAMP: blob_sha(b"ours\n")})
     _commit(git, "ours")
     assert git(["checkout", "peer"]).ok
     _write(r, STAMP, "theirs\n")
     _write(r, PUBLISHED, "theirs\n")
+    _write(r, SOURCE_HEAD, "theirs-head\n")
     _manifest(r, "theirs-head", {STAMP: blob_sha(b"theirs\n")})
     _write(r, "peer.txt", "peer\n")
     _commit(git, "peer")
     assert git(["checkout", "main"]).ok
     assert git(["merge", "--no-commit", "--no-edit", "peer"]).returncode != 0
-    assert set(_unmerged(git)) == {STAMP, PUBLISHED, EXPECTED_MANIFEST_REL}
+    assert set(_unmerged(git)) == {STAMP, PUBLISHED, SOURCE_HEAD, EXPECTED_MANIFEST_REL}
 
     res = resolve_derived_after_merge(r, git)
 
     assert res.ok and res.unmerged_other == ()
-    assert set(res.regenerated) == {STAMP, PUBLISHED, EXPECTED_MANIFEST_REL}
+    assert set(res.regenerated) == {STAMP, PUBLISHED, SOURCE_HEAD, EXPECTED_MANIFEST_REL}
     assert (r / STAMP).read_bytes() == b"ours\n"
     assert (r / PUBLISHED).read_bytes() == b"ours\n"
     manifest = json.loads((r / EXPECTED_MANIFEST_REL).read_text("utf-8"))
     assert manifest["source_head"] == "ours-head"
     assert manifest["paths"]["peer.txt"] == blob_sha(b"peer\n")
     assert manifest["paths"][STAMP] == blob_sha(b"ours\n")
+    assert manifest["paths"][SOURCE_HEAD] == blob_sha(b"ours-head\n")
     assert EXPECTED_MANIFEST_REL not in manifest["paths"]
     assert _unmerged(git) == []
     assert git(["commit", "--no-edit"]).ok

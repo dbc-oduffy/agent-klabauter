@@ -915,7 +915,7 @@ def test_floor_violation_message_when_probe_file_missing(tmp_path: Path) -> None
 
 
 def test_floor_violation_message_not_keyed_on_a_commit_sha(tmp_path: Path) -> None:
-    # AC8's own revision: the discriminant must never be a claude-klabauter commit id
+    # AC8's own revision: the discriminant must never be a agent-klabauter commit id
     # -- confirmed structurally by asserting the message never mentions a
     # sha-shaped literal that this test would have had to invent.
     message = front_door.floor_violation(tmp_path)

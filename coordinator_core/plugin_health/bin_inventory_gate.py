@@ -1,6 +1,6 @@
 """
 coordinator_core.plugin_health.bin_inventory_gate — FAIL-LOUD gate for an
-UN-RECORDED disappearance from claude-klabauter's own `coordinator/bin/` executable
+UN-RECORDED disappearance from agent-klabauter's own `coordinator/bin/` executable
 surface.
 
 Purpose: `relocation_ledger.py` answers "where did this move to" for an
@@ -16,7 +16,7 @@ rejects (`docs/install/CLAUDE.md` § North star) and exactly how the
 This module closes that gap with a TRACKED INVENTORY
 (`docs/install/bin-inventory.json`, git-tracked so its own history is an
 audit trail) of every installed-name oracle stem known to have existed
-across claude-klabauter's fleet-invocable oracle surface, plus
+across agent-klabauter's fleet-invocable oracle surface, plus
 `check_bin_inventory_gate()` -- the assertion that every inventory entry
 either (a) still exists on disk, or (b) has a relocation-ledger entry
 recording it as `"moved"` or `"retired"`. An entry satisfying neither is an
@@ -34,7 +34,7 @@ three-directory surface (`coordinator/bin/`, `<repo-root>/bin/`,
 That module's own docstring names the incident this sharing fixes: this
 gate's inventory was seeded from `coordinator/bin/` alone while `fleet_
 reachability`'s supply side was independently widened to three directories,
-leaving `claude-klabauter-doctor-probe.py` (repo-root `bin/`) invisible to BOTH gates
+leaving `agent-klabauter-doctor-probe.py` (repo-root `bin/`) invisible to BOTH gates
 at once -- see `oracle_surface`'s own docstring and this module's spec
 backlink below. `oracle_surface.live_oracle_names()` itself reuses the same
 `coordinator_core.install.substrate._derive_agent_helper_target_map` scan
@@ -85,7 +85,7 @@ false-positive-and-validator-rehoming.md Finding 2 (original gate). Widened
 2026-07-27 (commit f622297b90d98f7ccd8f5796b53fe034ab4b190d's own "FOLLOW-UP
 FOUND WHILE VERIFYING THAT TRADE" note) to scan the full three-directory
 oracle surface via `plugin_health.oracle_surface`, not `coordinator/bin/`
-alone -- closing the shared blind spot that left `claude-klabauter-doctor-probe.py`
+alone -- closing the shared blind spot that left `agent-klabauter-doctor-probe.py`
 invisible to this gate (and, independently, to `fleet_reachability.py`).
 """
 
@@ -117,20 +117,20 @@ _INVENTORY_REL_PARTS = ("docs", "install", "bin-inventory.json")
 _KNOWN_OLD_PATH_EXTENSIONS = (".py", ".js", ".sh", ".cmd", ".ps1")
 
 # The `old_repo` value a ledger
-# entry must carry to be treated as recording CLAUDE-KLABAUTER'S OWN history for this
+# entry must carry to be treated as recording AGENT-KLABAUTER'S OWN history for this
 # gate's disposition-match purposes. `relocation-ledger.json`'s own
 # `_entry_shape` doc calls `old_repo` "informational only, not resolved" --
 # there is no registry-backed self-check the way `new_repo` gets via
 # `sibling_fact` (see relocation_ledger.py's own "REPO ROOT RESOLUTION"
 # section) -- but every entry this repo has authored to record its OWN
-# churn already uses this exact string, matching the `repos.claude_klabauter`
-# registry id that same section names as claude-klabauter's own self-identifier, and
+# churn already uses this exact string, matching the `repos.agent_klabauter`
+# registry id that same section names as agent-klabauter's own self-identifier, and
 # every fixture in this module's own test file already assumes it. An entry
 # recording a DIFFERENT repo's history (the one production entry records a
-# coordinator-content-repo -> claude-klabauter adoption, not a claude-klabauter-internal move) must never
-# "explain away" a disappearance from claude-klabauter's OWN tree merely because its
+# coordinator-content-repo -> agent-klabauter adoption, not a agent-klabauter-internal move) must never
+# "explain away" a disappearance from agent-klabauter's OWN tree merely because its
 # `old_path` stem happens to collide with a tracked inventory name.
-_SELF_OLD_REPO_ID = "claude_klabauter"
+_SELF_OLD_REPO_ID = "agent_klabauter"
 
 
 def _stem_of_old_path(old_path: str) -> str:
@@ -161,7 +161,7 @@ def _stem_of_inventory_name(name: str) -> str:
 
 
 def default_inventory_path() -> Path:
-    """Resolve the tracked inventory file's on-disk path via claude-klabauter's own
+    """Resolve the tracked inventory file's on-disk path via agent-klabauter's own
     root -- self-resolution, matching `relocation_ledger.default_ledger_path`'s
     own precedent (this repo resolving its own tree, not a sibling's)."""
     root = Path(coordinator_engine_root())
@@ -241,7 +241,7 @@ def check_bin_inventory_gate(
     ledger_path: Optional[Path] = None,
 ) -> BinInventoryGateResult:
     """Core gate: diff the tracked inventory against the live oracle set
-    across claude-klabauter's full fleet-invocable surface (`coordinator/bin/` plus
+    across agent-klabauter's full fleet-invocable surface (`coordinator/bin/` plus
     `<repo-root>/bin/` and `coordinator/lib/` -- via `plugin_health.
     oracle_surface.live_oracle_names()`, the single definition of that
     surface `fleet_reachability.py` also consumes) and the relocation
@@ -276,12 +276,12 @@ def check_bin_inventory_gate(
         return BinInventoryGateResult(
             ok=False,
             lines=[
-                f"[fail] {_PROG}: claude-klabauter root (or its coordinator/bin/) unresolvable -- "
+                f"[fail] {_PROG}: agent-klabauter root (or its coordinator/bin/) unresolvable -- "
                 "cannot verify the inventory against a live tree, refusing to report green"
             ],
         )
 
-    # Lazy import, mirroring fleet_reachability._claude_klabauter_oracle_names: a
+    # Lazy import, mirroring fleet_reachability._agent_klabauter_oracle_names: a
     # live install-surface module is imported at call time, not module
     # load, so an in-flight edit there can't break this module merely by
     # being imported alongside it.

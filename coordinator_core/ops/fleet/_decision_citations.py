@@ -38,6 +38,7 @@ _LIVE_SURFACE_PATHSPECS: Tuple[str, ...] = (
     "docs/reference",
     "docs/wiki",
     "CLAUDE.md",
+    "AGENTS.md",
 )
 
 _DR_ID_RE = re.compile(r"^DR-(\d+)-")

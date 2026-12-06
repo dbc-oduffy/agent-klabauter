@@ -1,13 +1,13 @@
-"""coordinator_core.ops.test_red_record — the claude-klabauter-side emitter for
+"""coordinator_core.ops.test_red_record — the agent-klabauter-side emitter for
 ``state/test-red/<machine>.yaml``.
 
 Spec backlink: cross-repo commitment
-    coordinator-content-repo state/cross-repo-commitments/2026-07-25-claude-klabauter-to-answer-the-test-red-record-con-bff3653a45f8.yaml
+    coordinator-content-repo state/cross-repo-commitments/2026-07-25-agent-klabauter-to-answer-the-test-red-record-con-bff3653a45f8.yaml
 Frozen contract:
-    claude-klabauter cross-repo/archive/2026-07-25-coordinator-content-repo-em-test-red-record-contract-consult.md
+    agent-klabauter cross-repo/archive/2026-07-25-coordinator-content-repo-em-test-red-record-contract-consult.md
     § "## EM Response" (the reply that froze the schema — Q1 parse-stdout with
     output-derived ``runner``, Q2 read-modify-write + atomic write + monotonic
-    guard (yes to all three, plus two amendments), Q3 claude-klabauter-owned ``test-red
+    guard (yes to all three, plus two amendments), Q3 agent-klabauter-owned ``test-red
     ack`` engine op).
 Consumers (read-only, coordinator-content-repo, verified byte-identical on the schema they
 parse):
@@ -18,7 +18,7 @@ parse):
 WHY THIS EXISTS
     Both consumer copies above have read `state/test-red/<machine>.yaml`
     since they landed, and both openly documented the gap: "expected state on
-    every machine until the claude-klabauter-side emitter lands." Nothing in
+    every machine until the agent-klabauter-side emitter lands." Nothing in
     ``coordinator_core`` wrote that file before this module. `red-set-report.py`
     (coordinator/bin/red-set-report.py) already computes an equivalent
     failing-set census, but by RUNNING pytest itself under a fresh

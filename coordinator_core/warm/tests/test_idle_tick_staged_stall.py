@@ -55,10 +55,17 @@ def seams(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         staged_stall.live_run_index, "read", lambda root, ms, **kw: {r: frozenset() for r in state["index"]}
     )
-    monkeypatch.setattr(staged_stall, "agent_in_flight", lambda session, cutoff, run_id=None: state["inflight"])
+    monkeypatch.setattr(staged_stall, "agent_in_flight", lambda session, cutoff, run_id=None, **_kw: state["inflight"])
     monkeypatch.setattr(staged_stall, "_notify", lambda target, text: sent.append((target, text)) or "handed-off")
     state["sent"] = sent
     return state
+
+
+@pytest.fixture(autouse=True)
+def _no_epochs(monkeypatch: pytest.MonkeyPatch):
+    """A tmp checkout and fake session are born now; the epoch cases below set their own."""
+    monkeypatch.setattr(staged_stall, "checkout_epoch", lambda root: None)
+    monkeypatch.setattr(staged_stall, "session_epoch", lambda stage: None)
 
 
 def _run(repo, seams, run_id, *, stage: str = "staged", idle_s=None, session: str | None = "sess-1") -> Path:
@@ -318,7 +325,7 @@ def _refired_under_new_session(repo, seams, monkeypatch, *, new_session_progress
         staged_stall.live_run_index, "_run_records", lambda root, rid, shared: ({}, {"session_id": "sess-new"})
     )
     monkeypatch.setattr(
-        staged_stall, "agent_in_flight", lambda session, cutoff, run_id=None: new_session_progress and session == "sess-new"
+        staged_stall, "agent_in_flight", lambda session, cutoff, run_id=None, **_kw: new_session_progress and session == "sess-new"
     )
     return rdir
 
@@ -348,6 +355,7 @@ def session_journals(tmp_path: Path, seams, monkeypatch: pytest.MonkeyPatch):
     root = tmp_path / "sessions" / "sess-1"
     monkeypatch.setattr(run_locate, "session_dir_for", lambda sid: root if sid == "sess-1" else None)
     monkeypatch.setattr(staged_stall, "agent_in_flight", _REAL_AGENT_IN_FLIGHT)
+    monkeypatch.setattr(staged_stall, "session_epoch", lambda stage: None)
 
     def write(name: str, text: str, age_s: float) -> None:
         wf = root / "subagents" / "workflows" / name
@@ -385,3 +393,115 @@ def test_a_fresh_journal_naming_no_run_still_counts_as_progress(ctx, repo, seams
     ctx._idle_tick()
     assert not (rdir / halted_run.HALTED_FILE).exists()
     assert seams["sent"] == []
+
+
+def test_an_id_quoted_in_a_peers_journal_does_not_count_as_progress_for_the_quoted_run(
+    ctx, repo, seams, session_journals
+) -> None:
+    rdir = _run(repo, seams, _DEAD, idle_s=staged_stall.STAGED_STALL_BOUND_SECS + 300)
+    peer = {"result": {"run_id": _OTHER, "design_brief": f"{_DEAD} was halted"}}
+    session_journals("wf_peer", json.dumps(peer), 5)
+    ctx._idle_tick()
+    assert _marker(rdir)["halted"] == staged_stall.HALT_STAGED_STALL
+
+
+def _snapshot(rdir: Path) -> dict:
+    return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(rdir.iterdir())}
+
+
+def _track(repo: Path, *rel_paths: str) -> None:
+    """A v2 git index naming `rel_paths` as tracked (header, then flags+path per entry)."""
+    body = b"".join(b"\x00" * 60 + b"\x00\x10" + rel.encode() + b"\x00" for rel in rel_paths)
+    (repo / ".git").mkdir(exist_ok=True)
+    (repo / ".git" / "index").write_bytes(b"DIRC" + (2).to_bytes(4, "big") + len(rel_paths).to_bytes(4, "big") + body)
+
+
+def test_a_run_whose_fire_predates_the_checkout_is_not_halted_and_its_dir_is_untouched(
+    ctx, repo, seams, monkeypatch
+) -> None:
+    rdir = _run(repo, seams, "run-prior-clone", idle_s=staged_stall.STAGED_STALL_BOUND_SECS + 900)
+    monkeypatch.setattr(staged_stall, "checkout_epoch", lambda root: time.time() - 60)
+    before = _snapshot(rdir)
+    ctx._idle_tick()
+    assert _snapshot(rdir) == before
+    assert seams["sent"] == []
+
+
+def test_a_run_whose_fire_predates_its_driving_session_is_not_halted(ctx, repo, seams, monkeypatch) -> None:
+    rdir = _run(repo, seams, "run-prior-session", idle_s=staged_stall.STAGED_STALL_BOUND_SECS + 900)
+    monkeypatch.setattr(staged_stall, "session_epoch", lambda stage: time.time() - 60)
+    before = _snapshot(rdir)
+    ctx._idle_tick()
+    assert _snapshot(rdir) == before
+    assert seams["sent"] == []
+
+
+def test_a_stalled_run_born_inside_the_session_and_checkout_still_halts(ctx, repo, seams, monkeypatch) -> None:
+    rdir = _run(repo, seams, "run-born-inside", idle_s=staged_stall.STAGED_STALL_BOUND_SECS + 300)
+    born = time.time() - staged_stall.STAGED_STALL_BOUND_SECS - 3000
+    monkeypatch.setattr(staged_stall, "checkout_epoch", lambda root: born)
+    monkeypatch.setattr(staged_stall, "session_epoch", lambda stage: born)
+    ctx._idle_tick()
+    assert _marker(rdir)["halted"] == staged_stall.HALT_STAGED_STALL
+
+
+def test_a_run_dir_holding_a_tracked_file_is_never_written(ctx, repo, seams) -> None:
+    rdir = _run(repo, seams, "run-tracked", idle_s=staged_stall.STAGED_STALL_BOUND_SECS + 300)
+    (rdir / "plan.md").write_text("tracked body", encoding="utf-8")
+    old = time.time() - staged_stall.STAGED_STALL_BOUND_SECS - 300
+    os.utime(rdir / "plan.md", (old, old))
+    _track(repo, f"{rdir.relative_to(repo).as_posix()}/plan.md")
+    before = _snapshot(rdir)
+    ctx._idle_tick()
+    assert _snapshot(rdir) == before
+
+
+def test_a_cleared_stall_on_a_tracked_run_dir_is_not_rewritten(ctx, repo, seams, monkeypatch) -> None:
+    monkeypatch.setattr(staged_stall, "fire_progress_epoch", lambda root, run_id: time.time())
+    rdir = _run(repo, seams, "run-tracked-halted", idle_s=staged_stall.STAGED_STALL_BOUND_SECS + 300)
+    halted_run.write_halt_marker(
+        rdir, halted=staged_stall.HALT_STAGED_STALL, sizing_rel=None, reason="stalled", marker_only=True
+    )
+    old = time.time() - 3600
+    os.utime(rdir / halted_run.HALTED_FILE, (old, old))
+    _track(repo, f"{rdir.relative_to(repo).as_posix()}/{halted_run.HALTED_FILE}")
+    assert staged_stall.record_dir_tracked(repo, rdir) is True
+    before = _snapshot(rdir)
+    assert staged_stall.clear_recovered(repo, time.time()) == []
+    assert _snapshot(rdir) == before
+    (repo / ".git" / "index").unlink()
+    assert staged_stall.clear_recovered(repo, time.time()) == ["run-tracked-halted"]
+
+
+def test_an_index_naming_only_another_dir_leaves_the_run_halting(ctx, repo, seams) -> None:
+    rdir = _run(repo, seams, "run-untracked", idle_s=staged_stall.STAGED_STALL_BOUND_SECS + 300)
+    _track(repo, "state/warp/some-other-run/plan.md")
+    assert staged_stall.record_dir_tracked(repo, rdir) is False
+    ctx._idle_tick()
+    assert _marker(rdir)["halted"] == staged_stall.HALT_STAGED_STALL
+
+
+def _peers(session_journals, count: int) -> None:
+    for i in range(count):
+        session_journals(f"wf_peer{i:03d}", json.dumps({"result": {"run_id": _OTHER}}), 1 + i * 0.01)
+
+
+def test_more_peer_journals_than_the_per_run_cap_do_not_hide_the_runs_own(session_journals) -> None:
+    _peers(session_journals, staged_stall.MAX_JOURNALS_PER_RUN + 4)
+    session_journals("wf_own", json.dumps({"result": {"run_id": _DEAD}}), 10)
+    cutoff = time.time() - 60
+    assert staged_stall.agent_in_flight("sess-1", cutoff, run_id=_DEAD) is True
+    assert staged_stall.agent_in_flight("sess-1", cutoff, run_id="warp-2026-11-26-nobody-20261126T000000-bbbbbb") is False
+
+
+def test_a_run_journal_beyond_the_scan_cap_is_not_found(session_journals) -> None:
+    _peers(session_journals, staged_stall.MAX_JOURNALS_SCANNED)
+    session_journals("wf_own", json.dumps({"result": {"run_id": _DEAD}}), 10)
+    assert staged_stall.agent_in_flight("sess-1", time.time() - 60, run_id=_DEAD) is False
+
+
+def test_an_unowned_journal_older_than_since_does_not_count(session_journals) -> None:
+    session_journals("wf_anon", '{"type":"launched"}\n', 30)
+    cutoff = time.time() - 60
+    assert staged_stall.agent_in_flight("sess-1", cutoff, run_id=_DEAD, since=time.time() - 10) is False
+    assert staged_stall.agent_in_flight("sess-1", cutoff, run_id=_DEAD, since=time.time() - 120) is True

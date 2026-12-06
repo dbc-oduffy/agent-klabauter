@@ -4,8 +4,8 @@ coordinator_core.ops.fleet.capability_index — "fleet.aggregate_capability_inde
 Purpose: aggregate every registered sibling repo's AUTHORED capability manifest
 (``state/capabilities/manifest.json``, DoE-schema ``capability-manifest.schema.json``)
 into ONE persisted fleet index (``state/capabilities/fleet-index.json``, DoE-schema
-``fleet-capability-index.schema.json``) — the engine-tier read-aggregation claude-klabauter
-was asked to build per DR-047/DR-059 (engine-tier read-aggregation is claude-klabauter-owned).
+``fleet-capability-index.schema.json``) — the engine-tier read-aggregation agent-klabauter
+was asked to build per DR-047/DR-059 (engine-tier read-aggregation is agent-klabauter-owned).
 
 Origin: cross-repo/archive/2026-07-18-claude-central-em-fleet-capability-aggregation-op.md
 (the ask) and state/handoffs/2026-07-21_190702_fleet-capability-aggregation-op.md (the
@@ -44,7 +44,7 @@ Behaviour (see ``build_fleet_index`` for the full algorithm):
   7. Read-only against every sibling tree — the only filesystem write this op
      performs is the single ``state/capabilities/fleet-index.json`` path under the
      INVOKING repo's own worktree (see ``_fleet_aggregate_capability_index``).
-  8. Registered through claude-klabauter's existing op-invocation seam (``register_op`` +
+  8. Registered through agent-klabauter's existing op-invocation seam (``register_op`` +
      the four registration-quad surfaces: ``coordinator_core/authz/classification.py``,
      ``coordinator_core/op_scopes.py``, ``coordinator_core/ops/_registry_map.py``,
      ``coordinator_core/ops/__init__.py::_EAGER_OP_MODULES``), ``common_dir``-scoped

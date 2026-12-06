@@ -169,8 +169,8 @@ def test_check_settings_home_surfaces_manifest_unmeasured(tmp_path: Path, monkey
     settings_home_path = tmp_path / "settings-home"
     bin_dir = settings_home_path / "bin"
     bin_dir.mkdir(parents=True)
-    claude_klabauter_root = tmp_path / "claude-klabauter"
-    (claude_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
+    agent_klabauter_root = tmp_path / "agent-klabauter"
+    (agent_klabauter_root / "coordinator" / "bin").mkdir(parents=True)
 
     path = bin_dir / "cross-repo-memo"
     path.write_bytes(b"\x7fELF-not-a-forwarder-body")
@@ -180,7 +180,7 @@ def test_check_settings_home_surfaces_manifest_unmeasured(tmp_path: Path, monkey
     monkeypatch.setattr(
         settings_home_report,
         "expected_forwarders",
-        lambda claude_klabauter_root: {"cross-repo-memo": "cross-repo-memo"},
+        lambda agent_klabauter_root: {"cross-repo-memo": "cross-repo-memo"},
     )
     monkeypatch.setattr(
         settings_home_report,
@@ -194,7 +194,7 @@ def test_check_settings_home_surfaces_manifest_unmeasured(tmp_path: Path, monkey
         settings_home_report, "_byte_copied_body_matches_source", lambda n, p, r: False
     )
 
-    report = settings_home_report.check_settings_home(settings_home_path, claude_klabauter_root)
+    report = settings_home_report.check_settings_home(settings_home_path, agent_klabauter_root)
 
     assert "cross-repo-memo" in report.native_forwarder_manifest_unmeasured
     assert "cross-repo-memo" in report.forwarder_unverified

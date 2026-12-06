@@ -25,17 +25,16 @@ def test_grok_stdin_prints_name_context_and_spend(tmp_path):
                "auto_compact_threshold_percent": 80, "cost": {"total_cost_usd": 2}}
     done = run("grok", json.dumps(payload), tmp_path)
     assert done.returncode == 0
-    assert done.stdout.strip() == "grok-one · ## 50% ctx · ~$2.00"
-    assert "unknown" not in done.stdout and "▰" not in done.stdout and "▱" not in done.stdout
+    assert done.stdout.strip() == "grok-one · unknown · unknown · ▰▰▱▱▱ 50% · ~$2.00"
 
 
-def test_agy_stdin_prints_unknown_context(tmp_path):
+def test_agy_without_a_threshold_prints_unknown_context(tmp_path):
     done = run("agy", json.dumps({"session_id": "x", "remaining_percentage": 70, "cost": 1}), tmp_path)
     assert done.returncode == 0
-    assert done.stdout.strip() == "unknown · ▰▰▰▰▱ 70% ctx · ~$1.00"
+    assert done.stdout.strip() == "unknown · unknown · unknown · ▱▱▱▱▱ – · ~$1.00"
 
 
 def test_bad_json_or_unknown_host_exits_zero_with_unknown(tmp_path):
     for host, stdin in (("grok", "{not json"), ("agy", ""), ("nope", "{}"), ("grok", "[1]")):
         done = run(host, stdin, tmp_path)
-        assert done.returncode == 0 and done.stdout.strip() == "unknown · unknown · unknown"
+        assert done.returncode == 0 and done.stdout.strip() == "unknown · unknown · unknown · ▱▱▱▱▱ – · unknown"

@@ -41,7 +41,7 @@ Shape changes, all forced by the port, none behavioural:
   - `_load_split_recognizer`: the source's `importlib.util.spec_from_file_
     location` load of a hyphenated-basename sibling
     (`coordinator/lib/generate-doctrine-surface-split.py`) is NOT part of
-    this row's footprint (not landed by this chunk) and has no claude-klabauter-side
+    this row's footprint (not landed by this chunk) and has no agent-klabauter-side
     home yet. Resolution now probes the doctrine-plane repo root (reusing
     `coordinator_core.hooks.derive_global_doctrine_live_copy.
     _resolve_doctrine_repo_root`'s own multi-rung probe) for that same

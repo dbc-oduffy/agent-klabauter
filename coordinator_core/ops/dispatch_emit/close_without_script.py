@@ -510,16 +510,17 @@ def _pay(
     ship_saved: dict = {}
     ship_result = None
     if batons and not ship_paid and minted and judged == "met":
-        from coordinator_core.ops.dispatch_emit.run_close_baton_ship import baton_ship_leg
+        from coordinator_core.ops.dispatch_emit.run_close_baton_ship import ship_delivered, split_delivered
 
-        ship_saved = {rel: tc._read_rel(worktree_root, rel) for rel in batons}
+        ship_saved = {
+            rel: tc._read_rel(worktree_root, rel)
+            for rel in split_delivered(worktree_root, run_id, plan_rel, batons)[0]
+        }
         try:
-            ship_result = baton_ship_leg(worktree_root, run_id, batons, terminal_sha)
+            ship_result, ship_paths = ship_delivered(worktree_root, run_id, batons, terminal_sha, plan_rel)
         except Exception as exc:  # noqa: BLE001 -- a leg failure is reported, never raised
-            ship_result = tc._leg("failed", f"baton-ship raised {type(exc).__name__}")
-        if ship_result.status == "ran":
-            ship_paths = list(batons)
-        else:
+            ship_result, ship_paths = tc._leg("failed", f"baton-ship raised {type(exc).__name__}"), []
+        if ship_result.status != "ran":
             tc._restore_texts(worktree_root, ship_saved)
 
     also_commit = tuple(

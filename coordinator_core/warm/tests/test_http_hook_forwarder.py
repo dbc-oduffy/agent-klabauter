@@ -154,6 +154,34 @@ def test_proceed_body_never_carries_an_allow_decision():
     assert "permissionDecision" not in out
     assert out["hookEventName"] == "PreToolUse"
     assert "some cause" in out["additionalContext"]
+    assert "guard did not run" in payload["systemMessage"]
+
+
+@pytest.mark.parametrize("event", ["Stop", "SubagentStop"])
+def test_proceed_body_on_a_continuation_event_never_feeds_context(event, monkeypatch, tmp_path):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    payload = json.loads(forwarder._proceed_body(event, "some cause"))
+    assert "additionalContext" not in json.dumps(payload)
+    assert "decision" not in payload
+    assert "guard did not run" in payload["systemMessage"]
+    assert "some cause" not in payload["systemMessage"]
+    assert "some cause" in (tmp_path / "state" / "door-fail-open.log").read_text()
+
+
+def test_proceed_body_still_answers_when_hook_http_cannot_be_imported(monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def _no_hook_http(name, *args, **kwargs):
+        if name.startswith("coordinator_core.warm.hook_http"):
+            raise ImportError("hook_http is what failed")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _no_hook_http)
+    payload = json.loads(forwarder._proceed_body("Stop", "some cause"))
+    assert "additionalContext" not in json.dumps(payload)
+    assert "guard did not run" in payload["systemMessage"]
 
 
 # ---------------------------------------------------------------------------

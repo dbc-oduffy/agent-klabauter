@@ -87,4 +87,16 @@ def test_every_stage_routes_to_the_named_family_only(tmp_path, monkeypatch, back
 def test_unknown_backend_refused_and_never_fires(tmp_path, monkeypatch):
     reply, fired = _submit(tmp_path, monkeypatch, backend='gemini')
     assert reply['refused'] == 'bad-request' and 'grok' in reply['reason'] and 'agy' in reply['reason']
+    assert 'mistral' in reply['reason'] and 'muse' in reply['reason']
     assert fired == []
+
+
+@pytest.mark.parametrize('caller,family', [('muse', 'muse'), ('muse-em', 'muse'), ('mistral', 'mistral'), ('mistral-em', 'mistral'), ('vibe-em', None)])
+def test_caller_family_resolves_muse_and_mistral(caller, family):
+    assert engine_ask_submit._caller_family(caller) == family
+
+
+@pytest.mark.parametrize('backend', ['mistral', 'muse'])
+def test_submit_accepts_mistral_and_muse_and_fires_with_that_backend(tmp_path, monkeypatch, backend):
+    reply, fired = _submit(tmp_path, monkeypatch, backend=backend)
+    assert 'refused' not in reply and len(fired) == 1 and fired[0]['backend'] == backend

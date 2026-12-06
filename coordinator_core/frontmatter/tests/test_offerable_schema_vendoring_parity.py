@@ -4,7 +4,7 @@ vendored schema exists.
 Companion to coordinator-content-repo's `test_every_ops_schema_has_vendored_counterpart`
 (coordinator/tests/test_vendored_schema_version_parity.py) — that test
 sweeps DoE's schema source directory; this one sweeps the manifest's
-`offerable` flag from claude-klabauter's side, which is the surface
+`offerable` flag from agent-klabauter's side, which is the surface
 `validate_frontmatter_schema_deny.py` actually keys scaffold-offer/
 shape-validation on since `b4c6df071` repointed `schemas_dir` at the
 vendored corpus (coordinator_core/frontmatter/schemas/) instead of a live
@@ -45,7 +45,7 @@ import pytest
 
 from coordinator_core.testing.content_root import resolve_content_root
 
-_CLAUDE_KLABAUTER_SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "frontmatter" / "schemas"
+_AGENT_KLABAUTER_SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "frontmatter" / "schemas"
 
 
 def _resolve_manifest() -> Optional[dict]:
@@ -88,14 +88,14 @@ def test_every_offerable_doc_type_has_vendored_schema(schema_name: Optional[str]
             "this parity guard needs one to enumerate offerable doc types"
         )
     candidates = [
-        _CLAUDE_KLABAUTER_SCHEMAS_DIR / f"{schema_name}.schema.json",
-        _CLAUDE_KLABAUTER_SCHEMAS_DIR / f"{schema_name}.yaml",
+        _AGENT_KLABAUTER_SCHEMAS_DIR / f"{schema_name}.schema.json",
+        _AGENT_KLABAUTER_SCHEMAS_DIR / f"{schema_name}.yaml",
     ]
     assert any(c.is_file() for c in candidates), (
         f"{schema_name}: offerable: true in coordinator-registry.manifest.json but no "
         f"vendored schema at {candidates[0]} or {candidates[1]}. Scaffold offer and "
         "shape validation are silently inactive for this doc type on every write. Fix: "
-        f"vendor the schema into {_CLAUDE_KLABAUTER_SCHEMAS_DIR}, or mark the manifest entry "
+        f"vendor the schema into {_AGENT_KLABAUTER_SCHEMAS_DIR}, or mark the manifest entry "
         "offerable: false with a stated excludeReason if it genuinely should not be "
         "offered/validated."
     )

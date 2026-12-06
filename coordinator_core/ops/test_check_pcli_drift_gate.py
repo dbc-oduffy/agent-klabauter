@@ -224,7 +224,7 @@ def _write_resolution(clone_root: Path, schemas_dir: Path, source_hashes: dict[s
 
 
 def _clone_root(tmp_path: Path) -> tuple[Path, Path]:
-    clone_root = tmp_path / "coordinator-content-repo"
+    clone_root = tmp_path / "DoE-claude"
     schemas_dir = clone_root / "coordinator" / "schemas"
     schemas_dir.mkdir(parents=True)
     return clone_root, schemas_dir

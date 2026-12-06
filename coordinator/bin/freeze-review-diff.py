@@ -151,7 +151,7 @@ from pathlib import Path
 
 _PROG = "freeze-review-diff.py"
 _SCRIPT_DIR = Path(__file__).resolve().parent
-_CLAUDE_KLABAUTER_REPO_ROOT = Path(__file__).resolve().parents[2]
+_AGENT_KLABAUTER_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _BOOTSTRAP_DONE = False
 
@@ -160,8 +160,8 @@ def _bootstrap_engine() -> None:
     global _BOOTSTRAP_DONE
     if _BOOTSTRAP_DONE:
         return
-    if str(_CLAUDE_KLABAUTER_REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(_CLAUDE_KLABAUTER_REPO_ROOT))
+    if str(_AGENT_KLABAUTER_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_AGENT_KLABAUTER_REPO_ROOT))
     _BOOTSTRAP_DONE = True
 
 #: The .cmd launcher's own basename — used by `recover_windows_argv` to locate

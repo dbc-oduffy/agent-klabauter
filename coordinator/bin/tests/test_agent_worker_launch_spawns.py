@@ -100,7 +100,7 @@ def test_missing_cli_exits_127(repo, stub_wm):
     assert rc == 127 and calls == []
 
 
-@pytest.mark.parametrize("agent", ["grok", "agy", "mistral"])
+@pytest.mark.parametrize("agent", ["grok", "agy", "mistral", "muse"])
 def test_each_cli_gets_its_own_argv(repo, stub_wm, agent):
     rc, calls, _ = _run(repo, stub_wm, agent=agent)
     assert rc == 0 and calls[0][1] == [f"/bin/{awl.BINARY.get(agent, agent)}", *wm.WORKER_ARGV[agent]]
@@ -109,11 +109,33 @@ def test_each_cli_gets_its_own_argv(repo, stub_wm, agent):
         assert argv[argv.index("--model") + 1] == "gemini-4-neon"
 
 
+@pytest.mark.parametrize("agent", ["codex", "grok"])
+def test_exec_argv_carries_the_code_reduction_once(repo, stub_wm, agent):
+    from coordinator_core.agent_pipe.start_context import reduction
+
+    rc, calls, _ = _run(repo, stub_wm, agent=agent)
+    argv = calls[0][1]
+    cut = list(reduction(agent, "code"))
+    assert rc == 0 and cut
+    assert any(argv[i:i + len(cut)] == cut for i in range(len(argv)))
+    assert argv.count(cut[0]) == cut.count(cut[0])
+
+
+@pytest.mark.parametrize("agent", ["muse", "mistral"])
+def test_headless_only_flags_stay_out_of_the_interactive_exec_argv(repo, stub_wm, agent):
+    from coordinator_core.agent_pipe.start_context import reduction
+
+    rc, calls, _ = _run(repo, stub_wm, agent=agent)
+    assert rc == 0 and reduction(agent, "code")
+    assert not set(reduction(agent, "code")) & set(calls[0][1])
+
+
 def test_agy_executor_slot_unverified_is_blocked_not_spawned(repo, stub_wm, monkeypatch):
     from coordinator_core.agent_pipe import model_tiers
     from coordinator_core.agent_pipe.model_tiers import ModelSlotBlocked
 
-    monkeypatch.setitem(model_tiers.PROVIDER_TIER_MODELS["agy"], "sonnet", None)
+    for tier in ("1", "2"):
+        monkeypatch.setitem(model_tiers._TABLE["tiers"][tier], "agy", None)
     with pytest.raises(ModelSlotBlocked, match="agy"):
         wm.WORKER_ARGV["agy"]
 

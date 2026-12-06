@@ -1473,21 +1473,56 @@ _GC_CLEAN_CMD_RE = re.compile(
 _GC_GROUPING_CHARS_RE = re.compile(r"([()`])")
 
 
-def _gc_clean_is_executed(cmd: str) -> bool:
-    """True iff the WHOLE command has a `git` argv0 whose subcommand is `clean`.
+_GC_SHELL_NAMES = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+_GC_MAX_PAYLOAD_DEPTH = 4
+
+
+def _gc_nested_payloads(padded: str) -> List[str]:
+    """Command texts a `sh -c <payload>` or `eval <words>` token run in `padded` would execute."""
+    tokens = _bt_tokenize_full_command(padded)
+    if tokens is None:
+        return []
+    out: List[str] = []
+    for idx, tok in enumerate(tokens):
+        name = re.sub(r"\.exe$", "", os.path.basename(tok.replace("\\", "/")), flags=re.IGNORECASE)
+        if name == "eval":
+            words: List[str] = []
+            for t in tokens[idx + 1:]:
+                if t in (";", "&", "|", "&&", "||"):
+                    break
+                words.append(t)
+            if words:
+                out.append(" ".join(words))
+        elif name in _GC_SHELL_NAMES:
+            for j in range(idx + 1, len(tokens)):
+                if tokens[j] in (";", "&", "|", "&&", "||"):
+                    break
+                if re.match(r"^-[a-zA-Z]*c[a-zA-Z]*$", tokens[j]):
+                    if j + 1 < len(tokens):
+                        out.append(tokens[j + 1])
+                    break
+    return out
+
+
+def _gc_clean_is_executed(cmd: str, _depth: int = 0) -> bool:
+    """True iff the WHOLE command has a `git` argv0 whose subcommand is `clean`, directly or
+    inside a `sh -c`/`eval` payload.
 
     `_split_segments` is quote-blind (a quoted `a|git clean` operand yields a `git clean`
     fragment); shlex over the intact command keeps it one token. Grouping chars are
     space-padded so `$(git clean)` still exposes a bare `git`. Fails closed on untokenizable input.
     """
-    return _command_really_invokes(_GC_GROUPING_CHARS_RE.sub(r" \1 ", cmd), "clean")
+    padded = _GC_GROUPING_CHARS_RE.sub(r" \1 ", cmd)
+    if _command_really_invokes(padded, "clean"):
+        return True
+    if _depth >= _GC_MAX_PAYLOAD_DEPTH:
+        return False
+    return any(_gc_clean_is_executed(p, _depth + 1) for p in _gc_nested_payloads(padded))
 
 
 def _gc_is_clean_segment(seg: str, corroborating_cmd: Optional[str] = None) -> bool:
-    """`corroborating_cmd`, when given, is the whole bash command: a plain
-    `git ... clean` head match must then also be a real argv invocation there.
-    The `sh -c`/`eval`/wrapper-word branches skip it -- their payload is one
-    quoted token by design."""
+    """`corroborating_cmd`, when given, is the whole command: every branch (plain head match,
+    `sh -c`/`eval`, wrapper word) must then also be a real git argv invocation there."""
     prev = None
     s = seg
     while s != prev:
@@ -1513,13 +1548,14 @@ def _gc_is_clean_segment(seg: str, corroborating_cmd: Optional[str] = None) -> b
     # through as prose. Widened to `-[a-zA-Z]*c[a-zA-Z]*` (same tolerance as
     # `_BUNDLED_C_FLAG_RE` elsewhere in this file/package).
     if re.match(r"^(bash|sh|zsh|dash)\s+(\S+\s+)*-[a-zA-Z]*c[a-zA-Z]*(\s|$)|^eval(\s|$)", probe):
-        return bool(re.search(r"\bgit\b.*\bclean\b", probe))
-    firstword = s.split(None, 1)[0] if s.split(None, 1) else ""
-    if firstword in _RM_WRAPPER_WORDS:
-        return bool(re.search(r"\bgit\b.*\bclean\b", s))
-    if not _GC_CLEAN_CMD_RE.search(probe):
-        return False
-    return corroborating_cmd is None or _gc_clean_is_executed(corroborating_cmd)
+        matched = bool(re.search(r"\bgit\b.*\bclean\b", probe))
+    else:
+        firstword = s.split(None, 1)[0] if s.split(None, 1) else ""
+        if firstword in _RM_WRAPPER_WORDS:
+            matched = bool(re.search(r"\bgit\b.*\bclean\b", s))
+        else:
+            matched = bool(_GC_CLEAN_CMD_RE.search(probe))
+    return matched and (corroborating_cmd is None or _gc_clean_is_executed(corroborating_cmd))
 
 
 def check_destructive_git_clean(
@@ -1574,7 +1610,7 @@ def check_destructive_git_clean(
         if not seg.strip():
             continue
         _gc_is_bash_seg = _gc_idx < len(_gc_bash_segments)
-        if not _gc_is_clean_segment(seg, cmd if _gc_is_bash_seg else None):
+        if not _gc_is_clean_segment(seg, cmd if _gc_is_bash_seg else seg):
             continue
 
         c_dir = _extract_git_c_dir(seg)

@@ -177,10 +177,49 @@ def _resolves_under_machine_scratch_root(resolved: str) -> bool:
     return target != base and target.startswith(base.rstrip(os.sep) + os.sep)
 
 
+_SCRATCH_DIR_NAMES = frozenset({"scratch", "temp", "tmp"})
+
+
+def _resolves_under_temp_or_scratch_dir(resolved: str) -> bool:
+    """True when the realpath of `resolved` (symlinks followed, never the lexical path)
+    lies strictly below the OS temp dir or below a whole path component named
+    scratch/temp/tmp (case-insensitive), and no directory between the target and that
+    ancestor (the target included) holds a `.git` entry or is a `.git` component. The ancestor itself is never matched. Pure string work plus `.git`
+    stats, no spawn; a substring such as `tmpfile` never matches."""
+    import tempfile
+
+    try:
+        resolved = os.path.realpath(resolved.replace("/", os.sep))
+    except (OSError, ValueError):
+        return False
+    path = os.path.normcase(os.path.normpath(resolved))
+    parts = path.split(os.sep)
+    anchors = [i + 1 for i, name in enumerate(parts[:-1]) if name in _SCRATCH_DIR_NAMES]
+    try:
+        tmp_root = os.path.normcase(os.path.normpath(os.path.realpath(tempfile.gettempdir())))
+        tmp_parts = tmp_root.split(os.sep)
+        if os.path.dirname(tmp_root) != tmp_root and parts[: len(tmp_parts)] == tmp_parts:
+            anchors.append(len(tmp_parts))
+    except Exception:  # noqa: BLE001 -- an unresolvable temp dir withholds only that anchor
+        pass
+    if not anchors:
+        return False
+    depth = min(anchors)
+    if len(parts) <= depth or ".git" in parts[depth:]:
+        return False
+    cur = path
+    while len(cur.split(os.sep)) > depth:
+        if os.path.exists(os.path.join(cur, ".git")):
+            return False
+        cur = os.path.dirname(cur)
+    return True
+
+
 def _resolves_under_repo_scratch(resolved: str) -> bool:
     """True when `resolved` (already symlink/junction/`..`-resolved) lies strictly
     below a `<repo>/scratch` directory, `<repo>` being a directory holding a `.git`
-    entry, or strictly below the machine-local `paths.scratch_root`. Filesystem
+    entry, strictly below the machine-local `paths.scratch_root`, or strictly below
+    the OS temp dir / a scratch|temp|tmp path component outside any repo. Filesystem
     stats and an in-process registry read only, no spawn. A scratch dir that is
     itself a link resolves elsewhere and never matches. A nested repo root or clone
     below scratch is exempt like any other path there."""
@@ -188,7 +227,9 @@ def _resolves_under_repo_scratch(resolved: str) -> bool:
     while True:
         parent = os.path.dirname(cur)
         if parent == cur:
-            return _resolves_under_machine_scratch_root(resolved)
+            return _resolves_under_machine_scratch_root(resolved) or _resolves_under_temp_or_scratch_dir(
+                resolved
+            )
         if os.path.normcase(os.path.basename(cur)) == "scratch" and os.path.exists(
             os.path.join(parent, ".git")
         ):

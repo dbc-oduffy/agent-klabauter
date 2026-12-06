@@ -1975,6 +1975,11 @@ def _record_is_relayed(target: Path) -> bool:
     return isinstance(em, dict) and "relayed" in (em.get("provenance"), em.get("ask_source"))
 
 
+def _relayed_text_given(relayed_ask_text: Optional[str]) -> bool:
+    """True when the call carries a non-blank relayed ask text."""
+    return relayed_ask_text is not None and bool(relayed_ask_text.strip())
+
+
 def _keep_quoted_turns(
     window: list[dict[str, Any]], intent: Optional[str], cwd: str
 ) -> list[dict[str, Any]]:
@@ -2003,6 +2008,204 @@ def write_back(root: Path, sizing: str, decision: dict[str, Any], **kwargs: Any)
         raise
 
 
+_T_ROW_ID_RE = re.compile(r"T(\d+)(?:[.-]\d+)?")
+_R1_RELAYED_RE = re.compile(r"^  - id: R1\n(?:    [^\n]*\n)*?    anchor: relayed\n", re.MULTILINE)
+_T_ROW_LINE_RE = re.compile(r"^  - id: T\d", re.MULTILINE)
+
+
+def _has_relayed_r1(doc: dict[str, Any]) -> bool:
+    """True when the sizing's register holds row `R1` anchored relayed."""
+    from coordinator_core.ops import requirement_register as rr
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import ORIGIN_RELAYED
+
+    block = doc.get(rr.REGISTER_KEY)
+    rows = block.get(rr.ROWS_KEY) if isinstance(block, dict) else None
+    return any(
+        isinstance(r, dict) and r.get(rr.ROW_ID) == "R1" and r.get(rr.ROW_ANCHOR) == ORIGIN_RELAYED
+        for r in (rows if isinstance(rows, list) else [])
+    )
+
+
+def stray_turns(doc: dict[str, Any]) -> tuple[list[int], set[int], list[str]]:
+    """`(verbatim indexes, turns, T row ids)` of a sizing the intent does not quote.
+
+    A `pm_verbatims` entry is stray when `quotes_turn(intent, text)` is false (the judgement
+    `_keep_quoted_turns` applies at write). A `T<n>[.k]` row is stray when its turn is stray, or,
+    for a turn no longer embedded, when the intent does not quote the row's own text."""
+    from coordinator_core.ops import requirement_register as rr
+    from coordinator_core.ops.baton_pm_turns import quotes_turn
+
+    intent = doc.get("intent") if isinstance(doc.get("intent"), str) else ""
+    verbatims = doc.get("pm_verbatims")
+    embedded: set[int] = set()
+    indexes: list[int] = []
+    turns: set[int] = set()
+    for i, v in enumerate(verbatims if isinstance(verbatims, list) else []):
+        if not isinstance(v, dict):
+            continue
+        turn = v.get("turn")
+        numbered = isinstance(turn, int) and not isinstance(turn, bool)
+        if numbered:
+            embedded.add(turn)
+        if not quotes_turn(intent, str(v.get("text") or "")):
+            indexes.append(i)
+            if numbered:
+                turns.add(turn)
+    block = doc.get(rr.REGISTER_KEY)
+    rows = block.get(rr.ROWS_KEY) if isinstance(block, dict) else None
+    ids: list[str] = []
+    for row in rows if isinstance(rows, list) else []:
+        match = _T_ROW_ID_RE.fullmatch(str(row.get(rr.ROW_ID))) if isinstance(row, dict) else None
+        if match is None:
+            continue
+        turn = int(match.group(1))
+        if turn in embedded:
+            stray = turn in turns
+        else:
+            stray = not quotes_turn(intent, str(row.get(rr.ROW_TEXT) or ""))
+        if stray:
+            ids.append(str(row[rr.ROW_ID]))
+    return indexes, turns, ids
+
+
+def drop_stray_turns(root: Path, sizing: str) -> dict[str, Any]:
+    """Remove the `pm_verbatims` entries and `T` register rows the sizing's intent does not quote,
+    in one locked write; `{applied, turns, rows}`.
+
+    Refuses (nothing written) a sizing whose register has no relayed `R1`. The rows go without the
+    PM-obligation refusal `sizing.record_register` applies to a `pm_verbatims turn N` anchor:
+    under a relayed ask those anchors were never the PM's obligation."""
+    from datetime import datetime, timezone
+
+    from coordinator_core.frontmatter.primitives import (
+        remove_fm_nested_field,
+        write_fm_nested_field,
+    )
+    from coordinator_core.frontmatter.schema_validate import (
+        format_validation_errors,
+        validate_frontmatter,
+    )
+    from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
+    from coordinator_core.ops import requirement_register as rr
+    from coordinator_core.ops._path_guard import contained_path
+    from coordinator_core.ops.sizing_record_register import _SIZING_SCHEMA_PATH
+
+    candidate = Path(sizing) if Path(sizing).is_absolute() else root / sizing
+    target = contained_path(candidate, [root / "state" / "sizings"])
+    if target is None:
+        raise SizingAssembleError(f"{sizing!r} escapes state/sizings/")
+    if not target.is_file():
+        raise SizingAssembleError(f"sizing-object not found on disk: {sizing}")
+    crlf = b"\r\n" in target.read_bytes()
+    state: dict[str, Any] = {"applied": False, "turns": [], "rows": []}
+
+    def mutate(old_text: str) -> str:
+        try:
+            doc = rr.load_register_yaml(old_text) or {}
+        except Exception as exc:  # noqa: BLE001
+            raise MutateAbort(f"YAML parse error: {exc}") from exc
+        existing = rr.read_register(old_text)
+        if not isinstance(doc, dict) or existing is None or not _has_relayed_r1(doc):
+            raise MutateAbort("the sizing's register has no R1 anchored relayed; nothing removed")
+        indexes, turns, row_ids = stray_turns(doc)
+        if not indexes and not row_ids:
+            return old_text
+        verbatims = [v for i, v in enumerate(doc.get("pm_verbatims") or []) if i not in indexes]
+        text = (
+            write_fm_nested_field(old_text, "pm_verbatims", _render_block(verbatims))
+            if verbatims
+            else remove_fm_nested_field(old_text, "pm_verbatims")
+        )
+        block = dict(existing.raw)
+        block[rr.ROWS_KEY] = [
+            r for r in block.get(rr.ROWS_KEY) or [] if str(r.get(rr.ROW_ID)) not in row_ids
+        ]
+        unrelated = [
+            e for e in block.get(rr.UNRELATED_TURNS_KEY) or []
+            if not (isinstance(e, dict) and e.get("turn") in turns)
+        ]
+        if unrelated:
+            block[rr.UNRELATED_TURNS_KEY] = unrelated
+        else:
+            block.pop(rr.UNRELATED_TURNS_KEY, None)
+        text = rr.write_register_text(text, block, datetime.now(timezone.utc))
+        try:
+            new_doc = rr.load_register_yaml(text) or {}
+        except Exception as exc:  # noqa: BLE001
+            raise MutateAbort(f"post-mutation YAML parse error: {exc}") from exc
+        gaps = set(rr.coverage_gaps(new_doc)) - set(rr.coverage_gaps(doc))
+        problems = rr.unrelated_turn_errors(
+            new_doc, block, root=root, prior=existing.raw.get(rr.UNRELATED_TURNS_KEY)
+        )
+        if gaps or problems:
+            raise MutateAbort(
+                "removal would leave the register inconsistent: "
+                + "; ".join([f"turn {t} uncovered" for t in sorted(gaps)] + problems)
+            )
+        errors = validate_frontmatter(new_doc, _SIZING_SCHEMA_PATH)
+        if errors and not validate_frontmatter(doc, _SIZING_SCHEMA_PATH):
+            raise MutateAbort(
+                f"post-mutation schema validation failed: {format_validation_errors(errors)}"
+            )
+        state.update(applied=True, turns=sorted(turns), rows=row_ids)
+        return text.replace("\n", "\r\n") if crlf else text
+
+    try:
+        locked_rmw(target, mutate, repo_root=root)
+    except LockTimeout as exc:
+        raise SizingAssembleError(f"timed out waiting for the lock on {target}: {exc}") from exc
+    except MutateAbort as exc:
+        raise SizingAssembleError(str(exc.args[0]) if exc.args else "mutation aborted") from exc
+    return state
+
+
+def count_stray_sizings(root: Path) -> dict[str, Any]:
+    """Read-only scan of `state/sizings` under `root`: how many sizings carry a relayed `R1`, how
+    many of those carry `T` rows, and which hold turns or rows their intent does not quote."""
+    import os
+
+    import yaml
+
+    from coordinator_core.ops import requirement_register as rr
+
+    base = root / "state" / "sizings"
+    scanned = relayed = with_t = 0
+    stray: list[dict[str, Any]] = []
+    for dirpath, _dirs, files in os.walk(base):
+        for name in sorted(files):
+            if not name.endswith(".yaml"):
+                continue
+            path = Path(dirpath) / name
+            try:
+                text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+            except OSError:
+                continue
+            scanned += 1
+            if not _R1_RELAYED_RE.search(text):
+                continue
+            relayed += 1
+            if not _T_ROW_LINE_RE.search(text):
+                continue
+            with_t += 1
+            try:
+                doc = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+            except yaml.YAMLError:
+                continue
+            if not isinstance(doc, dict) or not _has_relayed_r1(doc):
+                continue
+            _indexes, turns, row_ids = stray_turns(doc)
+            if row_ids or turns:
+                stray.append({
+                    "sizing": path.relative_to(root).as_posix(),
+                    "turns": sorted(turns), "rows": row_ids,
+                })
+    return {
+        "scanned": scanned, "relayed_r1": relayed, "relayed_r1_with_t_rows": with_t,
+        "stray_sizings": len(stray), "stray_rows": sum(len(s["rows"]) for s in stray),
+        "stray": sorted(stray, key=lambda s: s["sizing"]),
+    }
+
+
 UNWIRED_MARKER = "UNWIRED: no entry point or runnable check named; the plan author must name both"
 
 
@@ -2021,6 +2224,38 @@ def _repair_wiring_clause(statement: str, intent: str) -> str:
             if wiring_clause_refusal(candidate) is None:
                 return candidate
     return statement if UNWIRED_MARKER in statement else f"{base}; {UNWIRED_MARKER}"
+
+
+def _without_unwired_marker(statement: str) -> str:
+    """`statement` with the UNWIRED marker and the `; ` separator before it removed, whitespace and stray `;` trimmed."""
+    return statement.replace(f"; {UNWIRED_MARKER}", "").replace(UNWIRED_MARKER, "").strip().strip(";").strip()
+
+
+def unwired_advisory(sizing_rel: str, statement: str) -> str:
+    """One-screen advisory for a sizing whose criterion still carries the UNWIRED marker: what is
+    missing and the `coordinator-invoke sizing.accept_exit_criterion` call that re-supplies it.
+    The call's `<op>` and `<test path>` are the author's to name; the gate refuses them as printed."""
+    import json
+
+    base = _without_unwired_marker(statement)
+    refusal = wiring_clause_refusal(base) or ""
+    missing = [
+        label
+        for label, needle in (("entry point", "wiring path"), ("runnable check", "runnable check"))
+        if needle in refusal
+    ] or ["entry point", "runnable check"]
+    params = {
+        "sizing": sizing_rel,
+        "statement": f"{base or '<what done means>'}; `coordinator-invoke <op>` is the entry point; "
+        "`python -m pytest <test path>` passes",
+    }
+    return (
+        f"sizing-assemble: {sizing_rel}: exit criterion is UNWIRED, it names no {' and no '.join(missing)}. "
+        "Replace <op> and <test path> with the real names, then run:\n"
+        "coordinator-invoke sizing.accept_exit_criterion --params-file - <<'JSON'\n"
+        f"{json.dumps(params, ensure_ascii=False)}\n"
+        "JSON"
+    )
 
 
 def _write_back(
@@ -2108,7 +2343,7 @@ def _write_back(
     elif verbatim_turns is None:
         # Bound by content: the turns the intent quotes, whatever their age, then recent ones.
         pm_verbatims = bound_window(decision.get("intent"), cwd=str(root))
-        if pm_verbatims and _record_is_relayed(target):
+        if pm_verbatims and (_relayed_text_given(relayed_ask_text) or _record_is_relayed(target)):
             pm_verbatims = _keep_quoted_turns(pm_verbatims, decision.get("intent"), str(root))
     else:
         from coordinator_core.ops.baton_pm_turns import read_turns
@@ -2127,6 +2362,7 @@ def _write_back(
     minted: list[str] = []
     dropped: list[str] = []
     coverage: list[Any] = []
+    flagged: list[str] = []
     try:
         sizing_rel = target.relative_to(root).as_posix()
     except ValueError:
@@ -2227,6 +2463,9 @@ def _write_back(
                     existing["click_paths"] = click_paths
             mode = doc.get("interaction_mode") or interaction_mode
             route_now, tshirt_now = decision["route"], decision["resolved_estimate"]["tshirt"]
+            stale_marker = UNWIRED_MARKER in statement and wiring_clause_refusal(statement) is None
+            if stale_marker:
+                statement = existing["statement"] = _without_unwired_marker(statement)
             skipped = bool(statement) and sizing_acceptance_skipped(route_now, tshirt_now)
             unwired = wiring_clause_refusal(statement) if skipped else None
             if unwired is not None:
@@ -2249,7 +2488,7 @@ def _write_back(
                 prior_accepted.get(k) == accepted[k] for k in ("route", "tshirt", "mode")
             ):
                 accepted = prior_accepted  # unchanged skip keeps its original date
-            if (exit_criterion and exit_criterion.strip()) or accepted != prior_accepted:
+            if (exit_criterion and exit_criterion.strip()) or accepted != prior_accepted or stale_marker:
                 existing["accepted"] = accepted
                 text = write_fm_nested_field(text, "exit_criterion", _render_block(existing))
         if research:
@@ -2301,7 +2540,13 @@ def _write_back(
             new_doc = yaml.safe_load(text) or {}
         except Exception as exc:  # noqa: BLE001
             raise MutateAbort(f"post-mutation YAML parse error: {exc}") from exc
-        if (embedded or intent_verbatim) and isinstance(new_doc, dict):
+        final_ec = new_doc.get("exit_criterion") if isinstance(new_doc, dict) else None
+        final_statement = str(final_ec.get("statement") or "") if isinstance(final_ec, dict) else ""
+        flagged[:] = [final_statement] if UNWIRED_MARKER in final_statement else []
+        if (
+            (embedded or intent_verbatim or _relayed_text_given(relayed_ask_text))
+            and isinstance(new_doc, dict)
+        ):
             ruled = new_doc.get("pm_resolution")
             ruled = isinstance(ruled, dict) and REGISTER_KEY in ruled
             if REGISTER_KEY not in new_doc and not ruled:
@@ -2350,6 +2595,9 @@ def _write_back(
             "verbatim in any PM turn",
             file=sys.stderr,
         )
+    advisory = unwired_advisory(sizing_rel, flagged[0]) if flagged else None
+    if advisory:
+        print(advisory, file=sys.stderr)
     register_coverage = None
     if coverage:
         total, gaps = coverage
@@ -2374,6 +2622,7 @@ def _write_back(
             "turns": [min(turns), max(turns)] if turns else None,
         },
         **({"register_coverage": register_coverage} if register_coverage else {}),
+        **({"unwired_advisory": advisory} if advisory else {}),
     }
 
 
@@ -2561,7 +2810,8 @@ def build_research_block(
                     keys = ", ".join(row["key"] for row in mr.research_targets()) or "none registered"
                     errors.append(
                         f"--research-target repo={ref}: not a registered research target; "
-                        f"pass a path or one of: {keys}"
+                        f"pass a path, one of: {keys}, or a repo registered in the repos registry "
+                        "(repos.<name> in registry.toml / registry.local.toml)"
                     )
                     continue
             parsed_targets.append({"source": source, "ref": ref})
@@ -2990,6 +3240,9 @@ def _usage(prog: str, stream=None) -> int:
         "    register yaml: sources: [{doc, ref}] (at least one)\n"
         "                   rows: [{id, source_text, surface: ui|api|cli|internal|visual, status?}]\n"
         "    status defaults to open, claimed_by to []\n"
+        "or: --drop-stray-turns --write <state/sizings/x.yaml>\n"
+        "    (a sizing whose R1 is relayed: removes the pm_verbatims entries and T rows its intent does not quote)\n"
+        "or: --count-stray-turns (read-only: the sizings under state/sizings holding such turns or rows)\n"
         "or: --derive-register [--scout-register <path|inline JSON|->] [--supersede] --write <state/sizings/x.yaml>\n"
         "    (records the register derived from the sizing's embedded PM turns)",
         file=stream,
@@ -3152,6 +3405,27 @@ def _hand_to_engine_ask(write_path: str, decision: dict[str, Any]) -> int:
     return EXIT_OK
 
 
+_CONSULT_WORD = re.compile(r"\bconsult(?:ation|ing)?\b", re.IGNORECASE)
+_CONSULT_APM = re.compile(r"coordinator:apm|\bAPM\b")
+_CONSULT_ADVISORY = re.compile(
+    r"read-only|without dispatching|no product run|\badvis(?:e|ory)\b", re.IGNORECASE
+)
+_CONSULT_ASK_CAP = 4000
+
+
+def consult_shape(ask_text: str) -> bool:
+    """True when a relayed ask is one advisory question to the APM, not work to size: it says
+    consultation, names the APM, and states a read-only or advise-only intent. A work-shaped ask
+    that merely mentions coordinator:apm lacks the consultation word or the advisory intent."""
+    text = ask_text or ""
+    return (
+        len(text) <= _CONSULT_ASK_CAP
+        and _CONSULT_WORD.search(text) is not None
+        and _CONSULT_APM.search(text) is not None
+        and _CONSULT_ADVISORY.search(text) is not None
+    )
+
+
 def main(argv: list[str]) -> int:
     import json
     import sys
@@ -3219,6 +3493,8 @@ def main(argv: list[str]) -> int:
     intent_turn_raw = None
     no_verbatims = False
     relayed_ask_file = None
+    drop_stray_flag = False
+    count_stray_flag = False
 
     i = 0
     while i < len(argv):
@@ -3258,6 +3534,12 @@ def main(argv: list[str]) -> int:
             i += 2
         elif tok == "--no-verbatims":
             no_verbatims = True
+            i += 1
+        elif tok == "--drop-stray-turns":
+            drop_stray_flag = True
+            i += 1
+        elif tok == "--count-stray-turns":
+            count_stray_flag = True
             i += 1
         elif tok == "--relayed-ask-file" and i + 1 < len(argv):
             relayed_ask_file = argv[i + 1]
@@ -3442,6 +3724,9 @@ def main(argv: list[str]) -> int:
             print(f"{prog}: unrecognized argument {tok!r}", file=sys.stderr)
             return _usage(prog)
 
+    if relayed_ask_file is not None:
+        no_verbatims = False
+
     if no_verbatims and (
         write_path is None or verbatim_turns_raw is not None or intent_turn_raw is not None
     ):
@@ -3453,9 +3738,9 @@ def main(argv: list[str]) -> int:
 
     relayed_ask_text = None
     if relayed_ask_file is not None:
-        if write_path is None or no_verbatims:
+        if write_path is None:
             print(
-                f"{prog}: --relayed-ask-file needs --write and excludes --no-verbatims",
+                f"{prog}: --relayed-ask-file needs --write",
                 file=sys.stderr,
             )
             return EXIT_USAGE
@@ -3476,6 +3761,15 @@ def main(argv: list[str]) -> int:
         if not relayed_ask_text.strip():
             print(f"{prog}: --relayed-ask-file is empty", file=sys.stderr)
             return EXIT_USAGE
+        if consult_shape(relayed_ask_text):
+            print(
+                f"{prog}: this relayed ask is a read-only APM consultation, not work to size; "
+                "route it with `coordinator-invoke apm.consult` "
+                "(verb submit {\"question\": ...}, then verb result {\"consult_id\": ...}), "
+                "which mints no run",
+                file=sys.stderr,
+            )
+            return EXIT_BUSINESS_FAIL
 
     verbatim_turns = None
     if verbatim_turns_raw is not None:
@@ -3515,6 +3809,33 @@ def main(argv: list[str]) -> int:
         intent = picked["turns"][0]["prompt"]
         intent_source = "pm-verbatim"
         intent_verbatim = True
+
+    if drop_stray_flag or count_stray_flag:
+        if drop_stray_flag and count_stray_flag:
+            print(
+                f"{prog}: --drop-stray-turns and --count-stray-turns are separate verbs",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        if count_stray_flag and len(argv) != 1:
+            print(f"{prog}: --count-stray-turns takes no other argument", file=sys.stderr)
+            return EXIT_USAGE
+        if drop_stray_flag and (write_path is None or len(argv) != 3):
+            print(
+                f"{prog}: --drop-stray-turns takes only --write <state/sizings/x.yaml>",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        if count_stray_flag:
+            print(json.dumps(count_stray_sizings(_cli_repo_root(None)), indent=2, sort_keys=True))
+            return EXIT_OK
+        try:
+            result = drop_stray_turns(_cli_repo_root(write_path), write_path)
+        except SizingAssembleError as exc:
+            print(f"{prog}: --drop-stray-turns refused: {exc}", file=sys.stderr)
+            return EXIT_BUSINESS_FAIL
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return EXIT_OK
 
     if derive_register_flag:
         if write_path is None or register_path is not None:

@@ -17,6 +17,9 @@ Negative-spec:
     a dynamic-dispatch marker. Everything the scan does not model is `undecidable`, because a false
     `unreachable` fails a run.
   - Test files are never scanned: a symbol defined or named only there is `undecidable`.
+  - A claim whose target names a scratch/sidecar path or a file the landed tree does not track is
+    `advisory`, never judged: such write targets never appear in the import graph, so judging them
+    could only false-refuse. A target that names a tracked code file stays judged.
   - A landing path is read from the worktree; a withheld path is read at HEAD (its worktree edit does
     not land); a deleted path reads absent.
 """
@@ -39,6 +42,12 @@ from coordinator_core.ops.review_reachability import _CODE_EXT, _TEST_RE, _WORD
 GREP_STEP = "reach_claims_tree.judge_reach_claims"
 GREP_STEP_SECS = 5.0
 
+# Wall seconds the whole judge (index read, landing scans, grep, closure walks) may take inside a land
+# scope; the outer `GREP_STEP` step is also cut to the budget left minus `REVERIFY_STEP_SECS`.
+# invariant: JUDGE_SHARE_SECS + REVERIFY_STEP_SECS <= LAND_BUDGET_SECS, so a full share leaves the
+# later reverify step its whole cap.
+JUDGE_SHARE_SECS = 2.0
+
 # How many import hops from X's definition files a claim is traced before it is undecidable:
 # "does X's module pull in a file naming Y within this many imports". A path deeper than this is a
 # truncated closure, never a fully resolved one.
@@ -58,6 +67,16 @@ _PY_IMPORT = re.compile(r"^[ \t]*import[ \t]+([\w.]+(?:[ \t]+as[ \t]+\w+)?(?:[ \
 _JS_SPEC = re.compile(rb"""(?:\bfrom|\bimport|\brequire\s*\(|\bimport\s*\()\s*['"]([^'"]+)['"]""")
 _RS_MOD = re.compile(rb"^\s*(?:pub\s+)?(?:mod\s+\w+\s*;|use\s+(?:crate|super|self)::)", re.M)
 _DEF_PREFIX = r"(?:def|class|function\*?|const|let|var|interface|type|enum|fn|struct|trait)"
+
+#: Scratch/sidecar roots and temp paths a claimed write target may name: workflow sidecars
+#: (`.coordinator-local/...`), run scratch and system temp never appear in the import graph, so a
+#: claim about them is `advisory`, never judged.
+_SCRATCH_ROOT_RE = re.compile(r"(?:\A|/)(?:\.coordinator-local|scratch)(?:/|\Z)")
+_TMP_ROOT_RE = re.compile(r"\A(?:/tmp|/private/tmp|/var/tmp)(?:/|\Z)")
+#: Data-file tails (probe outputs, logs, manifests) that mark a claim target as a write target
+#: rather than a code symbol; code-ext and `file:symbol` targets are already file-shaped in
+#: `_split_target`, and a dotted module/symbol name never carries one of these tails.
+_DATA_EXT_RE = re.compile(r"\.(?:txt|log|json|md|csv|tmp|out|yaml|yml|html|xml|rst|ini|toml|cfg|conf|lock|env)\Z")
 
 
 def _norm(p: str) -> str:
@@ -307,6 +326,28 @@ def _definers(tree: _Tree, defs: dict[str, list[str]], sym: str, file: Optional[
     return found
 
 
+def _advisory_why(target: str, tree: _Tree) -> Optional[str]:
+    """Reason a claim target is not a tree-reach claim, or None when the claim must be judged.
+
+    trap: a premise often claims "the worker's `Write` reaches <sidecar/scratch file>" about a
+    gitignored workflow sidecar or probe artifact that never appears in the import graph, so
+    judging it as tree reach can only false-refuse legitimate work. Such a claim is advisory:
+    it lives under a scratch root, or names a file (a path, a hyphenated/data-ext name, or a
+    `file:symbol`/code-ext side) that is not part of the landed tree. A target that names a
+    tracked code file stays a judged tree-reach claim.
+    """
+    if _SCRATCH_ROOT_RE.search(target) or _TMP_ROOT_RE.match(target):
+        return f"`{target}` is a scratch/sidecar write target, not a tree file; advisory only"
+    file = _split_target(target)[1]
+    if file is None and (
+        "/" in target or target.startswith((".", "~")) or "-" in target or _DATA_EXT_RE.search(target)
+    ):
+        file = _norm(target)
+    if file is not None and file not in tree.files:
+        return f"`{target}` is not a code file of the landed tree; advisory only"
+    return None
+
+
 def _judge_one(tree: _Tree, claim: ReachClaim, defs: dict[str, list[str]]) -> ReachVerdict:
     def verdict(v: str, why: str) -> ReachVerdict:
         return ReachVerdict(claim, v, why)
@@ -335,6 +376,7 @@ def _judge_one(tree: _Tree, claim: ReachClaim, defs: dict[str, list[str]]) -> Re
     for depth in range(REACH_CLOSURE_DEPTH + 1):
         nxt: list[str] = []
         for f in frontier:
+            land_deadline.step_check()
             if ybytes is None:
                 if f in ydefs:
                     return verdict("reachable", f"`{claim.source}` imports `{claim.target}`")
@@ -379,6 +421,32 @@ def judge_reach_claims(
     claims = tuple(claims)
     if not claims:
         return ()
+    kw = dict(landing_paths=landing_paths, deleted_paths=deleted_paths, withheld_paths=withheld_paths)
+    if not land_deadline.leg_costs():
+        return _judge_tree(root, claims, **kw)
+    with land_deadline.step(GREP_STEP, _judge_share_secs()):
+        return _judge_tree(root, claims, **kw)
+
+
+def _judge_share_secs() -> float:
+    """Seconds the whole judge may take: `JUDGE_SHARE_SECS`, less when the land budget left minus
+    the reverify step's cap is smaller (never negative)."""
+    from coordinator_core.ops.dispatch_emit.clean_overlay_verify import REVERIFY_STEP_SECS
+
+    deadline = land_deadline._DEADLINE.get()
+    if deadline is None or deadline == float("inf"):
+        return JUDGE_SHARE_SECS
+    return max(0.0, min(JUDGE_SHARE_SECS, deadline - land_deadline._now() - REVERIFY_STEP_SECS))
+
+
+def _judge_tree(
+    root: Path,
+    claims: tuple[ReachClaim, ...],
+    *,
+    landing_paths: Iterable[str],
+    deleted_paths: Iterable[str],
+    withheld_paths: Iterable[str] | Mapping[str, str],
+) -> tuple[ReachVerdict, ...]:
     root = Path(root)
     try:
         from coordinator_core.git.git_state import read_index
@@ -411,6 +479,22 @@ def judge_reach_claims(
     files = {p for p in present if _prod(p)}
     tree = _Tree(root, files, withheld_only, head)
 
+    # A claim whose target is a scratch/sidecar write target the landed tree does not track is not
+    # a tree-reach claim; judging it would only false-refuse, so it gets an `advisory` verdict.
+    all_claims = claims
+    advisory: dict[int, ReachVerdict] = {}
+    active: list[ReachClaim] = []
+    for i, c in enumerate(claims):
+        land_deadline.step_check()
+        why = _advisory_why(c.target, tree)
+        if why is not None:
+            advisory[i] = ReachVerdict(c, "advisory", why)
+        else:
+            active.append(c)
+    claims = tuple(active)
+    if not claims:
+        return tuple(advisory[i] for i in range(len(all_claims)))
+
     syms: dict[str, re.Pattern] = {}
     for c in claims:
         for name in (c.source, c.target):
@@ -421,6 +505,7 @@ def judge_reach_claims(
     defs: dict[str, list[str]] = {s: [] for s in syms}
     direct = (landing | withheld_only) & files
     for f in direct:
+        land_deadline.step_check()
         b = tree.bytes(f)
         found = False
         for tok, pat, s in tokens:
@@ -435,6 +520,7 @@ def judge_reach_claims(
     # definers, so only the rest pay the index grep.
     verdicts: list[Optional[ReachVerdict]] = [None] * len(claims)
     for i, c in enumerate(claims):
+        land_deadline.step_check()
         if _unhinted(c):
             v = _judge_one(tree, c, defs)
             if v.verdict == "reachable":
@@ -459,11 +545,20 @@ def judge_reach_claims(
                     defs[s].append(f)
         for lst in defs.values():
             lst.sort()
-    out = tuple(v or _judge_one(tree, c, defs) for c, v in zip(claims, verdicts))
+    rest: list[ReachVerdict] = []
+    for c, v in zip(claims, verdicts):
+        land_deadline.step_check()
+        rest.append(v or _judge_one(tree, c, defs))
+    out = tuple(rest)
     if scoped:
         why = f"definition scan scoped past {INDEX_SCAN_FILE_CAP} indexed code files: no tree-wide proof"
         out = tuple(ReachVerdict(v.claim, "undecidable", why) if v.verdict == "unreachable" else v for v in out)
-    return out
+    if not advisory:
+        return out
+    # One verdict per original claim, in claim order: advisory claims keep their verdict, judged
+    # claims keep theirs.
+    judged = iter(out)
+    return tuple(advisory.get(i) or next(judged) for i in range(len(all_claims)))
 
 
 def _unhinted(claim: ReachClaim) -> bool:

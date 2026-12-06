@@ -69,8 +69,8 @@ Windows: `python scripts\\setup.py` with the same flags.
 ## Doctor probe
 
 ```
-python3 bin/claude-klabauter-doctor-probe.py --step-zero   # POSIX
-python bin\\claude-klabauter-doctor-probe.py --step-zero     # Windows
+python3 bin/agent-klabauter-doctor-probe.py --step-zero   # POSIX
+python bin\\agent-klabauter-doctor-probe.py --step-zero     # Windows
 ```
 
 ## Verify
@@ -86,13 +86,13 @@ python3 -m pytest coordinator_core
 def _write_full_tree(root) -> None:
     write(os.path.join(root, "INSTALL.md"), INSTALL_MD_TEMPLATE)
     write(os.path.join(root, "scripts", "setup.py"), "# setup\n")
-    write(os.path.join(root, "bin", "claude-klabauter-doctor-probe.py"), "# probe\n")
+    write(os.path.join(root, "bin", "agent-klabauter-doctor-probe.py"), "# probe\n")
 
 
 def test_original_p0_missing_installer_fails(tmp_path: Path) -> None:
     root = str(tmp_path)
     write(os.path.join(root, "INSTALL.md"), INSTALL_MD_TEMPLATE)
-    write(os.path.join(root, "bin", "claude-klabauter-doctor-probe.py"), "# probe\n")
+    write(os.path.join(root, "bin", "agent-klabauter-doctor-probe.py"), "# probe\n")
     # scripts/setup.py deliberately absent — this is the original P0 shape.
 
     findings = gate.check_tree(tmp_path)

@@ -1,7 +1,7 @@
 """
 coordinator_core.execute_plan_assemble.tests.test_stamp_refuses_contradiction
 — coverage for the C14 contradiction-gate wiring in `close_out_and_stamp`
-(Item 29, docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-doe-thread.md
+(Item 29, docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-doe-thread.md
 § C14): `coordinator/bin/lib/plan_completeness.py::compute_contradiction`
 is called in-process, on the branch that would otherwise stamp
 `implemented`, and a fired contradiction downgrades `status_target` to

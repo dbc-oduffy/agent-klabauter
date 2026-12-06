@@ -32,6 +32,7 @@ def repo(tmp_path: Path) -> Path:
     (root / "tests" / "test_bad.py").write_text("def test_nope():\n    assert False\n")
     (root / "tests" / "test_widget.py").write_text("def test_w():\n    assert True\n")
     (root / "pkg" / "widget.py").write_text("X = 1\n")
+    (root / "coordinator.local.md").write_text(f'---\ntargeted_test_python: "{sys.executable}"\n---\n', encoding="utf-8")
     return root
 
 
@@ -210,7 +211,29 @@ def test_non_pytest_spawn_bypasses_the_capped_job(tmp_path: Path, monkeypatch: p
     assert rc == 0 and "hi" in out
 
 
-def test_head_for_uses_the_repo_pin_admitted_by_the_classifier_and_refuses_an_unresolved_pin(repo, tmp_path):
+def test_head_for_a_foreign_repo_with_no_pin_uses_the_resolved_interpreter_and_an_engine_root_keeps_the_engine_one(
+    repo, tmp_path, monkeypatch
+):
+    from coordinator_core import pyresolve
+    from coordinator_core.ops.dispatch_emit import interpreter_pin
+
+    (repo / "coordinator.local.md").unlink()
+    monkeypatch.setattr(pyresolve, "pytest_python", lambda root: "/opt/py/python3")
+    assert targeted_run.head_for(repo, ["tests/test_good.py"]) == ("pytest", ["/opt/py/python3", "-m", "pytest"])
+
+    def _no_usable_interpreter(root):
+        raise interpreter_pin.InterpreterPinDefect(root, interpreter_pin.resolve_test_runner_python(root))
+
+    monkeypatch.setattr(pyresolve, "pytest_python", _no_usable_interpreter)
+    assert targeted_run.head_for(repo, ["tests/test_good.py"]) is None
+    (repo / "coordinator_core").mkdir()
+    assert targeted_run.head_for(repo, ["tests/test_good.py"]) == ("pytest", [sys.executable, "-m", "pytest"])
+
+
+def test_head_for_uses_the_repo_pin_admitted_by_the_classifier_and_refuses_an_unresolved_pin(repo, tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import interpreter_pin
+
+    monkeypatch.setattr(interpreter_pin, "_imports_pytest", lambda command: True)
     assert targeted_run.head_for(repo, ["tests/test_good.py"]) == ("pytest", [sys.executable, "-m", "pytest"])
     pin = tmp_path / "bin" / "python3.13"
     pin.parent.mkdir(exist_ok=True)
@@ -225,72 +248,43 @@ def test_head_for_uses_the_repo_pin_admitted_by_the_classifier_and_refuses_an_un
     assert targeted_run.head_for(repo, ["tests/test_good.py"]) is None
 
 
-def test_clone_pytest_roots_at_the_clone_and_leads_pythonpath_only_inside_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pytest_spawn_runs_in_the_given_root_with_no_rootdir_or_pythonpath_rewrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.diagnostics import contained_run
+
     monkeypatch.setenv("PYTHONPATH", "/elsewhere")
-    base = [sys.executable, "-m", "pytest", "t.py"]
-    argv, env = targeted_run._clone_pytest(base, tmp_path)
-    assert argv == base and env.get("PYTHONPATH") == "/elsewhere"
+    seen = {}
 
-    clone = tmp_path / "clone"
-    (clone / ".git").mkdir(parents=True)
-    (clone / ".git" / "blitz-base").write_text("abc\n")
-    argv, env = targeted_run._clone_pytest(base, clone)
-    assert argv == [sys.executable, "-m", "pytest", f"--rootdir={clone}", "t.py"]
-    assert env["PYTHONPATH"].split(os.pathsep) == [str(clone), "/elsewhere"]
+    class _P:
+        returncode = 0
 
+        def communicate(self, timeout=None):
+            return "", None
 
-@pytest.fixture
-def clone_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    import tempfile
+    def fake(argv, *, popen_kwargs=None, **kw):
+        seen["argv"], seen["cwd"], seen["env"] = list(argv), popen_kwargs["cwd"], popen_kwargs["env"]
+        return _P(), lambda: None
 
-    from coordinator_core.bug_blitz import worker_clone
-    from coordinator_core.win_portability import no_console_creationflags
-
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
-    root = tmp_path / "proj"
-    (root / "tests").mkdir(parents=True)
-    (root / "pkg").mkdir()
-    (root / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
-    (root / "pkg" / "widget.py").write_text("X = 1\n")
-    (root / "tests" / "test_widget.py").write_text(
-        "from pathlib import Path\nimport pkg.widget as w\n\n\n"
-        "def test_w():\n    assert w.X == 2\n"
-        "    assert Path(w.__file__).resolve().is_relative_to(Path(__file__).resolve().parents[1])\n"
-    )
-    for args in (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "base")):
-        subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
-            cwd=root, check=True, capture_output=True, **no_console_creationflags(),
-        )
-    clone = worker_clone.provision(root, "run-c4", is_live=lambda *_: False)
-    yield root, clone
-    worker_clone.reap(root, "run-c4")
+    monkeypatch.setattr(contained_run, "spawn_in_capped_job", fake)
+    targeted_run._spawn([sys.executable, "-m", "pytest", "t.py"], tmp_path, 5)
+    assert seen["cwd"] == str(tmp_path)
+    assert not any(a.startswith("--rootdir") for a in seen["argv"])
+    assert seen["env"]["PYTHONPATH"] == "/elsewhere"
 
 
-@pytest.mark.spawns_process
-def test_run_at_a_clone_root_tests_the_clone_edit_and_never_the_main_checkout(clone_repo) -> None:
-    root, clone = clone_repo
-    (clone / "pkg" / "widget.py").write_text("X = 2\n")
-    row = _row(root, "tests/test_widget.py")
-
-    rec = targeted_run.run(clone, row, [str(clone / "pkg" / "widget.py")])
-    assert rec.outcome == "passed", rec
-    assert rec.selected == ("tests/test_widget.py",)
-    assert (root / "pkg" / "widget.py").read_text() == "X = 1\n"
-
-    unfixed = targeted_run.run(root, row, [str(root / "pkg" / "widget.py")])
-    assert unfixed.outcome == "failed", unfixed
+def test_run_judges_with_the_repo_root_as_cwd(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    cwds = []
+    monkeypatch.setattr(targeted_run, "_spawn", lambda argv, cwd, timeout: cwds.append(cwd) or (0, ""))
+    _commit_all(repo)
+    rec = targeted_run.run(repo, _row(repo, "tests/test_good.py"))
+    assert rec.outcome == "passed"
+    assert cwds == [repo]
 
 
-def test_record_carries_the_clone_provisioned_sha_without_a_git_spawn(clone_repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.bug_blitz import worker_clone
-
-    root, clone = clone_repo
-    monkeypatch.setattr(targeted_run, "run_git", lambda *a, **k: pytest.fail("clone path must not spawn git"))
-    row = _row(root, "tests/test_widget.py")
-    rec = targeted_run.run(clone, row)
-    assert rec.base_sha == worker_clone.base_sha(clone) != ""
-    assert rec.to_json()["base_sha"] == rec.base_sha
+def test_provision_mode_is_gone_and_exits_usage(repo, capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        targeted_run.main(["provision", "--repo", str(repo), "--run-id", "r", "--work-root", str(repo / "w")])
+    assert exc.value.code == 2
+    assert not hasattr(targeted_run, "provision_main")
 
 
 def _commit_all(repo: Path) -> str:

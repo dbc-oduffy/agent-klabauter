@@ -24,7 +24,7 @@ consumers still depend on:
     opted into a ``report_sidecar`` run-report doc, and to resolve the git
     root the doc gets written under.
 
-Spec backlink: pln-claude-klabauter-subagent-sandbox-enforc-62cc03
+Spec backlink: pln-agent-klabauter-subagent-sandbox-enforc-62cc03
                 (original enforcement engine, now retired)
 Removal: DoE DR-058, commit 0998c6a6 (write_guards splice excision)
 Contract: coordinator_core/subagent_sandbox/CONTRACT.md

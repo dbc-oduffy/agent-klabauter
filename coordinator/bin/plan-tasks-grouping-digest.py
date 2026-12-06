@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""plan-tasks-grouping-digest.py — CLI trampoline over claude-klabauter's
+"""plan-tasks-grouping-digest.py — CLI trampoline over agent-klabauter's
 coordinator_core.ops.plan_tasks_grouping_digest.
 
 Prints the `sha256:<hex>` membership digest for a plan `## Tasks` task-spine
@@ -44,7 +44,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main
@@ -55,7 +55,7 @@ def main(argv: "list[str] | None" = None) -> int:
         run_op_main = _import_runner()
     except RuntimeError as exc:
         print(
-            f"plan-tasks-grouping-digest.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"plan-tasks-grouping-digest.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
         return EXIT_TRANSPORT_FAILURE

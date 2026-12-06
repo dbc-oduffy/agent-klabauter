@@ -357,7 +357,7 @@ def test_plan_source_advances_a_sizing_joined_only_by_its_plan_fk(tmp_path):
     [
         ("docs/plans/p.md", "archive/specs/2026-10/p.md"),
         ("archive/specs/2026-10/p.md", "docs/plans/p.md"),
-        ("claude-klabauter:docs/plans/p.md", "archive/specs/2026-10/p.md"),
+        ("agent-klabauter:docs/plans/p.md", "archive/specs/2026-10/p.md"),
     ],
 )
 def test_plan_fk_join_resolves_an_archived_plan_path(value, plan_fk):

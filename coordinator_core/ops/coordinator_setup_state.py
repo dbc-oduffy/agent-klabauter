@@ -72,7 +72,7 @@ from __future__ import annotations
 
 # Generator-provenance declaration: cmd_record()/_seed_file_if_absent()
 # write only to <CLAUDE_HOME>/.claude/coordinator-setup-state.yaml -- the
-# operator's home directory, outside claude-klabauter's own tracked tree entirely.
+# operator's home directory, outside agent-klabauter's own tracked tree entirely.
 GENERATES = []
 
 import json

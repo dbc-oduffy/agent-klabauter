@@ -1,7 +1,7 @@
 # skills/repo-setup/SKILL.md Phase 3j invokes this file as
 # `"$PYTHON_BIN" "${PYTHON_ARGS[@]}" "${_PLUGIN_ROOT}/lib/setup-seed-health-ledger.py" "$(pwd)"`.
 """
-setup-seed-health-ledger.py — CLI trampoline over claude-klabauter
+setup-seed-health-ledger.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.setup_seed_health_ledger.
 
 Finish-strangler port: the bash implementation (repo-setup-time helper that
@@ -9,8 +9,8 @@ seeds a skeleton state/health-ledger.md so workday-complete Step 4 can append
 without a "create if missing" branch) has been fully ported to
 coordinator_core/ops/setup_seed_health_ledger.py, with a co-located pytest
 suite (test_setup_seed_health_ledger.py). This file is now a thin DoE-side
-(contract) trampoline over that claude-klabauter (engine) module, per DR-047 (DoE owns
-contract/generator, claude-klabauter owns engine).
+(contract) trampoline over that agent-klabauter (engine) module, per DR-047 (DoE owns
+contract/generator, agent-klabauter owns engine).
 
 Renamed from setup-seed-health-ledger.sh (2026-07-22 bash-kill campaign):
 this file's body has been pure Python since the finish-strangler port; the
@@ -45,7 +45,7 @@ from cc_invoke import require_dispatch_engine_on_path  # noqa: E402
 
 
 def _import_main():
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.setup_seed_health_ledger import main as _op_main
 
     return _op_main
@@ -55,7 +55,7 @@ def main() -> None:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"setup-seed-health-ledger: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"setup-seed-health-ledger: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         sys.exit(1)
     except ImportError as exc:
         print(

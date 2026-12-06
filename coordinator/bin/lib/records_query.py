@@ -24,7 +24,7 @@ Usage (CLI):
     python3 records_query.py --unattached [--format FORMAT] [--limit LIMIT]
         [--sort SORT] [--since SINCE] [--older-than OLDER_THAN]
       <type>    record type. The op serves the full queryable record-type set,
-                which is engine-owned (claude-klabauter), not client-owned — do not
+                which is engine-owned (agent-klabauter), not client-owned — do not
                 treat any list here as exhaustive. Verified working from this
                 tree (2026-07-22): handoff, handoff-archived, plan,
                 cross-repo-memo, bug, debt, improvement, decision-guide,
@@ -140,7 +140,7 @@ from repo_identity import resolve_checked_repo_root  # noqa: E402
 def _resolve_repo_root(explicit_root: str | None = None) -> str:
     """Resolve the CALLER's repo root via the checked resolver
     (`repo_identity.resolve_checked_repo_root`) — route_mutation's third
-    positional is `repo_root` (the caller's repo), never claude-klabauter's own
+    positional is `repo_root` (the caller's repo), never agent-klabauter's own
     checkout — see cc_invoke.py's route()/route_mutation() docstrings.
 
     `explicit_root` threads straight through to

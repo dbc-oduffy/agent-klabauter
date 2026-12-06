@@ -15,7 +15,7 @@ names the ones already on disk.
 Fence structure is asserted alongside the parse, because scoping the
 sweep to LOCATED plans is exactly how two of them hid: a MALFORMED fence
 (wrong heading, or two fences) drops the plan out of the parse sweep
-entirely, so its body is never looked at. Both claude-klabauter plans in that state
+entirely, so its body is never looked at. Both agent-klabauter plans in that state
 turned out to ALSO be unparseable underneath — one of them by this memo's
 own HTML-comment-in-fence class. A status the sweep skips is a place the
 next one hides.

@@ -37,7 +37,7 @@ def test_archive_session_success_calls_archive_with_sid():
     fake_scope_mod.archive = mock.MagicMock(return_value=True)
 
     with mock.patch.object(
-        _archive_session_scope, "require_colocated_engine_on_path", return_value="/fake/claude-klabauter/root"
+        _archive_session_scope, "require_colocated_engine_on_path", return_value="/fake/agent-klabauter/root"
     ):
         with mock.patch.dict(
             sys.modules, {"coordinator_core.session.scope": fake_scope_mod}
@@ -53,7 +53,7 @@ def test_archive_session_false_return_is_non_fatal():
     fake_scope_mod.archive = mock.MagicMock(return_value=False)
 
     with mock.patch.object(
-        _archive_session_scope, "require_colocated_engine_on_path", return_value="/fake/claude-klabauter/root"
+        _archive_session_scope, "require_colocated_engine_on_path", return_value="/fake/agent-klabauter/root"
     ):
         with mock.patch.dict(
             sys.modules, {"coordinator_core.session.scope": fake_scope_mod}
@@ -71,7 +71,7 @@ def test_archive_session_raising_is_non_fatal():
     fake_scope_mod.archive = mock.MagicMock(side_effect=RuntimeError("boom"))
 
     with mock.patch.object(
-        _archive_session_scope, "require_colocated_engine_on_path", return_value="/fake/claude-klabauter/root"
+        _archive_session_scope, "require_colocated_engine_on_path", return_value="/fake/agent-klabauter/root"
     ):
         with mock.patch.dict(
             sys.modules, {"coordinator_core.session.scope": fake_scope_mod}
@@ -84,15 +84,15 @@ def test_archive_session_raising_is_non_fatal():
     assert "boom" in err.getvalue()
 
 
-def test_archive_session_claude_klabauter_root_unresolvable_is_non_fatal():
+def test_archive_session_agent_klabauter_root_unresolvable_is_non_fatal():
     with mock.patch.object(
         _archive_session_scope,
         "require_colocated_engine_on_path",
-        side_effect=RuntimeError("no claude-klabauter checkout found"),
+        side_effect=RuntimeError("no agent-klabauter checkout found"),
     ):
         err = io.StringIO()
         with redirect_stderr(err):
             rc = _archive_session_scope.main(["archive-session", "--sid", "sess-123"])
 
     assert rc == 0
-    assert "no claude-klabauter checkout found" in err.getvalue()
+    assert "no agent-klabauter checkout found" in err.getvalue()

@@ -12,7 +12,7 @@ kind=handoff: parent-discovery order is plan -> predecessor -> mint. Companion i
 kind=spinoff: parent-discovery order is stub -> plan -> mint. Companion ids:
     `origin_handoff_id` + `origin_session` / `origin_plan_id` / `origin_goal_id`
     (the ratified spinoff-provenance-ancestry shape,
-    cross-repo/inbox/2026-07-07-spinoff-provenance-claude-klabauter-ratified.md).
+    cross-repo/inbox/2026-07-07-spinoff-provenance-agent-klabauter-ratified.md).
 
 COMPOSES the Tier-B contract (DR-092) -- does NOT copy pickup_assemble's field
 shapes. The 8-key envelope and judgment-point constructors are imported from
@@ -55,7 +55,7 @@ registry was empty for it in a fresh process) surfaced as a hard abort
 2026-07-25 break-class fix: removed the directive; the op remains fully
 registered/dispatchable for its real caller (an execution-authorization
 workflow supplying `phase="execution"` + `governing_plan`, per
-docs/plans/2026-07-17-claude-klabauter-handoff-phase-execution-emit-leg.md), which
+docs/plans/2026-07-17-agent-klabauter-handoff-phase-execution-emit-leg.md), which
 is not this module.
 d1's `--out` (2026-07-27, bug backlog
 `2026-07-27-baton-assemble-handoff-brief-computes-a-fe36a5dea88e.yaml`): is a
@@ -138,9 +138,9 @@ from there), and `_assert_no_directive_writes_over_input` skips satisfied
 directives, which by definition write nothing.
 
 kind=spinoff's artifact-authoring directive DEFAULTS to DISPATCHING the existing
-live claude-klabauter op `handoff.author_fork` (coordinator_core/ops/handoff_author_fork.py,
+live agent-klabauter op `handoff.author_fork` (coordinator_core/ops/handoff_author_fork.py,
 registered op name "handoff.author_fork") rather than reimplementing spinoff
-authoring inline -- this is PENDING the claude-klabauter-em seam decision (dispatch /
+authoring inline -- this is PENDING the agent-klabauter-em seam decision (dispatch /
 supersede / coexist, C0); this module does NOT assert supersession of
 `author_fork`, it only names it as the directive's dispatch target.
 
@@ -152,7 +152,7 @@ C4/C5) -- this module surfaces each as a `judgment_points[]` entry built via
 that constructor -- structurally impossible to attach a verdict here).
 
 CONSUMES B0's shared resolver: `coordinator_core.resolution.facade.
-resolve_operator_config()` for settings_home/claude_klabauter_root/content_root -- this module
+resolve_operator_config()` for settings_home/agent_klabauter_root/content_root -- this module
 does NOT define its own local `_settings_home()`.
 
 Contract (frozen, reviewed): coordinator-content-repo coordinator/docs/wiki/computed-skills.md
@@ -175,7 +175,7 @@ Negative-spec:
       successor's own `predecessor:`/`origin_handoff:` field -- DR-242: a
       successor-named child is not evidence of succession.
     - Do NOT assert that `handoff.author_fork` is superseded by this module --
-      C0's claude-klabauter-em seam decision is still open; the spinoff directive merely
+      C0's agent-klabauter-em seam decision is still open; the spinoff directive merely
       names the op as its dispatch target.
     - FINDING, not a change (P024-C5, docs/plans/2026-09-06-three-assembler-
       briefs-under-the-brightline.md): this module's and `apply.py`'s git
@@ -5645,7 +5645,7 @@ def brief(
         )
 
     # Also asserts the shared operator-config resolution seam (B0) resolves
-    # cleanly -- a corrupt settings_home/claude_klabauter_root/content_root value fails
+    # cleanly -- a corrupt settings_home/agent_klabauter_root/content_root value fails
     # loud here rather than downstream in a directive dispatch.
     resolve_operator_config()
 
@@ -6150,15 +6150,34 @@ def _write_decisions_template(path: Path, judgment_points: list[dict[str, Any]])
     return True
 
 
-def _print_handoff_apply_advice(
-    decision_object: dict[str, Any], artifact_path: str, title: Optional[str]
-) -> None:
-    """stderr advisory after `brief handoff`: the decisions-template path and
-    the rendered `baton-assemble apply handoff` line. stderr, not a JSON key,
-    so the stdout envelope stays byte-stable for its golden. Never raises."""
+def _baton_assemble_launcher(host: str) -> str:
+    """Command word for the apply line: the settings-home absolute launcher
+    (`baton-assemble.exe` when `host` is `nt`). Falls back to the bareword
+    when no settings home resolves."""
     try:
-        root = resolve_repo_root()
-        sid = _resolve_current_session_id()
+        from coordinator_core._settings_home import settings_home
+
+        return str(settings_home() / "bin" / ("baton-assemble.exe" if host == "nt" else "baton-assemble"))
+    except Exception:  # noqa: BLE001 -- the advisory must still print
+        return "baton-assemble"
+
+
+def handoff_apply_advice(
+    decision_object: dict[str, Any],
+    artifact_path: str,
+    title: Optional[str],
+    *,
+    root: Optional[Path] = None,
+    session_id: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """The `brief handoff` follow-up as data: `decisions_template` (path, or
+    None when the brief has no judgment points), `decisions_template_written`
+    and `apply_command` (host-rendered, absolute settings-home launcher).
+    Writes the template unless one exists. `root`/`session_id` default to the
+    process's own resolution. None when it cannot be computed. Never raises."""
+    try:
+        root = root if root is not None else resolve_repo_root()
+        sid = session_id if session_id is not None else _resolve_current_session_id()
         if root is not None and sid and _SAFE_SESSION_SEGMENT_RE.match(sid) and sid not in (".", ".."):
             template_path = (
                 root / ".coordinator-local" / "subagent-share" / sid / _DECISIONS_TEMPLATE_NAME
@@ -6172,25 +6191,38 @@ def _print_handoff_apply_advice(
         written = (
             _write_decisions_template(template_path, points) if root is not None and points else False
         )
-        argv = ["baton-assemble", "apply", "handoff"]
+        argv = [_baton_assemble_launcher(os.name), "apply", "handoff"]
         if artifact_path:
             argv.append(artifact_path)
         argv += ["--session-id", sid or "<session-id>"]
         if points:
             argv += ["--decisions-file", str(template_path)]
         argv += ["--title", title or "<one line naming the work>"]
-        if points:
-            print(
-                f"baton-assemble: decisions template: {template_path}"
-                + ("" if written else " (not written; create it by hand)"),
-                file=sys.stderr,
-            )
+        return {
+            "decisions_template": str(template_path) if points else None,
+            "decisions_template_written": bool(written),
+            "apply_command": _render_command_line(argv, os.name),
+        }
+    except Exception:  # noqa: BLE001 -- advisory only; never fail a computed brief
+        return None
+
+
+def _print_handoff_apply_advice(
+    decision_object: dict[str, Any], artifact_path: str, title: Optional[str]
+) -> None:
+    """stderr advisory after `brief handoff`: `handoff_apply_advice` rendered
+    as text. stderr, not a JSON key, so the stdout envelope stays byte-stable
+    for its golden. Never raises."""
+    advice = handoff_apply_advice(decision_object, artifact_path, title)
+    if advice is None:
+        return
+    if advice["decisions_template"]:
         print(
-            f"baton-assemble: apply with: {_render_command_line(argv, os.name)}",
+            f"baton-assemble: decisions template: {advice['decisions_template']}"
+            + ("" if advice["decisions_template_written"] else " (not written; create it by hand)"),
             file=sys.stderr,
         )
-    except Exception:  # noqa: BLE001 -- advisory only; never fail a computed brief
-        return
+    print(f"baton-assemble: apply with: {advice['apply_command']}", file=sys.stderr)
 
 
 def main(argv: list[str]) -> int:

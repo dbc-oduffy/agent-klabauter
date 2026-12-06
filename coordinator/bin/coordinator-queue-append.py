@@ -107,7 +107,7 @@ Invocation:
       --proposed-action "setup/publish.sh (REVIEW_PATTERNS array)" \\
       --change-kind script-edit \\
       --status open \\
-      [--queue-scope central|project]  # central → lands in the claude-klabauter control-plane repo; project (default) → cwd-relative
+      [--queue-scope central|project]  # central → lands in the agent-klabauter control-plane repo; project (default) → cwd-relative
 
 Negative-spec (runtime reads): the CLI does NOT parse the markdown schema docs
 (docs/wiki/*-schema.md) at runtime — those are human-readable prose, not the
@@ -144,8 +144,8 @@ _BOOTSTRAPPED_NAMES = (
     "_MACHINE_LOCAL_IMPL_ENV",
     "_CLAUDE_HOME_ENV",
     "_claude_home",
-    "_claude_klabauter_root",
-    "_claude_klabauter_data_home",
+    "_agent_klabauter_root",
+    "_agent_klabauter_data_home",
     "_machine_local_impl",
     "_resolve_python",
     "_machine_local_get",
@@ -208,7 +208,7 @@ def _bootstrap_imports() -> None:
     global yaml, _REPO_KEY_ALIASES, _repo_key_to_em_id, _same_path
     global _cc_route, cli_shared, resolve_checked_repo_root
     global _MACHINE_LOCAL_IMPL_ENV, _CLAUDE_HOME_ENV
-    global _claude_home, _claude_klabauter_root, _claude_klabauter_data_home, _machine_local_impl, _resolve_python
+    global _claude_home, _agent_klabauter_root, _agent_klabauter_data_home, _machine_local_impl, _resolve_python
     global _machine_local_get, _machine_local_repos_keys, _resolve_from_repo
 
     import yaml
@@ -235,19 +235,19 @@ def _bootstrap_imports() -> None:
     _MACHINE_LOCAL_IMPL_ENV = cli_shared.MACHINE_LOCAL_IMPL_ENV
     _CLAUDE_HOME_ENV = cli_shared.CLAUDE_HOME_ENV
 
-    # _claude_home / _claude_klabauter_root / _machine_local_impl / _resolve_python /
+    # _claude_home / _agent_klabauter_root / _machine_local_impl / _resolve_python /
     # _machine_local_get / _machine_local_repos_keys / _current_repo_root: extracted
     # to bin/lib/cli_shared.py (T2-g2a consolidation, ~150 LoC dup with
     # coordinator-lesson-promote). Thin aliases preserve the pre-consolidation call
     # sites below without a mass rename.
     _claude_home = cli_shared.claude_home
-    _claude_klabauter_root = cli_shared.claude_klabauter_root
-    # DATA-home resolver (repos.claude_klabauter, refusing a stamped published
-    # mirror) — distinct from _claude_klabauter_root() above, which is the engine
+    _agent_klabauter_root = cli_shared.agent_klabauter_root
+    # DATA-home resolver (repos.agent_klabauter, refusing a stamped published
+    # mirror) — distinct from _agent_klabauter_root() above, which is the engine
     # CODE-root resolver used only for sys.path insertion. Used by
     # _output_path()'s central-scope / meta-repo branches below, never for
     # locating coordinator_core itself.
-    _claude_klabauter_data_home = cli_shared.claude_klabauter_data_home
+    _agent_klabauter_data_home = cli_shared.agent_klabauter_data_home
     _machine_local_impl = cli_shared.machine_local_impl
     _resolve_python = cli_shared.resolve_python
     _machine_local_get = cli_shared.machine_local_get
@@ -394,7 +394,7 @@ def _schema_cli_validate(schema_name: str, fields: dict) -> tuple[bool, list[str
 
 # Valid queue_scope values — mirrors BacklogQueueScope in cockpit-contract.
 # "project" is the default (per-project local entries); "central" is for
-# universal patterns destined for claude-klabauter's central improvement queue / lessons
+# universal patterns destined for agent-klabauter's central improvement queue / lessons
 # store (coordinator-content-repo coordinator/docs/wiki/hook-best-practices/state-placement-law.md § Taxonomy "Central/global state").
 _VALID_QUEUE_SCOPES = ("central", "project")
 # Mirrors the `scope` enum in frontmatter/schemas/lesson-entry.schema.json. Duplicated
@@ -446,18 +446,18 @@ _SLUG_MAX_CHARS = 40
 _QUEUE_APPEND_OUTPUT_ROOT_ENV = "QUEUE_APPEND_OUTPUT_ROOT"
 
 
-class _ClaudeKlabauterUnresolvable(RuntimeError):
+class _AgentKlabauterUnresolvable(RuntimeError):
     """Raised when the engine root cannot be resolved via env var or machine-local registry.
 
     Callers in the per-project (meta-repo cwd) write loop catch this and degrade
     gracefully (WARN + skip, exit 0) per AC13. The low-level shell primitive
-    coordinator-claude-klabauter-root.sh fails loud; this is the Python caller-layer resilience
+    coordinator-agent-klabauter-root.sh fails loud; this is the Python caller-layer resilience
     wrapper. The central-scope write path (queue_scope == "central") also raises
-    this same exception — central state routes to claude-klabauter unconditionally per
+    this same exception — central state routes to agent-klabauter unconditionally per
     state-placement-law.md § Taxonomy "Central/global state", the same seam the
     meta-repo per-project branch already used.
 
-    Spec backlink: pln-stop-the-rot-claude-klabauter-state-home-placement-4cc787 § AC13
+    Spec backlink: pln-stop-the-rot-agent-klabauter-state-home-placement-4cc787 § AC13
     """
 
 # Registry aliases: stable doctrine EM names derived from
@@ -469,7 +469,7 @@ class _ClaudeKlabauterUnresolvable(RuntimeError):
 # ---------------------------------------------------------------------------
 
 
-# _claude_home / _claude_klabauter_root / _machine_local_impl / _resolve_python /
+# _claude_home / _agent_klabauter_root / _machine_local_impl / _resolve_python /
 # _machine_local_get / _machine_local_repos_keys / _current_repo_root: extracted
 # to bin/lib/cli_shared.py (T2-g2a consolidation, ~150 LoC dup with
 # coordinator-lesson-promote). Thin aliases preserve the pre-consolidation call
@@ -524,9 +524,9 @@ def _resolve_session_id() -> str:
     """
     try:
         _bootstrap_imports()
-        claude_klabauter_root = _claude_klabauter_root()
-        if claude_klabauter_root and claude_klabauter_root not in sys.path:
-            sys.path.insert(0, claude_klabauter_root)
+        agent_klabauter_root = _agent_klabauter_root()
+        if agent_klabauter_root and agent_klabauter_root not in sys.path:
+            sys.path.insert(0, agent_klabauter_root)
         from coordinator_core.session.core import resolve_session_id
 
         return resolve_session_id()
@@ -669,12 +669,12 @@ def _output_path(
 
     Precedence:
       1. QUEUE_APPEND_OUTPUT_ROOT env override wins (test isolation).
-      2. Else if queue_scope == "central": central state routes to claude-klabauter
+      2. Else if queue_scope == "central": central state routes to agent-klabauter
          unconditionally, via the same seam the meta-repo per-project branch below
-         uses. Raises _ClaudeKlabauterUnresolvable if the engine root cannot be resolved — caller
+         uses. Raises _AgentKlabauterUnresolvable if the engine root cannot be resolved — caller
          must catch and degrade gracefully (WARN + skip, exit 0).
       3. Else (project scope): routes via the seam (L7 fix — git root, not bare cwd).
-         Meta-repo cwd routes to claude-klabauter; sibling-repo cwd routes to its own state/.
+         Meta-repo cwd routes to agent-klabauter; sibling-repo cwd routes to its own state/.
          Falls back to cwd only when not in a git repo.
 
     filename_override: when provided, used verbatim as the output filename instead
@@ -686,18 +686,18 @@ def _output_path(
 
     Invariant: each schema's output_dir is expected to include 'state/' as its first
     path component (e.g. 'state/improvement-queue'). The central-scope branch joins
-    the claude-klabauter root directly with output_dir, giving <claude_klabauter_root>/state/<schema-dir>/
+    the agent-klabauter root directly with output_dir, giving <agent_klabauter_root>/state/<schema-dir>/
     — correct only when this invariant holds for all supported schemas.
 
     Spec backlinks:
       - coordinator-content-repo coordinator/docs/wiki/hook-best-practices/state-placement-law.md § Taxonomy — "Central/global state" routes
-        to claude-klabauter unconditionally (central)
-      - docs/plans/2026-07-03-stop-the-rot-claude-klabauter-state-home-placement.md § C12 / AC13 (meta-repo)
+        to agent-klabauter unconditionally (central)
+      - docs/plans/2026-07-03-stop-the-rot-agent-klabauter-state-home-placement.md § C12 / AC13 (meta-repo)
       - docs/plans/2026-07-08-project-tracker-render-from-queue.md § Substrate / § Chunks C2 (filename_override)
       - Landmine L7 (per-repo cwd-fallback): closed here by using git root, not os.getcwd().
 
     Negative-spec: [coordinator-content-repo] docs/plans/2026-07-06-gate2-w23-state-seam-caller-switch.md § C1
-    proposed routing central state to DoE instead of claude-klabauter, but that plan is
+    proposed routing central state to DoE instead of agent-klabauter, but that plan is
     `status: draft` with AC1/AC2 `pending` and its own C3 HELD (recorded disk proof
     the flip never took effect on the production path) — it was never ratified and
     must not be cited as authority for this branch's routing decision.
@@ -727,40 +727,40 @@ def _output_path(
             raise RuntimeError(
                 f"_output_path: central queue_scope only valid for improvement-queue or lessons, got '{schema_name}'"
             )
-        # Central state routes to claude-klabauter unconditionally — see
+        # Central state routes to agent-klabauter unconditionally — see
         # coordinator-content-repo coordinator/docs/wiki/hook-best-practices/state-placement-law.md § Taxonomy "Central/global state".
         # (The [coordinator-content-repo] docs/plans/2026-07-06-gate2-w23-state-seam-caller-switch.md
         # plan's proposal to route this branch to DoE was never ratified: that plan is `status: draft`,
         # AC1/AC2 are `pending`, and its own C3 is HELD with recorded disk proof
         # the flip never took effect on the production path.)
-        # _claude_klabauter_data_home() (NOT _claude_klabauter_root(), the engine code-root
-        # resolver) resolves the DATA home: repos.claude_klabauter, refusing a
+        # _agent_klabauter_data_home() (NOT _agent_klabauter_root(), the engine code-root
+        # resolver) resolves the DATA home: repos.agent_klabauter, refusing a
         # stamped published mirror even under an env override. legacy_fn()
         # catches None and degrades gracefully (WARN + skip, exit 0) per the
         # graceful-degradation contract, mirroring the meta-repo per-project
         # branch below.
-        claude_klabauter_root = _claude_klabauter_data_home()
-        if claude_klabauter_root is None:
-            raise _ClaudeKlabauterUnresolvable(
-                "repos.claude_klabauter not set; cannot route central-scope write to claude-klabauter"
+        agent_klabauter_root = _agent_klabauter_data_home()
+        if agent_klabauter_root is None:
+            raise _AgentKlabauterUnresolvable(
+                "repos.agent_klabauter not set; cannot route central-scope write to agent-klabauter"
             )
-        base = os.path.join(claude_klabauter_root, output_dir)
+        base = os.path.join(agent_klabauter_root, output_dir)
     else:
         # Per-repo state: use git root, not os.getcwd() (L7 fix — cwd can be a subdir,
         # giving a wrong state path and silently writing to the wrong location).
-        # When the git root is the meta-repo (~/.claude), route to claude-klabauter (stop-the-rot
-        # taxonomy: per-repo class for meta-repo → claude-klabauter).
+        # When the git root is the meta-repo (~/.claude), route to agent-klabauter (stop-the-rot
+        # taxonomy: per-repo class for meta-repo → agent-klabauter).
         git_root = _current_repo_root()
         home = _claude_home()
         if git_root and _same_path(git_root, home):
-            # Meta-repo cwd → route to claude-klabauter via seam (DATA home, not the
+            # Meta-repo cwd → route to agent-klabauter via seam (DATA home, not the
             # engine code-root resolver — see central-scope branch above).
-            claude_klabauter_root = _claude_klabauter_data_home()
-            if claude_klabauter_root is None:
-                raise _ClaudeKlabauterUnresolvable(
-                    "repos.claude_klabauter not set; cannot route meta-repo per-repo state to claude-klabauter"
+            agent_klabauter_root = _agent_klabauter_data_home()
+            if agent_klabauter_root is None:
+                raise _AgentKlabauterUnresolvable(
+                    "repos.agent_klabauter not set; cannot route meta-repo per-repo state to agent-klabauter"
                 )
-            base = os.path.join(claude_klabauter_root, output_dir)
+            base = os.path.join(agent_klabauter_root, output_dir)
         elif git_root:
             # Sibling repo → per-repo state stays in the repo itself.
             base = os.path.join(git_root, output_dir)
@@ -1021,15 +1021,15 @@ def _native_js_parser_dup_keys(document: str) -> list[str]:
     that closes that gap, with no Node spawn (pure Python).
 
     Fail-soft: any import/resolution failure (engine root unresolvable from
-    a non-claude-klabauter cwd) returns an empty list rather than blocking every queue
+    a non-agent-klabauter cwd) returns an empty list rather than blocking every queue
     write on this one extra check — the pre-existing yaml.safe_load gate
     still runs unconditionally.
     """
     try:
         _bootstrap_imports()
-        claude_klabauter_root = _claude_klabauter_root()
-        if claude_klabauter_root and claude_klabauter_root not in sys.path:
-            sys.path.insert(0, claude_klabauter_root)
+        agent_klabauter_root = _agent_klabauter_root()
+        if agent_klabauter_root and agent_klabauter_root not in sys.path:
+            sys.path.insert(0, agent_klabauter_root)
         from coordinator_core.frontmatter.schema_validate import (
             parse_yaml as _native_parse_yaml,
         )
@@ -1875,7 +1875,7 @@ Spec backlink: docs/plans/2026-06-25-example-initiative-tc-2-queues-lessons-cons
         metavar="SCOPE",
         help=(
             "(improvement-queue, lessons) Scope of the entry: 'central' for universal patterns "
-            "destined for claude-klabauter's central improvement-queue/lessons store, 'project' for "
+            "destined for agent-klabauter's central improvement-queue/lessons store, 'project' for "
             "per-project entries. Defaults to 'project'. Fail-loud on invalid value."
         ),
     )
@@ -2121,7 +2121,7 @@ def main(argv: "list[str] | None" = None) -> int:
 
     # Schema guard for --queue-scope; only improvement-queue supports it.
     # --queue-scope central on debt-backlog or bug-backlog would silently redirect those entries
-    # into <claude-klabauter-live-root>/state/<schema>/ which is semantically wrong and undocumented.
+    # into <agent-klabauter-live-root>/state/<schema>/ which is semantically wrong and undocumented.
     # cross-repo-commitment is deliberately excluded
     # too — it has no central/project distinction (always a sibling-owed watch-ledger
     # written to the current repo), not merely an oversight from the C3b addition.
@@ -2173,7 +2173,7 @@ def main(argv: "list[str] | None" = None) -> int:
         # (== coordinator root == repo root), so the relative form is ".". Passing
         # an absolute path (_raw_root / os.getcwd()) minted a machine-specific
         # coordinator_root_path → a distinct repo_fk per machine/checkout for one
-        # logical repo (claude-klabauter-em fyi 2026-07-21). repo_root is resolved
+        # logical repo (agent-klabauter-em fyi 2026-07-21). repo_root is resolved
         # and passed to the engine separately below (L~1681), so "." here does not
         # lose the filesystem anchor.
         # Spec backlink: docs/plans/2026-07-08-project-tracker-render-from-queue.md § Chunks C2
@@ -2301,7 +2301,7 @@ def main(argv: "list[str] | None" = None) -> int:
         # Close the confirmed second writer (P144-C1 spike, dedupe_root_cause,
         # verdict live-at-HEAD via H2): a State-1 (native seam absent)
         # central-scope write used to reach _output_path's central branch
-        # whenever _claude_klabauter_root() resolved to ANY tree, including a
+        # whenever _agent_klabauter_root() resolved to ANY tree, including a
         # resolvable-but-mirror-shaped one (e.g. the published klabauter
         # mirror). Its hash-less `<date>-<slug40>.yaml` naming disagrees with
         # the native op's `<date>-<slug>-<digest12>.yaml` collision strategy,
@@ -2312,7 +2312,7 @@ def main(argv: "list[str] | None" = None) -> int:
         # central-scope writes are native-only: refuse here unconditionally,
         # before validating/building/writing anything, so no legacy
         # central-scope file is ever produced, resolvable root or not.
-        # Negative-spec: do NOT gate this on whether _claude_klabauter_root() resolves
+        # Negative-spec: do NOT gate this on whether _agent_klabauter_root() resolves
         # to a mirror — that predicate isn't reliably decidable from here,
         # and a resolvable-but-live-source root is just as much a second
         # writer as a mirror one; the row's fix is closing the ROUTE, not
@@ -2338,8 +2338,8 @@ def main(argv: "list[str] | None" = None) -> int:
                 file=sys.stderr,
             )
             print(
-                "  Remediation: run 'machine-local set repos.claude_klabauter /path/to/claude-klabauter'\n"
-                "  or set COORDINATOR_ENGINE_ROOT=/path/to/claude-klabauter before invoking this CLI.\n"
+                "  Remediation: run 'machine-local set repos.agent_klabauter /path/to/agent-klabauter'\n"
+                "  or set COORDINATOR_ENGINE_ROOT=/path/to/agent-klabauter before invoking this CLI.\n"
                 "  Reference: plugins/coordinator-claude/coordinator/docs/wiki/machine-local-registry.md §4c",
                 file=sys.stderr,
             )
@@ -2352,7 +2352,7 @@ def main(argv: "list[str] | None" = None) -> int:
         yaml_content = _build_yaml(schema_name, fields)
 
         # Compute output path and ensure directory exists.
-        # _ClaudeKlabauterUnresolvable is raised by the meta-repo cwd else-branch of
+        # _AgentKlabauterUnresolvable is raised by the meta-repo cwd else-branch of
         # _output_path (the central-scope branch is unreachable here now —
         # see the refusal above). It degrades gracefully per the
         # graceful-degradation contract (WARN + skip, exit 0).
@@ -2372,7 +2372,7 @@ def main(argv: "list[str] | None" = None) -> int:
                 queue_scope=queue_scope,
                 filename_override=filename_override,
             )
-        except _ClaudeKlabauterUnresolvable as exc:
+        except _AgentKlabauterUnresolvable as exc:
             # queue_scope == "central" can no longer reach this except: the
             # early return above (P144-C2) refuses central-scope legacy
             # writes unconditionally, before _output_path's central branch —
@@ -2382,7 +2382,7 @@ def main(argv: "list[str] | None" = None) -> int:
             # AC13: degrade gracefully on unresolvable engine root for meta-repo per-project
             # cwd writes (else-branch of _output_path). Unchanged from pre-flip behaviour
             # for all pre-existing schemas.
-            # Spec backlink: pln-stop-the-rot-claude-klabauter-state-home-placement-4cc787 § AC13
+            # Spec backlink: pln-stop-the-rot-agent-klabauter-state-home-placement-4cc787 § AC13
             #
             # For the workstream-store schemas (C2)
             # specifically, a silent WARN + exit-0 no-op defeats the whole store's
@@ -2399,8 +2399,8 @@ def main(argv: "list[str] | None" = None) -> int:
                     file=sys.stderr,
                 )
                 print(
-                    "  Remediation: run 'machine-local set repos.claude_klabauter /path/to/claude-klabauter'\n"
-                    "  or set COORDINATOR_ENGINE_ROOT=/path/to/claude-klabauter before invoking this CLI.\n"
+                    "  Remediation: run 'machine-local set repos.agent_klabauter /path/to/agent-klabauter'\n"
+                    "  or set COORDINATOR_ENGINE_ROOT=/path/to/agent-klabauter before invoking this CLI.\n"
                     "  Reference: plugins/coordinator-claude/coordinator/docs/wiki/machine-local-registry.md §4c",
                     file=sys.stderr,
                 )
@@ -2411,8 +2411,8 @@ def main(argv: "list[str] | None" = None) -> int:
                 file=sys.stderr,
             )
             print(
-                "  Remediation: run 'machine-local set repos.claude_klabauter /path/to/claude-klabauter'\n"
-                "  or set COORDINATOR_ENGINE_ROOT=/path/to/claude-klabauter before invoking this CLI.\n"
+                "  Remediation: run 'machine-local set repos.agent_klabauter /path/to/agent-klabauter'\n"
+                "  or set COORDINATOR_ENGINE_ROOT=/path/to/agent-klabauter before invoking this CLI.\n"
                 "  Reference: plugins/coordinator-claude/coordinator/docs/wiki/machine-local-registry.md §4c",
                 file=sys.stderr,
             )
@@ -2517,7 +2517,7 @@ def main(argv: "list[str] | None" = None) -> int:
     # ("this record must never carry from_repo") is enforced field-by-field on the
     # legacy path (_build_yaml filters by schema required/optional lists) but the
     # native op-params loop above has no such filter — strip explicitly here rather
-    # than rely on an unverified downstream (claude-klabauter-side) schema filter.
+    # than rely on an unverified downstream (agent-klabauter-side) schema filter.
     if schema_name == "cross-repo-commitment":
         _op_params.pop("from_repo", None)
     # created_by_agent is inside system (not a top-level fields key); include explicitly.
@@ -2525,7 +2525,7 @@ def main(argv: "list[str] | None" = None) -> int:
         _op_params["created_by_agent"] = args.created_by_agent
 
     # Session provenance (AC11): pass the sentinel-resolved session_id as a caller-authoritative
-    # op param. queue.append accepts session_id param-first (env fallback) as of claude-klabauter a9f0a9e,
+    # op param. queue.append accepts session_id param-first (env fallback) as of agent-klabauter a9f0a9e,
     # so provenance is authoritative at the call site — no parent os.environ mutation, no
     # in-process env bleed. When session_id is falsy the param is omitted and the op's own env
     # fallback yields provenance_completeness: unknown (unchanged behavior).
@@ -2546,7 +2546,7 @@ def main(argv: "list[str] | None" = None) -> int:
         return 1
 
     # Legacy path: legacy_fn() already handled validate, write, and print(out_path).
-    # Returns None on normal completion or on _ClaudeKlabauterUnresolvable graceful-skip.
+    # Returns None on normal completion or on _AgentKlabauterUnresolvable graceful-skip.
     if _native_result is None:
         return
 
@@ -2554,22 +2554,22 @@ def main(argv: "list[str] | None" = None) -> int:
     # Writer ops use out_path/skipped — NOT exit_code (which is a guard/query-op signal).
     if _native_result.get("skipped"):
         # Contract pt 5 (AC12): map skipped:true → legacy WARN + exit 0 (no path printed).
-        # Parity with the legacy path's _ClaudeKlabauterUnresolvable WARN messages — both routes
+        # Parity with the legacy path's _AgentKlabauterUnresolvable WARN messages — both routes
         # degrade on unresolvable engine root, not the content root (see coordinator-content-repo coordinator/docs/wiki/hook-best-practices/state-placement-law.md
         # § Taxonomy "Central/global state"). The native op's _output_path (coordinator_core/ops/
-        # queue_append.py) raises _ClaudeKlabauterUnresolvable on THREE branches — central-scope,
+        # queue_append.py) raises _AgentKlabauterUnresolvable on THREE branches — central-scope,
         # meta-repo-cwd, and the caller_worktree-is-None fallback — not central-scope alone, so
         # the message is branched on queue_scope to avoid claiming "central write" for a
         # non-central skip (Review: code-reviewer — Finding 2).
         _skip_kind = "central" if queue_scope == "central" else "meta-repo per-project"
         print(
             f"warn: coordinator-queue-append: the engine root unresolvable — "
-            f"skipping {_skip_kind} write: {_native_result.get('reason', 'claude-klabauter root unresolvable')}",
+            f"skipping {_skip_kind} write: {_native_result.get('reason', 'agent-klabauter root unresolvable')}",
             file=sys.stderr,
         )
         print(
-            "  Remediation: run 'machine-local set repos.claude_klabauter /path/to/claude-klabauter'\n"
-            "  or set COORDINATOR_ENGINE_ROOT=/path/to/claude-klabauter before invoking this CLI.\n"
+            "  Remediation: run 'machine-local set repos.agent_klabauter /path/to/agent-klabauter'\n"
+            "  or set COORDINATOR_ENGINE_ROOT=/path/to/agent-klabauter before invoking this CLI.\n"
             "  Reference: plugins/coordinator-claude/coordinator/docs/wiki/machine-local-registry.md §4c",
             file=sys.stderr,
         )

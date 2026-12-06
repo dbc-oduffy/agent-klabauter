@@ -14,7 +14,7 @@ from pathlib import Path
 UE = "example-game-repo-control:ue-editor"
 TRIAGE = "example-game-repo-control:ue-triage"
 EXECUTOR = "coordinator:executor"
-NEED = "mcp__example_game_repo-control__"
+NEED = "mcp__holodeck-control__"
 
 
 def _table(on_mismatch: str = "refuse") -> dict:

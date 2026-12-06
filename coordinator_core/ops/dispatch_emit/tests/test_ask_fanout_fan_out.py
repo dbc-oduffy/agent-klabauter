@@ -69,9 +69,15 @@ def _files(repo):
     return sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*") if p.is_file() and "hub" not in p.parts)
 
 
+def _carrier(rows):
+    return {"label": c.SEAM_PASS_LABEL, "ask": "ignored", "rows": rows}
+
+
 def _run(repo):
-    parent = _parent(repo, ["R1", "R2"])
-    out = _go(repo, {"parent_sizing": parent, "slices": [_comp("a", ["R1"], "M"), _comp("b", ["R2"], "L")]})
+    parent = _parent(repo, ["R1", "R2", "R3"])
+    out = _go(repo, {"parent_sizing": parent, "slices": [
+        _comp("a", ["R1"], "M"), _comp("b", ["R2"], "L"), _carrier(["R3"]),
+    ]})
     assert out["exit_code"] == 0, out
     return parent, out
 
@@ -119,7 +125,7 @@ def test_seam_waits_on_every_component_and_carries_the_parent_deliverable(repo) 
     for label, run in (("a", runs[0]), ("b", runs[1])):
         assert label in seam["intent"] and run["run_id"] in seam["intent"]
     assert "plan.seam_check" in seam["intent"] and _parent_rel in seam["intent"]
-    assert rr.REGISTER_KEY not in seam
+    assert [r[rr.ROW_ID] for r in seam[rr.REGISTER_KEY][rr.ROWS_KEY]] == ["R3"]
     assert len(out["ready"]) == 2
 
 
@@ -187,8 +193,8 @@ def test_parent_without_an_exit_criterion_is_refused(repo) -> None:
 def test_four_components_spawn_nothing_and_stay_under_the_bar(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     spawned = []
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: spawned.append(a) or (_ for _ in ()).throw(AssertionError("spawn")))
-    parent = _parent(repo, ["R1", "R2", "R3", "R4"])
-    slices = [_comp(f"c{i}", [f"R{i}"], "M" if i % 2 else "L") for i in range(1, 5)]
+    parent = _parent(repo, ["R1", "R2", "R3", "R4", "R5"])
+    slices = [_comp(f"c{i}", [f"R{i}"], "M" if i % 2 else "L") for i in range(1, 5)] + [_carrier(["R5"])]
     start = time.process_time()
     out = _go(repo, {"parent_sizing": parent, "slices": slices})
     elapsed = time.process_time() - start

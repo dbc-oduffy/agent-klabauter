@@ -2,8 +2,8 @@
 forwarder whose body names a resolver module basename OTHER than the one the
 running image was built with.
 
-`percolate`'s rename map rewrites `resolve-claude-klabauter/_resolve_claude_klabauter.py` to
-`resolve-claude-klabauter/_resolve_claude_klabauter.py` on publish, so
+`percolate`'s rename map rewrites `resolve-agent-klabauter/_resolve_agent_klabauter.py` to
+`resolve-agent-klabauter/_resolve_agent_klabauter.py` on publish, so
 `_AGENT_FORWARDER_MARKER` is a different string in the authoring tree than in
 the published image that actually runs installs. Exact-substring matching
 made every forwarder generated under the other name silently unsweepable --
@@ -45,7 +45,7 @@ def sweepable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 @pytest.mark.parametrize(
     "resolver",
-    ["_resolve_claude_klabauter", "_resolve_claude_klabauter", "_resolve_some_future_name"],
+    ["_resolve_agent_klabauter", "_resolve_agent_klabauter", "_resolve_some_future_name"],
 )
 def test_sweep_removes_orphan_under_any_resolver_basename(sweepable, resolver) -> None:
     orphan = sweepable / "handoff-reconcile-close-terminal"
@@ -68,7 +68,7 @@ def test_current_marker_constant_matches_the_agnostic_pattern() -> None:
 def test_sweep_protects_a_current_forwarder_with_a_renamed_resolver(sweepable) -> None:
     name = "still-installed"
     kept = sweepable / name
-    kept.write_text(_forwarder_body(name, "_resolve_claude_klabauter"), encoding="utf-8")
+    kept.write_text(_forwarder_body(name, "_resolve_agent_klabauter"), encoding="utf-8")
 
     _sweep_orphaned_agent_helpers(sweepable, {name: f"{name}.py"}, {}, False)
 
@@ -87,7 +87,7 @@ def test_sweep_leaves_an_unrelated_python_script_alone(sweepable) -> None:
 def test_sweep_leaves_a_lookalike_import_of_another_symbol_alone(sweepable) -> None:
     decoy = sweepable / "imports-something-else"
     decoy.write_text(
-        "#!/usr/bin/env python3\nfrom _resolve_claude_klabauter import claude_klabauter_root\n", encoding="utf-8"
+        "#!/usr/bin/env python3\nfrom _resolve_agent_klabauter import agent_klabauter_root\n", encoding="utf-8"
     )
 
     _sweep_orphaned_agent_helpers(sweepable, {}, {}, False)
@@ -98,7 +98,7 @@ def test_sweep_leaves_a_lookalike_import_of_another_symbol_alone(sweepable) -> N
 def test_publisher_only_forwarder_survives_a_mirror_derived_write_set(sweepable) -> None:
     name = "percolate-push"
     kept = sweepable / name
-    kept.write_text(_forwarder_body(name, "_resolve_claude_klabauter"), encoding="utf-8")
+    kept.write_text(_forwarder_body(name, "_resolve_agent_klabauter"), encoding="utf-8")
 
     _sweep_orphaned_agent_helpers(
         sweepable, {}, {}, False, extra_protected_names=frozenset({name})

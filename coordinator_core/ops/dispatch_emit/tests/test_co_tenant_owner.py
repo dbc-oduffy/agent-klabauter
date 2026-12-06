@@ -441,3 +441,74 @@ def test_stranded_run_with_a_halted_successor_that_changed_nothing_is_never_the_
     manifest.write_text(json.dumps(data), encoding="utf-8")
     assert co_tenant_owner.owner_of(root, PEER, exclude_run_id=WAITER) == {"run_id": None, "state": None}
     assert co_tenant_owner.work_landed_at_head(root, LATER_SUCCESSOR) is False
+
+
+def _own_record(repo: Path, run_id: str, name: str, payload: dict, sizing: str = SIZING) -> None:
+    rd = repo / "state" / "warp" / run_id
+    rd.mkdir(parents=True, exist_ok=True)
+    (rd / "run.json").write_text(json.dumps({"sizing_rel": sizing}), encoding="utf-8")
+    (rd / name).write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_a_path_in_the_runs_own_evicted_set_is_own_even_beside_a_live_peer_holder(repo) -> None:
+    _own_record(repo, WAITER, "evicted.json", {PEER: {"blob": "b" * 40, "head": "a" * 40}})
+    _live(repo, OWNER, sizing="state/sizings/2026-11/y-bbbbbb.yaml")
+    out = co_tenant_owner.resolve(repo, WAITER, _exc())
+    assert out["cause"] == co_tenant_owner.CAUSE_OWN_DELTA and out["owner"] is None and out["own_run"] == WAITER
+    assert stage_wait.read(repo, WAITER) is None
+
+
+def test_a_path_in_a_refire_predecessors_evicted_set_is_own(repo) -> None:
+    _own_record(repo, WAITER, "evicted.json", {})
+    pred = "ask-20261121T090000-aaaaaa"
+    _own_record(repo, pred, "evicted.json", {PEER: {"blob": "b" * 40, "head": None}})
+    out = co_tenant_owner.resolve(repo, WAITER, _exc())
+    assert out["cause"] == co_tenant_owner.CAUSE_OWN_DELTA and out["own_run"] == pred
+
+
+def _own_evicted_in_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worktree_text: str) -> Path:
+    from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    root = tmp_path / "gitrepo"
+    (root / Path(PEER).parent).mkdir(parents=True)
+    _git(root, "init", "-q")
+    (root / PEER).write_text("HEAD = 1\n", encoding="utf-8", newline="\n")
+    _git(root, "add", PEER)
+    _git(root, "commit", "-q", "-m", "base")
+    own = blob_sha(b"OWN = 1\n")
+    _own_record(root, WAITER, "evicted.json", {PEER: {"blob": own, "head": own}})
+    (root / PEER).write_text(worktree_text, encoding="utf-8", newline="\n")
+    return root
+
+
+def test_an_evicted_own_path_reset_to_head_is_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _own_evicted_in_git(tmp_path, monkeypatch, "HEAD = 1\n")
+
+    assert co_tenant_owner.resolve(root, WAITER, _exc())["cause"] == co_tenant_owner.CAUSE_OWN_DELTA
+
+
+def test_an_evicted_own_path_a_foreign_run_rewrote_since_is_not_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _own_evicted_in_git(tmp_path, monkeypatch, "FOREIGN = 1\n")
+
+    assert co_tenant_owner.resolve(root, WAITER, _exc())["cause"] == "co_tenant_dependency"
+
+
+def test_an_evicted_own_path_whose_head_cannot_be_read_is_not_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.git import git_state
+
+    root = _own_evicted_in_git(tmp_path, monkeypatch, "HEAD = 1\n")
+    assert co_tenant_owner.resolve(root, WAITER, _exc())["cause"] == co_tenant_owner.CAUSE_OWN_DELTA
+
+    def unreadable(*_a, **_k):
+        raise OSError("head unreadable")
+
+    monkeypatch.setattr(git_state, "head_blobs", unreadable)
+
+    assert co_tenant_owner.resolve(root, WAITER, _exc())["cause"] != co_tenant_owner.CAUSE_OWN_DELTA
+
+
+def test_a_path_in_no_own_set_still_resolves_to_the_typed_foreign_cause(repo) -> None:
+    _own_record(repo, WAITER, "evicted.json", {"other/file.py": {"blob": "b" * 40, "head": None}})
+    out = co_tenant_owner.resolve(repo, WAITER, _exc())
+    assert out["cause"] == "co_tenant_dependency" and out["owner"] is None

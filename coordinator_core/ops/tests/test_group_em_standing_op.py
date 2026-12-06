@@ -67,7 +67,55 @@ def test_no_peer_uses_who(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(ges.watch_heartbeat, "read_liveness", lambda root, now: {"verdict": "absent"})
     result = ges._groupem_standing({"repo_root": str(tmp_path)})
     assert seen["who"] == str(tmp_path)
-    assert result == {"nomination": None, "identity": {"state": "vacant"}, "watch_liveness": {"verdict": "absent"}}
+    assert result == {
+        "nomination": None,
+        "identity": {"state": "vacant", "box_id": None, "nominated_at": None, "entry_status": None},
+        "watch_liveness": {"verdict": "absent"},
+    }
+
+
+def _identity_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: dict, status: str) -> str:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setattr(nomination, "is_live", lambda r: nomination.LivenessResult(True, "live"))
+    monkeypatch.setattr(nomination, "entry_status", lambda r, *a, **k: {"status": status})
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    repo_root = str(repo.resolve())
+    nomination._write_json_atomic(
+        nomination._record_path(repo_root), {"repo_root": repo_root, "session_id": "sid-holder", **record}
+    )
+    return repo_root
+
+
+def test_identity_carries_box_id_nominated_at_and_entry_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_root = _identity_fixture(
+        tmp_path, monkeypatch, {"nominated_at": "2026-11-30T10:00:00Z", "box_id": "box-far"}, "verified"
+    )
+    identity = ges._groupem_standing({"repo_root": repo_root})["identity"]
+    assert identity["state"] == "live"
+    assert (identity["box_id"], identity["nominated_at"], identity["entry_status"]) == (
+        "box-far", "2026-11-30T10:00:00Z", "verified",
+    )
+
+
+def test_identity_box_id_defaults_to_this_box_and_pending_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_root = _identity_fixture(tmp_path, monkeypatch, {"nominated_at": "2026-11-30T10:00:00Z"}, "pending")
+    identity = ges._groupem_standing({"repo_root": repo_root})["identity"]
+    assert identity["state"] == "pending"
+    assert identity["box_id"] == ges.box_registry.local_box_id()
+    assert identity["entry_status"] == "pending"
+
+
+def test_identity_leg_stays_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo_root = _identity_fixture(tmp_path, monkeypatch, {"nominated_at": "2026-11-30T10:00:00Z"}, "verified")
+    path = nomination._record_path(repo_root)
+    before = (path.read_bytes(), os.stat(path).st_mtime_ns)
+    ges._groupem_standing({"repo_root": repo_root})
+    assert (path.read_bytes(), os.stat(path).st_mtime_ns) == before
 
 
 def test_raising_legs_degrade_without_raising(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

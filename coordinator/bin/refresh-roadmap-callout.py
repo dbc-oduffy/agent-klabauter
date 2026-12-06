@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """refresh-roadmap-callout.py — refreshes a roadmap-callout sentinel block in place.
 
-CLI trampoline over claude-klabauter coordinator_core.ops.refresh_roadmap_callout, per
-DR-047 (DoE owns contract/generator, claude-klabauter owns engine). Validates a
+CLI trampoline over agent-klabauter coordinator_core.ops.refresh_roadmap_callout, per
+DR-047 (DoE owns contract/generator, agent-klabauter owns engine). Validates a
 roadmap_id against the STUB-INDEX allowlist, checks the invoking coordinator
 root is trusted, and delegates the actual markdown rewrite to
 refresh-queries.py's --files mode. Invoked at /pickup and
@@ -15,8 +15,8 @@ from __future__ import annotations
 # `refresh-queries.js --files` node delegate) has been fully ported to
 # coordinator_core/ops/refresh_roadmap_callout.py, with a co-located pytest
 # (test_refresh_roadmap_callout.py). This file is now a thin DoE-side
-# (contract) trampoline over that claude-klabauter (engine) module, per DR-047 (DoE owns
-# contract/generator, claude-klabauter owns engine).
+# (contract) trampoline over that agent-klabauter (engine) module, per DR-047 (DoE owns
+# contract/generator, agent-klabauter owns engine).
 #
 # Exit convention: this is a fail-loud wrapper (missing/invalid roadmap_id,
 # untrusted coordinator root, or unresolved coordinator root all exit 1 in the
@@ -34,7 +34,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.refresh_roadmap_callout import main as _op_main
     return _op_main
 
@@ -43,7 +43,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"refresh-roadmap-callout.sh: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"refresh-roadmap-callout.sh: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(

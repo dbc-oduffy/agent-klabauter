@@ -50,7 +50,7 @@ def _git(*args: str, cwd: Path) -> None:
 def _init_git_repo(root: Path, *, branch: str = "main") -> None:
     root.mkdir(parents=True, exist_ok=True)
     _git("init", "-b", branch, cwd=root)
-    _git("config", "user.email", "publish-dest-declared-ref-test@claude-klabauter.test", cwd=root)
+    _git("config", "user.email", "publish-dest-declared-ref-test@agent-klabauter.test", cwd=root)
     _git("config", "user.name", "Publish Dest Declared Ref Test", cwd=root)
     _git("config", "commit.gpgsign", "false", cwd=root)
     keeper = root / ".gitkeep"

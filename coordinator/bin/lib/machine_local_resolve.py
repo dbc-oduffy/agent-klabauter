@@ -2,7 +2,7 @@
 
 Purpose: two call sites (`snippet-registry`, `verify-snippet-sync`) each hand-rolled a
 byte-identical `_resolve_machine_local_bin` that returns a path for a THIRD PARTY
-(claude-klabauter's `coordinator_core.snippet_sync.registry` / `.verify`) to `subprocess.run`
+(agent-klabauter's `coordinator_core.snippet_sync.registry` / `.verify`) to `subprocess.run`
 directly — a different contract from
 `cc_invoke.py::_machine_local_get`, which performs the registry READ itself via a
 direct `sys.executable` subprocess against `bin/_machine_local.py` and never hands out
@@ -31,7 +31,7 @@ Resolution order:
        real executability check here)
     2. `shutil.which("machine-local")`
 
-Rung 1 fires only in an INSTALLED bin/ tree. In claude-klabauter's own source tree the
+Rung 1 fires only in an INSTALLED bin/ tree. In agent-klabauter's own source tree the
 sibling `machine-local` / `machine-local.cmd` forwarders were retired
 (2026-08-14, the Windows-first-class exemption drain), so both in-repo callers
 resolve via rung 2 against the settings-home copy on PATH. Rung 1 is retained

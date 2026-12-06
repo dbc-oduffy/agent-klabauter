@@ -19,7 +19,7 @@ docs/research/spike-verdicts/2026-08-14-stdlib-named-pipe-server-on-windows.md.
 
 Pipe name shape: ``\\\\.\\pipe\\coordinator-core.<user-sid>.<clone-hash>.<engine-token>``.
 The namespace is flat and machine-global, so the SID and the resolved clone
-path are both load-bearing -- either component missing lets a claude-klabauter clone
+path are both load-bearing -- either component missing lets a agent-klabauter clone
 and a sibling clone (e.g. klabauter) collide on one server. ``engine_token``
 is an opaque generation stamp this module never computes: it exists so a
 successor bound to a new token binds immediately while the old generation is

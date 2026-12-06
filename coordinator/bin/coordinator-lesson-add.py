@@ -148,23 +148,23 @@ def _machine_local_get(key: str):
     return result.stdout.strip()
 
 
-def _claude_klabauter_root():
-    """Resolve the claude-klabauter repo root, returning None when unresolvable.
+def _agent_klabauter_root():
+    """Resolve the agent-klabauter repo root, returning None when unresolvable.
 
     Resolution chain:
       1. COORDINATOR_ENGINE_ROOT env var, via the accessor — trusted as-is
          (§4b idempotency gate).
-      2. machine-local get repos.claude_klabauter.
+      2. machine-local get repos.agent_klabauter.
       3. Returns None when unresolvable (caller degrades gracefully).
 
-    Mirrors coordinator-queue-append._claude_klabauter_root().
-    Spec backlink: pln-stop-the-rot-claude-klabauter-state-home-placement-4cc787 § AC1 / AC13
+    Mirrors coordinator-queue-append._agent_klabauter_root().
+    Spec backlink: pln-stop-the-rot-agent-klabauter-state-home-placement-4cc787 § AC1 / AC13
     """
     _bootstrap_imports()
     override = (coordinator_engine_root_env(__name__) or "").strip()
     if override:
         return override
-    val = _machine_local_get("repos.claude_klabauter")
+    val = _machine_local_get("repos.agent_klabauter")
     return val if val else None
 
 
@@ -179,18 +179,18 @@ def _lessons_dir():
 
     Resolution mirrors the routing logic of coordinator-queue-append._output_path for the lessons schema:
       1. QUEUE_APPEND_OUTPUT_ROOT env override → <override>/state/lessons
-      2. Meta-repo cwd (git root == ~/.claude) → <claude-klabauter>/state/lessons
+      2. Meta-repo cwd (git root == ~/.claude) → <agent-klabauter>/state/lessons
          (mirrors queue-append._output_path else-branch stop-the-rot routing so
          the dedup scan looks where queue-append actually writes)
       3. cwd git-root → <root>/state/lessons
       4. Fallback → cwd-relative state/lessons
     Tolerates the directory not existing (returns the path; caller checks isdir).
-    On unresolvable claude-klabauter root, emits a stderr warning and falls back to the
+    On unresolvable agent-klabauter root, emits a stderr warning and falls back to the
     git-root path (dedup pre-check degrades to no-op rather than crashing).
 
     Negative-spec: WITHOUT this meta-repo routing, cwd=~/.claude causes the dedup
     scan to look in ~/.claude/state/lessons while queue-append writes to
-    <claude-klabauter>/state/lessons — the dedup check silently misses all existing entries.
+    <agent-klabauter>/state/lessons — the dedup check silently misses all existing entries.
     Fix: align with queue-append._output_path else-branch (stop-the-rot taxonomy).
     Spec backlink: state/bug-backlog/2026-07-06-lesson-add-dedup-scans-wrong-dir-in-meta.yaml
     """
@@ -203,12 +203,12 @@ def _lessons_dir():
     if root:
         home = _claude_home()
         if _same_path(root, home):
-            claude_klabauter_root = _claude_klabauter_root()
-            if claude_klabauter_root is not None:
-                return os.path.join(claude_klabauter_root, "state", "lessons")
+            agent_klabauter_root = _agent_klabauter_root()
+            if agent_klabauter_root is not None:
+                return os.path.join(agent_klabauter_root, "state", "lessons")
             print(
-                "coordinator-lesson-add: warning: claude-klabauter root unresolvable; "
-                "dedup pre-check will miss all existing entries in claude-klabauter; "
+                "coordinator-lesson-add: warning: agent-klabauter root unresolvable; "
+                "dedup pre-check will miss all existing entries in agent-klabauter; "
                 "lesson will still be written correctly by coordinator-queue-append",
                 file=sys.stderr,
             )

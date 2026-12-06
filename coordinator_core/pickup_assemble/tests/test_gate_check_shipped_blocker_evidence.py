@@ -81,7 +81,7 @@ def test_resolvable_commit_sha_leg_with_covers_prose_true_returns_evidence(tmp_p
     gate_evidence = {
         "covers_prose": True,
         "legs": [
-            {"leg_id": "leg-1", "kind": "commit-sha", "repo": "claude_klabauter", "ref": sha},
+            {"leg_id": "leg-1", "kind": "commit-sha", "repo": "agent_klabauter", "ref": sha},
         ],
     }
     result = pa.compute_gate_shipped_blocker_evidence(tmp_path, gate_evidence)
@@ -92,7 +92,7 @@ def test_covers_prose_false_never_recommends_even_with_resolvable_sha(tmp_path: 
     sha = _init_repo_with_commit(tmp_path)
     gate_evidence = {
         "covers_prose": False,
-        "legs": [{"leg_id": "leg-1", "kind": "commit-sha", "repo": "claude_klabauter", "ref": sha}],
+        "legs": [{"leg_id": "leg-1", "kind": "commit-sha", "repo": "agent_klabauter", "ref": sha}],
     }
     assert pa.compute_gate_shipped_blocker_evidence(tmp_path, gate_evidence) is None
 
@@ -101,7 +101,7 @@ def test_unresolvable_sha_degrades_to_none(tmp_path: Path) -> None:
     _init_repo_with_commit(tmp_path)
     gate_evidence = {
         "covers_prose": True,
-        "legs": [{"leg_id": "leg-1", "kind": "commit-sha", "repo": "claude_klabauter", "ref": "deadbeefdeadbeef"}],
+        "legs": [{"leg_id": "leg-1", "kind": "commit-sha", "repo": "agent_klabauter", "ref": "deadbeefdeadbeef"}],
     }
     assert pa.compute_gate_shipped_blocker_evidence(tmp_path, gate_evidence) is None
 

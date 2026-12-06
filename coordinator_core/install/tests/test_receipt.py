@@ -74,14 +74,14 @@ def test_shaped_clause_with_resolution_derives_the_pinned_down_entries() -> None
     resolutions = {
         0: ClauseResolution(
             entries=(
-                WriteSurfaceEntry(kind="machine-local-key", key="repos.claude-klabauter"),
+                WriteSurfaceEntry(kind="machine-local-key", key="repos.agent-klabauter"),
                 WriteSurfaceEntry(kind="machine-local-key", key="repos.coordinator-content-repo"),
             ),
         ),
     }
     entries = derive_receipt_entries(decl, resolutions)
     assert entries == (
-        ReceiptEntry(writer_id="register-discovered-repos", kind="machine-local-key", key="repos.claude-klabauter"),
+        ReceiptEntry(writer_id="register-discovered-repos", kind="machine-local-key", key="repos.agent-klabauter"),
         ReceiptEntry(writer_id="register-discovered-repos", kind="machine-local-key", key="repos.coordinator-content-repo"),
     )
 

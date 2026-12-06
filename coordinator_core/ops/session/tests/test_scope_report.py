@@ -277,7 +277,7 @@ class TestAssertPathsInSessionScope:
         # was pinning the defect, not the property. "other" is init'd IN THIS
         # FIXTURE REPO with a fresh `last_activity`, so it is genuinely live;
         # it only read DEAD because the zero-arg oracle resolved its session
-        # registry from the PROCESS cwd (the real claude-klabauter checkout) instead of
+        # registry from the PROCESS cwd (the real agent-klabauter checkout) instead of
         # `cwd` (this tmp repo), where "other" does not exist at all. That is
         # the same cross-repo miss the coordinator-content-repo incident hit against a real
         # peer. With the oracle cwd-scoped, the end-to-end path now earns the
@@ -807,6 +807,7 @@ class TestScopeReportOp:
         repo = _make_repo(tmp_path)
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
         result = _handler({"cwd": str(repo)})

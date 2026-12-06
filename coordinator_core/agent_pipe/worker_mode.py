@@ -1,4 +1,4 @@
-"""agent_pipe.worker_mode -- spec for PM-launched autonomous worker sessions of codex, grok, agy and mistral.
+"""agent_pipe.worker_mode -- spec for PM-launched autonomous worker sessions of codex, grok, agy, mistral and muse.
 
 Three answers, no process spawn: WORKER_ARGV (what argv puts CLI X into autonomous execution),
 worker_branch (the branch a worker owns), preflight (may a worker start now).
@@ -27,9 +27,12 @@ from typing import Callable, Iterator, Mapping, NamedTuple, Optional
 from coordinator_core._settings_home import settings_home
 from coordinator_core.agent_pipe.model_tiers import (
     GROK_EXECUTE_EFFORT,
+    MISTRAL_ROLE_EFFORTS,
+    MUSE_EXECUTE_EFFORT,
     ModelSlotBlocked,
-    model_for_role,
+    model_for_agent,
 )
+from coordinator_core.agent_pipe.start_context import reduction
 
 WORKER_ENV = "COORDINATOR_AGENT_WORKER"
 
@@ -55,8 +58,12 @@ def lock_and_gitdir_add_dir_argv(repo=None) -> list[str]:
     return argv
 
 
+# invariant: muse's --disable-web-tools exists on `muse exec` only and vibe's --enabled-tools is headless-only, so the interactive argv takes neither.
+_HEADLESS_ONLY_REDUCTION = frozenset({"muse", "mistral"})
+
+
 class _WorkerArgv(Mapping):
-    """WORKER_ARGV view: static agent flags, the executor model resolved through model_for_role, and the codex writable roots, all on each read.
+    """WORKER_ARGV view: static agent flags, the executor model resolved through model_for_agent, and the codex writable roots, all on each read.
 
     Reading an agent whose executor slot is unverified (None) raises ModelSlotBlocked; membership and iteration never do.
     """
@@ -66,15 +73,21 @@ class _WorkerArgv(Mapping):
         "grok": ("--always-approve",),
         "agy": ("--dangerously-skip-permissions",),
         "mistral": ("--auto-approve",),
+        "muse": (),
     }
-    _TAIL: dict[str, tuple[str, ...]] = {"grok": ("--reasoning-effort", GROK_EXECUTE_EFFORT)}
+    _TAIL: dict[str, tuple[str, ...]] = {
+        "grok": ("--reasoning-effort", GROK_EXECUTE_EFFORT),
+        "mistral": ("--thinking", MISTRAL_ROLE_EFFORTS["executor"]),
+        "muse": ("--reasoning-effort", MUSE_EXECUTE_EFFORT),
+    }
 
     def __getitem__(self, agent: str) -> tuple[str, ...]:
         flags = self._STATIC[agent]
-        argv = (*flags, "--model", model_for_role(agent, "executor"), *self._TAIL.get(agent, ()))
+        cut = () if agent in _HEADLESS_ONLY_REDUCTION else reduction(agent, "code")
+        argv = (*flags, "--model", model_for_agent(agent, "coordinator:executor"), *self._TAIL.get(agent, ()))
         if agent != "codex":
-            return argv
-        return (*argv, *settings_home_add_dir_argv(), *lock_and_gitdir_add_dir_argv())
+            return (*argv, *cut)
+        return (*argv, *settings_home_add_dir_argv(), *lock_and_gitdir_add_dir_argv(), *cut)
 
     def __contains__(self, agent: object) -> bool:
         return agent in self._STATIC
@@ -92,7 +105,8 @@ WORKER_ARGV_SOURCE: dict[str, str] = {
     "codex": "verified: `codex --help` on codex-cli 0.167.0 (-s/--sandbox, -a/--ask-for-approval never, -m/--model, --add-dir <DIR> additional writable directory)",
     "grok": "grok --help and grok models 2026-11-23: --always-approve, --model, --reasoning-effort; execute role is grok-4.7-build-fast at medium",
     "agy": "verified official CLI reference: https://antigravity.google/docs/cli/reference/ (2026-11-07); --model from the executor slot (gemini-4-neon)",
-    "mistral": "verified: `vibe -h` (vibe 3.1.5) (--model <alias>, --thinking <level>, -p/--prompt, --output, --auto-approve, --workdir DIR, --max-turns N); binary is `vibe`, host id \"mistral\"",
+    "mistral": "verified: `vibe -h` (vibe 3.1.5) (--model <alias>, --thinking <level>, -p/--prompt, --output, --auto-approve, --workdir DIR, --max-turns N); binary is `vibe`, host id \"mistral\"; execute role is zai-glm-5-3 at thinking high (PM ruling 2026-12-02: zai-glm levels are low/high/max, never -flash)",
+    "muse": "verified: `muse --help` (muse 1.4.25): --model, --reasoning-effort; execute role is muse-wonder-1.0 at medium",
 }
 
 _PROTECTED_BRANCHES = frozenset({"main", "master"})
@@ -132,7 +146,7 @@ _ENGINE_MARKER = ("coordinator_core", "agent_pipe", "worker_mode.py")
 
 
 def is_engine_repo(start_dir) -> bool:
-    """True when `start_dir` is inside the claude-klabauter engine checkout (an ancestor carries this module's own path)."""
+    """True when `start_dir` is inside the agent-klabauter engine checkout (an ancestor carries this module's own path)."""
     here = Path(start_dir).resolve()
     return any(Path(d, *_ENGINE_MARKER).is_file() for d in (here, *here.parents))
 
@@ -155,9 +169,9 @@ def preflight(
     if agent not in WORKER_ARGV:
         return Preflight(False, f"unknown worker agent: {agent!r}")
     if start_dir is not None and is_engine_repo(start_dir):
-        return Preflight(False, "worker target is the claude-klabauter engine repo: workers do not land engine changes")
+        return Preflight(False, "worker target is the agent-klabauter engine repo: workers do not land engine changes")
     try:
-        model_for_role(agent, "executor")
+        model_for_agent(agent, "coordinator:executor")
     except ModelSlotBlocked as exc:
         return Preflight(False, str(exc))
     try:

@@ -595,7 +595,7 @@ def test_daily_reaps_the_orphan_classes_and_keeps_live_and_unknown_files(tmp_pat
         _age(_write(pack_dir / "tmp_pack_Zq81Ab")),
     ]
     kept = [
-        _age(_write(pack_dir / "claude-klabauter-tail")),
+        _age(_write(pack_dir / "agent-klabauter-tail")),
         _write(pack_dir / ("pack-" + "d" * 40 + ".rev")),
     ]
 

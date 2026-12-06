@@ -19,7 +19,7 @@ PAGES = ["docs/architecture/a.md", "docs/architecture/b.md"]
 GRAPH = {"data": {"systems": [{"name": "coordinator_core"}, {"name": "docs"}],
                   "edges": [{"from_system": "docs", "to_system": "coordinator_core", "weight": 3}],
                   "limits": {"excludes": "dynamic imports"}},
-         "provenance": {"source_name": "claude-klabauter"}}
+         "provenance": {"source_name": "agent-klabauter"}}
 
 
 def _costs(batched: bool = True, edges: bool = True) -> dict:
@@ -34,7 +34,7 @@ def _costs(batched: bool = True, edges: bool = True) -> dict:
 
 class FakePost:
     def __init__(self, repo_root: Path, *, doc_envelope: dict | None = None, git_root: str | None = None,
-                 source_name: str = "claude-klabauter", exc: Exception | None = None):
+                 source_name: str = "agent-klabauter", exc: Exception | None = None):
         self.calls: list[str] = []
         self.repo_root = repo_root
         self.git_root = git_root
@@ -51,7 +51,7 @@ class FakePost:
                 ]},
                 {"file": PAGES[1], "outbound": []},
             ]},
-            "provenance": {"source_name": "claude-klabauter"},
+            "provenance": {"source_name": "agent-klabauter"},
         }
 
     def __call__(self, url, payload, timeout_s):
@@ -76,8 +76,8 @@ class FakePost:
 @pytest.fixture(autouse=True)
 def _cwd(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("EXAMPLE_RETRIEVAL_REPO_HTTP_HOST", raising=False)
-    monkeypatch.delenv("EXAMPLE_RETRIEVAL_REPO_HTTP_PORT", raising=False)
+    monkeypatch.delenv("PROJECT_RAG_HTTP_HOST", raising=False)
+    monkeypatch.delenv("PROJECT_RAG_HTTP_PORT", raising=False)
 
 
 def _run(tmp_path, post, costs=None):
@@ -156,7 +156,7 @@ def test_edges_opt_in_refused_when_caller_cost_over_the_bar(tmp_path):
 
 def test_degraded_graph_is_uncovered_not_a_raise(tmp_path):
     post = FakePost(tmp_path)
-    post.graph_envelope = {"verdict": "warming", "data": {}, "provenance": {"source_name": "claude-klabauter"}}
+    post.graph_envelope = {"verdict": "warming", "data": {}, "provenance": {"source_name": "agent-klabauter"}}
     result, _ = _run(tmp_path, post)
     assert result["needs"]["edges"]["covered"] is False and result["needs"]["edges"]["reason"] == "door-degraded"
     assert result["needs"]["system-map"]["covered"] is False
@@ -251,7 +251,7 @@ def test_timeout_on_dead_paths_is_covered_false_not_a_raise(tmp_path):
 
 
 def test_degraded_envelope_is_covered_false(tmp_path):
-    env = {"verdict": "source_unspecified", "data": {}, "provenance": {"source_name": "claude-klabauter"}}
+    env = {"verdict": "source_unspecified", "data": {}, "provenance": {"source_name": "agent-klabauter"}}
     result, _ = _run(tmp_path, FakePost(tmp_path, doc_envelope=env))
     assert result["needs"]["dead-paths"] == {
         "covered": False, "door": "project_doc_links_batch", "calls": 1, "reason": "door-degraded", "payload": None}
@@ -259,7 +259,7 @@ def test_degraded_envelope_is_covered_false(tmp_path):
 
 def test_address_expands_env_defaults(monkeypatch):
     assert structure._address(REAL_COSTS) == "http://127.0.0.1:8767/mcp"
-    monkeypatch.setenv("EXAMPLE_RETRIEVAL_REPO_HTTP_PORT", "9000")
+    monkeypatch.setenv("PROJECT_RAG_HTTP_PORT", "9000")
     assert structure._address(REAL_COSTS) == "http://127.0.0.1:9000/mcp"
 
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -162,7 +163,17 @@ def _register_file_based(repo_root: Path, python_exe: Optional[str]) -> bool:
         return False
     if _redirected_skip():
         return False
-    python_exe = python_exe or sys.executable
+    if python_exe is None:
+        from coordinator_core.install.uninstall_engine_install import resolve_engine_interpreter
+
+        python_exe = resolve_engine_interpreter()
+        if python_exe is None:
+            print(
+                "[ADVISORY] pruner job not registered: no interpreter holding coordinator_core "
+                f"was found (running interpreter {sys.executable}); install the engine first "
+                "(python3 scripts/setup.py) or pass the interpreter explicitly."
+            )
+            return False
     try:
         log_path = _log_path()
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -237,13 +248,49 @@ def register_pruner_task(repo_root: Path, python_exe: Optional[str] = None) -> b
     return True
 
 
-def _unregister_file_based() -> bool:
-    blocked = _refuse_machine_mutation(TASK_NAME, what="remove the pruner job", check_temp_path=False)
+def _run_launchctl(*args: str) -> "Optional[subprocess.CompletedProcess]":
+    from coordinator_core.win_portability import no_console_creationflags
+
+    try:
+        return subprocess.run(
+            ["launchctl", *args], capture_output=True, text=True, timeout=30, **no_console_creationflags()
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _bootout_launch_agent(blocked: Optional[str]) -> bool:
+    """Boot the loaded launchd job out before its plist is unlinked. A refused bootout is reported
+    cannot-reverse-safely with the exact command and returns True (a reported outcome); a failed
+    bootout returns False; an unloaded job is success."""
+    command = f"launchctl bootout gui/{os.getuid()}/{PLIST_LABEL}"
     if blocked:
         print(f"[ADVISORY] {blocked}", file=sys.stderr)
-        return False
+        print(f"cannot-reverse-safely: pruner launchd job stays loaded; run: {command}", file=sys.stderr)
+        return True
+    reason = redirected_install_reason()
+    if reason is not None:
+        print(f"[ADVISORY] pruner job not booted out: {reason} (the loaded job belongs to the default install)")
+        return True
+    proc = _run_launchctl("bootout", f"gui/{os.getuid()}/{PLIST_LABEL}")
+    if proc is not None and proc.returncode == 0:
+        return True
+    combined = ((proc.stderr or proc.stdout or "") if proc is not None else "").lower()
+    if proc is not None and (proc.returncode in (3, 113) or "no such process" in combined or "could not find" in combined):
+        return True
+    print(f"cannot-reverse-safely: pruner launchd job could not be booted out; run: {command}", file=sys.stderr)
+    return False
+
+
+def _unregister_file_based() -> bool:
+    blocked = _refuse_machine_mutation(TASK_NAME, what="remove the pruner job", check_temp_path=False)
     udir = _systemd_user_dir()
     ok = True
+    if sys.platform == "darwin" and (_launch_agent_path().exists() or blocked):
+        ok = _bootout_launch_agent(blocked)
+    elif blocked:
+        print(f"[ADVISORY] {blocked}", file=sys.stderr)
+        ok = False
     for path in (
         _launch_agent_path(),
         udir / _SERVICE,

@@ -2,7 +2,7 @@
 
 THE FAILURE THIS EXISTS FOR, because it is not obvious and it has now bitten
 three times in one night. The published engine and its CLIs are transformed on
-the way out -- every `claude-klabauter` identifier becomes `claude_klabauter`. But a
+the way out -- every `agent-klabauter` identifier becomes `agent_klabauter`. But a
 published CLI puts the LIVE tree's `coordinator/bin/lib` on `sys.path` and
 imports its helpers from there, and the live tree is not transformed. So the
 moment a `bin/lib` symbol carrying a repo token is renamed, the published side
@@ -15,7 +15,7 @@ session's ceremony dying on ImportError -- attributed to whoever ran the ceremon
 not to whoever did the rename. That is the worst possible failure signal.
 
 Fix a failure here by exporting BOTH spellings from the live module, the way
-`cc_invoke._resolve_claude_klabauter_root` does: an alias assignment costs
+`cc_invoke._resolve_agent_klabauter_root` does: an alias assignment costs
 nothing, transforms into a harmless self-assignment in the mirror, and closes
 the window until no published CLI references the old name.
 
@@ -40,13 +40,13 @@ _CLI_PREFIXES = ("coordinator/bin/", "coordinator/lib/", "bin/", "scripts/")
 
 
 def _mirror_root() -> pathlib.Path | None:
-    for key in ("CLAUDE_KLABAUTER_ROOT", "COORDINATOR_ENGINE_ROOT", "CLAUDE_KLABAUTER_ROOT"):
+    for key in ("AGENT_KLABAUTER_ROOT", "COORDINATOR_ENGINE_ROOT", "AGENT_KLABAUTER_ROOT"):
         val = os.environ.get(key)
         if val and (pathlib.Path(val) / "coordinator_core").is_dir():
             p = pathlib.Path(val)
             if p.resolve() != _LIVE.resolve():
                 return p
-    sibling = _LIVE.parent / "claude-klabauter"
+    sibling = _LIVE.parent / "agent-klabauter"
     return sibling if (sibling / "coordinator_core").is_dir() else None
 
 
@@ -154,9 +154,9 @@ def test_every_published_cli_import_resolves_against_the_live_lib(findings):
 # THE SECOND, DISTINCT FAILURE THIS MODULE ALSO COVERS (2026-09-24 klabauter
 # publish bug, 265 collection errors): the cross-tree seam above is not the
 # only way a published import can dangle. A percolate content-transform pass
-# can rewrite `from coordinator_core._claude_klabauter_root import x` to
-# `from coordinator_core._claude_klabauter_root import x` (substitute /
-# stem-rewrite) while the FILE `coordinator_core/_claude_klabauter_root.py` itself has
+# can rewrite `from coordinator_core._agent_klabauter_root import x` to
+# `from coordinator_core._agent_klabauter_root import x` (substitute /
+# stem-rewrite) while the FILE `coordinator_core/_agent_klabauter_root.py` itself has
 # no matching `basename_rename` entry and keeps shipping under its old name --
 # a purely INTRA-mirror inconsistency, entirely within one tree, that the
 # cross-tree check above cannot see: it only ever compares a mirror's imports
@@ -189,8 +189,8 @@ def _is_import_error_handler(handler: ast.ExceptHandler) -> bool:
 def _is_pytest_raises_import_error(context_expr: ast.expr) -> bool:
     """True for `with pytest.raises(ModuleNotFoundError)` / `raises(ImportError)`
     -- a test deliberately asserting a module is ABSENT (e.g.
-    `test_claude_klabauter_root_module_is_retired`'s `with pytest.raises(ModuleNotFoundError):
-    import coordinator_core.claude_klabauter_root`, pinning C1's "move, don't re-export"),
+    `test_agent_klabauter_root_module_is_retired`'s `with pytest.raises(ModuleNotFoundError):
+    import coordinator_core.agent_klabauter_root`, pinning C1's "move, don't re-export"),
     never a real dangling reference."""
     if not isinstance(context_expr, ast.Call):
         return False

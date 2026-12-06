@@ -171,7 +171,7 @@ guard fails open (allow) on every unevaluable input -- no ``agent_id`` in
 the payload (EM main-loop), an ``agent_id`` present but unresolvable to a
 canonical id (unrecognised shape), or a resolved id with no populated
 effective type via either resolver leg. Three layers above this guard
-(``preuse-bash-dispatch.py``'s claude-klabauter-unresolvable/unimportable-engine
+(``preuse-bash-dispatch.py``'s agent-klabauter-unresolvable/unimportable-engine
 path, ``evaluate_payload_json``'s unparseable-JSON path, and the ``Bash``-
 only ``MATCHERS`` filter) also fail open, unchanged by this module -- this
 gate is defence-in-depth over the M2' prose commit-discipline sections, not
@@ -446,7 +446,7 @@ it on the belief that C1 catches executors first.
 Ported from: coordinator_core/bash_guards/nudge_subagent_scoped_commit.py
   (git-commit detection regexes; scoped-pathspec exemption removed).
 Spec backlink: coordinator-content-repo:pln-g4-execute-pipeline-agents-two-7ba754
-  chunk M4 ("claude-klabauter -- subagent-commit enforcement gate").
+  chunk M4 ("agent-klabauter -- subagent-commit enforcement gate").
 Spec backlink: pln-confine-subagent-bash-by-allow-7c2901
   chunk C2 ("close the two no-obfuscation holes in block_subagent_commit").
 Spec backlink: pln-confine-subagent-bash-by-allow-7c2901

@@ -367,6 +367,41 @@ def test_line_inserted_above_helper_reanalyses_dependant(exact) -> None:
     assert _names(stats.reanalysed) == {"a.py", "b.py"}
 
 
+_SPAWN_LINE = "subprocess.run(['git', 'add', path], cwd='/repo')"
+
+
+def test_body_edit_that_drops_a_read_fact_flips_the_dependant_and_back(exact) -> None:
+    root, files, cache = exact
+    assert _uncached((root,)), "the oracle must start with a site in a.py"
+    stats = _edit_and_scan(root, files, cache, "b.py", _SPAWN_LINE, "return path")
+    assert _names(stats.reanalysed) == {"a.py", "b.py"}
+    assert _uncached((root,)) == [], "dropping the spawn must clear the dependant's site"
+    stats = _edit_and_scan(root, files, cache, "b.py", "return path", _SPAWN_LINE)
+    assert _names(stats.reanalysed) == {"a.py", "b.py"}
+    assert _uncached((root,)), "restoring the spawn must restore the site"
+
+
+def test_digest_only_body_edit_then_fact_edit_stay_equal(exact) -> None:
+    root, files, cache = exact
+    stats = _edit_and_scan(root, files, cache, "b.py", "return 1", "return 2")
+    assert _names(stats.reanalysed) == {"b.py"}
+    stats = _edit_and_scan(root, files, cache, "b.py", "'git', 'add'", "'git', 'rm'")
+    assert _names(stats.reanalysed) == {"a.py", "b.py"}
+    stats = _edit_and_scan(root, files, cache, "b.py", _SPAWN_LINE.replace("add", "rm"), "return path")
+    assert _names(stats.reanalysed) == {"a.py", "b.py"}
+    assert _uncached((root,)) == []
+
+
+def test_digest_only_edit_leaves_a_stored_merge_key_that_survives_a_reload(exact) -> None:
+    root, files, cache = exact
+    _edit_and_scan(root, files, cache, "b.py", "return 1", "return 2")
+    head = inc.store.load_head(cache, inc._analyzer_digest())
+    body = inc.store.load_body(cache, head)
+    assert body["idx"][0] == inc._merge_key(body["sum"])
+    stats = _assert_equal(root, cache)
+    assert stats.tree_hit
+
+
 def test_untouched_rerun_is_a_tree_hit(exact) -> None:
     root, _, cache = exact
     stats = _assert_equal(root, cache)

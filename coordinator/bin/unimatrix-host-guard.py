@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Never-fail client for the Klabauter host-hook shim (Codex and agy PreToolUse guard).
+"""Never-fail client for the Klabauter host-hook shim (Codex, agy, grok, muse and mistral PreToolUse guard).
 
 guard() imports coordinator_core.host_hooks.shim from the engine root into this interpreter and runs
 shim.run(host, stdin) on a daemon thread joined at one wall, so import, the warm-socket dial, the shim's
@@ -24,7 +24,7 @@ route: warm|cold|unreported, guards_evaluated, verdicts: [{guard, verdict}] in r
 row to host-guard-allows.jsonl beside it, from the shim's take_evaluation(); an engine without that accessor is
 "unreported". A degrade appends none there.
 
-CLI: unimatrix-host-guard.py --host codex|agy|grok [--engine-root PATH]
+CLI: unimatrix-host-guard.py --host codex|agy|grok|muse|mistral [--engine-root PATH]
   stdin: one hook payload. stdout: exactly one JSON line. stderr: `state`. Exit 0 always.
 """
 from __future__ import annotations
@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 
 HOOK = "unimatrix-host-guard"
-NEUTRAL = {"agy": {"decision": "allow"}, "codex": {}, "grok": {}}
+NEUTRAL = {"agy": {"decision": "allow"}, "codex": {}, "grok": {}, "muse": {}, "mistral": {}}
 NEUTRAL_UNKNOWN = "neutral-unknown"
 EVALUATED_ALLOW = "evaluated-allow"
 EVALUATED_ALLOW_GUARDS = frozenset({"block-noncanonical-branch-creation"})
@@ -123,13 +123,15 @@ def _is_grok_decision(obj):
             and isinstance(inner.get("additionalContext", ""), str))
 
 
-def _valid_answer(host, obj):
+def _valid_answer(host, obj) -> bool:
     if not isinstance(obj, dict):
         return False
     if host == "agy":
         return obj.get("decision") in ("deny", "ask", "allow")
-    if host == "grok":
+    if host in ("grok", "muse"):
         return _is_grok_decision(obj)
+    if host == "mistral":
+        return obj == {} or obj.get("decision") in ("deny", "allow")
     return obj == {} or _is_codex_deny(obj) or _is_codex_advisory(obj)
 
 
@@ -144,10 +146,39 @@ def _parse_single_object(text):
         return None
 
 
-def degrade_log_path():
-    """<settings home>/host-hooks/host-guard-degrades.jsonl; COORDINATOR_SETTINGS_HOME overrides the home."""
-    env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    home = Path(env) if env else Path.home() / ".coordinator-claude-settings"
+def _hook_roots() -> object:
+    """_unimatrix.hook_roots, importable beside this script however it was loaded."""
+    bin_dir = str(Path(__file__).resolve().parent)
+    if bin_dir not in sys.path:
+        sys.path.insert(0, bin_dir)
+    import _unimatrix.hook_roots as hook_roots
+    return hook_roots
+
+
+def _resolve_engine_root(explicit) -> tuple:
+    """(engine root, None) from an old --engine-root while it exists, else the registry; (explicit, error text) on a miss."""
+    try:
+        return str(_hook_roots().effective_engine_root(__file__, explicit)), None
+    except Exception as exc:
+        return explicit, f"{type(exc).__name__}: {exc}"
+
+
+def degrade_log_path() -> Path:
+    """<settings home>/host-hooks/host-guard-degrades.jsonl; COORDINATOR_SETTINGS_HOME overrides the home, else the script's installed home."""
+    if not os.environ.get("COORDINATOR_SETTINGS_HOME"):
+        try:
+            installed = _hook_roots().installed_settings_home(__file__)
+        except Exception:
+            installed = None
+        if installed:
+            return installed / "host-hooks" / DEGRADE_LOG_NAME
+    env, base = os.environ.get("COORDINATOR_SETTINGS_HOME"), Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    if env:
+        stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
+        home = new if stale else Path(env)
+    else:
+        home = legacy if legacy.exists() and not new.exists() else new
     return home / "host-hooks" / DEGRADE_LOG_NAME
 
 
@@ -160,7 +191,19 @@ def _exc_detail(exc):
     return detail
 
 
-def _record_degrade(host, cause, budget_secs, cpu_secs, verdict=None, unchecked=None, detail=None):
+def _append_record(path, rec) -> None:
+    """Append `rec` as one JSON line in a single O_APPEND write, so concurrent hook processes never split a record."""
+    data = (json.dumps(rec) + "\n").encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+    finally:
+        os.close(fd)
+
+
+def _record_degrade(host, cause, budget_secs, cpu_secs, verdict=None, unchecked=None, detail=None) -> None:
     """Append one JSON line naming why the guard degraded; never raises."""
     try:
         path = degrade_log_path()
@@ -173,8 +216,7 @@ def _record_degrade(host, cause, budget_secs, cpu_secs, verdict=None, unchecked=
             rec["verdict"] = verdict
         if unchecked:
             rec["unchecked"] = unchecked
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec) + "\n")
+        _append_record(path, rec)
     except Exception:
         pass
 
@@ -203,8 +245,7 @@ def _record_allow(host, evaluation, answer=None) -> None:
                "kind": "evaluated-deny" if verdict == "deny" else "evaluated-allow", "verdict": verdict,
                "route": route, "guards_evaluated": guards, "verdicts": verdicts, "chain": chain,
                "backstop_class": backstop_class}
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec) + "\n")
+        _append_record(path, rec)
     except Exception:
         pass
 
@@ -261,12 +302,19 @@ def _degrade(host, cause, budget_secs, cpu_secs=None, stdin_text=None, engine_ro
 
 
 def _run_shim(host, stdin_text, engine_root, box) -> None:
+    """Worker body. Stamps box["phase"] (thread_start, import, run, done) and box["marks"] (perf_counter at
+    thread start, import done, run done) so a timeout row can name where the wall went."""
+    marks = box.setdefault("marks", {})
+    marks["thread_started"] = time.perf_counter()
+    box["phase"] = "import"
     try:
         shim = _load_shim(engine_root)
     except Exception as exc:
         box["cause"] = "import_error"
         box["detail"] = _exc_detail(exc)
         return
+    marks["imported"] = time.perf_counter()
+    box["phase"] = "run"
     try:
         take = getattr(shim, "take_pending_nag", None)
         take_eval = getattr(shim, "take_evaluation", None)
@@ -279,9 +327,27 @@ def _run_shim(host, stdin_text, engine_root, box) -> None:
             box["nag"] = take()
             box["shim"] = shim
         box["evaluation"] = take_eval() if take_eval else None
+        marks["ran"] = time.perf_counter()
+        box["phase"] = "done"
     except Exception as exc:
         box["cause"] = "run_error"
         box["detail"] = _exc_detail(exc)
+
+
+def _timeout_detail(box, t0, now) -> dict:
+    """Timeout-row detail: `phase` the worker was in at expiry (thread_start when it never ran) and the ms spent
+    reaching each mark, measured from `t0` (worker.start); a phase still open is measured up to `now`."""
+    phase = box.get("phase") or "thread_start"
+    marks = dict(box.get("marks") or {})
+    ms = lambda a, b: round((b - a) * 1000, 1)
+    started = marks.get("thread_started")
+    imported = marks.get("imported")
+    detail = {"phase": phase, "thread_start_ms": ms(t0, started if started is not None else now)}
+    if started is not None:
+        detail["import_ms"] = ms(started, imported if imported is not None else now)
+    if imported is not None:
+        detail["run_ms"] = ms(imported, marks.get("ran", now))
+    return detail
 
 
 def guard(host, stdin_text, engine_root, budget_secs=DEFAULT_BUDGET_SECS, pending=None) -> tuple:
@@ -299,18 +365,21 @@ def guard(host, stdin_text, engine_root, budget_secs=DEFAULT_BUDGET_SECS, pendin
         return _degrade(host, cause, budget_secs, cpu_secs, stdin_text, engine_root, detail)
 
     if not engine_root or not Path(engine_root).is_dir():
-        return degrade("no_engine_root")
+        engine_root, root_error = _resolve_engine_root(engine_root)
+        if not engine_root or not Path(engine_root).is_dir():
+            return degrade("no_engine_root", detail={"engine_root_error": root_error} if root_error else None)
     if not isinstance(_parse_single_object(stdin_text or ""), dict):
         return degrade("bad_stdin")
     cpu0 = time.process_time()
     box = {}
     worker = threading.Thread(target=_run_shim, args=(host, stdin_text, engine_root, box), daemon=True)
     try:
+        t0 = time.perf_counter()
         worker.start()
         worker.join(budget_secs)
         cpu_secs = round(time.process_time() - cpu0, 4)
         if worker.is_alive():
-            return degrade("timeout", cpu_secs)
+            return degrade("timeout", cpu_secs, _timeout_detail(box, t0, time.perf_counter()))
         if "cause" in box:
             return degrade(box["cause"], cpu_secs, box.get("detail"))
         answer = box.get("answer")
@@ -322,7 +391,9 @@ def guard(host, stdin_text, engine_root, budget_secs=DEFAULT_BUDGET_SECS, pendin
             _record_allow(host, box.get("evaluation"), answer)
         if host == "codex" and (answer == {} or _is_codex_advisory(answer)):
             return answer, EVALUATED_ALLOW if _names_evaluated_guard(box.get("evaluation")) else NEUTRAL_UNKNOWN
-        if host == "grok" and answer.get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
+        if host in ("grok", "muse") and answer.get("hookSpecificOutput", {}).get("permissionDecision") != "deny":
+            return answer, NEUTRAL_UNKNOWN
+        if host == "mistral" and answer.get("decision") != "deny":
             return answer, NEUTRAL_UNKNOWN
         # Trap: a non-deny agy answer is never forwarded as an ask (agy -p auto-approves it); it becomes an
         # allow that keeps the advisory reason and never counts as governance.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-learn-lessons-config-update.py — CLI trampoline over claude-klabauter
+learn-lessons-config-update.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.learn_lessons_config_update.
 
 Ensures the cwd repo is discoverable by learn-lessons. Discovery roots are
@@ -13,7 +13,7 @@ Behavior: if the cwd repo is already a learn-lessons root (the meta-repo
 $CLAUDE_HOME itself, or a registered [repos] entry), silent no-op. Otherwise
 prints a one-line hint to stderr advising registration via machine-local.
 NEVER mutates a tracked file. Always exits 0 (idempotent; safe as a Phase 0
-call) -- including when the claude-klabauter link itself fails, per the FAIL-LOUD vs
+call) -- including when the agent-klabauter link itself fails, per the FAIL-LOUD vs
 NEVER-BLOCK split below.
 
 Shebang note: the SHEBANG line above is `#!/usr/bin/env python3`, generator-
@@ -29,7 +29,7 @@ here).
 
 Exit convention: this is a never-block advisory (matches the original bash
 script's own `exit 0` always-convention, documented in its header as "Always
-exits 0 (idempotent; safe as a Phase 0 call)"). A claude-klabauter-link failure
+exits 0 (idempotent; safe as a Phase 0 call)"). A agent-klabauter-link failure
 (the engine root unresolvable, module not importable) is therefore ALSO reported
 on stderr and exits 0, not 1 -- unlike a fail-loud gate/config-writer
 trampoline, this script must never block whatever Phase-0 flow invokes it.
@@ -48,7 +48,7 @@ def _import_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
     return run_op_main
 
@@ -57,7 +57,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_run_op_main()
     except RuntimeError as exc:
-        print(f"learn-lessons-config-update.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"learn-lessons-config-update.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 0
     except ImportError as exc:
         print(

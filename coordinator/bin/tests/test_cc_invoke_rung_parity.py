@@ -76,7 +76,7 @@ def _isolate_op_timeout_state():
 
 
 def _mr():
-    return unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr")
+    return unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr")
 
 
 class TestRung1TimeoutComputeOnlyReachesSpawn(unittest.TestCase):

@@ -14,6 +14,7 @@ import ast
 import dataclasses
 import hashlib
 import marshal
+import os
 import pathlib
 import sys
 import time
@@ -23,11 +24,11 @@ import pytest
 
 from coordinator_core.spawn_policy.detect import (
     DEFAULT_EXCLUDE,
+    CandidateFile,
     SpawnParseError,
     _is_python_source,
     is_test_tree_site,
     sites_in_source,
-    walk_candidate_files,
 )
 from coordinator_core.tests import _amp_scan_store as store
 from coordinator_core.tests import test_no_unbatched_per_item_git_spawn as gate
@@ -165,15 +166,24 @@ class _Facts:
         self.index = index
         self.digests = digests
         self.linenos = linenos
+        self._seen: dict = {}
 
     def fingerprint(self, field, key):
+        slot = (field, key)
+        try:
+            return self._seen[slot]
+        except KeyError:
+            pass
         if field == "func_defs":
-            return self.digests.get(key)
-        if field == "spawn_linenos":
-            return tuple(sorted(self.linenos.get(key, ())))
-        if field == "spawn_bearing_params":
-            return key in self.index.spawn_bearing_params
-        return _norm(getattr(self.index, field).get(key))
+            value = self.digests.get(key)
+        elif field == "spawn_linenos":
+            value = tuple(sorted(self.linenos.get(key, ())))
+        elif field == "spawn_bearing_params":
+            value = key in self.index.spawn_bearing_params
+        else:
+            value = _norm(getattr(self.index, field).get(key))
+        self._seen[slot] = value
+        return value
 
 
 class _View:
@@ -272,6 +282,7 @@ class _Scan:
         self.keys = keys
         self.parsed_order: list[str] = []
         self.unstable = False
+        self.stale: set[str] = set()
         self._loaded: dict = {}
         self._records: dict = {}
         self._nodes: dict = {}
@@ -285,9 +296,11 @@ class _Scan:
             data = path.read_bytes()
         except OSError:
             self.unstable = True
+            self.stale.add(relpath)
         else:
             if store.content_key(data) != self.keys[relpath]:
                 self.unstable = True
+                self.stale.add(relpath)
             text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
             self.parsed_order.append(relpath)
             try:
@@ -364,6 +377,45 @@ def _hash_and_classify(candidate) -> str:
     return key if is_python else _NON_PYTHON + key
 
 
+def _walk_production_sources(root: pathlib.Path, prefix: str):
+    """The `walk_candidate_files` order and exclusions, minus every test-tree file: a `tests`
+    directory is pruned unread and a `test_*` basename is never stat-ed. Yields `CandidateFile`s."""
+    if prefix and is_test_tree_site(f"{prefix}/x"):
+        return
+    found: list[tuple[tuple[str, ...], CandidateFile]] = []
+    exclude = frozenset(DEFAULT_EXCLUDE)
+
+    def walk(directory: str, parts: tuple[str, ...]) -> None:
+        try:
+            with os.scandir(directory) as it:
+                entries = list(it)
+        except OSError:
+            return
+        for entry in entries:
+            name = entry.name
+            if name in exclude:
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if name != "tests":
+                        walk(entry.path, parts + (name,))
+                    continue
+                if name.startswith("test_") or not entry.is_file():
+                    continue
+                st = entry.stat()
+            except OSError:
+                continue
+            here = parts + (name,)
+            found.append(
+                (here, CandidateFile("/".join(here), pathlib.Path(entry.path), st.st_size, st.st_mtime_ns))
+            )
+
+    walk(str(root), ())
+    found.sort(key=lambda pair: pair[0])
+    for _parts, candidate in found:
+        yield candidate
+
+
 def _collect(roots, old_memo, now_ns):
     """Python source files under `roots` in the uncached discovery order, as
     `(relpath, path, content key)`, plus the refreshed memo and whether it changed."""
@@ -374,11 +426,8 @@ def _collect(roots, old_memo, now_ns):
         if not root.exists():
             continue
         prefix = _root_prefix(root)
-        candidates, _ = walk_candidate_files(root, exclude=DEFAULT_EXCLUDE)
-        for c in candidates:
+        for c in _walk_production_sources(root, prefix):
             relpath = f"{prefix}/{c.rel_posix}" if prefix else c.rel_posix
-            if is_test_tree_site(relpath):
-                continue
             key = old_memo.trust(relpath, c.size, c.mtime_ns)
             if key is not None:
                 memo.entries[relpath] = old_memo.entries[relpath]
@@ -398,8 +447,7 @@ def _tree_digest(analyzer: str, roots, entries) -> str:
     h = hashlib.sha1(analyzer.encode())
     for root in roots:
         h.update(b"\0root\0" + _root_prefix(root).encode())
-    for relpath, _path, key in entries:
-        h.update(b"\0" + relpath.encode() + b"\0" + key.encode())
+    h.update("".join([f"\0{relpath}\0{key}" for relpath, _path, key in entries]).encode())
     return h.hexdigest()
 
 
@@ -423,8 +471,9 @@ _MERGED_FIELDS = tuple(f.name for f in dataclasses.fields(gate._FuncIndex) if f.
 
 def _merge_key(new_summaries) -> str:
     """Digest of every summary (not its content key) in discovery order: equal keys merge to an
-    equal index."""
-    return store.content_key(marshal.dumps([obj for _key, obj in new_summaries.values()]))
+    equal index. Marshal version 2 carries no shared-object references, so a freshly built summary
+    and the same summary loaded back from the store digest equal."""
+    return store.content_key(marshal.dumps([obj for _key, obj in new_summaries.values()], 2))
 
 
 def _cached_merge(body, merge_key):
@@ -445,28 +494,62 @@ def _merge_to_obj(index) -> tuple:
     return tuple(getattr(index, name) for name in _MERGED_FIELDS)
 
 
+def _digest_only_merge(body, cached_summaries, new_summaries, summarised):
+    """`(cached merged index, changed fact slots)` when every re-summarised file differs from its
+    cached summary only in function digests, else None. invariant: `_merge_summaries` never reads
+    a digest, so such an edit leaves the merged index equal and moves only the `func_defs` facts
+    of the functions whose digest differs."""
+    entry = body.get("idx") if isinstance(body, dict) else None
+    try:
+        if not summarised or cached_summaries.keys() != new_summaries.keys():
+            return None
+        changed = set()
+        for relpath in summarised:
+            old, new = cached_summaries[relpath][1], new_summaries[relpath][1]
+            if old is None or new is None or old[:5] != new[:5] or len(old[5]) != len(new[5]):
+                return None
+            for old_f, new_f in zip(old[5], new[5]):
+                if old_f[:4] != new_f[:4] or old_f[5] != new_f[5]:
+                    return None
+                if old_f[4] != new_f[4]:
+                    changed.add(("func_defs", (relpath, new_f[0])))
+        index = _cached_merge(body, entry[0])
+        return None if index is None else (index, changed)
+    except Exception:
+        return None
+
+
 def _cached_summary(cache, relpath, key):
-    """(hit, summary-or-None); a malformed entry is a miss."""
+    """(hit, summary object or None); a malformed entry is a miss."""
     entry = cache.get(relpath)
     try:
         if entry[0] != key:
             return False, None
-        return True, (None if entry[1] is None else _summary_from_obj(entry[1]))
+        obj = entry[1]
+        if obj is not None and (not isinstance(obj, tuple) or len(obj) != 6):
+            return False, None
+        return True, obj
     except Exception:
         return False, None
 
 
-def _cached_verdict(cache, relpath, key, facts):
+def _cached_verdict(cache, relpath, key, facts, changed=frozenset()):
     """The cached `(readset, site tuples)` when the file's bytes and every fact it observed
-    are unchanged; else None."""
+    are unchanged; else None. `facts=None` asserts every fact is the one each cached verdict was
+    last validated against, except the `(field, key)` slots in `changed`."""
     entry = cache.get(relpath)
     try:
         if entry[0] != key:
             return None
         readset, sites = entry[1], entry[2]
-        for field, fkey, fp in readset:
-            if facts.fingerprint(field, fkey) != fp:
-                return None
+        if facts is not None:
+            for field, fkey, fp in readset:
+                if facts.fingerprint(field, fkey) != fp:
+                    return None
+        elif changed:
+            for field, fkey, _fp in readset:
+                if (field, fkey) in changed:
+                    return None
         return readset, sites
     except Exception:
         return None
@@ -482,13 +565,23 @@ def scan_incremental(
     find_unbatched_per_item_spawns on a cold cache. cache_dir=None computes
     everything and writes nothing.
     """
+    try:
+        return _scan_incremental(roots, cache_dir)
+    finally:
+        gate._WALK_CACHE.clear()
+
+
+def _scan_incremental(
+    roots: tuple[pathlib.Path, ...], cache_dir: pathlib.Path | None
+) -> tuple[list[AmpSite], IncrementalScanStats]:
     gate._WALK_CACHE.clear()
     analyzer = _analyzer_digest()
     head = store.load_head(cache_dir, analyzer) if cache_dir is not None else None
     old_memo = store.StatMemo.from_obj(head.get("memo") if head else None)
     memo, entries, memo_dirty = _collect(roots, old_memo, _fs_now_ns(cache_dir))
+    this_name = gate._THIS_FILE.name
     gate._assert_not_self_scanned(
-        [(rp, p) for rp, p, _ in entries if p.name == gate._THIS_FILE.name]
+        [(rp, p) for rp, p, _ in entries if rp.rpartition("/")[2] == this_name]
     )
     tree = _tree_digest(analyzer, roots, entries)
 
@@ -499,9 +592,7 @@ def scan_incremental(
             sites = None
         if sites is not None:
             if memo_dirty:
-                body = store.load_body(cache_dir, head)
-                if body is not None:
-                    store.save(cache_dir, {**head, "memo": memo.to_obj()}, body, analyzer)
+                store.save_head(cache_dir, {**head, "memo": memo.to_obj()}, head["_body"], analyzer)
             return sites, IncrementalScanStats(True, (), (), ())
 
     body = store.load_body(cache_dir, head) if head is not None else None
@@ -509,36 +600,45 @@ def scan_incremental(
     scan = _Scan({rp: p for rp, p, _ in entries}, {rp: k for rp, _, k in entries})
 
     new_summaries: dict = {}
-    summaries = []
+    objs = []
     summarised: list[str] = []
     for relpath, _path, key in entries:
-        hit, summary = _cached_summary(cached_summaries, relpath, key)
+        hit, obj = _cached_summary(cached_summaries, relpath, key)
         if not hit:
             record = scan.record(relpath)
-            summary = gate._summarise(record) if record is not None else None
+            obj = _summary_to_obj(gate._summarise(record)) if record is not None else None
             summarised.append(relpath)
-        new_summaries[relpath] = (key, None if summary is None else _summary_to_obj(summary))
-        if summary is not None:
-            summaries.append(summary)
+        new_summaries[relpath] = (key, obj)
+        if obj is not None:
+            objs.append(obj)
 
     merge_key = _merge_key(new_summaries)
     index = _cached_merge(body, merge_key)
+    # invariant: every saved verdict was validated against the saved merged index, so an index
+    # served from the cache leaves every key-matching verdict valid without re-fingerprinting.
+    facts_unchanged = index is not None
+    changed: set = set()
     if index is None:
-        index = gate._merge_summaries(summaries)
-    digests = {(s.relpath, f.name): f.digest for s in summaries for f in s.funcs}
-    linenos = {
-        s.relpath: {ln for _enclosing, lns in s.spawn_linenos for ln in lns} for s in summaries
-    }
+        reuse = _digest_only_merge(body, cached_summaries, new_summaries, summarised)
+        if reuse is not None:
+            index, changed = reuse
+            facts_unchanged = True
+        else:
+            index = gate._merge_summaries([_summary_from_obj(o) for o in objs])
+    digests = {(o[0], f[0]): f[4] for o in objs for f in o[5]}
+    linenos = {o[0]: {ln for _enclosing, lns in o[1] for ln in lns} for o in objs}
     index.func_defs = _LazyFuncDefs(set(digests), scan.func_nodes)
     facts = _Facts(index, digests, linenos)
 
     new_verdicts: dict = {}
     sites: list[AmpSite] = []
     reanalysed: list[str] = []
-    for summary in summaries:
-        relpath = summary.relpath
+    for obj in objs:
+        relpath = obj[0]
         key = scan.keys[relpath]
-        hit = _cached_verdict(cached_verdicts, relpath, key, facts)
+        hit = _cached_verdict(
+            cached_verdicts, relpath, key, None if facts_unchanged else facts, changed
+        )
         if hit is not None:
             readset, site_objs = hit
             sites.extend(AmpSite(*t) for t in site_objs)
@@ -555,17 +655,31 @@ def scan_incremental(
             reanalysed.append(relpath)
         new_verdicts[relpath] = (key, readset, site_objs)
 
-    if cache_dir is not None and not scan.unstable:
+    if cache_dir is not None:
         try:
             cache_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
-        store.save(
-            cache_dir,
-            {"memo": memo.to_obj(), "tree": tree, "sites": [_site_to_obj(s) for s in sites]},
-            {"sum": new_summaries, "ver": new_verdicts, "idx": (merge_key, _merge_to_obj(index))},
-            analyzer,
-        )
+        if scan.stale:
+            # invariant: a file edited mid-scan keeps no entry and no memo line, and the whole-tree
+            # and merged-index layers are not saved; every stable file's work is kept.
+            for relpath in scan.stale:
+                new_summaries.pop(relpath, None)
+                new_verdicts.pop(relpath, None)
+                memo.entries.pop(relpath, None)
+            store.save(
+                cache_dir,
+                {"memo": memo.to_obj(), "tree": "", "sites": []},
+                {"sum": new_summaries, "ver": new_verdicts},
+                analyzer,
+            )
+        else:
+            store.save(
+                cache_dir,
+                {"memo": memo.to_obj(), "tree": tree, "sites": [_site_to_obj(s) for s in sites]},
+                {"sum": new_summaries, "ver": new_verdicts, "idx": (merge_key, _merge_to_obj(index))},
+                analyzer,
+            )
     return sites, IncrementalScanStats(
         False, tuple(summarised), tuple(reanalysed), tuple(scan.parsed_order)
     )

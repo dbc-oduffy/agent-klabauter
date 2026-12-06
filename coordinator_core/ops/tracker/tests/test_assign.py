@@ -40,7 +40,7 @@ def _make_git_repo(root: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "tracker-assign-test@claude-klabauter.test")
+    _git("config", "user.email", "tracker-assign-test@agent-klabauter.test")
     _git("config", "user.name", "Tracker Assign Test")
     _git("config", "commit.gpgsign", "false")
     (root / ".gitkeep").write_text("", encoding="utf-8")

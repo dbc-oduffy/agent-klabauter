@@ -50,7 +50,7 @@ def _validate_commit_envelope(payload_json: str):
 REAL_SID = "46499673-d8dd-4fdd-a514-d8cd34bbba81"
 REAL_SID_2 = "9b6b537a-82d0-44dc-bc46-cc3306238051"
 REAL_SID_3 = "3d18b2c0-3d17-44ca-b91d-24a769c2f511"
-REAL_NAME = "claude-klabauter-65"
+REAL_NAME = "agent-klabauter-65"
 
 
 class TestWriterNameThreeRungLadder:
@@ -77,7 +77,7 @@ class TestWriterNameThreeRungLadder:
     ):
 
         class _Record:
-            name = "claude-klabauter-b3"
+            name = "agent-klabauter-b3"
 
         monkeypatch.setattr(
             "coordinator_core.session.harness_registry.lookup",
@@ -87,10 +87,10 @@ class TestWriterNameThreeRungLadder:
             owner=REAL_SID, liveness="live", claim_source="session", writer_name=None
         )
         sentence = dispatch_checks._format_owner_sentence(fact, {})
-        assert "claude-klabauter-b3" in sentence
+        assert "agent-klabauter-b3" in sentence
         assert REAL_SID[:8] in sentence
         assert REAL_SID not in sentence
-        assert " -- w:claude-klabauter-b3" in sentence
+        assert " -- w:agent-klabauter-b3" in sentence
         assert "UNNAMED" not in sentence
 
     def test_rung3_unnamed_when_neither_rung_resolves(self, monkeypatch):
@@ -152,7 +152,7 @@ class TestWriterNameNegativeSpec:
         facts = [
             OwnerFact(REAL_SID, "live", "session", REAL_NAME),
             OwnerFact(REAL_SID, "dead", "session", None),
-            OwnerFact(REAL_SID_2, "live", "agent", "claude-klabauter-c1"),
+            OwnerFact(REAL_SID_2, "live", "agent", "agent-klabauter-c1"),
             OwnerFact(REAL_SID_3, "undetermined", "agent-race", None),
             OwnerFact(REAL_SID_2, "undetermined", "unreadable", None),
         ]
@@ -325,7 +325,7 @@ class TestWriterNameBudgetBoundary:
             "coordinator_core.session.harness_registry.lookup", lambda sid: None
         )
         budget = dispatch_checks._owner_clause_budget_bytes()
-        realistic_long_name = "claude-klabauter-executor-fleet-node" * 3
+        realistic_long_name = "agent-klabauter-executor-fleet-node" * 3
         assert len(realistic_long_name.encode("utf-8")) >= budget
         fact = OwnerFact(
             owner=REAL_SID,
@@ -803,7 +803,7 @@ class TestBulkForeignIndexRefusal:
 
     def _msg(self, count=11534):
         return dispatch_checks._bulk_foreign_index_refusal(
-            count, "state/subagent-share/x/y.md", "abc123 -- w:claude-klabauter-6c", self.NOTE
+            count, "state/subagent-share/x/y.md", "abc123 -- w:agent-klabauter-6c", self.NOTE
         )
 
     def test_it_never_names_the_per_file_remedy(self):
@@ -849,7 +849,7 @@ class TestBulkForeignIndexRefusal:
 
     def test_it_names_the_peer_so_the_operator_can_ask_them(self):
         msg = self._msg()
-        assert "claude-klabauter-6c" in msg
+        assert "agent-klabauter-6c" in msg
         assert "Ask them" in msg
 
     def test_the_provenance_note_is_carried_not_dropped(self):

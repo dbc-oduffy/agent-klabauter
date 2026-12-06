@@ -108,6 +108,16 @@ class TestFiletimeConversion:
         ticks = _epoch_to_filetime_ticks(epoch)
         assert hr._proc_start_to_epoch(ticks) is None
 
+    def test_digit_string_filetime_that_iso_reads_as_compact_date(self) -> None:
+        epoch = float(int(time.time()) - 3600)
+        raw = str(_epoch_to_filetime_ticks(epoch))
+        assert len(raw) == 18
+        assert hr._proc_start_to_epoch(raw) == pytest.approx(epoch, abs=1e-3)
+
+    def test_digit_string_filetime_out_of_band_still_rejected(self) -> None:
+        epoch = time.time() - hr._SANITY_BAND_PAST_SEC - 3600
+        assert hr._proc_start_to_epoch(str(_epoch_to_filetime_ticks(epoch))) is None
+
     def test_non_numeric_rejected(self) -> None:
         assert hr._proc_start_to_epoch("not-a-number") is None
         assert hr._proc_start_to_epoch(None) is None
@@ -492,7 +502,7 @@ class TestNameAndSocketFields:
             "sessionId": "sess-named",
             "pid": 1,
             "procStart": ticks,
-            "name": "claude-klabauter-57",
+            "name": "agent-klabauter-57",
             "messagingSocketPath": "/tmp/cc-socks/57557.sock",
         }
         (sessions_dir / "1.json").write_text(json.dumps(payload), encoding="utf-8")
@@ -500,7 +510,7 @@ class TestNameAndSocketFields:
 
         record = hr.lookup("sess-named")
         assert record is not None
-        assert record.name == "claude-klabauter-57"
+        assert record.name == "agent-klabauter-57"
         assert record.messaging_socket_path == "/tmp/cc-socks/57557.sock"
 
     def test_name_and_socket_absent_default_none(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -734,3 +744,68 @@ def test_parse_one_malformed_text_still_none(tmp_path: Path) -> None:
     path = tmp_path / "bad.json"
     path.write_text("{not json}\n}", encoding="utf-8")
     assert hr._parse_one(path) is None
+
+
+class TestVendorFaceRecord:
+    @staticmethod
+    def _parse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **extra):
+        monkeypatch.setattr(hr.socket, "gethostname", lambda: "Mac-mini.local")
+        start = datetime.fromtimestamp(time.time() - 60, tz=timezone.utc).isoformat()
+        path = tmp_path / "70.json"
+        path.write_text(json.dumps({"sessionId": "sid", "pid": 70, "procStart": start, **extra}), encoding="utf-8")
+        parsed = hr._parse_one(path)
+        assert parsed is not None
+        return parsed[1]
+
+    def test_plain_session_stays_a_registry_record(self, tmp_path, monkeypatch) -> None:
+        for extra in ({}, {"vendor": "claude"}, {"vendor": "claude", "box": "MAC-MINI.lan"}, {"box": "mac-mini-lan"}):
+            record = self._parse(tmp_path, monkeypatch, name="n", **extra)
+            assert type(record) is hr.RegistryRecord
+
+    def test_local_vendor_face_carries_router_columns(self, tmp_path, monkeypatch) -> None:
+        record = self._parse(
+            tmp_path, monkeypatch, name="muse-3", vendor="muse", box="mac-mini", target="t-1",
+            aliases=["a", 3, "b"], leg_mode="pending", messagingSocketPath="/s",
+        )
+        assert isinstance(record, hr.VendorFaceRecord)
+        assert (record.vendor, record.box, record.target, record.aliases) == ("muse", "mac-mini", "t-1", ("a", "b"))
+        assert (record.far, record.transport, record.leg_mode) == (False, False, "pending")
+        assert record.messaging_socket_path == "/s"
+
+    def test_vendor_alone_is_never_far(self, tmp_path, monkeypatch) -> None:
+        assert self._parse(tmp_path, monkeypatch, vendor="agy", box="mac-mini").far is False
+
+    @pytest.mark.parametrize("key", ["unimatrixRemote", "macSocketPath", "unimatrixMirror", "farPid"])
+    def test_each_mirror_field_makes_a_far_record(self, tmp_path, monkeypatch, key) -> None:
+        record = self._parse(tmp_path, monkeypatch, **{key: 1 if key == "farPid" else "x"})
+        assert isinstance(record, hr.VendorFaceRecord) and record.far is True
+
+    def test_other_box_is_far_and_this_box_compares_first_label_casefold(self, tmp_path, monkeypatch) -> None:
+        assert self._parse(tmp_path, monkeypatch, vendor="muse", box="machine-a").far is True
+        assert self._parse(tmp_path, monkeypatch, vendor="muse", box="Machine-a.local").far is True
+        assert self._parse(tmp_path, monkeypatch, vendor="muse", box="MAC-MINI.local").far is False
+        assert self._parse(tmp_path, monkeypatch, vendor="muse", box="mac-mini-lan").far is False
+
+    def test_transport_from_flag_or_vendor(self, tmp_path, monkeypatch) -> None:
+        assert self._parse(tmp_path, monkeypatch, vendor="agy", unimatrixTransport=True).transport is True
+        assert self._parse(tmp_path, monkeypatch, vendor="transport").transport is True
+        assert self._parse(tmp_path, monkeypatch, vendor="agy").transport is False
+
+    def test_registry_record_fields_are_unchanged_and_face_has_no_provider(self) -> None:
+        import dataclasses
+
+        assert not hasattr(hr.VendorFaceRecord(pid=1, start_epoch=1.0), "provider")
+        names = [f.name for f in dataclasses.fields(hr.VendorFaceRecord)]
+        assert names[:8] == [f.name for f in dataclasses.fields(hr.RegistryRecord)]
+        assert names[8:] == ["vendor", "box", "target", "aliases", "far", "transport", "leg_mode"]
+
+    def test_snapshot_returns_a_face_beside_a_plain_record(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(hr.socket, "gethostname", lambda: "Mac-mini.local")
+        monkeypatch.setattr(hr, "registry_dir", lambda: tmp_path)
+        start = datetime.fromtimestamp(time.time() - 60, tz=timezone.utc).isoformat()
+        for pid, extra in ((71, {}), (72, {"vendor": "muse", "box": "mac-mini", "target": "t"})):
+            (tmp_path / f"{pid}.json").write_text(
+                json.dumps({"sessionId": f"s{pid}", "pid": pid, "procStart": start, **extra}), encoding="utf-8")
+        snap = hr.snapshot()
+        assert type(snap["s71"]) is hr.RegistryRecord
+        assert isinstance(snap["s72"], hr.VendorFaceRecord) and snap["s72"].target == "t"

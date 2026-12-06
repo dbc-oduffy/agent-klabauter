@@ -7,14 +7,19 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import uuid
 from pathlib import Path
 
 from _unimatrix.paths import box_id, is_ip_literal, local_box, safe_alias
 
 VENDORS = ("codex", "agy", "grok", "mistral", "muse")
+NATIVE_ALIAS_VENDORS = ("mistral", "muse")
+MUSE_ID_PREFIX_LEN = 8
 VENDOR_FIELD = "unimatrixVendor"
 BOX_FIELD = "unimatrixBox"
+FAR_LIVE_AT_FIELD = "unimatrixFarLiveAt"
+FAR_LIVE_TTL_S = 90
 PROVENANCE_FIELDS = ("peer", "vendor", "target", "router_pid", "msg_id")
 
 _RE_CACHE = {}
@@ -58,12 +63,25 @@ def canonical_session_uuid(value):
         return False
 
 
+CODEX_REPO_COMPONENT_CAP = 20
+
+
+def capped_codex_name(name) -> "str | object":
+    """`name` with the repo component of a `<repo>-codex-<rest>` name cut to CODEX_REPO_COMPONENT_CAP, else `name`."""
+    if not isinstance(name, str):
+        return name
+    match = re.fullmatch(r"([a-z0-9][a-z0-9-]*?)-codex-(.+)", name)
+    if not match or len(match[1]) <= CODEX_REPO_COMPONENT_CAP:
+        return name
+    return f"{match[1][:CODEX_REPO_COMPONENT_CAP]}-codex-{match[2]}"
+
+
 def owned_codex_address(row, target, expected_box=None):
     """Validate/project the engine's address; never allocate or reconstruct it."""
     if not isinstance(row, dict) or "address_version" not in row:
         return None
     name, box = row.get("name"), row.get("box")
-    match = (re.fullmatch(r"[a-z0-9][a-z0-9-]{0,19}-codex-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})", name)
+    match = (re.fullmatch(rf"[a-z0-9][a-z0-9-]{{0,{CODEX_REPO_COMPONENT_CAP - 1}}}-codex-[a-z0-9][a-z0-9-]{{0,11}}-([1-9][0-9]{{0,18}})", name)
              if isinstance(name, str) else None)
     if not (type(row.get("schema_version")) is int and row["schema_version"] == 1
             and row.get("provider") == "codex" and canonical_session_uuid(target) and row.get("session_id") == target
@@ -109,8 +127,17 @@ def mirror_addresses(row):
     return addresses
 
 
-def projected_addresses(row):
-    """Extra pickable addresses only from a validated owned projection, including mirrors."""
+def projected_addresses(row) -> list:
+    """Extra pickable addresses only from a validated owned projection, including mirrors.
+
+    Muse and Vibe rows project their safe aliases plus the canonical session UUID target; a bad shape projects nothing."""
+    if isinstance(row, dict) and row.get("vendor") in NATIVE_ALIAS_VENDORS:
+        aliases = row.get("aliases", [])
+        if (canonical_session_uuid(row.get("target")) and isinstance(aliases, list)
+                and all(safe_alias(alias) for alias in aliases)):
+            prefix = [f"muse-{row['target'][:MUSE_ID_PREFIX_LEN]}"] if row.get("vendor") == "muse" else []
+            return list(dict.fromkeys([row["target"], *aliases, *prefix]))
+        return []
     if not isinstance(row, dict) or row.get("vendor") != "codex":
         return []
     try:
@@ -200,8 +227,10 @@ def parse_inbound(frame, *, with_reply_to=False):
         if consistent and isinstance(stamp, dict) and stamp.get("vendor") == "transport":
             origin = stamp.get("target")
         # invariant: an inconsistent named return must never fall back to an alias on another box.
-        reply_to = (addr.group(1) if consistent and safe_alias(origin) and safe_alias(box)
-                    and addr.group(1) == f"{origin}.{box}" else "")
+        # A sender spells its box as the roster does ("Mac-mini"); the two name one box when their ids match.
+        named = addr.group(1).removeprefix(f"{origin}.")
+        reply_to = (f"{origin}.{box}" if consistent and safe_alias(origin) and safe_alias(box)
+                    and named != addr.group(1) and box_id(named) == box_id(box) else "")
     return sender, display, body, reply_to
 
 
@@ -230,10 +259,14 @@ def label(peer, text) -> str:
     return f"[{peer}] {text}"
 
 
-def build_frame(from_endpoint, from_name, text, msg_id=None, from_box=None, to_name=None):
-    """Cross-session user frame carrying `text` from `from_endpoint` (a socket path or pipe)."""
+def build_frame(from_endpoint, from_name, text, msg_id=None, from_box=None, to_name=None, from_repo=None):
+    """Cross-session user frame carrying `text` from `from_endpoint` (a socket path or pipe).
+
+    `from_repo` adds a from-repo attribute: the sender's repo, beside its route name."""
     from_name = from_name.replace('"', "'")
     box_attr = f' from-box="{str(from_box).replace(chr(34), chr(39))}"' if from_box else ""
+    if from_repo:
+        box_attr += f' from-repo="{str(from_repo).replace(chr(34), chr(39))}"'
     if to_name:
         box_attr += f' to-name="{str(to_name).replace(chr(34), chr(39))}"'
     content = (f'<cross-session-message from="uds:{from_endpoint}" from-name="{from_name}"{box_attr}>\n'
@@ -287,10 +320,34 @@ def split_by_box(rows, local_box_name, self_name=None):
     return same, other
 
 
+def far_liveness_fresh(entry, now=None) -> bool:
+    """True when the relay's epoch-second stamp on `entry` is within FAR_LIVE_TTL_S of `now` (default: this box's clock).
+
+    Absent, non-numeric, expired and future-dated (more than the TTL ahead) stamps are not fresh."""
+    stamp = entry.get(FAR_LIVE_AT_FIELD) if isinstance(entry, dict) else None
+    if not isinstance(stamp, (int, float)) or isinstance(stamp, bool) or stamp != stamp:
+        return False
+    return abs((time.time() if now is None else now) - stamp) <= FAR_LIVE_TTL_S
+
+
+ORIGIN_STAMPED_VENDORS = ("mistral", "vibe")
+
+
+def origin_unverified(entry, now=None) -> bool:
+    """True for a far or mirror row of a vendor whose origin liveness only a fresh FAR_LIVE_AT stamp proves.
+
+    Scoped to ORIGIN_STAMPED_VENDORS: every other vendor's far-liveness semantics are unchanged."""
+    if not isinstance(entry, dict) or entry.get("vendor") not in ORIGIN_STAMPED_VENDORS:
+        return False
+    if not (entry.get("unimatrixMirror") or entry.get("unimatrixRemote") or entry.get("macSocketPath")):
+        return False
+    return not far_liveness_fresh(entry, now)
+
+
 __all__ = [
-    "BOX_FIELD", "PROVENANCE_FIELDS", "PeerConfigError", "VENDOR_FIELD", "VENDORS",
-    "agent_row", "box_id", "build_frame", "holds_receiver", "inbound_box", "intended_receiver",
-    "is_ip_literal", "label", "load_peers", "local_box", "mirror_addresses", "owned_codex_address",
+    "BOX_FIELD", "FAR_LIVE_AT_FIELD", "FAR_LIVE_TTL_S", "ORIGIN_STAMPED_VENDORS", "PROVENANCE_FIELDS", "PeerConfigError", "VENDOR_FIELD", "VENDORS",
+    "agent_row", "box_id", "build_frame", "far_liveness_fresh", "holds_receiver", "inbound_box", "intended_receiver",
+    "is_ip_literal", "label", "load_peers", "local_box", "mirror_addresses", "origin_unverified", "owned_codex_address",
     "parse_inbound", "projected_addresses", "read_codex_address", "role_of",
     "safe_alias", "self_row", "split_by_box", "stamp", "wrapper_re",
 ]

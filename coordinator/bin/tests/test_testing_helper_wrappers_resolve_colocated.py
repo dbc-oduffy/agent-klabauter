@@ -19,7 +19,7 @@ a session that carried the test-side value to an op concluded the whole venue wa
 broken.
 
 Colocated resolution is correct in BOTH venues rather than merely better in one:
-`resolve_colocated_claude_klabauter_root`'s two-marker probe (coordinator_core/ plus
+`resolve_colocated_agent_klabauter_root`'s two-marker probe (coordinator_core/ plus
 pyproject.toml) hits in the published mirror too, so the published copy resolves
 to the mirror, which is what it should do there.
 

@@ -28,7 +28,7 @@ def _settings_home_bin(name: str) -> str | None:
 def _engine_env_prefix(engine_root: Path) -> str:
     """`COORDINATOR_ENGINE_ROOT=<engine> `, or empty. Part of the injected literal.
 
-    `review-findings-ledger` resolves CLAUDE_KLABAUTER_ROOT before it does anything, and on a
+    `review-findings-ledger` resolves AGENT_KLABAUTER_ROOT before it does anything, and on a
     box with no machine-local registry that resolution fails outright. The integrator
     then reports the op refused and declines to hand-author around it, so the wave runs
     every review and records no disposition. Silent by construction: the refusal loses
@@ -186,6 +186,40 @@ def _plan_review_roster(plugin_root: Path | None) -> dict | None:
             return block
         return None
     return None
+
+
+def pre_planning(repo_root: Path, sizing: dict | None, writes=()) -> dict | None:
+    """`{providers, issues, gate}` for the standalone plan-blitz `prePlanning` arg, or None.
+
+    `providers` are the installed pre-planning declarations that match `writes` (plus the paths the
+    sizing's own `writes` cites) and whose size gate admits the sizing; `gate` names the op that
+    validates their output. None when no provider is admitted, so such a baton binds no key, except in a
+    UE repo at M or above (`ue_mandatory_belt.mandatory_slots`): there the arg is `{providers, issues, gate,
+    tshirt}` even with no provider, so the gate op halts `declaration_missing`. Never raises.
+    """
+    try:
+        from coordinator_core.ops.dispatch_emit import research_belts as rb
+        from coordinator_core.ops.dispatch_emit.research_belt_gate_op import OP_NAME
+        from coordinator_core.ops.dispatch_emit.ue_mandatory_belt import mandatory_slots
+
+        doc = sizing if isinstance(sizing, dict) else {}
+        estimate = doc.get("estimate")
+        tshirt = estimate.get("tshirt") if isinstance(estimate, dict) else None
+        cited = doc.get("writes")
+        known = [str(w) for w in (writes or ())]
+        known += [str(w) for w in cited] if isinstance(cited, list) else []
+        found = rb.resolve(rb.SLOT_PRE_PLANNING, repo_root, writes=known)
+        research_item = doc.get("route") == "research"
+        providers = [p for p in found["providers"] if rb.size_allows(p, tshirt, research_item=research_item)]
+        issues = list(found["issues"])
+        mandatory = bool(mandatory_slots(repo_root, tshirt))
+    except Exception:
+        return None
+    if not providers:
+        if not mandatory:
+            return None
+        return {"providers": [], "issues": issues, "gate": OP_NAME, "tshirt": str(tshirt).strip() if tshirt else None}
+    return {"providers": providers, "issues": issues, "gate": OP_NAME}
 
 
 def resolve(

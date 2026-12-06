@@ -32,8 +32,8 @@ def _script(target: str) -> str:
     return SCRIPT.replace("__PY__", sys.executable).replace("__TARGET__", repr(target))
 
 
-def _claude_klabauter(tmp_path: Path, target: str, *, base_text: str | None = None) -> Path:
-    root = tmp_path / "claude-klabauter"
+def _agent_klabauter(tmp_path: Path, target: str, *, base_text: str | None = None) -> Path:
+    root = tmp_path / "agent-klabauter"
     (root / "scripts").mkdir(parents=True)
     script = root / "scripts" / "falsify.py"
     script.write_text(_script(target), encoding="utf-8")
@@ -54,7 +54,7 @@ def _objective(root: Path) -> dict:
 
 
 def test_green_at_base_on_undone_axis_fails_and_does_not_pin(tmp_path):
-    root = _claude_klabauter(tmp_path, "lens.md", base_text="Lens 8\n")
+    root = _agent_klabauter(tmp_path, "lens.md", base_text="Lens 8\n")
     res = calibrate({"run_id": RUN, "at": "sizing", "credited": []}, root)
     assert res["verdict"] == "fail" and res["pinned"] is False
     assert any(p["problem"] == "green at base on an undone axis" for p in res["problems"])
@@ -62,14 +62,14 @@ def test_green_at_base_on_undone_axis_fails_and_does_not_pin(tmp_path):
 
 
 def test_unusable_falsifier_output_fails(tmp_path):
-    root = _claude_klabauter(tmp_path, "lens.md")
+    root = _agent_klabauter(tmp_path, "lens.md")
     (root / "scripts" / "falsify.py").write_text(f"#!{sys.executable}\nprint('not json')\n", encoding="utf-8")
     res = calibrate({"run_id": RUN, "at": "wave0", "credited": []}, root)
     assert res["verdict"] == "fail" and res["pinned"] is False
 
 
 def test_bad_sha_and_missing_objective_refuse(tmp_path):
-    root = _claude_klabauter(tmp_path, "lens.md")
+    root = _agent_klabauter(tmp_path, "lens.md")
     res = calibrate({"run_id": RUN, "at": "wave0",
                      "credited": [{"sha": "--output=x", "repo_root": str(root), "axes": ["lens8"]}]}, root)
     assert res["verdict"] == "fail"

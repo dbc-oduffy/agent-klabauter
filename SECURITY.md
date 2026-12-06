@@ -2,9 +2,10 @@
 
 ## What this repository contains
 
-`coordinator_core` is executable Python that runs on a developer machine or in CI. It is
-not a network service: there is no resident daemon, no listening socket, and no server to
-attack. Every operation is a spawn-per-call subprocess invoked locally.
+`coordinator_core` is executable Python that runs on a developer machine or in CI. Calls run
+locally. An optional warm engine, offered at install (on by default for non-interactive
+installs), keeps a server resident during sessions. It listens on a local socket or named pipe
+and on loopback (127.0.0.1) HTTP, never on a network interface.
 
 That said, it is not inert configuration either. It reads and writes files, shells out to
 `git`, resolves paths from environment and machine-local settings, and is invoked from
@@ -19,7 +20,7 @@ The most recent release is supported. There is no long-term-support branch.
 Report privately first, please — do not open a public issue for an exploitable finding.
 
 Use GitHub's [private vulnerability
-reporting](https://github.com/dbc-oduffy/claude-klabauter/security/advisories/new) on this
+reporting](https://github.com/dbc-oduffy/agent-klabauter/security/advisories/new) on this
 repository. If that is unavailable to you, open an issue containing only a request for a
 private channel, with no technical detail.
 

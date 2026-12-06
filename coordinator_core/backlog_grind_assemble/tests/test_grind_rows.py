@@ -595,6 +595,78 @@ class TestCheckVerb:
         out = json.loads(capsys.readouterr().out)
         assert out["stale"] == ["b"]
         assert out["vanished"] == ["c"]
+        assert out["unavailable"] == ["c"]
+
+    def test_all_present_rows_carry_no_unavailable_key(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        monkeypatch.chdir(tmp_path)
+        row_a = tmp_path / "a.yaml"
+        row_a.write_text("---\nid: a\n---\nbody\n", encoding="utf-8")
+        digest_a = hashlib.sha256(row_a.read_bytes()).hexdigest()
+        manifest = [{"row_id": "a", "path": str(row_a), "digest": digest_a, "batch_key": "k"}]
+        script_path = tmp_path / "script.mjs"
+        script_path.write_text(
+            f"const QUEUE_GRIND_MANIFEST = {json.dumps({'entries': manifest, 'digest': '0' * 64})};\n"
+            f"const BATCHES = {json.dumps([{'batch_key': 'k', 'id': 'k:b0', 'rows': ['a']}])};\n",
+            encoding="utf-8",
+        )
+        exit_code = grind_rows.main(["check", "--manifest", str(script_path), "--batch", "k:b0", "--repo-root", str(tmp_path)])
+        assert exit_code == grind_rows.EXIT_OK
+        assert json.loads(capsys.readouterr().out) == {"stale": [], "vanished": []}
+
+
+class TestImagePeerHeld:
+    """`image --phase pre` refuses a path a live peer holds."""
+
+    def _argv(self, repo: Path, phase: str = "pre") -> list[str]:
+        return ["image", "--run-id", "R1", "--row-id", "C1", "--phase", phase, "--repo-root", str(repo), "--path", "f.txt"]
+
+    def _repo(self, tmp_path: Path) -> Path:
+        (tmp_path / ".git").mkdir()
+        (tmp_path / "f.txt").write_text("x\n", encoding="utf-8")
+        return tmp_path
+
+    def _patch(self, monkeypatch: pytest.MonkeyPatch, sid: str | None, holders: dict) -> None:
+        from coordinator_core.bug_blitz import foreign_edits
+        from coordinator_core.session import core
+
+        monkeypatch.setattr(core, "resolve_session_id", lambda *a, **k: sid)
+        monkeypatch.setattr(foreign_edits, "holders_of", lambda root, paths, s: {p: holders.get(p, ["unattributed"]) for p in paths})
+
+    def test_pre_refuses_peer_held_path_and_writes_nothing(self, tmp_path, monkeypatch, capsys) -> None:
+        repo = self._repo(tmp_path)
+        self._patch(monkeypatch, "me", {"f.txt": ["peer1"]})
+        assert grind_rows.main(self._argv(repo)) == grind_rows.EXIT_REFUSAL
+        assert json.loads(capsys.readouterr().out) == {"peer_held": {"f.txt": ["peer1"]}}
+        assert not list(repo.rglob("*image*record*")) and not (repo / ".git" / "objects").exists()
+
+    def test_pre_images_unattributed_path(self, tmp_path, monkeypatch, capsys) -> None:
+        repo = self._repo(tmp_path)
+        self._patch(monkeypatch, "me", {})
+        assert grind_rows.main(self._argv(repo)) == grind_rows.EXIT_OK
+        assert json.loads(capsys.readouterr().out)["images"]["f.txt"]
+
+    def test_pre_without_sid_images_as_before(self, tmp_path, monkeypatch, capsys) -> None:
+        repo = self._repo(tmp_path)
+        self._patch(monkeypatch, None, {"f.txt": ["peer1"]})
+        assert grind_rows.main(self._argv(repo)) == grind_rows.EXIT_OK
+
+    def test_post_phase_never_consults_holders(self, tmp_path, monkeypatch, capsys) -> None:
+        repo = self._repo(tmp_path)
+        self._patch(monkeypatch, "me", {"f.txt": ["peer1"]})
+        assert grind_rows.main(self._argv(repo, "post")) == grind_rows.EXIT_OK
+
+    def test_pre_with_unreadable_claims_images_as_before(self, tmp_path, monkeypatch, capsys) -> None:
+        from coordinator_core.bug_blitz import foreign_edits
+
+        repo = self._repo(tmp_path)
+        self._patch(monkeypatch, "me", {})
+
+        def boom(*a, **k):
+            raise OSError("claims unreadable")
+
+        monkeypatch.setattr(foreign_edits, "holders_of", boom)
+        assert grind_rows.main(self._argv(repo)) == grind_rows.EXIT_OK
+        assert json.loads(capsys.readouterr().out)["images"]["f.txt"]
 
 
 # ---------------------------------------------------------------------------
@@ -779,6 +851,61 @@ class TestDR276DeclaredWrites:
         )
         assert exit_code == grind_rows.EXIT_OK
         assert "state/queue-grind/bug/runs/20260922T000000Z.json" in _touched_paths(repo, "sid-run-record")
+
+
+class TestRunRecordSpoolsTheBlitzContinuation:
+    RUN_ID = "20261130T020202Z"
+
+    def _parent(self, repo: Path, with_record: bool = True) -> Path:
+        from coordinator_core.bug_blitz.contract import SCRATCH_ROOT
+
+        run_dir = repo / SCRATCH_ROOT / self.RUN_ID
+        run_dir.mkdir(parents=True)
+        if with_record:
+            (run_dir / "continuation.json").write_text(
+                json.dumps({"parent_stamp": self.RUN_ID, "session_id": "sess-c", "carried_row_ids": ["r1"]}),
+                encoding="utf-8",
+            )
+        return run_dir
+
+    def _run_record(self, repo: Path) -> int:
+        record_file = repo / "record.json"
+        record_file.write_text(json.dumps(_record()), encoding="utf-8")
+        return grind_rows.main(
+            ["run-record", "--profile", "bug", "--run-id", self.RUN_ID, "--record-file", str(record_file),
+             "--repo-root", str(repo)]
+        )
+
+    def test_a_parent_with_a_continuation_record_spools_it_once(self, tmp_path: Path) -> None:
+        from coordinator_core.ask_spool import record as spool
+
+        repo = _make_repo(tmp_path)
+        self._parent(repo)
+        assert self._run_record(repo) == grind_rows.EXIT_OK
+        assert self._run_record(repo) == grind_rows.EXIT_OK
+        (sid,) = spool.list_pending(str(repo))
+        header, payload = spool.read_entry(spool.entry_path(str(repo), sid))
+        assert header["session_id"] == "sess-c"
+        assert json.loads(payload)["continuation"]["parent_stamp"] == self.RUN_ID
+
+    def test_a_run_with_no_continuation_record_spools_nothing(self, tmp_path: Path) -> None:
+        from coordinator_core.ask_spool import record as spool
+
+        repo = _make_repo(tmp_path)
+        self._parent(repo, with_record=False)
+        assert self._run_record(repo) == grind_rows.EXIT_OK
+        assert spool.list_pending(str(repo)) == []
+
+    def test_a_spool_error_never_changes_the_exit_code(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from coordinator_core.bug_blitz import continuation_fire
+
+        def _boom(*_a, **_k):
+            raise OSError("spool dir unwritable")
+
+        repo = _make_repo(tmp_path)
+        self._parent(repo)
+        monkeypatch.setattr(continuation_fire, "spool", _boom)
+        assert self._run_record(repo) == grind_rows.EXIT_OK
 
 
 class TestRunRecordFromTranscript:

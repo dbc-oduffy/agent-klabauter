@@ -160,8 +160,8 @@ class World:
 
         from percolate import publish_sync as real_publish_sync
 
-        monkeypatch.setattr(publish, "_import_claude_klabauter_percolate", lambda: _Engine())
-        monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_claude_klabauter, path: {})
+        monkeypatch.setattr(publish, "_import_agent_klabauter_percolate", lambda: _Engine())
+        monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_agent_klabauter, path: {})
         monkeypatch.setattr(publish, "locate_percolate_store", lambda setup_dir: tmp / "store.yaml")
         monkeypatch.setattr(publish, "resolve_percolate_identity_path", lambda setup_dir: tmp / "id")
         monkeypatch.setattr(publish, "check_identity_file_present", lambda path, setup_dir: tmp / "id")
@@ -185,12 +185,14 @@ class World:
         monkeypatch.setattr(publish, "assert_dest_on_declared_ref", lambda *a, **k: True)
         monkeypatch.setattr(publish, "assert_dest_engine_root_viable", lambda *a, **k: True)
         monkeypatch.setattr(publish, "dispatch_standalone_guards", lambda *a, **k: None)
-        monkeypatch.setattr(publish, "assert_authored_parity", lambda target: None)
+        monkeypatch.setattr(publish, "assert_authored_parity", lambda *a, **k: None)
         monkeypatch.setattr(publish, "dispatch_percolate_post_rsync", self._post_rsync)
         monkeypatch.setattr(publish, "dispatch_percolate_inject", lambda *a, **k: ())
         monkeypatch.setattr(publish, "dispatch_percolate_pre_ci", lambda *a, **k: None)
         monkeypatch.setattr(publish, "emit_door_name_map_for_publish_row", lambda *a, **k: None)
         monkeypatch.setattr(publish, "_door_emission_is_reportable", lambda target: False)
+        # trap: the fixture source has no origin, so the real source-commit ref push refuses the round.
+        monkeypatch.setattr(publish, "_push_stamped_source_commits", lambda *a, **k: None)
         # The post-commit dry-refire gate re-runs the real engine against the committed root; this
         # fixture mirror carries a stub engine tree, so it is out of scope here (own tests cover it).
         from coordinator_core.publish import dry_refire_gate

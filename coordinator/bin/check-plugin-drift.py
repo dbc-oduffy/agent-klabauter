@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-check-plugin-drift.py — CLI trampoline over claude-klabauter
+check-plugin-drift.py — CLI trampoline over agent-klabauter
 coordinator_core.plugin_health.drift.
 
 Read-only drift probe for registered plugin live installs (git-state, venv-state,
@@ -9,7 +9,7 @@ SHA-sentinel). Surfaces daily via /workday-start Step 1.10 Addon Health.
 IMPORTANT — this trampoline replaces an 8-line always-fail TEST STUB that had
 silently occupied this path since commit dd820339 ("safety commit", 2026-07-14),
 breaking the daily drift-check for every registered plugin. The real ~977-line
-probe body was recovered from dd820339^ and ported wholesale into claude-klabauter's
+probe body was recovered from dd820339^ and ported wholesale into agent-klabauter's
 coordinator_core.plugin_health.drift — this file is the restored + ported
 replacement, not a fresh implementation.
 
@@ -37,7 +37,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.plugin_health.drift import main as _op_main
 
     return _op_main
@@ -47,7 +47,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"check-plugin-drift.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"check-plugin-drift.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(

@@ -25,12 +25,12 @@ anchors:
      ``<settings-home>/machine-local/.coordinator-content-root``, then
      ``${CLAUDE_HOME:-$HOME}/.claude/.coordinator-content-root``, each then
      retried under the pre-rename pointer name an un-migrated box carries,
-  3. the registry-resolved claude-klabauter root (2026-07-22 — the settings-home
-     machine-local registry key ``repos.claude_klabauter``, the same anchor
+  3. the registry-resolved agent-klabauter root (2026-07-22 — the settings-home
+     machine-local registry key ``repos.agent_klabauter``, the same anchor
      ``coordinator_core.engine_root.coordinator_engine_root()`` resolves for
-     in-process callers). Absence of the ``repos.claude_klabauter`` key
+     in-process callers). Absence of the ``repos.agent_klabauter`` key
      degrades cleanly to "this anchor contributes nothing" — it never
-     raises and never widens trust on its own; claude-klabauter's own bin scripts
+     raises and never widens trust on its own; agent-klabauter's own bin scripts
      (and every consolidated caller in this module's docstring) live under
      this root, so without this anchor every one of them false-rejects its
      own repo as untrusted, or
@@ -81,7 +81,7 @@ from pathlib import Path
 from typing import Optional
 
 from coordinator_core.content_root import _LEGACY_POINTER, POINTER_NAME
-from coordinator_core.machine_resolver import _CONTENT_ROOT_KEY_PAIR, _flatten, _load_toml
+from coordinator_core.machine_resolver import _flatten, _load_toml
 
 
 class UntrustedRootError(RuntimeError):
@@ -92,11 +92,11 @@ def _settings_home_dir_from_env(env: dict) -> str:
     """Resolve the settings-home directory from an INJECTED ``env`` mapping —
     the single shared implementation of the ``COORDINATOR_SETTINGS_HOME``
     override -> ``${CLAUDE_HOME:-$HOME}/.coordinator-claude-settings``
-    precedence used by ``_content_root``, ``_claude_klabauter_root``, and
+    precedence used by ``_content_root``, ``_agent_klabauter_root``, and
     ``coordinator_core.resolution.facade.resolve_operator_config``.
 
     AC-3). Consolidates what used to
-    be a 3x/4x-duplicated inline branch (``_content_root``, ``_claude_klabauter_root``, and
+    be a 3x/4x-duplicated inline branch (``_content_root``, ``_agent_klabauter_root``, and
     ``facade._settings_home_dir`` each carried an independent copy) into one
     env-parametrized helper. Reads from the injected ``env`` dict rather than
     calling ``coordinator_core._settings_home.settings_home()`` (which reads
@@ -122,7 +122,7 @@ def _home_from_env(env: dict) -> str:
     Git-Bash/MSYS set it, but **native Windows shells (PowerShell, cmd.exe) do not** —
     they set ``USERPROFILE``. Without this rung a native-Windows invocation resolves
     home to ``""``, which makes ``_settings_home_dir_from_env`` return ``""``, which
-    skips *every* rung of ``_content_root``/``_claude_klabauter_root`` — including the canonical
+    skips *every* rung of ``_content_root``/``_agent_klabauter_root`` — including the canonical
     registry rung whose value is present and correct. One absent env var silently
     disabled the whole resolution chain, so the trust anchor rejected the operator's
     real clone and aborted the installer, with an error naming neither the pointer
@@ -141,10 +141,7 @@ def _home_from_env(env: dict) -> str:
 
 
 def _registry_key(settings_home_dir: str, key: str) -> Optional[str]:
-    found = _registry_key_exact(settings_home_dir, key)
-    if found is None and key in _CONTENT_ROOT_KEY_PAIR:
-        found = _registry_key_exact(settings_home_dir, _CONTENT_ROOT_KEY_PAIR[key])
-    return found
+    return _registry_key_exact(settings_home_dir, key)
 
 
 def _registry_key_exact(settings_home_dir: str, key: str) -> Optional[str]:
@@ -162,7 +159,7 @@ def _registry_key_exact(settings_home_dir: str, key: str) -> Optional[str]:
 
 
 CONTENT_ROOT_KEY = "repos.content_root"
-CLAUDE_KLABAUTER_KEY = "repos.claude_klabauter"
+AGENT_KLABAUTER_KEY = "repos.agent_klabauter"
 
 
 #: The registry key naming the coordinator plugin tree a machine SERVES, as
@@ -206,7 +203,7 @@ def _self_located_engine_root() -> str:
     return ""
 
 
-PUBLISHED_ENGINE_KEY = "repos.claude_klabauter"
+PUBLISHED_ENGINE_KEY = "repos.agent_klabauter"
 ENGINE_STAMP_RELATIVE_PARTS = ("coordinator_core", "_engine_stamp")
 
 
@@ -218,7 +215,7 @@ def _has_engine_stamp(root: str) -> bool:
 
 
 def _published_engine_root(env: dict) -> str:
-    """Registry ``repos.claude_klabauter`` iff that tree carries a non-empty
+    """Registry ``repos.agent_klabauter`` iff that tree carries a non-empty
     ``coordinator_core/_engine_stamp`` (no stamp, no engine); else "".
     Never raises."""
     settings_home_dir = _settings_home_dir_from_env(env)
@@ -245,21 +242,21 @@ def _published_engine_root_rungs(env: dict) -> list[tuple[str, str]]:
     return rungs
 
 
-def _claude_klabauter_root(env: dict) -> str:
-    """Read the registry-resolved claude-klabauter root — same shape as ``_content_root``
-    below, minus the legacy ``${CLAUDE_HOME:-$HOME}/.claude/`` rung (claude-klabauter
+def _agent_klabauter_root(env: dict) -> str:
+    """Read the registry-resolved agent-klabauter root — same shape as ``_content_root``
+    below, minus the legacy ``${CLAUDE_HOME:-$HOME}/.claude/`` rung (agent-klabauter
     has no such legacy sentinel; ``coordinator_core.engine_root.
     coordinator_engine_root()`` is the in-process analog for callers that
-    also want the ``CLAUDE_KLABAUTER_ROOT`` env-var rung and the machine-local CLI
+    also want the ``AGENT_KLABAUTER_ROOT`` env-var rung and the machine-local CLI
     subprocess rung — this function stays subprocess-free like ``_content_root``,
     so a missing/absent registry key degrades to "" rather than raising or
     shelling out):
-        1. registry ``repos.claude_klabauter``               (canonical anchor)
+        1. registry ``repos.agent_klabauter``               (canonical anchor)
         2. this module's own on-disk location (``_self_located_engine_root``)
            — last resort, closes the gap on a box with no registry at all;
            see that function's docstring.
     Returns "" if no rung resolves — the caller (``is_trusted``)
-    treats an empty claude-klabauter root as "this anchor contributes nothing," never
+    treats an empty agent-klabauter root as "this anchor contributes nothing," never
     as an error. No pointer-file fallback beyond that: absence must fail
     loudly rather than carry a false sense of security (PM ruling).
     """
@@ -267,7 +264,7 @@ def _claude_klabauter_root(env: dict) -> str:
     settings_home_dir = _settings_home_dir_from_env(env)
 
     if settings_home_dir:
-        registry_value = _registry_key(settings_home_dir, CLAUDE_KLABAUTER_KEY)
+        registry_value = _registry_key(settings_home_dir, AGENT_KLABAUTER_KEY)
         if registry_value:
             content = registry_value
 
@@ -392,14 +389,14 @@ def _content_root_rungs(env: dict) -> list[tuple[str, str]]:
     return rungs
 
 
-def _claude_klabauter_root_rungs(env: dict) -> list[tuple[str, str]]:
+def _agent_klabauter_root_rungs(env: dict) -> list[tuple[str, str]]:
     settings_home_dir = _settings_home_dir_from_env(env)
     rungs: list[tuple[str, str]] = []
 
     if settings_home_dir:
-        rungs.append(("registry repos.claude_klabauter", _registry_key(settings_home_dir, CLAUDE_KLABAUTER_KEY) or "<absent>"))
+        rungs.append(("registry repos.agent_klabauter", _registry_key(settings_home_dir, AGENT_KLABAUTER_KEY) or "<absent>"))
     else:
-        rungs.append(("registry repos.claude_klabauter", "<skipped: settings-home dir resolved empty>"))
+        rungs.append(("registry repos.agent_klabauter", "<skipped: settings-home dir resolved empty>"))
 
     return rungs
 
@@ -409,7 +406,7 @@ def _diagnose_untrusted(root: str, env: dict) -> str:
     settings_home_dir = _settings_home_dir_from_env(env)
     trusted_prefix = _norm(os.path.join(home, ".claude") + os.sep)
     content_root = _content_root(env)
-    claude_klabauter_root = _claude_klabauter_root(env)
+    agent_klabauter_root = _agent_klabauter_root(env)
 
     def _flag(val: str, note: str) -> str:
         return f"  <-- EMPTY: {note}" if not val else ""
@@ -427,10 +424,10 @@ def _diagnose_untrusted(root: str, env: dict) -> str:
     for label, val in _content_root_rungs(env):
         lines.append(f"      - {label}: {val!r}")
     lines.append(
-        f"  claude_klabauter_root resolved to: {claude_klabauter_root!r}"
-        + _flag(claude_klabauter_root, "every rung below returned nothing")
+        f"  agent_klabauter_root resolved to: {agent_klabauter_root!r}"
+        + _flag(agent_klabauter_root, "every rung below returned nothing")
     )
-    for label, val in _claude_klabauter_root_rungs(env):
+    for label, val in _agent_klabauter_root_rungs(env):
         lines.append(f"      - {label}: {val!r}")
     lines.append(f"  published engine anchor: {_published_engine_root(env)!r}")
     for label, val in _published_engine_root_rungs(env):
@@ -441,7 +438,7 @@ def _diagnose_untrusted(root: str, env: dict) -> str:
         f"{(_registry_key(settings_home_dir, PLUGIN_MIRROR_LIVE_PATH_KEY) if settings_home_dir else None) or '<absent>'!r}"
     )
 
-    if not home or not settings_home_dir or not content_root or not claude_klabauter_root:
+    if not home or not settings_home_dir or not content_root or not agent_klabauter_root:
         lines.append(
             "  NOTE: at least one anchor above resolved EMPTY. That is very likely the "
             "actual defect (upstream misresolution), not a genuinely untrusted root. Fix "
@@ -455,7 +452,7 @@ def _diagnose_untrusted(root: str, env: dict) -> str:
 def _at_or_under(root_cmp: str, anchor: str) -> bool:
     """Whether ``root_cmp`` IS ``anchor`` or sits strictly beneath it.
 
-    The registry-resolved anchors (``repos.content_root``, ``repos.claude_klabauter``,
+    The registry-resolved anchors (``repos.content_root``, ``repos.agent_klabauter``,
     ``plugin.mirrors.coordinator-claude.live_path``)
     name a content root that is itself a legitimate ``CLAUDE_PLUGIN_ROOT``, not
     merely the parent of one. A strict-descendant-only match trusted
@@ -523,7 +520,7 @@ def is_trusted(root: str, *, env: dict | None = None) -> bool:
 
     for anchor in (
         _content_root(env),
-        _claude_klabauter_root(env),
+        _agent_klabauter_root(env),
         _plugin_mirror_root(env),
         _published_engine_root(env),
     ):
@@ -602,7 +599,7 @@ def coordinator_trusted_root_guard(
         diagnostics = _diagnose_untrusted(root, env)
         print(
             f"ERROR: {site} '{root}' outside trusted prefix — refusing to source; "
-            "re-run python3 <claude-klabauter>/scripts/setup.py -- an anchor below "
+            "re-run python3 <agent-klabauter>/scripts/setup.py -- an anchor below "
             "resolving EMPTY is the defect, and COORDINATOR_PLUGIN_ROOT_TRUSTED=1 "
             "masks it rather than fixing it\n"
             f"{diagnostics}",

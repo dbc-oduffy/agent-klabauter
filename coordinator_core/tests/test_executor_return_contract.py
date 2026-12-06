@@ -1,4 +1,5 @@
 
+from coordinator_core.ops.dispatch_emit.bg_isolation import INBAND_CLAUSE
 from coordinator_core.backlog_grind_assemble.readers_blitz import (
     _DONE_SUMMARY_CONSTRAINT_TEMPLATE as _BLITZ_DONE_SUMMARY,
     _FOOTPRINT_CONSTRAINT_TEMPLATE as _BLITZ_FOOTPRINT,
@@ -25,28 +26,46 @@ def test_footprint_constraint_template_matches_blitz_verbatim():
 
 def test_footprint_constraint_template_pinned_bytes():
     assert FOOTPRINT_CONSTRAINT_TEMPLATE == (
-        "You MUST NOT create or modify any file outside this footprint: "
-        "[list]. If you discover you need to, STOP and report back via the "
-        "DONE summary with status BLOCKED. Create and edit each of those files "
+        "This footprint is the planned set of files, not a fence: [list]. "
+        "Create and edit each of those files "
         "with Write/Edit: the write tools record the content fingerprint the "
-        "commit checks. Only when the harness itself denies the Write tool on a "
-        "path in this footprint, write that path with a quoted Bash heredoc, "
-        "never skip it, and name it in your report. A path already written with "
+        "commit checks. A file outside it that the work needs is created or "
+        "edited with Write/Edit too, never skipped, and named in your DONE "
+        "summary; STOP and report back via the DONE summary with status BLOCKED "
+        "only when that path is edit-guarded (CLAUDE.md, AGENTS.md or another "
+        "doctrine file) or a coordinator guard denies the write. Only when the harness denies the Write tool on a path in "
+        "this footprint with \"Subagents should return findings as text\", write "
+        "that path with a quoted Bash heredoc, never skip it, and name it in your "
+        "report; a background-isolation refusal is not that denial and follows "
+        "the in-band reply rule. A path already written with "
         "Write is never overwritten through Bash: the commit refuses that as "
         "blob drift. A coordinator guard's denial stays a stop. Never use sed, "
         "tee or redirection to edit. Bash stays correct for reading, searching "
         "and running tests. If a Bash write already happened, name those paths "
-        "in your report."
+        "in your report. A declared path a CLI writes is claimed after the CLI "
+        "exits with `coordinator-invoke dispatch.claim_cli_write "
+        "'{\"run_id\":..,\"row_id\":..,\"path\":..,\"cli\":..,\"agent_id\":..}'`, "
+        "never read back through Write."
     )
+
+
+def test_footprint_constraint_routes_a_cli_written_path_to_the_claim_op():
+    assert "dispatch.claim_cli_write" in FOOTPRINT_CONSTRAINT_TEMPLATE
+    assert "Write it back unchanged" not in FOOTPRINT_CONSTRAINT_TEMPLATE
 
 
 def test_footprint_constraint_names_the_write_tools_and_admits_harness_denied_heredoc():
     text = FOOTPRINT_CONSTRAINT_TEMPLATE
     assert "[list]" in text
-    assert "MUST NOT create or modify any file outside this footprint" in text
+    assert "MUST NOT create or modify any file" not in text
+    assert "planned set of files, not a fence" in text
+    assert "outside it that the work needs is created or edited with Write/Edit too" in text
+    assert "only when that path is edit-guarded" in text
     assert "Write/Edit" in text
-    assert "the harness itself denies the Write tool" in text
+    assert "the harness denies the Write tool on a path in this footprint with" in text
+    assert '"Subagents should return findings as text"' in text
     assert "quoted Bash heredoc, never skip it" in text
+    assert "a background-isolation refusal is not that denial" in text
     assert "content fingerprint the commit checks" in text
     assert "blob drift" in text
     assert "A coordinator guard's denial stays a stop" in text
@@ -160,7 +179,20 @@ def test_done_summary_constraint_reply_rule_names_own_path():
         extra_fields=("a field",),
     )
     assert "Reply EXACTLY `<STATUS>: some/path.md`" in rendered
-    assert "`DONE`, `PARTIAL`, or `BLOCKED`" in rendered
+    assert "`DONE`, `PARTIAL`, or `BLOCKED`; the in-band form below is the one exception." in rendered
+
+
+def test_done_summary_constraint_carries_inband_clause_exactly_once_after_every_tail():
+    for kwargs in (
+        {},
+        {"gate_owed_reply": True, "checkpoint_path_template": "c.md"},
+    ):
+        rendered = done_summary_constraint(
+            output_path_template="p.md", extra_fields=("f",), **kwargs
+        )
+        assert rendered.count(INBAND_CLAUSE) == 1
+        assert rendered.endswith(INBAND_CLAUSE)
+        assert rendered.index("Reply EXACTLY `<STATUS>: p.md`") < rendered.index(INBAND_CLAUSE)
 
 
 def test_done_summary_constraint_checkpoint_is_additive_and_default_off():
@@ -171,7 +203,7 @@ def test_done_summary_constraint_checkpoint_is_additive_and_default_off():
         checkpoint_path_template="c.md",
     )
     assert "CHECKPOINT" not in base
-    assert on.startswith(base)
+    assert on.startswith(base.removesuffix(" " + INBAND_CLAUSE))
     assert "reply EXACTLY `CHECKPOINT: c.md`" in on
     assert "never a DONE" in on
 
@@ -185,7 +217,7 @@ def test_done_summary_constraint_gate_owed_reply_is_additive_and_default_off():
         output_path_template="p.md", extra_fields=("f",), gate_owed_reply=True
     )
     assert off == base
-    assert on.startswith(base)
-    assert "gate-blocker" not in base
-    assert "`gate-blocker:` line" in on
+    assert on.startswith(base.removesuffix(" " + INBAND_CLAUSE))
+    assert "second line of the reply" not in base
+    assert "When the summary carries a `gate-blocker:` line" in on
     assert "second line of the reply" in on

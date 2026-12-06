@@ -127,12 +127,23 @@ def _fold_into_claim(root: Optional[Path], run_id: str, pending: Path, bumped: d
         return
     claimed["attempts"] = max(int(claimed.get("attempts", 0)), int(bumped.get("attempts", 0)))
     claimed["last_leg"] = bumped.get("last_leg")
+    _merge_legs(claimed, bumped.get("completed_legs"))
     claimed["requeued"] = True
     _write(claimed_path, claimed)
 
 
+def _merge_legs(entry: dict, legs: object) -> None:
+    """Merge the `completed_legs` mapping `legs` into `entry`; a non-mapping or empty `legs` changes nothing."""
+    if isinstance(legs, dict) and legs:
+        merged = entry.get("completed_legs")
+        merged = dict(merged) if isinstance(merged, dict) else {}
+        merged.update(legs)
+        entry["completed_legs"] = merged
+
+
 def enqueue(
     root: Optional[Path], run_id: str, params: dict, leg: Optional[str], delay_secs: float = 0.0,
+    completed_legs: Optional[dict] = None,
 ) -> bool:
     """Queue `run_id` for a later landing; True when a live entry now exists for it.
 
@@ -140,7 +151,10 @@ def enqueue(
     `delay_secs` is a wait on a running child, not a failed attempt: it sets `not_before` (`next_due`
     skips the entry until then) and leaves `attempts` unbumped; `MAX_AGE_SECS` still bounds it. False
     when the run already finished, `run_id` is unsafe, or the queue could not be written. The caller
-    reads `load` + `expired` afterwards: an enqueue past its bounds is still recorded."""
+    reads `load` + `expired` afterwards: an enqueue past its bounds is still recorded.
+
+    `completed_legs` (leg name -> JSON-able record of a finished leg's result) is persisted on the
+    entry; a bump merges it over what the entry holds, so a resumed land can start at the parked leg."""
     if not _safe(run_id):
         return False
     try:
@@ -158,6 +172,7 @@ def enqueue(
                 entry["attempts"] = int(entry.get("attempts", 0)) + 1
                 entry.pop("not_before", None)
             entry["last_leg"] = leg
+            _merge_legs(entry, completed_legs)
             if suffix == CLAIMED_SUFFIX:
                 entry["requeued"] = True
             _write(path, entry)
@@ -173,6 +188,7 @@ def enqueue(
             "attempts": 1,
             "last_leg": leg,
         }
+        _merge_legs(entry, completed_legs)
         if delay_secs > 0:
             entry["not_before"] = now + delay_secs
         _write(_path(root, run_id, PENDING_SUFFIX), entry)

@@ -8,7 +8,7 @@ bash session hub; DoE e34f2484, 2026-07-22 — since retired) via
 ``child_process.execFileSync('bash', ...)`` so Node writers
 (e.g. ``coordinator/bin/refresh-queries.js``) could self-claim touched paths
 without reimplementing the atomic-dedup-append logic. Both
-``coordinator_session.js`` and its sibling ``resolve-claude-klabauter-node.js`` were
+``coordinator_session.js`` and its sibling ``resolve-agent-klabauter-node.js`` were
 themselves deleted (retired 2026-07-27) — this docstring's description of
 the JS shim is historical provenance for the port, not a live pointer.
 

@@ -16,7 +16,7 @@ try:
 except Exception:  # noqa: BLE001 — no content checkout is a skip, never a suite error
     _CONTENT_ROOT = None
 
-_CANONICAL_KEY = "repos.claude_klabauter"
+_CANONICAL_KEY = "repos.agent_klabauter"
 _ALIAS_KEY = "repos.example_orchestration_hub_repo"
 
 
@@ -36,8 +36,8 @@ def _registry(tmp_path: Path, declared: tuple[str, ...], live: dict[str, Path]) 
 
 @pytest.fixture
 def collided_registry(tmp_path, monkeypatch):
-    repo = tmp_path / "claude-klabauter"
-    repo.mkdir()
+    repo = tmp_path / "agent-klabauter"
+    (repo / ".git").mkdir(parents=True)
     claude_home = _registry(
         tmp_path,
         declared=(_CANONICAL_KEY,),
@@ -63,7 +63,7 @@ def test_declared_roster_key_wins_whatever_the_enumeration_order(
 def test_self_identity_resolves_to_the_canonical_em_id(collided_registry):
     from coordinator_core.ops.fleet import _memo_resolver
 
-    assert _memo_resolver.resolve_self_em_id(collided_registry) == "claude-klabauter-em"
+    assert _memo_resolver.resolve_self_em_id(collided_registry) == "agent-klabauter-em"
 
 
 def test_cli_sender_identity_resolves_to_the_canonical_em_id(
@@ -75,7 +75,7 @@ def test_cli_sender_identity_resolves_to_the_canonical_em_id(
     # module reads its manifest through at IMPORT time. Name the real root on
     # the documented override rung so the redirect costs a registry, not an
     # install-integrity failure.
-    monkeypatch.setenv("REPO_DOE_CLAUDE", _CONTENT_ROOT)
+    monkeypatch.setenv("REPO_CONTENT_ROOT", _CONTENT_ROOT)
     lib_dir = str(Path(__file__).resolve().parents[2] / "coordinator" / "bin" / "lib")
     if lib_dir not in sys.path:
         sys.path.insert(0, lib_dir)
@@ -83,7 +83,7 @@ def test_cli_sender_identity_resolves_to_the_canonical_em_id(
 
     repo = collided_registry
     paths = {key: str(repo) for key in sorted((_ALIAS_KEY, _CANONICAL_KEY))}
-    assert coordinator_registry.em_id_for_root(str(repo), paths) == "claude-klabauter-em"
+    assert coordinator_registry.em_id_for_root(str(repo), paths) == "agent-klabauter-em"
 
 
 @pytest.mark.parametrize("reverse", [True, False])

@@ -68,6 +68,7 @@ def _compose() -> str:
         run_id="run-1",
         session_id=None,
         script_path="x.mjs",
+        staged_out={},
         plan_blitz_text=ask_plan_blitz.load_plan_blitz_text(_PLUGIN_ROOT),
         roadmap_blitz_text=ask_roadmap.load_roadmap_blitz_text(_PLUGIN_ROOT),
     )

@@ -41,6 +41,8 @@ _ARM_SIZING = {
 #: Labels whose suffix names a row, a wave or a reviewer index: one declaration covers the family.
 _FAMILY_PREFIXES = ("work:", "falsifier-integrity:", "seam:wave-", "verify:", "continue:")
 
+_WAVE_OP_RELAY = "review:coordinator:op-relay"
+
 #: Op-wrapper legs with no preceding agent to fold into, haiku-bound. Shrink-only.
 _RUNTIME_FLOOR: frozenset[Key] = frozenset(
     {
@@ -55,21 +57,27 @@ _RUNTIME_FLOOR: frozenset[Key] = frozenset(
         ("grind", "verify-op"),
         ("grind", "ledger-sweep:drain"),
         ("ask", "already-delivered-close"),
-        ("ask", "late-rows-read"),
         ("ask", "chain-emit"),
         ("ask", "chain-abandon"),
         ("ask", "seam-fix"),
         ("ask", "frozen-waves"),
+        ("ask", _WAVE_OP_RELAY),
+        ("emit", _WAVE_OP_RELAY),
+        ("grind", _WAVE_OP_RELAY),
+        ("review", _WAVE_OP_RELAY),
     }
 )
-_RUNTIME_FLOOR_MAX = 16
+_RUNTIME_FLOOR_MAX = 19
 
 #: Legs that sit on the mechanical haiku type for a named reason; every other such leg is refused.
 #: `split` relays a verbatim printf chain plus one op, a multi-command prompt op-relay does not carry.
-_JUDGMENT_ON_MECHANICAL_TYPE: frozenset[Key] = frozenset({("grind", "triage"), ("grind", "split")})
+#: `gate-held-wait` is a timed shell wait and `scope-admit` one add-task command plus a refusal read; neither is a floor op-wrapper.
+_JUDGMENT_ON_MECHANICAL_TYPE: frozenset[Key] = frozenset(
+    {("grind", "triage"), ("grind", "split"), ("ask", "gate-held-wait"), ("ask", "scope-admit")}
+)
 _OP_RELAY_TYPE = "coordinator:op-relay"
-_MECHANICAL_TYPES, _MECHANICAL_MODEL = frozenset({"general-purpose", _OP_RELAY_TYPE}), "haiku"
-_MECHANICAL_TYPE = "general-purpose"
+_MECHANICAL_TYPES, _MECHANICAL_MODEL = frozenset({"general-purpose", "coordinator:executor", _OP_RELAY_TYPE}), "haiku"
+_MECHANICAL_TYPE = "coordinator:executor"
 
 #: Floor legs whose whole prompt is one shell command and a relay; each must emit the Bash-only op-relay type.
 #: Every other floor leg stays put for a named reason: the commit guard admits only the commit agent (commit
@@ -79,11 +87,14 @@ _OP_ONLY_FLOOR: frozenset[Key] = frozenset(
     {
         ("ask", "blitz-stage-read"),
         ("ask", "already-delivered-close"),
-        ("ask", "late-rows-read"),
         ("ask", "chain-emit"),
         ("ask", "chain-abandon"),
         ("ask", "seam-fix"),
         ("ask", "frozen-waves"),
+        ("ask", _WAVE_OP_RELAY),
+        ("emit", _WAVE_OP_RELAY),
+        ("grind", _WAVE_OP_RELAY),
+        ("review", _WAVE_OP_RELAY),
     }
 )
 
@@ -135,7 +146,7 @@ def _ask_scripts(repo: Path) -> list[str]:
     ]
     from coordinator_core.ops.dispatch_emit.tests.test_ask_compose import _JUDGE_KW
 
-    scripts += [_ask(**_JUDGE_KW), _ask(in_run_commit=True, **_JUDGE_KW)]
+    scripts += [_ask(**_JUDGE_KW), _ask(in_run_commit=True, **_JUDGE_KW), _ask(**_op_only_roster())]
     for arm in _ARM_SIZING:
         rel = _put_sizing(repo, arm)
         scripts.append(_ask(repo_root=repo.as_posix(), prompt=None, sizing_rel=rel))
@@ -206,6 +217,7 @@ def _emit_scripts(*, golden: bool = True) -> list[str]:
             plan_path="docs/plans/p.md", predispatch=True, review_specs=_review_spec_for(), **REVIEW_KW,
         ),
         emit.compose_script(waves, name="wf", description="d", chatty=True, **REVIEW_KW),
+        emit.compose_script(waves, name="wf", description="d", **_op_only_roster()),
         emit.compose_script(
             [[_wave_row("C1", ["a.py"])], [_wave_row("C2", ["b.py"], ["C1"])]], name="wf", description="d",
             plan_path="docs/plans/p.md", run_base_sha="a" * 40, seam=emit.SeamInputs({}, False), **REVIEW_KW,
@@ -225,9 +237,9 @@ def _grind_scripts() -> list[str]:
         gc.compose_grind_script(
             manifest, profile, gp.resolve_appetite(profile, "standard"),
             run_dir=Path("state/queue-grind/fixture/run-1"), appetite="standard", agent_type_host=None,
-            queue_dirs=["state/bug-backlog"], stage_models=None, targeted_runner=targeted, **REVIEW_KW,
+            queue_dirs=["state/bug-backlog"], stage_models=None, targeted_runner=targeted, **roster,
         )
-        for targeted in (False, True)
+        for targeted, roster in ((False, REVIEW_KW), (True, REVIEW_KW), (False, _op_only_roster()))
     ]
 
 
@@ -240,14 +252,27 @@ def _review_block(fragment: dict, schemas: dict) -> str:
     return "\n".join(block for _, block in phases)
 
 
+def _op_only_roster() -> dict:
+    """REVIEW_KW for a roster whose only whole-diff review-wave entry is the `dispatch.test_leg` op."""
+    from coordinator_core.ops.review_mint.tests.test_execute_review import _STAGE_SCHEMAS, _v5_fragment
+
+    fragment = _v5_fragment()
+    fragment["execute_review"]["stages"][1]["agents"] = [
+        {"op": "dispatch.test_leg", "per": "whole-diff", "applies": "none", "schema": "whole-diff-review-result"},
+    ]
+    return {"review_roster_fragment": fragment, "review_stage_schemas": _STAGE_SCHEMAS}
+
+
 def _review_scripts() -> dict[str, list[str]]:
     from coordinator_core.ops.review_mint.tests.test_execute_review import _STAGE_SCHEMAS, _v5_fragment
 
     fragment, schemas = REVIEW_KW["review_roster_fragment"], REVIEW_KW["review_stage_schemas"]
+    op_only = _op_only_roster()
     return {
         "review": [
             _review_block(fragment, schemas),
             _review_block(_v5_fragment(), _STAGE_SCHEMAS),
+            _review_block(op_only["review_roster_fragment"], op_only["review_stage_schemas"]),
         ],
     }
 
@@ -546,8 +571,8 @@ _ASK_AUTHORING_LEGS: frozenset[str] = frozenset(
     {
         "size", "size-retry", "size-reword", "accept", "apply-rulings", "footprint", "plan", "plan-review", "plan-revise", "plan-patch",
         "plan-prep-repair", "pull-split", "xl-exit", "work:", "halt-fix", "ledger-fix:", "ledger-late",
-        "ledger-replan", "ledger-remaining", "ledger-recovery-record", "ledger-reverify", "remnant-complete",
-        "remnant-record", "remnant-reverify", "verify", "review:coordinator:code-reviewer",
+        "ledger-replan", "writes-replan", "ledger-remaining", "ledger-fixer", "ledger-recovery-record", "ledger-reverify", "remnant-complete",
+        "remnant-record", "remnant-rejudge", "remnant-reverify", "verify", "status-reask:", "review:coordinator:code-reviewer",
         "review:coordinator:integrator",
     }
 )

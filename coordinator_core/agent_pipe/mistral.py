@@ -1,7 +1,7 @@
 """agent_pipe.mistral -- Adapter for headless Mistral Vibe (`vibe -p ... --output streaming`) sessions.
 
-Every entry (spawn and resume) is `vibe -p <text> --output streaming --auto-approve`
-(resume adds `--resume <sessionId>` first). Verified against vibe 3.1.5: `--output streaming`
+Spawn pins model and thinking for the role. Spawn and resume use `--output streaming --auto-approve`.
+Resume includes `--resume <sessionId>`. Verified against vibe 3.1.5: `--output streaming`
 emits newline-delimited JSON, one session-entry object per line; assistant replies are
 `{"type": "message", "role": "assistant", "sessionId": "<uuid>", "content": [{"type": "text", "text": ...}]}`.
 (`--output json` pretty-prints the whole run as one array spanning many lines, which the
@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from typing import Optional
 
-from coordinator_core.agent_pipe.contract import KIND_MISTRAL
+from coordinator_core.agent_pipe.model_tiers import effort_for_role, model_for_agent
 
 _HEADLESS_FLAGS = ("--output", "streaming", "--auto-approve")
 
@@ -20,14 +20,22 @@ _HEADLESS_FLAGS = ("--output", "streaming", "--auto-approve")
 class MistralAdapter:
     """Adapter for `vibe`. `parse_line` is stateless: the sessionId rides on every entry."""
 
+    def __init__(self, *, role: str = "executor", model: str | None = None) -> None:
+        """Select the launch role and optionally override its model."""
+        self._role = role
+        self._model = model
+
     def spawn_argv(self, prompt: str, conversation: Optional[str] = None) -> list[str]:
-        """`vibe -p <prompt> --output streaming --auto-approve`; a given `conversation` resumes it instead."""
+        """Start a headless Vibe conversation or resume the given conversation."""
         if conversation:
             return self.resume_argv(conversation, prompt)
-        return ["vibe", "-p", prompt, *_HEADLESS_FLAGS]
+        model = self._model if self._model is not None else model_for_agent("mistral", self._role)
+        effort = effort_for_role("mistral", self._role)
+        return ["vibe", "-p", prompt, *_HEADLESS_FLAGS, "--model", model, "--thinking", effort]
 
     def resume_argv(self, conversation: str, text: str) -> list[str]:
-        """`vibe --resume <sessionId> -p <text> --output streaming --auto-approve`."""
+        """Send text to an existing headless Vibe conversation."""
+        # Vibe restores the session settings and rejects --model and --thinking on resume.
         return ["vibe", "--resume", conversation, "-p", text, *_HEADLESS_FLAGS]
 
     def parse_line(self, line: str) -> Optional[tuple[str, str]]:

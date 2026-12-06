@@ -112,6 +112,55 @@ def test_completed_row_writes_inherit_with_lowest_precedence(tmp_path):
     }
 
 
+def test_kept_and_evicted_paths_inherit_after_withheld_and_before_reviewer_applied(tmp_path):
+    from coordinator_core.ops.dispatch_emit.refire_inherited_scope import (
+        ORIGIN_PREDECESSOR_EVICTED,
+        ORIGIN_PREDECESSOR_KEPT,
+    )
+
+    _halt(tmp_path, {"w.py": "r"})
+    d = tmp_path / "state" / "warp" / RUN
+    (d / "kept.json").write_text(
+        json.dumps({"chunks": {"C1": {"paths": {"w.py": "a" * 40, "k.py": "b" * 40}}}, "plan_gate": None, "post_checkpoint": {}}),
+        encoding="utf-8",
+    )
+    (d / "evicted.json").write_text(
+        json.dumps({"k.py": {"blob": "c" * 40, "head": "c" * 40}, "e.py": {"blob": "d" * 40, "head": "d" * 40}}),
+        encoding="utf-8",
+    )
+    side = _review_sidecar(tmp_path, [{"verified": True, "file": "e.py", "before": "a", "after": "b"}])
+    _outcome(tmp_path, {"fixes": 1, "wave_sidecar_paths": [side]})
+    assert inherited_scope(tmp_path, {"run_id": RUN}) == {
+        "w.py": ORIGIN_PREDECESSOR_WITHHELD,
+        "k.py": ORIGIN_PREDECESSOR_KEPT,
+        "e.py": ORIGIN_PREDECESSOR_EVICTED,
+    }
+
+
+def test_a_record_with_no_kept_or_evicted_file_adds_no_origin(tmp_path, capsys):
+    _halt(tmp_path, {})
+    assert inherited_scope(tmp_path, {"run_id": RUN}) == {}
+    assert capsys.readouterr().err == ""
+
+
+def test_an_unparsable_kept_or_evicted_record_inherits_nothing_and_is_named_in_an_advisory(tmp_path, capsys):
+    _halt(tmp_path, {})
+    d = tmp_path / "state" / "warp" / RUN
+    (d / "kept.json").write_text("{not json", encoding="utf-8")
+    (d / "evicted.json").write_text("[1, 2]", encoding="utf-8")
+    assert inherited_scope(tmp_path, {"run_id": RUN}) == {}
+    err = capsys.readouterr().err
+    assert str(d / "kept.json") in err and str(d / "evicted.json") in err and "advisory" in err
+
+
+def test_a_parsable_record_prints_no_advisory(tmp_path, capsys):
+    _halt(tmp_path, {})
+    d = tmp_path / "state" / "warp" / RUN
+    (d / "evicted.json").write_text(json.dumps({"e.py": {"blob": "d" * 40, "head": "d" * 40}}), encoding="utf-8")
+    assert inherited_scope(tmp_path, {"run_id": RUN}) == {"e.py": "predecessor-evicted"}
+    assert capsys.readouterr().err == ""
+
+
 def test_malformed_manifest_inherits_nothing(tmp_path):
     d = _record(tmp_path)
     (d / "manifest.json").write_text("{not json", encoding="utf-8")
@@ -176,7 +225,7 @@ def test_land_run_refire_lands_a_reviewer_applied_path_through_the_real_reader(r
     out = prod._land(repo, resume_ledger={"run_id": RUN, "sizing": _SIZING})
 
     assert out["committed"] is True, out
-    assert _FIXED in prod._tree(repo)
+    assert _FIXED in prod._tree(repo, out["sha"])
 
 
 def test_land_run_refire_still_withholds_a_non_inherited_footprint_breach(repo, _live, monkeypatch):  # noqa: F811
@@ -195,7 +244,7 @@ def test_land_run_refire_still_withholds_a_non_inherited_footprint_breach(repo, 
 
     out = prod._land(
         repo, resume_ledger={"run_id": RUN, "sizing": _SIZING},
-        ledger_verdict={"items": [{"id": "R1", "status": "met", "wired": True}]},
+        ledger_verdict={"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "fixture"}]},
     )
 
     # An unbacked shipped claim is provenance, not a refusal: the own file lands, the breach stays out.

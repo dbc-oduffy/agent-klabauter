@@ -96,7 +96,7 @@ def _memo(
     distill_fate=None,
 ) -> str:
     """Render a minimal memo file (frontmatter + body) for fixture writes."""
-    lines = ["---", f'title: "{title}"', "from: \"sibling-em\"", "to: \"claude-klabauter-em\""]
+    lines = ["---", f'title: "{title}"', "from: \"sibling-em\"", "to: \"agent-klabauter-em\""]
     if distill_fate is not None:
         lines.append(f"distill_fate: {distill_fate}")
     if decision is not None:
@@ -229,6 +229,14 @@ def test_cross_check_disqualifies_on_dr_id_hit_in_docs_decisions(tmp_path):
         decision_note="DR-401 ownership boundary is now ratified as scoped.",
     )
     assert _already_captured(terms, corpus) is True
+
+
+def test_corpus_tokens_read_agents_md_like_claude_md(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("The DR-620 subsystem is documented here.\n", encoding="utf-8")
+    only_agents = _corpus_tokens_claude_md(tmp_path)
+    (tmp_path / "AGENTS.md").unlink()
+    (tmp_path / "CLAUDE.md").write_text("The DR-620 subsystem is documented here.\n", encoding="utf-8")
+    assert only_agents and only_agents == _corpus_tokens_claude_md(tmp_path)
 
 
 def test_cross_check_disqualifies_on_dr_id_hit_in_claude_md(tmp_path):
@@ -545,13 +553,13 @@ def golden_corpus(tmp_path):
         "m08-dr733-partial-scope-ratified",
         title="DR-733 partial scope carve ratified",
         decision="partial",
-        decision_note="DR-733 scope carve is ratified for the claude-klabauter half; boundary settled.",
+        decision_note="DR-733 scope carve is ratified for the agent-klabauter half; boundary settled.",
     )
     # m09: declined, no boundary keyword -> NOT promoted.
     _write_memo(
         archive_dir,
         "m09-declined-out-of-scope",
-        title="Declined out of claude-klabauter scope",
+        title="Declined out of agent-klabauter scope",
         decision="declined",
         decision_note="Out of scope; forwarded elsewhere for handling.",
     )

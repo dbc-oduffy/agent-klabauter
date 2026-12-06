@@ -134,7 +134,7 @@ def repo(tmp_path) -> _Repo:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "backfill-claim-stamp-test@claude-klabauter.test")
+    _git("config", "user.email", "backfill-claim-stamp-test@agent-klabauter.test")
     _git("config", "user.name", "backfill-claim-stamp Test")
     _git("config", "commit.gpgsign", "false")
     (root / "state" / "handoffs").mkdir(parents=True)

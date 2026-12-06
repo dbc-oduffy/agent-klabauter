@@ -15,7 +15,9 @@ line {"ok", "status", "body"}.
 
 The leg exits, unlinking its endpoint, once its agy session is gone: unimatrix-liveness's
 agy_session_state reads "dead" (presence lock unheld and $AGY_LEG_PARENT_PID, when set, dead; with no
-pid, unheld past the grace after the leg started).
+pid, unheld past the grace after the leg started). A leg with $AGY_LEG_ROUTER_STARTED set exits only
+after it has seen the presence lock held and then released; no pid ever ends a leg on a live conversation.
+A router-started leg whose conversation never holds the lock exits after ROUTER_UNHELD_MAX_SECS.
 
 Usage (agy runs this): nohup python3 unimatrix-agy-leg.py <sock> > unimatrix-agy-leg.out 2>&1 &
 The log path is $AGY_LEG_LOG else <settings home>/unimatrix/agy-legs/<conversation id>.log.
@@ -205,6 +207,8 @@ def enqueue(text) -> str:
     directory = Path(doorbell_dir())
     directory.mkdir(parents=True, exist_ok=True)
     with _delivery()._locked(directory / "publish"):
+        if os.environ.get("AGY_LEG_ROUTER_STARTED"):
+            Path(spool_path()).with_suffix(".wake").touch()  # invariant: survives the leg's record, so claim_spool still drains
         _append({"id": msg_id, "text": text})
         ring(msg_id, text)
     return msg_id
@@ -342,17 +346,53 @@ def _roster():
     return roster
 
 
+_PID_STARTS: dict = {}
+
+
+def _env_pid(name) -> "int | None":
+    """The positive int in the env var `name`, else None."""
+    try:
+        pid = int(os.environ[name])
+    except (KeyError, ValueError):
+        return None
+    return pid if pid > 0 else None
+
+
+def _stamp_pid_starts() -> None:
+    """Stamp the watched pid's process start so a recycled pid reads dead."""
+    pid = _env_pid("AGY_LEG_PARENT_PID")
+    if pid is None:
+        return
+    try:
+        _PID_STARTS["AGY_LEG_PARENT_PID"] = _liveness().proc_start(pid)
+    except OSError:
+        pass
+
+
+_SEEN_HELD = False
+ROUTER_UNHELD_MAX_SECS = 1800
+
+
 def session_gone() -> bool:
     """True when this conversation's agy session is provably dead.
 
-    Reads liveness's agy_session_state: the presence lock, the pid in $AGY_LEG_PARENT_PID when set, and
-    the leg's own start time for the grace. A leg started with no pid exits once the lock stays unheld
-    past the grace."""
+    liveness's agy_session_state reads the presence lock, the pid in $AGY_LEG_PARENT_PID (matched
+    against its stamped start), and the leg's own start time for the grace, so a leg whose
+    conversation is live outlives its spawning parent. A router-started leg ($AGY_LEG_ROUTER_STARTED)
+    has no grace exit: it reads gone only once it has seen the presence lock held and then released.
+    Probes are in-process."""
+    global _SEEN_HELD
+    if os.environ.get("AGY_LEG_ROUTER_STARTED"):
+        if _liveness().agy_presence_held(os.environ.get("ANTIGRAVITY_CONVERSATION_ID")):
+            _SEEN_HELD = True
+            return False
+        return _SEEN_HELD or time.time() - (_STARTED or time.time()) > ROUTER_UNHELD_MAX_SECS
     rec = {"ts": _STARTED or time.time()}
-    try:
-        rec["agy_pid"] = int(os.environ["AGY_LEG_PARENT_PID"])
-    except (KeyError, ValueError):
-        pass
+    parent = _env_pid("AGY_LEG_PARENT_PID")
+    if parent is not None:
+        rec["agy_pid"] = parent
+        if _PID_STARTS.get("AGY_LEG_PARENT_PID"):
+            rec["agy_proc_start"] = _PID_STARTS["AGY_LEG_PARENT_PID"]
     return _liveness().agy_session_state(os.environ.get("ANTIGRAVITY_CONVERSATION_ID"), rec) == "dead"
 
 
@@ -508,9 +548,25 @@ def _bind_unix(sock):
     return srv, _sock_inode(sock)
 
 
+def _gone_detail() -> dict:
+    """Why session_gone read true: the presence lock and the watched agy pid, for the exit line."""
+    detail = {"presence_held": False}
+    parent = _env_pid("AGY_LEG_PARENT_PID")
+    if parent is not None:
+        detail["agy_pid"] = parent
+        detail["agy_pid_alive"] = _liveness().pid_alive(parent)
+    detail["conversation"] = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+    return detail
+
+
+def _log_gone() -> None:
+    log("exit", {"reason": "agy session gone", **_gone_detail()})
+
+
 def main(sock) -> None:
     global _STARTED, _PENDING
     _STARTED = time.time()
+    _stamp_pid_starts()
     _PENDING = pending = not os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
     log("start", {"pid": os.getpid(), "ls_address": os.environ.get("ANTIGRAVITY_LS_ADDRESS"),
                   "conversation": os.environ.get("ANTIGRAVITY_CONVERSATION_ID"),
@@ -527,7 +583,7 @@ def main(sock) -> None:
             stamp_proc_start()
             time.sleep(PARENT_POLL_SECS)
             if session_gone():
-                log("exit", {"reason": "agy parent gone"})
+                _log_gone()
                 return
         return
     srv, sock_ino = _bind_unix(sock)
@@ -539,7 +595,7 @@ def main(sock) -> None:
         except socket.timeout:
             stamp_proc_start()
             if session_gone():
-                log("exit", {"reason": "agy parent gone"})
+                _log_gone()
                 srv.close()
                 if sock_ino is None or _sock_inode(sock) == sock_ino:
                     try:

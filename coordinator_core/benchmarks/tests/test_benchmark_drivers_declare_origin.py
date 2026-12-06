@@ -71,8 +71,8 @@ coordinator/bin/, bin/ and scripts/ that spawns the invoke CLI by a raw route
 Modules going through `coordinator/bin/lib/cc_invoke.py` are the sanctioned
 production route and are out of the set. `PRODUCTION_INVOKE_SPAWNERS` carries
 the adjudicated exemptions, one reason each:
-  - bin/claude-klabauter-doctor-probe.py: health probes; the ping is real production use.
-  - bin/claude-klabauter-commit-anchors.py: commit-anchor tool; production traffic.
+  - bin/agent-klabauter-doctor-probe.py: health probes; the ping is real production use.
+  - bin/agent-klabauter-commit-anchors.py: commit-anchor tool; production traffic.
   - coordinator/bin/survey-consume-gate.py: survey gate; production traffic.
   - coordinator_core/ops/setup_chain_walker.py: setup chain walker; production traffic.
 Every `__main__`-bearing module under benchmarks/ passes the reachability model unchanged.
@@ -412,8 +412,8 @@ def _subject_paths() -> list[pathlib.Path]:
 
 
 PRODUCTION_INVOKE_SPAWNERS: dict[str, str] = {
-    "bin/claude-klabauter-doctor-probe.py": "health probes; the cold ping is real production use, not benchmark traffic.",
-    "bin/claude-klabauter-commit-anchors.py": "commit-anchor tool; its invoke calls are production traffic.",
+    "bin/agent-klabauter-doctor-probe.py": "health probes; the cold ping is real production use, not benchmark traffic.",
+    "bin/agent-klabauter-commit-anchors.py": "commit-anchor tool; its invoke calls are production traffic.",
     "coordinator/bin/survey-consume-gate.py": "survey consume gate; its invoke calls are production traffic.",
     "coordinator_core/ops/setup_chain_walker.py": "setup chain walker; its invoke calls are production traffic.",
 }

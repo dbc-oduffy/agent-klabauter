@@ -1,5 +1,5 @@
 """coordinator_core.write_guards.guard_doctrine_surface_edits — sentinel-gated deny
-on CLAUDE.md and rules edits, advisory on other always-loaded doctrine surfaces and privileged configuration.
+on CLAUDE.md, AGENTS.md (`DOCTRINE_BASENAMES`) and rules edits, advisory on other always-loaded doctrine surfaces and privileged configuration.
 
 An edit to any other protected surface lands. The guard returns `additionalContext`
 naming the review checks the run answers for itself (always-loaded byte
@@ -110,6 +110,7 @@ from coordinator_core.write_guards._gem_doctrine_carve_out import (
     gem_admitted,
 )
 from coordinator_core.write_guards._doctrine_edit_sentinel import (
+    DOCTRINE_BASENAMES,
     admit_advisory,
     deny_reason,
     is_rules_path,
@@ -252,23 +253,32 @@ def _git_root() -> "str | None":
         return None
 
 
-def _home_claude_md() -> "str | None":
+def _home_doctrine_file(name: str) -> "str | None":
     try:
         home = os.path.expanduser("~")
         if not home or home == "~":
             return None
-        return _norm(os.path.join(home, ".claude", "CLAUDE.md"))
+        return _norm(os.path.join(home, ".claude", name))
     except Exception:
         return None
 
 
+def _home_claude_md() -> "str | None":
+    return _home_doctrine_file("CLAUDE.md")
+
+
+def _home_doctrine_files() -> "list[str]":
+    found = (_home_claude_md(), *(_home_doctrine_file(name) for name in DOCTRINE_BASENAMES[1:]))
+    return [path for path in found if path]
+
+
 _CONTENT_ONLY_SURFACES: "tuple[tuple[str, ...], ...]" = (
-    ("global-doctrine", "CLAUDE.md"),
+    *(("global-doctrine", name) for name in DOCTRINE_BASENAMES),
     ("coordinator", "snippets", "em-operating-doctrine.md"),
 )
 
 _PER_REPO_SURFACES: "tuple[tuple[str, ...], ...]" = (
-    ("CLAUDE.md",),
+    *((name,) for name in DOCTRINE_BASENAMES),
     ("coordinator.local.md",),
 )
 
@@ -292,7 +302,7 @@ def _protected_entries(repo_root: "str | None") -> "list[tuple[str, str | None]]
     and `coordinator/snippets/em-operating-doctrine.md` exist ONLY in
     coordinator-content-repo, so composing them against the session's own repo root resolves
     to nonexistent paths while the real DoE files sit outside the protected set
-    (measured 2026-09-17 from a claude-klabauter session).
+    (measured 2026-09-17 from a agent-klabauter session).
 
       - DoE-ONLY surfaces anchor on `_content_root()`, never on the session's
         repo. One clone of coordinator-content-repo serves the whole box.
@@ -311,9 +321,8 @@ def _protected_entries(repo_root: "str | None") -> "list[tuple[str, str | None]]
             seen.add(path)
             entries.append((path, owning_root))
 
-    home_claude_md = _home_claude_md()
-    if home_claude_md:
-        _add(home_claude_md, None)
+    for home_doctrine in _home_doctrine_files():
+        _add(home_doctrine, None)
 
     content_root = _content_root()
     if content_root:
@@ -337,7 +346,7 @@ def _protected_paths(repo_root: "str | None") -> "list[str]":
     return [path for path, _ in _protected_entries(repo_root)]
 
 
-_FOREIGN_ROOT_BASENAMES = ("CLAUDE.md", "coordinator.local.md")
+_FOREIGN_ROOT_BASENAMES = (*DOCTRINE_BASENAMES, "coordinator.local.md")
 
 
 def _foreign_repo_root_surface(target: str) -> "str | None":
@@ -405,7 +414,7 @@ _CHANGELOG_SHAPE_WARNING = (
     "test and the verbatim in the plan or decision record."
 )
 _SUBAGENT_DENY_REASON = (
-    "[doctrine-surface guard] a dispatched agent may not edit CLAUDE.md (PM "
+    "[doctrine-surface guard] a dispatched agent may not edit CLAUDE.md or AGENTS.md (PM "
     "ruling). Alternative: report the needed change to the EM."
 )
 _HEADING_RE = re.compile(r"^\s*#{1,6}\s")
@@ -673,7 +682,7 @@ def _is_first_time_create(tool_name: str, tool_input: Dict[str, Any], target: st
     if tool_name != "Write" or os.path.lexists(target):
         return False
     base = os.path.basename(target)
-    if base == "CLAUDE.md":
+    if base in DOCTRINE_BASENAMES:
         return True
     return base == "coordinator.local.md" and _is_unprivileged_config_edit(
         tool_name, tool_input, target
@@ -937,10 +946,11 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if is_local_config and _is_unprivileged_config_edit(tool_name, tool_input, target):
         return _advisory_envelope(growth) if growth else None
 
-    if basename == "CLAUDE.md" and _caller_is_subagent(payload):
+    is_doctrine_file = basename in DOCTRINE_BASENAMES
+    if is_doctrine_file and _caller_is_subagent(payload):
         return _subagent_deny(payload)
 
-    if basename == "CLAUDE.md" and not sentinel_present(payload.get("cwd") or "", (target,)):
+    if is_doctrine_file and not sentinel_present(payload.get("cwd") or "", (target,)):
         return _doctrine_deny(payload, target)
 
     strong = None
@@ -948,11 +958,11 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         old, new = _edit_texts(tool_name, tool_input, target)
         if _changelog_shaped(old, new):
             strong = _CHANGELOG_SHAPE_WARNING
-        elif basename == "CLAUDE.md":
+        elif is_doctrine_file:
             strong = _STRONGEST_CLAUDE_MD_WARNING
 
     return _advisory_envelope(
-        _admit_advisory(payload, target) if basename == "CLAUDE.md" else None,
+        _admit_advisory(payload, target) if is_doctrine_file else None,
         strong,
         _surface_advisory(target_raw, is_local_config),
         _rot_text(rot),

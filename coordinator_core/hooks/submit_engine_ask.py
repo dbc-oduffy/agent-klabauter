@@ -50,7 +50,9 @@ through a one-child launcher; the hook never composes. The overlap check reads t
 (`live_run_index`), never the warp dirs. Every such read is deadline-bound (`_bounded_call`): a
 stalled disk degrades to the background path and never blocks the run start.
 
-Negative spec: never launches a process except the detached recompose — the harness runs the
+Negative spec: never launches a process except the detached recompose and, for an emitted script
+carrying the research-belt gate, its one headless `workflow.fire` run (`_belt_headless_route`; the call
+is rewritten onto an inert script, never left to run natively beside it) — the harness runs the
 rewritten call. Never edits the emitted script. Never denies a Workflow call that does not name
 the stub.
 """
@@ -67,6 +69,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from coordinator_core.hooks._engine_ask_gates import EXISTING_RUN_KEY
 from coordinator_core.hooks._envelope import deny, no_advisory, payload_of, rewrite_input
 from coordinator_core.hooks.sizing_scout_deny import (
     ARGS_SHAPE,
@@ -91,7 +94,7 @@ from coordinator_core.warp_fire import SUBMIT_WORKFLOW_NAME, is_submit_name
 
 # Every `args` key this hook reads; a key outside it is refused by name. A key read below must be added here.
 _ARGS_KEYS: tuple[str, ...] = (
-    "ask", "asks", "baton", "brief", "brief_file", "chatty", "confirm_split", "context", "cross_repo_approved", "em_context",
+    "after_run", "ask", "asks", "baton", "brief", "brief_file", "chatty", "confirm_split", "context", "cross_repo_approved", "em_context",
     "em_rationale", "em_size", "family", "fresh", "join", "repo", "resume_in_place", "resume_run_id", "route_preference", "sender", "takeover",
     "sizing",
     "source", "stop_after", "supersedes", "writes",
@@ -128,6 +131,87 @@ def _baton_param(tool_input: Mapping[str, Any]) -> tuple[Optional[str], Optional
     if not (isinstance(args, dict) and "asks" in args):
         return None, "baton rides an asks submission: submit `asks: [{ask, source: \"pm\"}]` beside it."
     return value.strip(), None
+
+
+_AFTER_RUN_KINDS = ("run_end", "run_landed", "commit_landed")
+_AFTER_RUN_FIELDS = ("run_id", "kind", "ref", "repo")
+
+
+def _after_run_param(tool_input: Mapping[str, Any], multi_ask: bool) -> tuple[list[dict], Optional[str]]:
+    """(typed blockers, refusal) for the optional `args.after_run`: one object or a list of `{run_id, kind?, repo?}`
+    (kind `run_end` or `run_landed`; `run_id` is a run id or `spool:<id>`) or `{kind: "commit_landed", ref, repo?}`.
+    It rides a single ask or sizing; a set of asks names it per item."""
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
+    args = tool_input.get("args")
+    value = args.get("after_run") if isinstance(args, dict) else None
+    if value is None:
+        return [], None
+    if multi_ask:
+        return [], "after_run rides one ask or sizing; on a set of asks name it on the item: asks[i].after_run."
+    items = value if isinstance(value, list) else [value]
+    if not items:
+        return [], "after_run must name at least one blocker."
+    out: list[dict] = []
+    for i, item in enumerate(items):
+        where = f"after_run[{i}]" if isinstance(value, list) else "after_run"
+        if not isinstance(item, dict):
+            return [], f"{where} must be an object {{run_id, kind?, repo?}} or {{kind: \"commit_landed\", ref, repo?}}."
+        unknown = unknown_keys_refusal(where, item, _AFTER_RUN_FIELDS)
+        if unknown:
+            return [], unknown
+        kind = item.get("kind", "run_end")
+        if kind not in _AFTER_RUN_KINDS:
+            return [], f"{where}.kind {kind!r} is not one of {', '.join(_AFTER_RUN_KINDS)}."
+        if kind == "commit_landed":
+            ref = item.get("ref")
+            problem = blocker_check.commit_ref_problem(ref)
+            if problem or item.get("run_id") is not None:
+                return [], f"{where}: {problem or 'a commit_landed blocker names `ref`, not `run_id`'}."
+        else:
+            ref = item.get("run_id")
+            if not isinstance(ref, str) or not ref.strip() or item.get("ref") is not None:
+                return [], f"{where}.run_id must be a non-empty run id or spool:<id> (a commit is `kind: \"commit_landed\", ref`)."
+            ref = ref.strip()
+        blocker: dict = {"kind": kind, "ref": ref}
+        repo = item.get("repo")
+        if repo is not None:
+            if not isinstance(repo, str) or not os.path.isabs(repo):
+                return [], f"{where}.repo must be an absolute path."
+            blocker["repo"] = repo
+        out.append(blocker)
+    return out, None
+
+
+def _after_run_unknown(root: Path, blockers: Sequence[Mapping[str, Any]]) -> Optional[str]:
+    """Refusal text for the first run blocker that names no run or spool entry of its repo, else None."""
+    from coordinator_core.ask_spool import record
+    from coordinator_core.ops.dispatch_emit import blocker_check
+    from coordinator_core.ops.dispatch_emit.ask_fanout import _run_known
+
+    for blocker in blockers:
+        served = root
+        if blocker.get("repo") is not None:
+            found = blocker_check._served_root(blocker["repo"])
+            if found is None:
+                return f"after_run repo {blocker['repo']!r} is not a directory."
+            served = found
+        if blocker["kind"] == "commit_landed":
+            continue
+        ref = blocker["ref"]
+        if ref.startswith(blocker_check.SPOOL_REF_PREFIX):
+            spool_id = ref[len(blocker_check.SPOOL_REF_PREFIX):]
+            if not blocker_check._SPOOL_ID.fullmatch(spool_id) or not any(
+                os.path.exists(record.entry_path(str(served), spool_id, suffix))
+                for suffix in (
+                    record.PENDING_SUFFIX, record.CLAIMED_SUFFIX, record.MINTED_SUFFIX,
+                    record.WITHDRAWN_SUFFIX, record.LEGACY_WITHDRAWN_SUFFIX,
+                )
+            ):
+                return f"after_run: {ref!r} is not a known spool entry of this repo."
+        elif not _run_known(served, ref):
+            return f"after_run: run {ref!r} is not a known run of this repo."
+    return None
 
 
 def _family_refusal(where: str, value: Any) -> Optional[str]:
@@ -198,6 +282,37 @@ def _resume_run_id(tool_input: Mapping[str, Any]) -> Optional[str]:
     args = tool_input.get("args")
     value = args.get("resume_run_id") if isinstance(args, dict) else None
     return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+_NAMED_RUN_PREFIXES = ("warp-", "ask-")
+
+
+def _named_halt_sizing(root: Path, named_id: str) -> tuple[Optional[str], Optional[str]]:
+    """(sizing_rel, refusal) for an ask-form submit naming `named_id`: the sizing its halt marker records,
+    read once, else a refusal naming the id. A non-prefixed or unsafe id reads no marker. A `resumed` marker
+    passes: the resume route re-halts it when its resumer is dead. Never rebinds the marker."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import STALLED
+
+    if not named_id.startswith(_NAMED_RUN_PREFIXES) or not safe_id(named_id):
+        return None, f"resume_run_id {named_id} is not a warp or ask run id. Next: drop it, or name the halted run."
+    try:
+        rd = record_dir(root, named_id)
+        marker = _bounded_call(("named-halt", str(root), named_id), lambda: halted_run.read_strict_run(rd))
+    except halted_run.UnreadableHaltRecord:
+        return None, f"Run {named_id} has an unreadable halt marker. Next: resume it with its `sizing`."
+    except (OSError, ValueError):
+        return None, f"Run {named_id} has no readable record. Next: drop resume_run_id, or name the halted run."
+    if marker is STALLED:
+        return None, f"The halt-marker read of run {named_id} outran its budget. Next: submit again."
+    if not isinstance(marker, dict) or marker.get("status") not in (halted_run.STATUS_HALTED, halted_run.STATUS_RESUMED):
+        return None, f"Run {named_id} is not halted. Next: drop resume_run_id, or name the halted run."
+    sizing_rel = marker.get("sizing_rel")
+    if not isinstance(sizing_rel, str) or not sizing_rel.strip():
+        return None, f"Run {named_id} records no sizing. Next: resume it with its `sizing`."
+    return sizing_rel.strip(), None
 
 
 def _fresh_flag(tool_input: Mapping[str, Any]) -> bool:
@@ -326,6 +441,21 @@ def _brief_params(tool_input: Mapping[str, Any]) -> tuple[dict, Optional[str]]:
         params["ask_brief"] = with_em_context(params.get("ask_brief"), em_context)
         params[EM_CONTEXT_DIGEST_PARAM] = em_context_digest(em_context)
     return params, None
+
+
+def _record_em_context(root: Path, body: Any, stamped: Optional[str]) -> None:
+    """Records the EM-context body under its stamped digest; a failed write or a digest mismatch is logged and never refuses the submit."""
+    if not stamped or not isinstance(body, str) or not body.strip():
+        return
+    try:
+        from coordinator_core.ops.dispatch_emit import em_context_record
+
+        digest = em_context_record.record(root, body)
+    except OSError as exc:
+        _log_fail_open(f"em_context record write failed: {exc}")
+        return
+    if digest != stamped:
+        _log_fail_open(f"em_context record digest {digest[:12]} != stamped {stamped[:12]}")
 
 
 def _context_items(context: Any, where: str) -> tuple[list[str], Optional[str]]:
@@ -772,7 +902,17 @@ def _caller_budget_s() -> float:
 #: ends earlier (`_EMIT_BUDGET_SHARE`), and the minted-run scan at the answer gets `_SCAN_GRACE_S`.
 _ANSWER_SHARE = 0.85
 _SCAN_GRACE_S = 0.8
+RELEASE_EMIT_WAIT_S = 120.0
+_RELEASE_ANSWER_MARGIN_S = 30.0
 _EMIT_FLOOR_S = 0.25
+
+
+def _in_release() -> bool:
+    """True inside `held.releasing` (the drain minting a held entry, no session waiting). Reads the held module only if loaded."""
+    import sys
+
+    held = sys.modules.get("coordinator_core.ask_spool.held")
+    return held is not None and held.current_release() is not None
 #: The join a launcher token mint gets once the read budget is spent: a healthy mint lands in
 #: milliseconds, a stalled one detaches rather than holding the hook.
 _SPENT_WINDOW_MINT_JOIN_S = 0.1
@@ -804,19 +944,19 @@ def _engine_wait_s() -> float:
     return max(0.0, waited)
 
 
-def _own_run_ids(call: Optional[dict], root: Path, session: Optional[str] = None) -> set:
-    """The run ids this call may name as its own, found by key: those it reported minting, plus those a live
-    run-token record attributes to its session (`session`, else the call's). Never lists `state/warp`.
-    Trap: every session on the box mints under the same `state/warp`, so a run that appeared in the window
-    is a peer's until its record says otherwise; naming one starts it here."""
+def _own_run_ids(call: Optional[dict], gate: Any = None) -> set:
+    """The run ids this call may name as its own: those it reported minting plus those its emit gates
+    committed (`gate`, the emit now running, joins the call's own). Never lists `state/warp`.
+    Trap: a session match is not ownership. Two submissions of one session run side by side and mint under
+    the same `state/warp`, so a run the other published is a peer's; naming one starts it here."""
     from coordinator_core.ops._path_guard import safe_id
 
     ids = set(call["minted"]) if call else set()
-    session = session or (call.get("session") if call else None)
-    if session:
-        from coordinator_core.ops.dispatch_emit.run_token import live_records
-
-        ids.update(r["run_id"] for r in live_records(root) if r.get("session_id") == session)
+    gates = [g for g in ((call.get("gate"), *call.get("gates", ())) if call else ()) if g is not None]
+    if gate is not None:
+        gates.append(gate)
+    for g in gates:
+        ids.update(g.published_ids())
     return {i for i in ids if safe_id(i)}
 
 
@@ -825,6 +965,8 @@ def _emit_join_s() -> float:
     before the emit shortens it (never below `_EMIT_FLOOR_S`)."""
     import time
 
+    if _in_release():
+        return RELEASE_EMIT_WAIT_S
     full = _caller_budget_s() * _EMIT_BUDGET_SHARE
     call = _CALL.get()
     if call is None:
@@ -861,15 +1003,18 @@ def _retire_spooled_twins(call: dict, run_id: str) -> None:
         return
     try:
         from coordinator_core.ask_spool import record
+        from coordinator_core.hooks._engine_ask_gates import QUEUE_FIRE_KEY
 
+        qf = payload.get(QUEUE_FIRE_KEY)
+        issued = qf.get("issued_deadline") if isinstance(qf, Mapping) else None
         for root in list(call["roots"]):
-            record.supersede_pending(str(root), dict(payload), run_id)
+            record.supersede_pending(str(root), dict(payload), run_id, issued_deadline=issued)
     except Exception:  # noqa: BLE001 - a spool read/rename error must not fail the submit
         pass
 
 
 def _minted_since_start(call: dict) -> Optional[list]:
-    """Runs this call minted: those it reported plus any run its session's token records name whose run dir
+    """Runs this call minted: those it reported plus any run its own gates published whose run dir
     under its roots was staged since it began. Reads only those runs' own paths, never a `state/warp` listing.
     None when the read stalled past `_SCAN_GRACE_S`."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_STAGE_FILE
@@ -877,12 +1022,12 @@ def _minted_since_start(call: dict) -> Optional[list]:
     found: list = list(call["minted"])
 
     def scan() -> None:
+        try:
+            own = _own_run_ids(call)
+        except OSError:
+            return
         for root in list(call["roots"]):
-            try:
-                ids = sorted(_own_run_ids(call, root).difference(found))
-            except OSError:
-                continue
-            for run_id in ids:
+            for run_id in sorted(own.difference(found)):
                 try:
                     if os.stat(os.path.join(root, RECORD_DIR_ROOT, run_id, RUN_STAGE_FILE)).st_mtime >= call["wall0"] - 1.0:
                         found.append(run_id)
@@ -986,6 +1131,8 @@ def _answer_overran(call: dict) -> dict:
             f"{'raised' if state == 'raised' else 'stalled'}, so the run may not start. "
             f"Check the run state before re-submitting: a second submit may start a second run. {_minted_remedy([premint[2]])}"
         )
+    if _in_release():
+        return _refuse("The submission outran the hook budget before any run was minted; nothing was taken. Re-submit once.")
     state, spooled = _write_leg(
         "ask spool", lambda: _spool_envelope(call.get("payload"), roots[0] if roots else None, "reach-budget-no-run"),
         join_s=_ENVELOPE_GRACE_S,
@@ -1052,23 +1199,19 @@ def _cancel_call_gates(call: dict) -> str:
 
 
 def _token_run_ids_since(call: dict, deadline: float) -> list:
-    """Run ids whose token record this call published under its roots (a sessionless call owns sessionless records); [] on a stalled read."""
+    """Run ids whose live token record this call itself published (`_own_run_ids`) under its roots; [] on a stalled read."""
     from coordinator_core.ops.dispatch_emit.run_token import live_records
 
-    session = call.get("session")
-
     def read() -> list:
+        own = _own_run_ids(call)
         ids: list = []
         for root in list(call["roots"]):
             for record in live_records(root):
                 try:
                     if (
-                        float(record.get("minted_at") or 0) >= call["wall0"] - 1.0
+                        record["run_id"] in own
+                        and float(record.get("minted_at") or 0) >= call["wall0"] - 1.0
                         and record["run_id"] not in ids
-                        and (
-                            record["run_id"] in call["minted"]
-                            or (record.get("session_id") == session if session else not record.get("session_id"))
-                        )
                     ):
                         ids.append(record["run_id"])
                 except (TypeError, ValueError):
@@ -1186,6 +1329,24 @@ def _direct_start(root: Path, run_id: str, deadline: float) -> Optional[dict]:
     )
 
 
+def _release_start(root: Path, ids: Sequence[str]) -> Optional[dict]:
+    """Inside `held.releasing`: the allow onto the lone minted run's own script and fire_args, else None (no wrapper
+    script is written: the drain fires the run itself)."""
+    if len(ids) != 1:
+        return None
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    reply = minted_run.start_args(root, ids[0], wait=False)
+    if not (isinstance(reply, dict) and reply.get("ok") and reply.get("script_path")):
+        return None
+    new_input: dict = {"scriptPath": str(reply["script_path"])}
+    if reply.get("fire_args"):
+        new_input["args"] = reply["fire_args"]
+    return _allow_rewrite(
+        new_input, f"Submitted to the engine as run {ids[0]}.", f"Engine submission: run {ids[0]} minted for a released ask."
+    )
+
+
 def _note_entries(call: Optional[dict], asks: Sequence[Mapping[str, Any]], ready: Sequence[Any]) -> None:
     """Records on `call` which asks entry each ready fan-out run serves, so an overrun can name the entries
     no run was minted for. Matched by the fan-out's own label rule; nothing is recorded for a label that matches no entry or more than one."""
@@ -1255,6 +1416,10 @@ def _minted_start_envelope(
     tail = _unminted_tail(call if call is not None else _CALL.get(), ids)
     if root is None or not ids:
         return _refuse(f"The submission outran the hook budget after minting a run. {_minted_remedy(ids)}{tail}")
+    if _in_release():
+        return _release_start(root, ids) or _refuse(
+            f"The engine minted run {', '.join(ids)} for a released ask but could not name its script. {_minted_remedy(ids)}"
+        )
     import time
 
     if len(ids) == 1:
@@ -1276,12 +1441,25 @@ def _minted_start_envelope(
         {"scriptPath": str(script)},
         f"Submitted to the engine as run {', '.join(ids)}: its emit outran the hook budget after minting it, so a script "
         f"starts it in the background through {_MINTED_OP}. Its completion notification is your one wake. "
-        "Do not re-submit. Do not poll or verify this run meanwhile; unrelated work proceeds.",
+        "Do not re-submit. Do not poll or verify this run meanwhile; unrelated work proceeds. "
+        "A run that holds its own stage reader cannot run below that script: the script then returns start_handoff "
+        "with script_path and fire_args, and the one call that starts it is Workflow({scriptPath: script_path, "
+        "args: fire_args}), fire_args passed whole.",
         f"Engine submission: minted run {', '.join(ids)}, deferred start {script.name}.",
     ), tail)
 
 
-def _runner_less_run(root: Path, sizing_rel: str, live: Optional[str]) -> Optional[str]:
+def _sizing_cause(rel: str, by_run_id: Optional[str]) -> dict:
+    """The `retired_cause` of a supersede matched on the exact normalized `sizing_rel`."""
+    cause = {"matching_key": f"sizing_rel:{rel}"}
+    if by_run_id:
+        cause["by_run_id"] = by_run_id
+    return cause
+
+
+def _runner_less_run(
+    root: Path, sizing_rel: str, live: Optional[str], by_run_id: Optional[str] = None
+) -> Optional[str]:
     """The run for `sizing_rel` that was minted, joined no launch past `warp_live.MINTED_RUNNER_GRACE_SECONDS`
     and so has no runner: `live` itself when it proves none, else a token-held run of that sizing. Resumable
     through `_MINTED_OP`, never "already working". A token of the sizing whose run dir is absent (a dead
@@ -1305,11 +1483,48 @@ def _runner_less_run(root: Path, sizing_rel: str, live: Optional[str]) -> Option
             if not os.path.isdir(os.path.join(root, RECORD_DIR_ROOT, run_id)):
                 minted_at = record.get("minted_at")
                 if isinstance(minted_at, (int, float)) and time.time() - minted_at > warp_live.MINTED_RUNNER_GRACE_SECONDS:
-                    run_token.consume(root, run_id)
+                    run_token.consume(root, run_id, retired_cause=_sizing_cause(rel, by_run_id))
                 continue
             if warp_live.runner_unproven(root, run_id):
                 return run_id
     return None
+
+
+def _minted_halt_sizing_changed(root: Path, rd: Path, run_id: str, sizing_rel: str) -> bool:
+    """True when the halted run `run_id` never left stage minted and its sizing's register no longer carries
+    the rows it was built from: its stored script and requirements are the old rows, so the refire retires it."""
+    from coordinator_core.ops.dispatch_emit import minted_run, requirements_ledger as rl
+
+    try:
+        return minted_run._never_staged(rd) and bool(rl.register_drift(root, run_id, sizing_rel))
+    except (OSError, ValueError, rl.LedgerRefused):
+        return False
+
+
+def _retire_changed_sizing_run(
+    root: Path, sizing_rel: str, run_id: str, by_run_id: Optional[str] = None
+) -> str:
+    """The advisory naming `run_id` when its sizing's register no longer carries the rows the run was built
+    from, after releasing its token so the emit mints a run from the current sizing; "" when unchanged or
+    unreadable. Only a run still at stage minted is asked: a halted or executing run is never retired here."""
+    from coordinator_core.ops.dispatch_emit import minted_run, requirements_ledger as rl, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        if not minted_run._never_staged(record_dir(root, run_id)):
+            return ""
+        drift = rl.register_drift(root, run_id, sizing_rel)
+        if drift:
+            rel = run_token.normalize_sizing_rel(root, sizing_rel) or sizing_rel
+            run_token.consume(root, run_id, retired_cause=_sizing_cause(rel, by_run_id))
+    except (OSError, ValueError, rl.LedgerRefused):
+        return ""
+    if not drift:
+        return ""
+    return (
+        f" Run {run_id} was minted before the register of {sizing_rel} changed (rows {', '.join(drift)}); "
+        "it was not started, and this run is built from the current sizing."
+    )
 
 
 def _run_dirs(root: Path, ids: Sequence[str]) -> set:
@@ -1341,24 +1556,6 @@ def _emit_gate(call: Optional[dict]) -> Any:
     return gate
 
 
-def _session_tokens_since(root: Path, session: Optional[str], since: float) -> list:
-    """Run ids whose token record `session` minted at or after `since`; [] with no session or on a stalled read."""
-    import time
-
-    from coordinator_core.ops.dispatch_emit.run_token import live_records
-
-    if not session:
-        return []
-
-    def read() -> list:
-        return sorted(
-            r["run_id"] for r in live_records(root)
-            if r.get("session_id") == session and float(r.get("minted_at") or 0) >= since - 1.0
-        )
-
-    return _quick(read, time.monotonic() + _SCAN_GRACE_S) or []
-
-
 def _emit_within_budget(
     emit: EmitFn, params: dict, root: Path, budget_s: Optional[float] = None, scan: bool = True
 ) -> dict:
@@ -1370,18 +1567,14 @@ def _emit_within_budget(
     the write gate alone reports."""
     from coordinator_core.ops.dispatch_emit import run_token
 
-    import time
-
     call = _CALL.get()
     gate = _emit_gate(call)
-    session = params.get("session_id") or None
 
     def appeared() -> list:
         """Runs this call owns whose run dir stands now and did not before the emit began."""
-        return sorted(_run_dirs(root, _own_run_ids(call, root, session)) - before)
+        return sorted(_run_dirs(root, _own_run_ids(call, gate)) - before)
 
-    before = _run_dirs(root, _own_run_ids(call, root, session)) if scan else set()
-    wall0 = time.time()
+    before = _run_dirs(root, _own_run_ids(call, gate)) if scan else set()
     box: dict = {}
 
     def work() -> None:
@@ -1401,9 +1594,15 @@ def _emit_within_budget(
         run_token.WRITE_GATE.set(gate)
         work()
 
+    from coordinator_core.ops.workflow_fire.issued_deadline import DeadlineRefused, current_issued_deadline
+
+    bound = current_issued_deadline()
+    join_s = _emit_join_s() if budget_s is None else budget_s
+    if bound is not None:
+        join_s = min(join_s, bound.remaining_s())
     thread = threading.Thread(target=_in_scope(gated), daemon=True)
     thread.start()
-    thread.join(_emit_join_s() if budget_s is None else budget_s)
+    thread.join(join_s)
     if thread.is_alive():
         minted = appeared() if scan else []
         if minted:
@@ -1416,12 +1615,14 @@ def _emit_within_budget(
             )
         # The cancel keeps the abandoned thread from publishing its record after this answer.
         cancelled_in = gate.cancel()
+        if bound is not None and cancelled_in != "committed":
+            bound.remaining_ns()
         if cancelled_in == "writing":
             raise _EmitOverran(_STALLED_RECORD_WRITE, stalled=True)
         if cancelled_in == "committed":  # the record published between the scan above and the cancel
             late = appeared() if scan else []
             if scan and not late:  # the emit writes its token before its run dir: the token alone names the run
-                late = _session_tokens_since(root, session or (call or {}).get("session"), wall0)
+                late = sorted(gate.published_ids())
             if late:
                 raise _EmitOverran(
                     f"The submission outran the hook budget after minting run {', '.join(late)}. Do not re-submit: "
@@ -1499,7 +1700,7 @@ def _spool_envelope(payload: Any, root: Optional[Path], reason: str) -> Optional
 
     from coordinator_core.ask_spool import record
 
-    if not isinstance(payload, Mapping):
+    if not isinstance(payload, Mapping) or _in_release():
         return None
     if root is None:
         root = _repo_root(None, dict(payload))
@@ -1520,17 +1721,122 @@ def _spool_envelope(payload: Any, root: Optional[Path], reason: str) -> Optional
             )
     except (OSError, ValueError):
         return None
+    return _spool_reply(root, spool_id, _spooled_text(spool_id), f"Engine submission: SPOOLED as {spool_id}.")
+
+
+def _spool_reply(root: Path, spool_id: str, text: str, reason: str) -> dict:
+    """The allow envelope rewriting the call onto a no-op script that answers `text` for spool entry `spool_id`."""
+    import json
+
     script = root / "scratch" / "warp" / f"spooled-{spool_id}.workflow.mjs"
-    text = _spooled_text(spool_id)
     try:
         _write_receipted_script(script, _SPOOLED_JS.replace("__SPOOL_ID__", json.dumps(spool_id)))
     except OSError:
         return _refuse(text)
-    return _allow_rewrite(
-        {"scriptPath": str(script)},
-        text,
-        f"Engine submission: SPOOLED as {spool_id}.",
+    return _allow_rewrite({"scriptPath": str(script)}, text, reason)
+
+
+def _blocker_labels(blockers: Sequence[Mapping[str, Any]]) -> str:
+    return ", ".join(
+        b["ref"] if b.get("kind") in ("run_end", "run_landed") else f"{b['kind']} {b['ref']}" for b in blockers
     )
+
+
+def _queued_text(spool_id: str, blockers: Sequence[Mapping[str, Any]]) -> str:
+    return (
+        f"QUEUED as {spool_id} behind {_blocker_labels(blockers)}: it fires itself when they clear. Do not resubmit. "
+        + _WITHDRAW_HINT.format(spool_id=spool_id)
+    )
+
+
+def _release_header(context: Any) -> dict:
+    """The header of the entry the drain is minting (`held.releasing`), claimed or pending; empty when unreadable."""
+    from coordinator_core.ask_spool import record
+
+    for suffix in (record.CLAIMED_SUFFIX, record.PENDING_SUFFIX):
+        try:
+            return record.read_entry(record.entry_path(context.repo_root, context.spool_id, suffix))[0]
+        except (OSError, ValueError):
+            continue
+    return {}
+
+
+def _queue_behind(
+    root: Path, payload: Mapping[str, Any], after_run: Sequence[Mapping[str, Any]], hits: Mapping[str, Any]
+) -> Optional[dict]:
+    """Hold this submission in the ask spool behind its `after_run` blockers and the `run_end` of every live write
+    overlap, and answer QUEUED; None when nothing blocks it.
+
+    Inside `held.releasing` (the drain minting an entry) the entry is not written again: `held.rehold` names the
+    blockers and the answer is a deny the drain reads. A header the drain already released skips `after_run`."""
+    from coordinator_core.ask_spool import held
+    from coordinator_core.hooks._engine_ask_gates import HELD_RELEASED_KEY, QUEUE_FIRE_KEY, QUEUED_KEY
+
+    context = held.current_release()
+    after = [] if context is not None and _release_header(context).get(HELD_RELEASED_KEY) else list(after_run)
+    blockers = [dict(b) for b in after] + [{"kind": "run_end", "ref": rid} for rid in sorted(hits)]
+    if not blockers:
+        return None
+    unknown = _after_run_unknown(root, after)
+    if unknown:
+        return _refuse(unknown)
+    policy = "surface" if after else "proceed"
+    if context is not None:
+        held.rehold(blockers, on_blocker_dead=policy)
+        return deny("PreToolUse", _queued_text(context.spool_id, blockers))
+    fire = payload.get(QUEUE_FIRE_KEY)
+    spec = None
+    principal = None
+    if isinstance(fire, Mapping):
+        spec = {k: v for k, v in fire.items() if v is not None and k != "headless_runner"}
+        if spec.get("start", True):
+            from coordinator_core.ops.workflow_fire.authority import require_queue_authority
+
+            try:
+                principal = require_queue_authority(payload.get("cwd"), payload.get("session_id"))
+            except ValueError as exc:
+                return deny("PreToolUse", f"Cannot queue behind {_blocker_labels(blockers)}: {exc} Nothing was queued.")
+            spec["principal"] = {
+                "session_id": principal.session_id, "role": principal.role, "grant_verified": principal.grant_verified,
+            }
+    held_payload = {k: v for k, v in payload.items() if k != QUEUE_FIRE_KEY}
+    tool_use_id = payload.get("tool_use_id")
+    issued: list = []
+
+    def grant(stored: bytes) -> str:
+        import hashlib
+
+        from coordinator_core.ops.workflow_fire import queue_grant
+
+        token = queue_grant.issue(principal, hashlib.sha256(stored).hexdigest(), spec, repo_root=str(root))
+        issued.append(token)
+        return token
+
+    try:
+        spool_id = held.hold(
+            root, held_payload, blockers,
+            session_id=payload.get("session_id") if isinstance(payload.get("session_id"), str) else "",
+            tool_use_id=tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None,
+            on_blocker_dead=policy, fire=spec, grant=grant if principal is not None else None, reason="held",
+        )
+    except (OSError, ValueError) as exc:
+        if issued:
+            from coordinator_core.ops.workflow_fire import queue_grant
+
+            for token in issued:
+                queue_grant.revoke(token)
+        return deny(
+            "PreToolUse",
+            f"Cannot queue behind {_blocker_labels(blockers)}: {type(exc).__name__}: {exc}. "
+            f"Resubmit when {_blocker_labels(blockers)} ends.",
+        )
+    envelope = _spool_reply(
+        root, spool_id, _queued_text(spool_id, blockers), f"Engine submission: QUEUED as {spool_id}."
+    )
+    hso = envelope.get("hookSpecificOutput")
+    if isinstance(hso, dict) and hso.get("permissionDecision") == "allow":
+        hso[QUEUED_KEY] = {"spool_id": spool_id, "blockers": blockers}
+    return envelope
 
 
 def _write_deferred_script(root: Path, params: dict) -> Path:
@@ -1802,9 +2108,29 @@ def _write_ask_holder_pointer(root: Path, ask: str, run_id: str, brief: Optional
         pass  # no pointer: a refire of this ask mints beside the run until its own emit joins
 
 
+def _reader_holder_start(root: Path, run_id: str) -> Optional[dict]:
+    """The `_direct_start` rewrite for `run_id` when its run script is already on disk and holds its own stage
+    reader, else None. One stat decides a run with no script, so a fresh premint reads nothing more."""
+    import time
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    if not os.path.isfile(os.path.join(root, RUN_DIR_ROOT, f"{run_id}.workflow.mjs")):
+        return None
+    deadline = time.monotonic() + _ENVELOPE_GRACE_S / 2
+    if not _quick(lambda: _reader_holding_runs(root, [run_id]), deadline):
+        return None
+    return _direct_start(root, run_id, deadline)
+
+
 def _premint_deferred_envelope(root: Path, params: dict, run_id: str) -> dict:
     """The allow answer for a raw ask whose run id is minted: the emit (prompts, script, receipt) and the
-    run both start from a written script, so no bulk read or write precedes the answer."""
+    run both start from a written script, so no bulk read or write precedes the answer. A run whose script
+    already holds its own `workflow()` reader starts here through `_direct_start`, never through a script
+    that hands it back."""
+    started = _reader_holder_start(root, run_id)
+    if started is not None:
+        return started
     deferred = {**params, "preminted_run_id": run_id}
     try:
         script = _write_deferred_script(root, deferred)
@@ -2228,14 +2554,35 @@ def _release_call(run_id: str) -> str:
     return release_remedy([run_id])
 
 
+def _reviewed_slice_sizing(root: Path, run_id: str) -> Optional[str]:
+    """The slice sizing of fan-out run `run_id` when that sizing carries a reviewed `plan:` edge, else None.
+
+    Reads the run's tracked parent copy and the sizing file; any read failure answers None."""
+    import json
+
+    from coordinator_core.ops.dispatch_emit.ask_fanout_contract import ParentRecord, run_parent_copy_rel
+
+    try:
+        copy = ParentRecord.from_json(json.loads((root / run_parent_copy_rel(run_id)).read_text(encoding="utf-8")))
+        mine = next((r for r in copy.runs if r.run_id == run_id), None)
+        sizing = mine.slice_sizing if mine else None
+        if not sizing or not (root / sizing).is_file():
+            return None
+        doc = _load_sizing_doc(root, sizing)
+    except (OSError, ValueError, KeyError, TypeError, _SizingStalled):
+        return None
+    edge = doc.get("plan")
+    return sizing if isinstance(edge, str) and edge.strip() else None
+
+
 def _slice_deny(root: Path, marker: tuple[str, str]) -> Optional[str]:
     """Why a slice sizing may not start now: an unlanded `after` predecessor."""
     from coordinator_core.ops.dispatch_emit.ask_fanout_contract import (
-        STATUS_HALTED, STATUS_HELD, STATUS_LANDED,
+        STATUS_HALTED, STATUS_HELD, STATUS_LANDED, held_blocker_landed,
     )
 
     from coordinator_core.ops.dispatch_emit.ask_fanout_contract import read_superseded_by
-    from coordinator_core.ops.dispatch_emit.sibling_hold import landed_without_close, predecessor_closed
+    from coordinator_core.ops.dispatch_emit.sibling_hold import landed_marker_head, landed_without_close, predecessor_closed
 
     parent_id, run_id = marker
     by = read_superseded_by(root, run_id)
@@ -2245,13 +2592,16 @@ def _slice_deny(root: Path, marker: tuple[str, str]) -> Optional[str]:
     mine = next((r for r in (parent.runs if parent else ()) if r.run_id == run_id), None)
     if mine is None:
         return f"Run {run_id} is not in parent {parent_id}'s record. Submit the ask as a fresh {{ask}}."
-    if mine.status == STATUS_HELD:
+    if mine.status == STATUS_HELD and not held_blocker_landed(root, mine):
+        sizing = mine.slice_sizing or "<its slice sizing>"
         return (
             f"Run {run_id} is held: {mine.hold_reason}. "
-            f'Resubmit as a fresh {{ask, supersedes: "{run_id}"}} once that blocker lands.'
+            f"Once that blocker lands, refire its reviewed plan: engine-ask {{sizing: {sizing}}}."
         )
     for pred in mine.after:
         state = _status_of(root, pred)
+        if state is None and landed_marker_head(root, pred):
+            continue
         if state == STATUS_LANDED:
             continue
         if state == STATUS_HALTED:
@@ -2372,6 +2722,37 @@ def _stamp_refire_successor(root: Path, retired: Sequence[str], run_id: str) -> 
                 stamp_refire_successor(record_dir(root, source), run_id)
             except (OSError, ValueError):
                 pass
+
+
+def _restore_refused_refire(root: Path, retired: Sequence[str]) -> None:
+    """Return each run this refire closed `superseded-by-refire` (no successor named) to its prior `halted` or
+    `resumed` status, so a refused emit leaves the halted run resumable. Best-effort: a failure leaves the close."""
+    from coordinator_core.ops.dispatch_emit import halted_run as hr
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    for name in dict.fromkeys(retired):
+        try:
+            rd = record_dir(root, name)
+            marker = hr._read(rd)
+            evidence = hr._refire_evidence(marker)
+            if evidence is None or evidence.get("successor") or evidence.get("prior_status") not in (
+                hr.STATUS_HALTED, hr.STATUS_RESUMED,
+            ):
+                continue
+            restored = {k: v for k, v in marker.items() if k != hr.SUPERSEDED_EVIDENCE_FIELD}
+            restored.update({"status": evidence["prior_status"], hr.VOIDED_SUPERSEDE_FIELD: evidence})
+            hr._write(rd, restored)
+            if restored["status"] == hr.STATUS_HALTED and isinstance(marker.get("sizing_rel"), str):
+                hr._index_call("add_run", rd, hr.halted_withheld(rd), sizing_rel=marker["sizing_rel"])
+        except (OSError, ValueError):
+            pass
+
+
+def _takeover_hint(text: str) -> str:
+    """The resume gate's refusal text with its `args.takeover` remedy naming the key each route accepts."""
+    if "`args.takeover:" not in text:
+        return text
+    return text.replace("`args.takeover:", "`takeover:") + " (`takeover` is a top-level key of engine_ask.submit, `args.takeover` of a Workflow call)"
 
 
 def _carry_retired_revisions(root: Path, retired: Sequence[str], run_id: str) -> str:
@@ -2551,7 +2932,7 @@ def _record_skipped_overlap_check(root: Path) -> None:
         row = {
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "kind": "engine-friction",
-            "source": "submit_engine_ask._live_write_overlap_deny",
+            "source": "submit_engine_ask._live_write_overlap_hits",
             "event": "live-write overlap check skipped: live-run index read stalled; the run started unchecked",
         }
         with log.open("a", encoding="utf-8") as fh:
@@ -2771,29 +3152,16 @@ def _superseded_successor_ended(root: Path, run_id: str, ended: Any, depth: int 
     return bool(ended(successor) or _superseded_successor_ended(root, successor, ended, depth - 1))
 
 
-def _stale_blocker_remedy(root: Path, run_id: str) -> str:
-    """The adopt call when `run_id`'s owner session is gone and no later run supersedes it, else empty."""
-    from coordinator_core.ops.dispatch_emit.orphan_adopt import adopt_call
-
-    verdict = _orphan_verdict(root, run_id)
-    if verdict.get("orphaned") is True and verdict.get("recorded_session"):
-        return (
-            f" Its owner session is gone; `{adopt_call(run_id, root)}` takes it over or closes it,"
-            " and `dispatch.reap_abandoned_runs` retires it once abandoned."
-        )
-    return ""
-
-
-def _live_write_overlap_deny(
+def _live_write_overlap_hits(
     root: Path, tool_input: Mapping[str, Any], sizing_doc: Mapping[str, Any], sizing_rel: Optional[str] = None
-) -> Optional[str]:
-    """Deny text when a single ask's declared writes overlap a live run's staged footprint; else None.
+) -> dict[str, list]:
+    """`{run_id: overlapping paths}` of every live run whose staged footprint a single ask's declared writes overlap.
 
-    Reads the live-run index once; a missing or stalled index denies nothing. The halted run a refire of
+    Reads the live-run index once; a missing or stalled index yields none. The halted run a refire of
     `sizing_rel` resumes (a marked halt, else an unmarked staged run) is that refire's own footprint, never a clash."""
     writes = _declared_writes(root, tool_input, sizing_doc)
     if not writes:
-        return None
+        return {}
     from coordinator_core.ops.dispatch_emit import live_run_index
 
     try:
@@ -2810,17 +3178,17 @@ def _live_write_overlap_deny(
             )
         if own is None and sizing_rel:
             # A halt that wrote no halted.json leaves run-stage `staged`; the resume route refires that run.
-            own = _bounded_call(("emitted", str(root), sizing_rel), lambda: _unmarked_emitted_run(root, sizing_rel))
+            own = _bounded_call(("emitted", str(root), sizing_rel), lambda: _unmarked_emitted_run(root, sizing_rel, include_spent=True))
         own = own if isinstance(own, str) else None
         index = _bounded_call(
             ("index", str(root)), lambda: live_run_index.read(root, _READ_DEADLINE_MS, exclude_run_id=own)
         )
     except OSError:
-        return None
+        return {}
     if not isinstance(index, dict):
         if index is live_run_index.STALLED:
             _record_skipped_overlap_check(root)
-        return None
+        return {}
     hits = live_run_index.overlaps(writes, index)
     if hits:
         # The index is pruned in the background; an ended run holds nothing (read per hit only).
@@ -2854,13 +3222,102 @@ def _live_write_overlap_deny(
                 # behind a run halted 90 min earlier; an unproven clash denies nothing.
                 _record_skipped_overlap_check(root)
         hits = live
-    if not hits:
+    return {rid: list(paths) for rid, paths in sorted(hits.items())}
+
+
+_NEAR_DUP_MAX_RUNS = 48
+_NEAR_DUP_TEXT_BYTES = 65536
+
+
+def _near_dup_candidates(root: Path) -> list:
+    """`(run_id, ask text, target paths)` of each live run (live-run index, held tokens) and each run
+    landed inside `RECENT_LANDED_SECS` (spent receipts), newest first. A halted, superseded, closed or
+    otherwise ended run (overlap-gate evidence) is not a candidate (its refire is the resume route); a
+    run with no recorded ask text carries none.
+    Reads `run_token` private helpers (`_record_home`, `_cached_records`): the spent-receipt listing
+    has no public accessor."""
+    import time
+
+    from coordinator_core import warp_live
+    from coordinator_core.hooks._engine_ask_gates import RECENT_LANDED_SECS, ask_paths
+    from coordinator_core.ops.dispatch_emit import halted_run, live_run_index, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import (
+        ASK_TEXT_FILE,
+        PM_INTENT_FILE,
+        RELAYED_ASK_FILE,
+        record_dir,
+    )
+    from coordinator_core.ops.dispatch_emit.live_run_writes import manifest_footprint
+
+    now = time.time()
+    ranked: dict = {}
+    index = live_run_index.read(root, _READ_DEADLINE_MS)
+    if isinstance(index, dict):
+        for run_id in index:
+            ranked.setdefault(run_id, 0.0)
+    for record in run_token.held_records(root):
+        if isinstance(record.get("run_id"), str):
+            ranked[record["run_id"]] = float(record.get("minted_at") or 0)
+    unlanded = set(ranked)
+    home = run_token._record_home(root)
+    if home is not None:
+        for _stem, receipt in run_token._cached_records(home / run_token._DIR / run_token._SPENT):
+            minted = receipt.get("minted_at")
+            if isinstance(receipt.get("run_id"), str) and isinstance(minted, (int, float)) and now - minted <= RECENT_LANDED_SECS:
+                ranked[receipt["run_id"]] = float(minted)
+                unlanded.discard(receipt["run_id"])
+    out: list = []
+    for run_id, _at in sorted(ranked.items(), key=lambda kv: kv[1], reverse=True)[:_NEAR_DUP_MAX_RUNS]:
+        try:
+            directory = record_dir(root, run_id)
+            marker = halted_run.read_strict(directory)
+            if marker and marker.get("status") in (halted_run.STATUS_HALTED, halted_run.STATUS_SUPERSEDED, halted_run.STATUS_CLOSED):
+                continue
+            if _stage_halted(root, run_id):
+                continue
+            if run_id in unlanded and (
+                _ended_on_evidence(root, run_id)
+                or _staged_without_workflow(root, run_id) or _never_ran_without_workflow(root, run_id)
+            ):  # the overlap gate's own ended-run exemption: a run no workflow holds is no twin
+                continue
+            text = ""
+            for name in (ASK_TEXT_FILE, RELAYED_ASK_FILE, PM_INTENT_FILE):
+                try:
+                    with open(directory / name, "rb") as fh:
+                        text = fh.read(_NEAR_DUP_TEXT_BYTES).decode("utf-8", errors="replace")
+                except OSError:
+                    continue
+                if text.strip():
+                    break
+            if not text.strip():
+                continue
+            manifest = warp_live._read_json(directory / "manifest.json")
+            footprint = manifest_footprint(manifest) if isinstance(manifest, dict) else frozenset()
+        except (OSError, ValueError):
+            continue
+        out.append((run_id, text, frozenset(p.casefold() for p in footprint) | ask_paths(text)))
+    return out
+
+
+def _near_duplicate_run(root: Path, ask: str, tool_input: Mapping[str, Any], briefed: bool = False) -> Optional[str]:
+    """The id of a live or recently landed run in `root` that already carries this raw `ask` (same normalized
+    text, or near text over the same target paths), else None. A stalled or failed read finds none: nothing is denied on it.
+    `briefed`: the ask carries brief inputs the run's recorded ask text does not, so text alone never matches."""
+    from coordinator_core.hooks._engine_ask_gates import ask_paths, near_duplicate
+
+    args = tool_input.get("args")
+    declared = args.get("writes") if isinstance(args, dict) else None
+    paths = ask_paths(ask) | frozenset(
+        w.strip().replace("\\", "/").strip("/").casefold() for w in (declared if isinstance(declared, list) else ()) if isinstance(w, str) and w.strip()
+    )
+    try:
+        candidates = _bounded_call(("near-dup", str(root)), lambda: _near_dup_candidates(root))
+    except Exception:  # noqa: BLE001 - a guard that cannot read denies nothing
         return None
-    run_id, paths = next(iter(sorted(hits.items())))
-    shown = ", ".join(paths[:5]) + (f" (+{len(paths) - 5} more)" if len(paths) > 5 else "")
-    remedy = _bounded_call(("remedy", str(root), run_id), lambda: _stale_blocker_remedy(root, run_id))
-    remedy = remedy if isinstance(remedy, str) else ""
-    return f"Run {run_id} is live and writes {shown}, which this ask also writes. Resubmit when {run_id} lands.{remedy}"
+    if not isinstance(candidates, list):
+        return None
+    found = near_duplicate(ask, paths, candidates, briefed)
+    return found if isinstance(found, str) else None
 
 
 _RESEARCH_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-(.+?)(?:\.md)?$")
@@ -2907,7 +3364,7 @@ def _existing_research(root: Path, ask: Optional[str], sizing_rel: Optional[str]
     return sorted(found)
 
 
-_CODEX_ROUTE = "coordinator-invoke engine_ask.submit --params-file - --repo <repo> (docs/reference/codex-engine-ask-route.md)"
+_CODEX_ROUTE = "coordinator-invoke engine_ask.submit --params-file .coordinator-local/em-submit.json"
 
 
 def _caller_is_codex() -> bool:
@@ -2920,7 +3377,7 @@ def _caller_is_codex() -> bool:
 
 def _refuse(text: str) -> dict:
     if _caller_is_codex():
-        return deny("PreToolUse", f"{text}\nInstead: `{_CODEX_ROUTE}`.")
+        return deny("PreToolUse", f"{text}\nInstead: run `{_CODEX_ROUTE}` from the repository root. See docs/reference/codex-engine-ask-route.md.")
     return deny("PreToolUse", f"{text}\nInstead: `Workflow({{name: \"{SUBMIT_WORKFLOW_NAME}\", {_ARGS_SHAPE}}})`.")
 
 
@@ -3363,7 +3820,7 @@ def _spawn_recompose(root: Path, run_id: str) -> bool:
 
     script = Path(__file__).resolve().parent.parent / "ops" / "dispatch_emit" / "halt_resume_build.py"
     try:
-        return bool(spawn_detached(str(root), str(script), [str(root), run_id]))
+        return bool(spawn_detached(str(root), str(script), [str(root), run_id], low_priority=True))
     except Exception:
         return False
 
@@ -3434,7 +3891,7 @@ def _wall_note(root: Path, run_id: str) -> str:
 
 #: Params every refire carries; any other key is the call's own (stop_after, brief, chatty, writes,
 #: cross-repo approval) and the halt-time script cannot honour it, so such a call goes through the launcher.
-_RESUME_NEUTRAL_PARAMS = frozenset({"session_id", "ask", "sizing_path", "reserved_run_id"})
+_RESUME_NEUTRAL_PARAMS = frozenset({"session_id", "ask", "sizing_path", "reserved_run_id", "headless_runner"})
 
 
 def _stored_refusal(record: dict) -> Optional[str]:
@@ -3451,12 +3908,13 @@ def _stored_refusal(record: dict) -> Optional[str]:
     return None
 
 
-def _unmarked_emitted_run(root: Path, sizing_rel: str) -> Optional[str]:
+def _unmarked_emitted_run(root: Path, sizing_rel: str, *, include_spent: bool = False) -> Optional[str]:
     """The newest `warp-<stem>-*` run bound to `sizing_rel` that stopped between stages without a halt
     marker (run.json bound, run-stage `staged` or `halted`, no halted.json), else None. Candidates come
     from the live run-token records and the live-run index, never a listing of `state/warp`; a run in
     neither (token expired and index entry gone) is not found. No git spawn; a landed, minted-only,
-    marked or token-retired run is not one."""
+    marked or token-retired run is not one, unless `include_spent` (the overlap gate's own-footprint
+    exclusion: a spent run's refire mints fresh, so the old run's footprint is still that refire's own)."""
     import json
 
     from coordinator_core.ops._path_guard import safe_id
@@ -3491,20 +3949,19 @@ def _unmarked_emitted_run(root: Path, sizing_rel: str) -> Optional[str]:
             return None
         if kind not in ("staged", "halted"):
             return None
-        return None if _reservation_spent(root, name) else name  # a spent token: the refire mints fresh
+        return None if (not include_spent and _reservation_spent(root, name)) else name  # a spent token: the refire mints fresh
     return None
 
 
-def _adopt_unmarked_run(root: Path, run_id: str, session_id: str) -> None:
-    """Hand an unmarked staged run to the refiring session when its owner session is gone: the halt
-    marker first, then the run-stage rewrite. A live owner, the refiring session itself or a failed
-    write leaves the run as it was; the resume proceeds either way."""
-    from coordinator_core.ops.dispatch_emit.orphan_adopt import adopt_orphaned_run
+def _adopt_unmarked_run(root: Path, run_id: str, session_id: str) -> Optional[str]:
+    """Hand an unmarked staged run to the refiring session, or name its confirmed foreign repository."""
+    from coordinator_core.ops.dispatch_emit.orphan_adopt import FOREIGN_ADOPTER, adopt_orphaned_run
 
     try:
-        adopt_orphaned_run(root, run_id, session_id)
+        reply = adopt_orphaned_run(root, run_id, session_id)
     except (OSError, ValueError):
-        pass
+        return None
+    return reply.get("adopter_repo") if reply.get("reason") == FOREIGN_ADOPTER else None
 
 
 def _mark_unmarked_run_halted(root: Path, run_id: str, sizing_rel: str, session_id: Optional[str]) -> None:
@@ -3619,6 +4076,16 @@ def _mint_resume_parent(root: Path, run_id: str) -> None:
         pass
 
 
+def _script_over_cap(script: Path) -> bool:
+    """True when the stored script is over the Workflow runner's byte cap, which refuses it; it is recomposed instead."""
+    from coordinator_core.ops.dispatch_emit.emit import _WORKFLOW_SCRIPT_BYTE_CAP
+
+    try:
+        return script.stat().st_size > _WORKFLOW_SCRIPT_BYTE_CAP
+    except OSError:
+        return True
+
+
 def _script_names_missing_prompt(script: Path, rd: Path, run_id: str) -> bool:
     """True when the stored script reads a `<run_id>/prompts/<name>.md` the run's prompts dir lacks.
 
@@ -3659,9 +4126,14 @@ def _resume_route(
     reserved_run_id: Optional[str] = None,
     ask_parent_id: Optional[str] = None,
     retired: Optional[list] = None,
+    named_ask_form: bool = False,
 ) -> tuple[Optional[dict], Optional[dict]]:
     """(envelope, emit result) for a refire of a halted sizing, else (None, None); a halt this call
     retires so the plain emit mints a fresh run is appended to `retired`.
+
+    `named_ask_form`: the sizing came from the marker of `args.resume_run_id`; a run other than the named
+    one or its `resumed_from` successor, a deferred lookup, and an engine swap without `resume_in_place`
+    are refusals naming the id.
 
     A halted marker for the sizing wins over a fan-out slice's reserved run id: the halted run
     resumes, and the revisions queued under the reserved or parent ask id are carried into its record.
@@ -3697,7 +4169,17 @@ def _resume_route(
         return None, None
     if halted_id is hrr.STALLED:
         halted_id = hrr.read_hint(root, sizing_rel)
+        if halted_id is not None:
+            from coordinator_core.ops.dispatch_emit.halted_run import still_halted_for
+
+            try:
+                if not still_halted_for(root, halted_id, sizing_rel):
+                    halted_id = None
+            except (OSError, ValueError):
+                halted_id = None
         if halted_id is None:
+            if named_ask_form:
+                return _refuse(f"The halted-run lookup for {named_id} outran its budget. Next: submit again."), None
             # The deferred emit resolves the halted run off the hook path through the same lookup; when
             # its script cannot be written the plain emit follows (None, None), never a refusal.
             return _taken_as_deferred(root, params), None
@@ -3719,7 +4201,12 @@ def _resume_route(
             return _taken_as_deferred(root, params), None
         if isinstance(halted_id, str):
             if session_id:
-                _adopt_unmarked_run(root, halted_id, session_id)
+                foreign_repo = _adopt_unmarked_run(root, halted_id, session_id)
+                if foreign_repo:
+                    return _refuse(
+                        f"Run {halted_id} needs an adopter from {root}; session {session_id} is in {foreign_repo}. "
+                        "Resume from the run's repository."
+                    ), None
             _mark_unmarked_run_halted(root, halted_id, sizing_rel, session_id)
     if halted_id is None and reserved_run_id is None:
         try:
@@ -3730,6 +4217,12 @@ def _resume_route(
             return _taken_as_deferred(root, params), None
     if not isinstance(halted_id, str):
         return None, None
+    if named_ask_form and halted_id != named_id:
+        from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+        from coordinator_core.ops.dispatch_emit.halted_run import _resumes
+
+        if not _resumes(Path(root) / RECORD_DIR_ROOT, halted_id, named_id):
+            return _refuse(f"Run {named_id} is not the halted run of its sizing ({halted_id} is). Next: name {halted_id}."), None
     rd = record_dir(root, halted_id)
     from coordinator_core.warm import live_runs
 
@@ -3745,18 +4238,33 @@ def _resume_route(
     from coordinator_core.ops.dispatch_emit import resume_gate
 
     try:
-        resume_gate.gate_resume(
-            root, halted_id, session_id or None, (payload.get("tool_input") or {}).get("args"), sizing_rel
-        )
+        gate_input = payload.get("tool_input") or {}
+        gate_args = gate_input.get("args")
+        if "takeover" in gate_input and not (isinstance(gate_args, dict) and "takeover" in gate_args):
+            gate_args = {**(gate_args if isinstance(gate_args, dict) else {}), "takeover": gate_input["takeover"]}
+        resume_gate.gate_resume(root, halted_id, session_id or None, gate_args, sizing_rel)
     except resume_gate.ResumeRefused as exc:
         if not _fresh_flag(payload.get("tool_input") or {}):
-            return _refuse(str(exc)), None
+            return _refuse(_takeover_hint(str(exc))), None
         if exc.reason not in (resume_gate.REFUSE_FOREIGN_DRIVER, resume_gate.REFUSE_CANCELLED):
             # Trap: the gate's refusal names `args.fresh` as its remedy; refusing a fresh refire here loops.
             # A closed or superseded run is already terminal, so nothing is retired: the plain emit mints. A
             # cancelled run is still `halted`, so it falls through to the supersede below.
             params["fresh"] = True
             return None, None
+    prior_engine = ran_under_engine(rd)
+    current_engine = hrr.engine_sha()
+    tool_input = payload.get("tool_input") or {}
+    # A stamp mismatch closes the run for a fresh mint by default; `resume_in_place` is the EM's opt-out for a
+    # halt the engine itself caused, which the engine fix cures without redoing the run.
+    differs = bool(
+        prior_engine and current_engine and prior_engine != current_engine and not _resume_in_place_flag(tool_input)
+    )
+    if named_ask_form and differs and not _fresh_flag(tool_input):
+        return _refuse(
+            f"Run {halted_id} ran under another engine. Next: resubmit with `resume_in_place: true` to resume it, "
+            "or submit its `sizing` to mint a fresh run."
+        ), None
     params.pop("takeover", None)
     if session_id:
         # Invariant: run-stage.json names the session executing the run; a refire resumes it here, so
@@ -3769,15 +4277,7 @@ def _resume_route(
         except (OSError, ValueError):
             pass
     params.pop("fresh", None)
-    prior_engine = ran_under_engine(rd)
-    current_engine = hrr.engine_sha()
-    tool_input = payload.get("tool_input") or {}
-    # A stamp mismatch closes the run for a fresh mint by default; `resume_in_place` is the EM's opt-out for a
-    # halt the engine itself caused, which the engine fix cures without redoing the run.
-    differs = bool(
-        prior_engine and current_engine and prior_engine != current_engine and not _resume_in_place_flag(tool_input)
-    )
-    if _fresh_flag(tool_input) or differs:
+    if _fresh_flag(tool_input) or differs or (not named_ask_form and _minted_halt_sizing_changed(root, rd, halted_id, sizing_rel)):
         # An unmarked or already-terminal run closes False and resumes: a fresh mint beside it would
         # leave its kept chunks creditable through own_records_run.
         if mark_superseded_by_refire(
@@ -3833,6 +4333,8 @@ def _resume_route(
                 absent = True
             if absent is not False:  # a missing prompt or a stalled check: recompose, never launch
                 on_disk = False
+        if on_disk is True and _script_over_cap(script):
+            on_disk = False
         if on_disk is True and not stalled:
             if refusal is not None:
                 return _refuse(refusal), None
@@ -3995,7 +4497,12 @@ def evaluate(
                 "t0": time.monotonic() - _engine_wait_s(), "wall0": time.time(), "roots": [], "minted": [], "gate": WriteGate(), "gates": [],
                 "session": session if isinstance(session, str) and session else None, "payload": payload,
             }
-            tail_deadline = call["t0"] + _caller_budget_s() * _TAIL_SHARE
+            released = _in_release()
+            tail_deadline = None if released else call["t0"] + _caller_budget_s() * _TAIL_SHARE
+            answer_by = (
+                call["t0"] + RELEASE_EMIT_WAIT_S + _RELEASE_ANSWER_MARGIN_S if released
+                else call["t0"] + _caller_budget_s() * _ANSWER_SHARE
+            )
             box: dict = {}
 
             def body() -> None:
@@ -4008,7 +4515,7 @@ def evaluate(
 
             worker = threading.Thread(target=_in_scope(body), daemon=True)
             worker.start()
-            worker.join(max(0.0, call["t0"] + _caller_budget_s() * _ANSWER_SHARE - time.monotonic()))
+            worker.join(max(0.0, answer_by - time.monotonic()))
             if worker.is_alive():
                 envelope = _answer_overran(call)
             elif "error" in box:
@@ -4075,6 +4582,9 @@ def _evaluate(
     call_family, family_refusal = _call_family(payload["tool_input"], sizing_submitted)
     if family_refusal:
         return _refuse(family_refusal)
+    after_run, after_refusal = _after_run_param(payload["tool_input"], asks is not None)
+    if after_refusal:
+        return _refuse(after_refusal)
     if source is not None:
         if source not in ASK_SOURCES:
             return _refuse(f"source {source!r} is not one of: {', '.join(ASK_SOURCES)}.")
@@ -4213,8 +4723,32 @@ def _evaluate(
         refusal = supersede_refusal(root, supersedes, "pending-supersessor")
         if refusal:
             return _refuse(refusal)
+        reviewed = _reviewed_slice_sizing(root, supersedes) if ask is not None and asks is None else None
+        if reviewed:
+            ask, source, sizing_rel, sizing_submitted = None, None, reviewed, True
 
     transcript = payload.get("transcript_path") if isinstance(payload.get("transcript_path"), str) else None
+
+    named_ask_form = False
+    named_id = None if sizing_submitted else _resume_run_id(payload["tool_input"])
+    if named_id is not None:
+        if asks is not None:
+            return _refuse(f"resume_run_id {named_id} names one run; asks names several. Next: submit one ask per run.")
+        sizing_rel, why = _named_halt_sizing(root, named_id)
+        if why:
+            return _refuse(why)
+        named_ask_form = True
+        joined = ask
+        em_text = item_em_context if item_em_context is not None else (call_args or {}).get("em_context")
+        if isinstance(em_text, str) and em_text.strip():
+            joined = f"{ask}\n\n{em_text.strip()}"
+        base = (call_args or {}).get("brief")
+        brief["ask_brief"] = with_em_context(base if isinstance(base, str) and base.strip() else None, joined)
+        brief[EM_CONTEXT_DIGEST_PARAM] = em_context_digest(joined)
+        em_body = joined
+    else:
+        em_body = item_em_context if item_em_context is not None else (call_args.get("em_context") if isinstance(call_args, dict) else None)
+    _record_em_context(root, em_body, brief.get(EM_CONTEXT_DIGEST_PARAM))
 
     from coordinator_core import warp_live
 
@@ -4289,6 +4823,17 @@ def _evaluate(
                 )
             if held_sizing:
                 sizing_rel = held_sizing
+        if not sizing_rel and not supersedes and not named_ask_form and not _fresh_flag(payload["tool_input"]) and not _in_release():
+            twin = _near_duplicate_run(root, ask, payload["tool_input"], bool(brief))
+            if twin is not None and _folds_into(root, ask, ask_listed, brief) is None:  # trap: an exact holder folds inline below, answering allow with its run id; denying first breaks that contract
+                refusal = deny(
+                    "PreToolUse",
+                    f"Run {twin} already carries this ask (a live or recently landed run in this repo); no second run was minted. "
+                    f"Its completion is your one wake: read its record instead of re-submitting. "
+                    "To mint a distinct run anyway, resubmit with `fresh: true`.",
+                )
+                refusal["hookSpecificOutput"][EXISTING_RUN_KEY] = twin
+                return refusal
 
     try:
         sizing_doc = _load_sizing_doc(root, sizing_rel) if sizing_rel else {}
@@ -4334,21 +4879,27 @@ def _evaluate(
     if reserved_run_id and _reservation_spent(root, reserved_run_id):
         reserved_run_id = None
 
-    clash = None
+    hits: dict = {}
     with warp_live.listing_scope():
         if sizing_rel:
             from coordinator_core.ops.dispatch_emit import run_token
 
+            sizing_cause = _sizing_cause(
+                run_token.normalize_sizing_rel(root, sizing_rel) or sizing_rel, reserved_run_id
+            )
             stale = warp_live.unlaunched_run_for_sizing(root, sizing_rel, session_id)
             if stale:
-                _write_or_detach("run_token.consume", lambda: run_token.consume(root, stale))
+                _write_or_detach("run_token.consume", lambda: run_token.consume(root, stale, retired_cause=sizing_cause))
             for continued in _continued_roots(root, sizing_rel, session_id):
-                _write_or_detach("run_token.consume", lambda rid=continued: run_token.consume(root, rid))
+                _write_or_detach(
+                    "run_token.consume",
+                    lambda rid=continued: run_token.consume(root, rid, retired_cause=sizing_cause),
+                )
             live = warp_live.live_run_for_sizing(
                 root, sizing_rel, session_id=session_id, transcript_path=transcript
             )
             stranded = _bounded_call(
-                ("runner_less", str(root), sizing_rel), lambda: _runner_less_run(root, sizing_rel, live)
+                ("runner_less", str(root), sizing_rel), lambda: _runner_less_run(root, sizing_rel, live, reserved_run_id)
             )
             if not isinstance(stranded, str):
                 stranded = None
@@ -4359,10 +4910,16 @@ def _evaluate(
                         root, sizing_rel, session_id=session_id, transcript_path=transcript
                     )
                     stranded = _bounded_call(
-                        ("runner_less", str(root), sizing_rel), lambda: _runner_less_run(root, sizing_rel, live)
+                        ("runner_less", str(root), sizing_rel), lambda: _runner_less_run(root, sizing_rel, live, reserved_run_id)
                     )
                     if not isinstance(stranded, str):
                         stranded = None
+            if stranded and not _fresh_flag(payload["tool_input"]):
+                changed = _retire_changed_sizing_run(root, sizing_rel, stranded, reserved_run_id)
+                if changed:
+                    memo_advisory += changed
+                    live = None if live == stranded else live
+                    stranded = None
             if stranded:
                 import time
 
@@ -4374,9 +4931,10 @@ def _evaluate(
                     "Do not poll or verify it meanwhile; unrelated work proceeds.",
                 )
         if asks is None and reserved_run_id is None:
-            clash = _live_write_overlap_deny(root, payload["tool_input"], sizing_doc, sizing_rel)
-    if clash:
-        return deny("PreToolUse", clash)
+            hits = _live_write_overlap_hits(root, payload["tool_input"], sizing_doc, sizing_rel)
+    queued = _queue_behind(root, payload, after_run, hits)
+    if queued is not None:
+        return queued
 
     retire_note = ""
     retired: list = []
@@ -4392,6 +4950,8 @@ def _evaluate(
 
     params: dict = {"session_id": session_id or ""}
     if sizing_rel and _has_research_block(sizing_doc):
+        if named_ask_form:
+            return _refuse(f"Run {named_id} is bound to a research sizing. Next: resume it with its `sizing`.")
         if "ask_brief" in brief or "ask_brief_file" in brief:
             return _refuse(
                 "A research sizing takes no brief or inline-prose context: the research route has no brief slot. "
@@ -4431,18 +4991,26 @@ def _evaluate(
             params["family"] = call_family
     if approved:
         params["cross_repo_approved"] = True
+    queue_fire = payload.get("queue_fire")
+    if isinstance(queue_fire, Mapping) and queue_fire.get("headless_runner") is True:
+        params["headless_runner"] = True
 
     result: Any = None
     if sizing_rel and asks is None and "from_sizing" not in params:
         resume_envelope, result = _resume_route(
             root, sizing_rel, payload, params, session_id, launch,
             reserved_run_id=reserved_run_id, ask_parent_id=ask_parent_id, retired=retired,
+            named_ask_form=named_ask_form,
         )
         if resume_envelope is not None:
             return resume_envelope
+        if named_ask_form and result is None and not _fresh_flag(payload["tool_input"]):
+            return _refuse(f"Run {named_id} resolved no resumable run. Next: resume it with its `sizing`, or submit with `fresh: true`.")
+    released = _in_release()
     if (
         result is None
         and emit is None
+        and not released
         and _premintable(params, sizing_rel, asks, supersedes)
     ):
         unlaunched = _unlaunched_premint(root, params["ask"], params.get("session_id") or None, params)
@@ -4452,6 +5020,7 @@ def _evaluate(
     if (
         result is None
         and emit is None
+        and not released
         and _premintable(params, sizing_rel, asks, supersedes)
         and _folds_into(root, params["ask"], ask_listed, params) is None  # a fold answers inline, naming the run it folded into
     ):
@@ -4487,14 +5056,16 @@ def _evaluate(
                 for minted_id in over.run_ids:
                     _note_minted(minted_id)
                 return _minted_start_envelope(root, over.run_ids, time.monotonic() + _ENVELOPE_GRACE_S)
-            return _refuse(over.message) if over.stalled else _deferred_envelope(root, params, over)
+            return _refuse(over.message) if over.stalled or released else _deferred_envelope(root, params, over)
         except Exception as exc:  # the engine's refusal text is the whole message
             why = _unavailable(exc)
             live = _CALL.get()
             minted_ids = _minted_since_start(live) if live is not None else []
             for minted_id in minted_ids or ():  # a run dir exists: its spooled twin must not fire a second run
                 _note_minted(minted_id)
-            nothing_minted = minted_ids == []
+            nothing_minted = not minted_ids  # trap: None (the scan stalled) is unknown, never "minted"; refusing here loses the ask
+            if retired and nothing_minted:
+                _restore_refused_refire(root, retired)
             spooled = _spool_envelope(payload, root, why) if why and nothing_minted else None
             if spooled is not None:
                 return spooled
@@ -4515,6 +5086,8 @@ def _evaluate(
             from coordinator_core.ops.dispatch_emit import run_token
 
             _write_or_detach("run_token.consume", lambda: run_token.consume(root, str(stale)))
+        if retired:
+            _restore_refused_refire(root, retired)
         return _refuse(_name_root_tried(f"The engine emitted no run: {_no_run_detail(result)}", root, sizing_rel))
 
     run_id = result.get("run_id") or Path(script).name
@@ -4551,6 +5124,17 @@ def _evaluate(
     new_input: dict = {"scriptPath": str(script)}
     if result.get("fire_args"):
         new_input["args"] = result["fire_args"]
+    belt_note = ""
+    from coordinator_core.hooks import _belt_headless_route
+
+    # invariant: a Claude caller keeps the native Workflow run; only a codex caller, which has no native Workflow, takes the headless route.
+    belt_routed = (
+        _belt_headless_route.route(root, str(script), str(run_id), result.get("fire_args"), payload, backend="codex")
+        if _caller_is_codex()
+        else None
+    )
+    if belt_routed is not None:
+        new_input, belt_note = belt_routed[0], belt_routed[1] + " "
     inherited = result.get("revisions_inherited")
     carries = (
         " Carries revisions: "
@@ -4610,7 +5194,7 @@ def _evaluate(
     envelope = rewrite_input(
         "PreToolUse",
         new_input,
-        f"{lead}Submitted to the engine as run {run_id}.{marked}{carries}{carried_note}{derived}{retire_note}{detached_note} {tail} {_revise_hint(str(run_id))}",
+        f"{lead}{belt_note}Submitted to the engine as run {run_id}.{marked}{carries}{carried_note}{derived}{retire_note}{detached_note} {tail} {_revise_hint(str(run_id))}",
     )
     hso = envelope["hookSpecificOutput"]
     if detached_steps:
@@ -4682,6 +5266,120 @@ def _through_shared_gates(payload: Mapping[str, Any]) -> dict:
     if "error" in seen:
         raise seen["error"]
     return seen["envelope"] if "envelope" in seen else evaluate(payload)
+
+
+RECONCILE_OP = "hooks.submit_engine_ask_reconcile"
+
+
+def _reconcile_roots(payload: Mapping[str, Any]) -> list:
+    """The repo roots the submission could have minted under: its `repo`, each `asks` item's `repo`, and the default root."""
+    tool_input = payload.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    _, _, repo_arg, _ = _request(tool_input)
+    args = tool_input.get("args")
+    items = args.get("asks") if isinstance(args, dict) and isinstance(args.get("asks"), list) else []
+    names: list = [repo_arg, *(i.get("repo") for i in items if isinstance(i, dict) and isinstance(i.get("repo"), str))]
+    roots: list = []
+    for name in dict.fromkeys(n for n in names if n is None or (isinstance(n, str) and n.strip())):
+        root = _repo_root(_registry_repo(name)[0] if name else None, dict(payload))
+        if root is not None and root not in roots:
+            roots.append(root)
+    return roots
+
+
+def _reconcile_candidates(payload: Mapping[str, Any], roots: list, since: float) -> tuple:
+    """(run ids, basis): the runs whose live or claimed token record was minted at or after `since`. A `sizing` submission
+    matches records by their sizing; an `ask` / `asks` one by the ask's own hash, else by the session's records
+    in the window (a raw ask's token binds no sizing at mint). None for the ids when no match key exists."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit.run_token import _listed, live_records
+
+    tool_input = payload.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    ask, sizing_rel, _, _ = _request(tool_input)
+    asks, _ = _asks(tool_input)
+    session = payload.get("session_id")
+    session = session if isinstance(session, str) and session else None
+    texts = [t for t in [ask, *(i.get("ask") for i in asks or ())] if isinstance(t, str) and t.strip()]
+    hashes = {normalized_ask_hash(t) for t in texts}
+    if sizing_rel is None and not hashes and session is None:
+        return None, "none"
+    want = sizing_rel.replace("\\", "/") if sizing_rel else None
+    exact: list = []
+    windowed: list = []
+    for root in roots:
+        for record in (*live_records(root), *_listed(root, claimed=True)):
+            run_id, minted = record.get("run_id"), record.get("minted_at")
+            if not safe_id(run_id) or not isinstance(minted, (int, float)) or minted < since:
+                continue
+            if want is not None:
+                if str(record.get("sizing_rel") or "").replace("\\", "/") == want:
+                    exact.append((root, run_id))
+            elif record.get("ask_sha256") in hashes:
+                exact.append((root, run_id))
+            elif session is not None and record.get("session_id") == session:
+                windowed.append((root, run_id))
+    if want is not None:
+        return exact, "sizing"
+    return (exact, "ask") if exact else (windowed, "session_window")
+
+
+def _reconcile_answer(payload: Mapping[str, Any], started_at: float) -> dict:
+    import time
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_STAGE_FILE
+
+    since = started_at - 1.0
+    roots = _reconcile_roots(payload)
+    if not roots:
+        return {"status": "unknown", "run_ids": [], "text": "No repo root resolved for the submission, so whether it minted a run is unknown."}
+    found, basis = _reconcile_candidates(payload, roots, since)
+    if found is None:
+        return {"status": "unknown", "run_ids": [], "text": "The submission names no sizing, ask text or session, so whether it minted a run is unknown."}
+    run_ids = sorted({run_id for _, run_id in found})
+    if not run_ids:
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started_at))
+        return {"status": "none", "run_ids": [], "basis": basis, "text": f"No run was minted since {when}: re-submitting is safe."}
+    staged = []
+    for root, run_id in found:
+        try:
+            if os.stat(os.path.join(root, RECORD_DIR_ROOT, run_id, RUN_STAGE_FILE)).st_mtime >= since and run_id not in staged:
+                staged.append(run_id)
+        except OSError:
+            continue
+    note = " This match is the session's runs in the window, so one may be a sibling submission's." if basis == "session_window" else ""
+    return {
+        "status": "minted", "run_ids": run_ids, "staged": sorted(staged), "basis": basis,
+        "text": f"Run minted: {', '.join(run_ids)}. Do not re-submit. {_minted_remedy(run_ids)}{note}",
+    }
+
+
+@register_op(RECONCILE_OP)
+def _reconcile_handler(params: dict, repo_root=None) -> dict:
+    """Which runs a submission minted since `started_at` (epoch seconds) when its engine leg gave no envelope.
+
+    `params` is the submission's PreToolUse payload (bare, or under `payload`) plus `started_at`. Replies
+    `{status: minted|none|unknown, run_ids, text, basis?, staged?}`; `unknown` when no root, no match key or
+    no start time resolves, or the token read outran `_SCAN_GRACE_S`. Reads the run-token records and
+    each candidate run's own stage file only: no `state/warp` listing, no spawn, never writes."""
+    payload = payload_of(params)
+    started_at = params.get("started_at") if isinstance(params, dict) else None
+    if isinstance(started_at, bool) or not isinstance(started_at, (int, float)):
+        return {"status": "unknown", "run_ids": [], "text": "No started_at was given, so whether the submission minted a run is unknown."}
+    box: dict = {}
+
+    def read() -> None:
+        try:
+            box["answer"] = _reconcile_answer(payload, float(started_at))
+        except Exception as exc:  # noqa: BLE001 - an unreadable store answers unknown, never raises
+            box["answer"] = {"status": "unknown", "run_ids": [], "text": f"The run records could not be read ({type(exc).__name__}), so whether the submission minted a run is unknown."}
+
+    thread = threading.Thread(target=_in_scope(read), daemon=True)
+    thread.start()
+    thread.join(_SCAN_GRACE_S)
+    if thread.is_alive() or "answer" not in box:
+        return {"status": "unknown", "run_ids": [], "text": "The run records stalled, so whether the submission minted a run is unknown."}
+    return box["answer"]
 
 
 @register_op("hooks.submit_engine_ask")

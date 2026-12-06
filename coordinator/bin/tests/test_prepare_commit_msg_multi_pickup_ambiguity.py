@@ -33,7 +33,7 @@ import pytest
 # Pre-warm `sys.modules["coordinator_core"]` against THIS repo's own copy
 # before any test below chdir()s into a tmp_path fixture outside it -- the
 # hook under test resolves `coordinator_core` lazily, by cwd-relative
-# bootstrap (`_ensure_claude_klabauter_on_syspath`), so importing it here first (while
+# bootstrap (`_ensure_agent_klabauter_on_syspath`), so importing it here first (while
 # cwd is still this repo) pins the module identity the lazy imports below
 # reuse regardless of a later `monkeypatch.chdir`.
 import coordinator_core.git.commit_trailers  # noqa: F401

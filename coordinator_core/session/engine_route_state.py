@@ -9,6 +9,7 @@ share one predicate.
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -30,6 +31,171 @@ class RoutePhase(str):
         return obj
 
 
+def native_session_route_phase(repo_root: Path, session_id: str) -> RoutePhase | None:
+    """Read one generation-bound headless receipt for this session and repository."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_stage
+    from coordinator_core.ops.workflow_fire import fire
+    from coordinator_core.ops.workflow_fire.session_runs import _owned_fire
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    try:
+        binding = SessionStatusStore().bound_run(session_id, repo_root)
+        if binding is None:
+            return None
+        owner, run_id, fire_id = binding
+        if not safe_id(run_id):
+            return None
+        if fire_id is None:
+            stage = read_run_stage(repo_root, run_id) or {}
+            if (stage.get(SUBMITTER_FIELD, stage.get("session_id")) != session_id
+                    or stage.get("registration_generation") != owner.generation):
+                return None
+            fire_id = stage.get("fire_id")
+        if not isinstance(fire_id, str) or not safe_id(fire_id):
+            return None
+        registry = fire._registry_dir(str(repo_root))
+        record = fire._read_record(fire._record_path(registry, fire_id))
+        if (not _owned_fire(record, fire_id, session_id) or record.get("run_id") != run_id
+                or record.get("registration_generation") != owner.generation):
+            return None
+        fire_root = Path(record["repo_root"])
+        if not fire_root.is_absolute() or fire_root.resolve() != repo_root.resolve():
+            return None
+        status = record.get("state")
+        if status == "running" and fire._driver_live(record):
+            return RoutePhase(PHASE_IN_FLIGHT, run_id)
+        if status == "pending" and 0 <= time.time() - record.get("reserved_at", 0) <= fire._PENDING_RECLAIM_TIMEOUT_S:
+            return RoutePhase(PHASE_IN_FLIGHT, run_id)
+        if status == "exited":
+            stage = read_run_stage(repo_root, run_id) or {}
+            current_id = stage.get("fire_id")
+            if (
+                isinstance(current_id, str) and safe_id(current_id) and current_id != fire_id
+                and stage.get("stage") not in ("halted", "landed")
+                and stage.get("registration_generation") == owner.generation
+            ):
+                current = fire._read_record(fire._record_path(registry, current_id))
+                if (
+                    isinstance(current, dict) and current.get("registration_generation") == owner.generation
+                    and _owned_native_fire_live(current, repo_root, session_id, run_id, current_id)
+                ):
+                    return RoutePhase(PHASE_IN_FLIGHT, run_id)
+            exit_code = record.get("exit_code")
+            if record.get("outcome") == "failed" or exit_code not in (0, None):
+                return RoutePhase(PHASE_HALTED, run_id)
+            if stage.get("fire_id") == fire_id:
+                if stage.get("stage") == "halted":
+                    return RoutePhase(PHASE_HALTED, run_id)
+                if exit_code == 0 and stage.get("stage") == "landed":
+                    return RoutePhase(PHASE_LANDED_GREEN, run_id)
+        return RoutePhase(PHASE_UNKNOWN, run_id)
+    except (OSError, ValueError, LookupError, TypeError, RuntimeError):
+        return None
+
+
+def _live_indexed_native_fire(
+    repo_root: Path, session_id: str, run_id: str, script_path: str | None = None,
+) -> bool | None:
+    """Join an exact owned fire receipt. None means the available evidence cannot resolve liveness."""
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+    from coordinator_core.ops.workflow_fire import fire
+
+    stage = read_run_stage(repo_root, run_id) or {}
+    indexed_id = stage.get("fire_id")
+    registry = fire._registry_dir(str(repo_root))
+    indexed_live = None
+    if isinstance(indexed_id, str) and safe_id(indexed_id) and stage.get("stage") not in ("halted", "landed"):
+        record = fire._read_record(fire._record_path(registry, indexed_id))
+        if isinstance(record, dict) and record.get("registration_generation") == stage.get("registration_generation"):
+            indexed_live = _owned_native_fire_live(record, repo_root, session_id, run_id, indexed_id)
+        if indexed_live:
+            return True
+    else:
+        indexed_id = None
+
+    if not script_path:
+        return indexed_live
+    from coordinator_core.ops.dispatch_emit.emission_receipt import read_script_admission
+
+    admitted = read_script_admission(repo_root, script_path)
+    if admitted is None:
+        return None
+    script, admission = admitted
+    if not isinstance(admission, dict):
+        return indexed_live if indexed_id else False
+    fire_id = admission.get("fire_id")
+    if not isinstance(fire_id, str) or not safe_id(fire_id):
+        return None
+    if fire_id == indexed_id:
+        return indexed_live
+    record = fire._read_record(fire._record_path(registry, fire_id))
+    if not isinstance(record, dict) or Path(record.get("script_path") or "").resolve() != script:
+        return None
+    return _owned_native_fire_live(record, repo_root, session_id, run_id, fire_id)
+
+
+def _owned_native_fire_live(
+    record: dict, repo_root: Path, session_id: str, run_id: str, fire_id: str,
+) -> bool | None:
+    from coordinator_core.ops.workflow_fire import fire
+    from coordinator_core.ops.workflow_fire.session_runs import _owned_fire
+
+    if not _owned_fire(record, fire_id, session_id) or record.get("run_id") != run_id:
+        return False
+    fire_root = Path(record.get("repo_root") or "")
+    if not fire_root.is_absolute() or fire_root.resolve() != repo_root.resolve():
+        return False
+    if record.get("state") == "exited" or record.get("execution_started") is False:
+        return False
+    if (record.get("execution_started") is not True or record.get("state") != "running"
+            or type(record.get("pid")) is not int):
+        return None
+    return fire._driver_live(record)
+
+
+def unbound_native_route_phase(
+    repo_root: Path, session_id: str, engine_run_id: str | None,
+) -> RoutePhase:
+    """Resolve a native run when neither a bound receipt nor a harness run is available."""
+    from coordinator_core.ops.dispatch_emit import halted_run, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
+
+    prior_live = _live_indexed_native_fire(repo_root, session_id, engine_run_id) if engine_run_id else False
+    if prior_live:
+        return RoutePhase(PHASE_IN_FLIGHT, engine_run_id)
+    unknown = engine_run_id if prior_live is None else None
+    if engine_run_id:
+        remembered = run_token.live_record(repo_root, engine_run_id)
+        if remembered is not None and remembered.get("session_id") == session_id:
+            script_path = remembered.get("script_path")
+            if isinstance(script_path, str) and _live_indexed_native_fire(
+                repo_root, session_id, engine_run_id, script_path,
+            ):
+                return RoutePhase(PHASE_IN_FLIGHT, engine_run_id)
+    for token in run_token.live_records(repo_root):
+        run_id = token["run_id"]
+        if token.get("session_id") != session_id:
+            continue
+        script_path = token.get("script_path")
+        live = _live_indexed_native_fire(
+            repo_root, session_id, run_id, script_path if isinstance(script_path, str) else None,
+        )
+        if live:
+            return RoutePhase(PHASE_IN_FLIGHT, run_id)
+        if live is None:
+            unknown = unknown or run_id
+    if engine_run_id:
+        marker = halted_run._read(record_dir(repo_root, engine_run_id))
+        if marker is not None and marker.get("status") == STATUS_HALTED:
+            return RoutePhase(PHASE_HALTED, engine_run_id)
+    if unknown:
+        return RoutePhase(PHASE_UNKNOWN, unknown)
+    return RoutePhase(PHASE_UNFIRED)
+
+
 def session_route_phase(repo_root, session_id: str, engine_run_id: Optional[str] = None) -> RoutePhase:
     """The session's engine-ask phase: ``unfired``, ``in_flight``, ``landed_green``, ``halted``, or
     ``unknown`` (silent: callers treat it as no signal). ``.run_id`` is the engine run judged.
@@ -48,8 +214,11 @@ def session_route_phase(repo_root, session_id: str, engine_run_id: Optional[str]
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
         from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
 
+        native = native_session_route_phase(Path(repo_root), session_id)
+        if native is not None:
+            return native
         if not session_workflow_run_ids(session_id):
-            return RoutePhase(PHASE_UNFIRED)
+            return unbound_native_route_phase(Path(repo_root), session_id, engine_run_id)
         live = warp_live.live_run_for_session(Path(repo_root), session_id)
         if live is not None:
             return RoutePhase(PHASE_IN_FLIGHT, live)
@@ -86,7 +255,8 @@ def session_sizing_state(payload: dict, session_id: str) -> tuple[bool, bool]:
             # outlives it, so a session that fired the route stays sized.
             from coordinator_core.hooks.flag_em_poll_in_flight import session_workflow_run_ids
 
-            return bool(session_workflow_run_ids(session_id)), False
+            native = native_session_route_phase(Path(repo_root), session_id)
+            return native is not None or bool(session_workflow_run_ids(session_id)), False
         routes = {(sizing._load_sizing_object(repo_root, rel) or {}).get("route") for rel in rels}
         plan_pending = bool(routes & set(sizing._SKILL_BY_ROUTE)) and not (
             sizing._session_touched_plan_files(session_id, repo_root)

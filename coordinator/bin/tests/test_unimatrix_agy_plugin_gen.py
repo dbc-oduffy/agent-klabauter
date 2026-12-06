@@ -3,6 +3,7 @@ import ast
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -26,7 +27,7 @@ def _load(name, filename):
 gen = _load("unimatrix_plugin_gen", "unimatrix-plugin-gen.py")
 ui = _load("unimatrix_install_for_gen", "unimatrix-install.py")
 
-_DOOR = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/hook-run"'
+_DOOR = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/hook-run"'
 _PASS2 = "; rc=$?; [ $rc -eq 2 ] && rc=0; exit $rc"
 
 
@@ -98,27 +99,53 @@ def test_tiers_translated_and_unknown_model_dropped_and_reported(plugin, tmp_pat
 
 
 def test_agent_tools_become_agy_native_names_and_unmapped_are_dropped_and_reported(plugin, tmp_path: Path) -> None:
-    claude = {"Bash", "PowerShell", "Read", "Grep", "Glob", "Edit", "ToolSearch", "mcp__project-rag__project_symbol"}
+    claude = {"Bash", "PowerShell", "Read", "Grep", "Glob", "Edit", "ToolSearch", "mcp__project-rag__project_symbol", "TaskCreate"}
+    mcp = "call_mcp_tool, list_resources, read_resource"
     (plugin / "agents" / "b-inline.md").write_bytes(
         b"---\nname: b-inline\ntools: [Read, Bash, PowerShell, ToolSearch, mcp__project-rag__project_symbol]\n---\nbody\n")
     (plugin / "agents" / "b-csv.md").write_bytes(b"---\nname: b-csv\ntools: Read, Grep, Glob, Edit\nmodel: opus\n---\nbody\n")
     (plugin / "agents" / "b-block.md").write_bytes(b"---\nname: b-block\ntools:\n  - Bash\n  - Write\n  - ToolSearch\nmodel: opus\n---\nbody\n")
-    (plugin / "agents" / "b-none.md").write_bytes(b"---\nname: b-none\ntools: [ToolSearch, PowerShell]\n---\nbody\n")
+    (plugin / "agents" / "b-none.md").write_bytes(b"---\nname: b-none\ntools: [TaskCreate]\n---\nbody\n")
     out = tmp_path / "out"
     report = gen.generate(plugin, out, "agy")
     t = _tree(out)
-    assert b"tools: [read_file]\n" in t["agents/a-opus.md"]
-    assert b"tools: [read_file, run_command]\n" in t["agents/b-inline.md"]
-    assert b"tools: [read_file, grep_search, find_by_name, edit_file]\n" in t["agents/b-csv.md"]
-    assert b"tools: [run_command, write_file]\nmodel: pro\n" in t["agents/b-block.md"]
+    assert b"tools: [read_file, send_message]\n" in t["agents/a-opus.md"]
+    assert f"tools: [read_file, run_command, manage_task, {mcp}, send_message]\n".encode() in t["agents/b-inline.md"]
+    assert b"tools: [read_file, edit_file, send_message]\n" in t["agents/b-csv.md"]
+    assert f"tools: [run_command, manage_task, write_file, {mcp}, send_message]\nmodel: pro\n".encode() in t["agents/b-block.md"]
     assert b"tools:" not in t["agents/b-none.md"]
     for rel, data in t.items():
         if rel.startswith("agents/"):
             (line,) = [ln for ln in data.decode().split("\n") if ln.startswith("tools:")] or [""]
             assert not claude & set(re.findall(r"[\w-]+", line)), rel
     reasons = {u["reason"] for u in report["unmapped"] if u["kind"] == "agent-tool"}
-    assert {"tool 'PowerShell' has no agy name; dropped", "tool 'ToolSearch' has no agy name; dropped"} <= reasons
-    assert not any("'Read'" in r or "'Bash'" in r for r in reasons)
+    assert "tool 'TaskCreate' has no agy name; dropped" in reasons
+    assert not any(f"'{t}'" in r for r in reasons for t in ("Read", "Bash", "PowerShell", "ToolSearch", "mcp__project-rag__project_symbol"))
+
+
+def test_generated_agents_carry_no_ide_only_tool_and_are_subagents(plugin, tmp_path: Path) -> None:
+    (plugin / "agents" / "b-glob.md").write_bytes(b"---\nname: b-glob\ntools: [Glob, Grep, WebSearch, Agent]\nmainAgent: true\n---\nbody\n")
+    (plugin / "agents" / "b-notools.md").write_bytes(b"---\nname: b-notools\n---\nbody\n")
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "agy")
+    agents = {k: v.decode() for k, v in _tree(out).items() if k.startswith("agents/")}
+    assert len(agents) == len(list((plugin / "agents").glob("*.md")))
+    for rel, text in agents.items():
+        assert "find_by_name" not in text and "grep_search" not in text, rel
+        assert "\nsubagent: true\n" in text and "\nmainAgent: false\n" in text and "mainAgent: true" not in text, rel
+    assert "tools: [read_file, search_web, invoke_subagent, send_message]\n" in agents["agents/b-glob.md"]
+    assert "tools:" not in agents["agents/b-notools.md"]
+    assert all("tools: [" not in a or "send_message" in a for a in agents.values())
+
+
+def test_other_mapped_claude_tools_become_native_names(plugin, tmp_path: Path) -> None:
+    (plugin / "agents" / "b-misc.md").write_bytes(
+        b"---\nname: b-misc\ntools: [SendMessage, WebFetch, AskUserQuestion, Workflow, MultiEdit, NotebookEdit]\n---\nbody\n")
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "agy")
+    text = (out / "agents" / "b-misc.md").read_text(encoding="utf-8")
+    assert "tools: [send_message, search_web, ask_question, run_workflow, edit_file, notebook_edit]\n" in text
+    assert not [u for u in report["unmapped"] if u["kind"] == "agent-tool" and u["source"] == "agents/b-misc.md"]
 
 
 def test_null_tier_drops_model_and_reports(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -138,7 +165,7 @@ def test_hooks_at_root_schema_matchers_and_plugin_root(plugin, tmp_path: Path) -
     assert "description" not in data
     assert "hooks" not in data
     pre = data["pre-tool-use"]["PreToolUse"]
-    assert [g["matcher"] for g in pre] == ["run_command", "edit_file|write_file", "Weird"]
+    assert [g["matcher"] for g in pre] == ["run_command|manage_task", "edit_file|write_file", "Weird"]
     assert "description" not in pre[0]["hooks"][0]
     assert pre[0]["hooks"][0]["command"].endswith(" hooks.a")
     (start,) = data["session-start"]["SessionStart"]
@@ -176,13 +203,51 @@ def test_claude_only_tool_names_are_rewritten_in_matchers(plugin, tmp_path: Path
     report = gen.generate(plugin, out, "agy")
     pre = json.loads((out / "hooks.json").read_text(encoding="utf-8"))["pre-tool-use"]["PreToolUse"]
     assert [g["matcher"] for g in pre] == [
-        "read_file|grep_search|find_by_name",
-        "write_file|edit_file|multi_replace_file_content|notebook_edit",
-        "write_file|edit_file|multi_replace_file_content|run_command|PowerShell"]
+        "read_file",
+        "write_file|edit_file|notebook_edit",
+        "write_file|edit_file|run_command|manage_task"]
     for g in pre:
         assert not claude_only & set(g["matcher"].split("|"))
-    assert any(u["kind"] == "matcher" and "'PowerShell'" in u["reason"] for u in report["unmapped"])
     assert not any(u["kind"] == "matcher" and any(f"'{t}'" in u["reason"] for t in claude_only) for u in report["unmapped"])
+
+
+def test_mcp_matcher_maps_to_call_mcp_tool_and_filters_on_the_server(plugin, tmp_path: Path) -> None:
+    hooks = {"hooks": {"PostToolUse": [
+        {"matcher": "mcp__project-rag__.*|Agent|SendMessage|AskUserQuestion|Workflow",
+         "hooks": [{"type": "command", "command": _door_cmd("a")}]},
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": _door_cmd("b")}]},
+    ]}}
+    (plugin / "hooks" / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "agy")
+    post = json.loads((out / "hooks.json").read_text(encoding="utf-8"))["post-tool-use"]["PostToolUse"]
+    assert post[0]["matcher"] == "call_mcp_tool|invoke_subagent|send_message|ask_question|run_workflow"
+    assert post[0]["hooks"][0]["command"].endswith(" hooks.a --server example-retrieval-repo")
+    assert "--server" not in post[1]["hooks"][0]["command"]
+
+
+def _mcp_event(server, event=None) -> dict:
+    ev = {"conversationId": "c", "toolCall": {"name": "call_mcp_tool", "args": {"ServerName": server, "ToolName": "t", "Arguments": {"q": 1}}}}
+    return {**ev, **(event or {})}
+
+
+def test_shim_server_filter_skips_the_door_for_another_server_and_names_the_claude_tool_for_its_own(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    argv = ("--server", "project-rag", "hooks.a")
+    rc, out, _, door_in = _agy_shim_run(plugin, tmp_path, monkeypatch, capfd, "sys.stdout.write('{}')\n", argv=argv, event=_mcp_event("other"))
+    assert rc == 0 and json.loads(out) == {"decision": "allow"} and door_in is None
+    (tmp_path / "b").mkdir()
+    (tmp_path / "c").mkdir()
+    rc, out, _, door_in = _agy_shim_run(plugin, tmp_path / "b", monkeypatch, capfd, "sys.stdout.write('{}')\n", argv=argv,
+                                        event=_mcp_event("other", {"hookEventName": "PostToolUse"}))
+    assert rc == 0 and out == "{}" and door_in is None
+    rc, out, _, door_in = _agy_shim_run(plugin, tmp_path / "c", monkeypatch, capfd, "sys.stdout.write('{}')\n", argv=argv, event=_mcp_event("project-rag"))
+    assert rc == 0 and door_in["tool_name"] == "mcp__project-rag__t" and door_in["tool_input"] == {"q": 1}
+
+
+def test_shim_translates_manage_task_to_a_bash_command(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    ev = {"conversationId": "c", "toolCall": {"name": "manage_task", "args": {"CommandLine": "git status"}}}
+    rc, _, _, door_in = _agy_shim_run(plugin, tmp_path, monkeypatch, capfd, "sys.stdout.write('{}')\n", event=ev)
+    assert rc == 0 and door_in["tool_name"] == "Bash" and door_in["tool_input"] == {"command": "git status"}
 
 
 def test_non_tool_events_are_flat_command_handlers_and_tool_events_stay_grouped(plugin, tmp_path: Path) -> None:
@@ -275,10 +340,12 @@ def test_rules_written_at_table_path_and_unknown_surface_reported(plugin, tmp_pa
     report = gen.generate(plugin, out, "agy")
     rules = gen.load_table()["agy"]["rules_path"]
     text = (out / rules).read_text(encoding="utf-8")
-    assert text.startswith("---\ntrigger: always_on\n---\n# doctrine\n\n- rule\n")
-    assert "## Agy Tool & Surface Mapping" in text
+    assert text.startswith("---\ntrigger: always_on\n---\n## Agy Tool & Surface Mapping\n")
+    assert "# doctrine" not in text and "- rule" not in text
     assert "`Read` -> `read_file`" in text
-    assert "`SendMessage` -> `unimatrix-send.py`" in text
+    assert "`SendMessage` -> `send_message`" in text and "`unimatrix-send.py`" in text
+    assert "`WebSearch` / `WebFetch` -> `search_web`" in text and "`call_mcp_tool`" in text
+    assert "find_by_name" not in text and "grep_search" not in text
     assert len(text.encode("utf-8")) <= gen.load_table()["agy"]["max_text_bytes"]
     assert ("surface", "extras") in _unmapped(report)
     assert json.loads((out / "UNMAPPED.json").read_text(encoding="utf-8"))["unmapped"] == report["unmapped"]
@@ -462,7 +529,7 @@ def test_no_pretooluse_command_bypasses_the_agy_adapter(plugin, tmp_path: Path, 
     report = gen.generate(plugin, out, "agy")
     data = json.loads((out / "hooks.json").read_text(encoding="utf-8"))
     pre = data["pre-tool-use"]["PreToolUse"]
-    assert [g["matcher"] for g in pre] == ["run_command", "write_file"]
+    assert [g["matcher"] for g in pre] == ["run_command|manage_task", "write_file"]
     handlers = [h["command"] for g in pre for h in g["hooks"]]
     assert len(handlers) == 2 and all(c.startswith(f"{exe} ") and "agy-hook-run.py" in c for c in handlers)
     assert not any("guard-recursive-grep" in c or "preuse-write-dispatch.py" in c for c in handlers)
@@ -522,7 +589,7 @@ def test_shim_sets_stdin_mode_resolves_settings_home_and_maps_exit(plugin, tmp_p
     monkeypatch.setattr(ns["Path"], "home", classmethod(lambda c: tmp_path / "h"))
     rcs = iter([0])
     main(["hooks.a"])
-    assert Path(calls[-1][0][0]).parent == tmp_path / "h" / ".coordinator-claude-settings" / "bin"
+    assert Path(calls[-1][0][0]).parent == tmp_path / "h" / ".agent-coordinator-settings" / "bin"
 
 
 def test_shim_hands_its_stdin_to_a_real_door_child_on_every_os(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
@@ -723,6 +790,15 @@ def test_agy_launcher_interpreter_is_the_one_the_os_resolves(monkeypatch: pytest
     assert cmd.startswith(exe + " ")
 
 
+@pytest.mark.parametrize("builder", ["_agy_hook_command", "_vibe_hook_command"])
+def test_no_emitted_guard_command_holds_the_engine_root(builder: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = tmp_path / "engine"
+    (engine / "coordinator_core").mkdir(parents=True)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(engine))
+    cmd = getattr(gen, builder)(f"COORDINATOR_DOOR_STDIN_MODE=hook {_DOOR} hooks.preuse_bash_dispatch", tmp_path / "plugin")
+    assert "--host-guard" in cmd and "--engine-root" not in cmd and str(engine) not in cmd
+
+
 _LOADER = "import runpy, sys; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
 _JSON_PAYLOAD = '{"a": true, "b": false, "c": null}'
 
@@ -743,3 +819,164 @@ def test_windows_cmdline_quoting_round_trips_through_the_runtime_parser(argv) ->
     ctypes.windll.shell32.CommandLineToArgvW.restype = ctypes.POINTER(ctypes.c_wchar_p)
     ptr = ctypes.windll.shell32.CommandLineToArgvW(cmd, ctypes.byref(n))
     assert [ptr[i] for i in range(n.value)] == ["python", *argv]
+
+
+_POINTER = re.compile(r"\n\n---\nThis skill continues in `\$\{PLUGIN_ROOT\}/skills/([^/]+)/(part-\d+\.md)`\. Read it before acting past this point\.\n$")
+
+
+def _big_command(name: str, sections: int = 40) -> bytes:
+    body = "".join(f"## Step {i}\n" + "".join(f"line {i}.{j} " + "é" * 24 + "\n" for j in range(40)) for i in range(sections))
+    return f"---\ndescription: {name}\n---\n{body}".encode("utf-8")
+
+
+def _skill_chain(out: Path, name: str) -> list:
+    files, current = [], out / "skills" / name / "SKILL.md"
+    while True:
+        text = current.read_text(encoding="utf-8")
+        files.append(text)
+        match = _POINTER.search(text)
+        if not match:
+            return files
+        assert match.group(1) == name
+        current = out / "skills" / name / match.group(2)
+        assert current.is_file()
+
+
+def test_oversize_command_is_split_into_a_linked_chain_that_loses_nothing(plugin, tmp_path: Path) -> None:
+    source = _big_command("mise-en-place")
+    (plugin / "commands" / "mise-en-place.md").write_bytes(source)
+    cap = gen.load_table()["agy"]["max_text_bytes"]
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "agy")
+    assert not {u for u in _unmapped(report) if u[0] == "oversize"}
+    chain = _skill_chain(out, "mise-en-place")
+    assert len(chain) > 1 and all(len(t.encode("utf-8")) <= cap for t in chain)
+    assert chain[0].startswith("---\nname: mise-en-place\ndescription: mise-en-place\n---\n")
+    assert "".join(_POINTER.sub("", t) for t in chain).encode("utf-8") == source.replace(b"---\n", b"---\nname: mise-en-place\n", 1)
+    assert sorted(p.name for p in (out / "skills" / "mise-en-place").iterdir()) == ["SKILL.md"] + [f"part-{i}.md" for i in range(2, len(chain) + 1)]
+
+
+def test_oversize_command_regeneration_is_byte_identical(plugin, tmp_path: Path) -> None:
+    (plugin / "commands" / "install.md").write_bytes(_big_command("install", 25))
+    out = tmp_path / "a"
+    gen.generate(plugin, out, "agy")
+    first = {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    gen.generate(plugin, out, "agy")
+    assert {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()} == first
+    assert any(name.startswith("skills/install/part-") for name in first)
+
+
+def test_a_piece_never_exceeds_the_budget_after_a_heading_cut() -> None:
+    text = "".join(["a" * 9 + "\n"] * 3 + ["# H\n", "d" * 39 + "\n", "e" * 69 + "\n", "f" * 5 + "\n"])
+    pieces = gen._split_text(text, 100)
+    assert "".join(pieces) == text
+    assert all(len(p.encode("utf-8")) <= 100 for p in pieces)
+    assert len(pieces) > 1
+
+
+def test_a_hash_line_inside_a_code_fence_is_not_a_heading_cut() -> None:
+    body = ["a" * 29 + "\n", "b" * 29 + "\n"]
+    tail = ["# c\n", "d" * 39 + "\n"]
+    fenced = "".join(body + ["```\n"] + tail)
+    plain = "".join(body + ["\n"] + tail)
+    assert not any(p.startswith("# c") for p in gen._split_text(fenced, 100))
+    assert any(p.startswith("# c") for p in gen._split_text(plain, 100))
+    assert "".join(gen._split_text(fenced, 100)) == fenced
+
+
+def test_a_single_line_longer_than_the_cap_is_still_preserved(plugin, tmp_path: Path) -> None:
+    cap = gen.load_table()["agy"]["max_text_bytes"]
+    body = "x" * (cap * 2 + 7)
+    (plugin / "commands" / "wide.md").write_bytes(f"---\ndescription: w\n---\n{body}\n".encode())
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "agy")
+    chain = _skill_chain(out, "wide")
+    assert all(len(t.encode("utf-8")) <= cap for t in chain)
+    assert "".join(_POINTER.sub("", t) for t in chain).endswith(body + "\n")
+
+
+def test_a_split_part_that_collides_with_a_skill_file_is_reported_not_overwritten(plugin, tmp_path: Path) -> None:
+    (plugin / "commands" / "real-name.md").write_bytes(_big_command("real-name", 20))
+    (plugin / "skills" / "real-dir" / "part-2.md").write_bytes(b"mine\n")
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "agy")
+    assert (out / "skills" / "real-name" / "part-2.md").read_bytes().startswith(b"## Step")
+    assert ("skill-file", "skills/real-dir/part-2.md") in _unmapped(report)
+    assert ("skill", "skills/real-dir/SKILL.md") in _unmapped(report)
+
+
+def test_command_and_skill_with_one_name_report_the_collision_and_keep_one_copy(plugin, tmp_path: Path) -> None:
+    (plugin / "commands" / "real-name.md").write_bytes(b"---\ndescription: cmd\n---\ncommand body\n")
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "agy")
+    assert ("skill", "skills/real-dir/SKILL.md") in _unmapped(report)
+    assert (out / "skills" / "real-name" / "SKILL.md").read_text(encoding="utf-8").endswith("command body\n")
+
+
+def test_other_hosts_still_drop_an_oversize_command(plugin, tmp_path: Path) -> None:
+    cap = gen.load_table()["vibe"]["max_text_bytes"]
+    (plugin / "commands" / "huge.md").write_bytes(b"---\ndescription: h\n---\n" + b"x" * (cap + 1))
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, "vibe")
+    assert ("oversize", "commands/huge.md") in _unmapped(report)
+    assert not (out / "skills" / "huge").exists()
+
+
+def _nt_shim(plugin, tmp_path, monkeypatch, files, run):
+    """Generated agy shim with os.name simulated as nt over a settings home holding `files` in bin/."""
+    import types
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "agy")
+    main, ns = _load_shim(out)
+    home = tmp_path / "home"
+    (home / "bin").mkdir(parents=True)
+    for name in files:
+        (home / "bin" / name).write_text("", encoding="utf-8")
+    monkeypatch.setitem(ns, "os", types.SimpleNamespace(name="nt", environ=os.environ, path=os.path))
+    monkeypatch.setattr(ns["subprocess"], "run", run)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.setenv("COMSPEC", "C:/Windows/System32/cmd.exe")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"{}")))
+    return main, home
+
+
+class _Done:
+    returncode = 0
+
+
+def test_windows_shim_spawns_the_exe_once_when_it_is_installed(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    main, home = _nt_shim(plugin, tmp_path, monkeypatch, ["hook-run.exe", "hook-run.cmd"], lambda c, **kw: calls.append(c) or _Done())
+    assert main(["hooks.a"]) == 0
+    assert calls == [[str(home / "bin" / "hook-run.exe"), "hooks.a"]]
+
+
+def test_windows_shim_runs_the_cmd_through_comspec_when_only_the_cmd_is_installed(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    main, home = _nt_shim(plugin, tmp_path, monkeypatch, ["hook-run.cmd"], lambda c, **kw: calls.append(c) or _Done())
+    assert main(["hooks.a"]) == 0
+    assert calls == ['"C:/Windows/System32/cmd.exe" /d /s /c "%s hooks.a"' % (home / "bin" / "hook-run.cmd")]
+
+
+def test_windows_shim_falls_back_to_the_cmd_when_the_exe_is_blocked(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        if isinstance(cmd, list):
+            raise OSError(4551, "blocked by Smart App Control")
+        return _Done()
+
+    main, home = _nt_shim(plugin, tmp_path, monkeypatch, ["hook-run.exe", "hook-run.cmd"], run)
+    assert main(["hooks.a"]) == 0
+    assert len(calls) == 2 and calls[0][0].endswith("hook-run.exe") and "/d /s /c" in calls[1]
+
+
+def test_windows_shim_names_every_door_it_tried_and_exits_127_when_none_runs(plugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    def run(cmd, **kw):
+        raise FileNotFoundError(2, "nope")
+
+    main, _ = _nt_shim(plugin, tmp_path, monkeypatch, [], run)
+    assert main(["hooks.a"]) == 127
+    err = capfd.readouterr().err
+    assert "hook-run.exe" in err and "cmd.exe" in err and "tried" in err

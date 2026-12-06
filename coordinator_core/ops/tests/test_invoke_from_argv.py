@@ -224,7 +224,7 @@ def test_worktree_scoped_op_resolves_repo_root_from_cwd_param_not_process_cwd(tm
     git repo, and no --repo, must fail with a repo-unresolvable error — exactly what the
     real CLI does run from that same directory.
 
-    This test's own process cwd is inside the claude-klabauter git repo (pytest is
+    This test's own process cwd is inside the agent-klabauter git repo (pytest is
     invoked from the repo), so if the handler's repo_root resolution silently
     fell back to os.getcwd() instead of the `cwd` param, this op would
     dispatch SUCCESSFULLY instead of failing — a false green that this test
@@ -522,7 +522,7 @@ def test_warm_request_carrying_no_identity_shows_the_cli_none(tmp_path: Path, mo
 #
 #     Fixtures rather than the real `coordinator/bin/baton-assemble.py` /
 #     `plan-assemble.py`: those two route through `entry_point_shim`'s
-#     engine-mapped entries, which resolve the claude-klabauter root via a
+#     engine-mapped entries, which resolve the agent-klabauter root via a
 #     machine-local registry read this suite's own root `conftest.py`
 #     deliberately quarantines the real HOME directory from — calling their
 #     real `--help` inside THIS test process silently hits that

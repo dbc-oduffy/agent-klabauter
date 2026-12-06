@@ -27,7 +27,7 @@ Negative-spec — the key is `Deliverable-Id:`, NEVER `Deliverable:`. This op an
 `coordinator/bin/coordinator-prepare-commit-msg` are two independent producers of the
 SAME deliverable FK, and until 2026-07-28 they spelled it two different ways. git's
 `%(trailers:key=X)` filter is an EXACT key match, not a prefix match, so every consumer
-in the fleet — claude-klabauter's own `coverage.py` DAG attribution and `close_out_and_stamp`, and
+in the fleet — agent-klabauter's own `coverage.py` DAG attribution and `close_out_and_stamp`, and
 Example-retrieval-repo's `workstate_store` ingest — read `Deliverable-Id` and silently saw nothing
 from this op's four `Deliverable:`-stamped commits. Sibling naming is the tell: id-valued
 keys carry the `-Id` suffix (`Plan-Id:`, `Session-Id:`); the bare `Plan:` is the path.
@@ -50,7 +50,7 @@ Self-registration: importing this module calls register_op("commit.anchors", _ha
 as a side-effect. Add this module to coordinator_core/ops/__init__.py to trigger
 registration at start_server() time.
 
-Spec backlink: pln-claude-klabauter-commit-anchor-stamper-q-29b891 § D2 / C1-op
+Spec backlink: pln-agent-klabauter-commit-anchor-stamper-q-29b891 § D2 / C1-op
 
 Negative-spec (hard-won):
   - Does NOT write any git object (no git commit, git add, git notes, or
@@ -60,7 +60,7 @@ Negative-spec (hard-won):
     into the commit message) is git's own mechanism, executed by the hook (DoE surface, D3).
   - Does NOT emit Session-Id: — the prepare-commit-msg hook already stamps that separately.
   - Does NOT emit any key it cannot resolve unambiguously; precision over recall at every
-    key boundary (claude-klabauter-commit-anchor-stamper.md § Anti-scope: a wrong anchor is worse than
+    key boundary (agent-klabauter-commit-anchor-stamper.md § Anti-scope: a wrong anchor is worse than
     none because cockpit renders it as a confident false edge).
   - Does NOT use ctx.repo_root — it is None in the global service; uses the repo_root arg.
   - Does NOT emit Anchor: when multiple live handoffs match the session — omit on ambiguity.
@@ -257,7 +257,7 @@ def _resolve_plan_from_diff(
     - The git command fails (offline, not a repo).
 
     Staged-diff branch is self-verifying (the plan file is in the commit) — exempt
-    from the DD#1 freshness gate (claude-klabauter-commit-anchor-stamper.md § D2).
+    from the DD#1 freshness gate (agent-klabauter-commit-anchor-stamper.md § D2).
     """
     staged_files = _staged_files(worktree_root, scope_paths)
     if staged_files is None:

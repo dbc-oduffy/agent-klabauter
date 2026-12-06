@@ -29,7 +29,7 @@
       "available": true,
       "hosts": null,
       "agent_types": null,
-      "note": "guard_grep_via_bash's composed-advisory message (post claude-klabauter commit 6f3ae2467452, T8 fix) correctly names guard_inprocess_search's real in-process answerer as the reason no rewrite target exists for a composed pipeline -- same underlying capability as the guard_inprocess_search:: entries above, not a separate one. Before 6f3ae2467452 this guard's message instead DENIED the capability existed at all ('there is no harness-native (zero-fork) search from this session') -- that false-negative claim is the T8 defect this manifest exists to make mechanically catchable, per docs/plans/2026-07-29-bash-guard-consolidated-execution.md row S0."
+      "note": "guard_grep_via_bash's composed-advisory message (post agent-klabauter commit 6f3ae2467452, T8 fix) correctly names guard_inprocess_search's real in-process answerer as the reason no rewrite target exists for a composed pipeline -- same underlying capability as the guard_inprocess_search:: entries above, not a separate one. Before 6f3ae2467452 this guard's message instead DENIED the capability existed at all ('there is no harness-native (zero-fork) search from this session') -- that false-negative claim is the T8 defect this manifest exists to make mechanically catchable, per docs/plans/2026-07-29-bash-guard-consolidated-execution.md row S0."
     }
   }
 }

@@ -59,7 +59,7 @@ from coordinator_core._settings_home import claude_config_dir
 from coordinator_core._hook_envelope import payload_of
 from coordinator_core.content_root import read_content_root
 from coordinator_core.hooks._envelope import allow_advisory, no_advisory
-from coordinator_core.hooks.support.message_envelope import compose, render
+from coordinator_core.hooks.support.message_envelope import Message, compose, render
 from coordinator_core.ipc import register_op
 
 _WIKI_ANCHOR = (
@@ -259,7 +259,65 @@ def _is_authoring_tree_shell_command(payload: dict) -> bool:
     return isinstance(command, str) and _AUTHORING_TREE_MARKER in command
 
 
-def evaluate(payload: dict):
+_SLOT_CHANGED = frozenset({"created", "added", "updated", "removed"})
+_SLOT_QUIET = frozenset({"present", "covered", "absent"})
+
+
+def _carrying_hosts(slots, live: Path) -> "list[str]":
+    seed = slots._seed()
+    carrying: "list[str]" = []
+    for host in slots.HOSTS:
+        try:
+            path = slots.slot_path(host)
+            if host == "grok":
+                state, _ = slots._grok_state(path, live / slots.DOCTRINE_FILE)
+                if state in ("link", "file"):
+                    carrying.append(host)
+            elif seed.DOCTRINE_BEGIN in path.read_bytes().decode("utf-8", errors="surrogateescape"):
+                carrying.append(host)
+        except (OSError, ValueError):
+            continue
+    return carrying
+
+
+def _refresh_host_slots(repo_root: Path, notes: "list[str]") -> None:
+    try:
+        from coordinator_core._settings_home import settings_home
+        from coordinator_core.install import host_doctrine_slots as slots
+
+        source = slots.resolve_source(repo_root / "coordinator")
+        if source is None:
+            return
+        home = settings_home()
+        parts: "list[str]" = []
+        failed: "list[str]" = []
+        try:
+            written = [name for name, status in slots.refresh_live_copy(source, home) if status == "written"]
+        except (OSError, ValueError) as exc:
+            notes.append(f"global doctrine live copy not refreshed: {exc}")
+            return
+        if written:
+            parts.append(f"live copy refreshed ({', '.join(written)})")
+        live = slots.live_dir(home)
+        carrying = _carrying_hosts(slots, live)
+        changed: "list[str]" = []
+        if carrying:
+            for result in slots.apply_slots(carrying, home):
+                if result.status in _SLOT_CHANGED:
+                    changed.append(f"{result.host} {result.status}")
+                elif result.status not in _SLOT_QUIET:
+                    failed.append(f"{result.host} {result.status}" + (f" ({result.note})" if result.note else ""))
+        if changed:
+            parts.append(f"host slots: {', '.join(changed)}")
+        if failed:
+            parts.append(f"host slots not updated: {'; '.join(failed)}")
+        if parts:
+            notes.append("global doctrine " + "; ".join(parts))
+    except Exception as exc:
+        notes.append(f"global doctrine host slots not refreshed: {exc}")
+
+
+def evaluate(payload: dict) -> "Optional[Message]":
     if not isinstance(payload, dict):
         return None
 
@@ -343,6 +401,8 @@ def evaluate(payload: dict):
                 )
             else:
                 return None
+
+    _refresh_host_slots(repo_root, notes)
 
     if not notes:
         return None

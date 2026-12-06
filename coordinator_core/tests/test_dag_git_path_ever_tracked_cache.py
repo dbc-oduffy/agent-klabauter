@@ -39,6 +39,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core import dag
+from coordinator_core.git.run import GitResult
 from coordinator_core.win_portability import (
     no_console_creationflags,
     no_console_passthrough_kwargs,
@@ -81,13 +82,13 @@ class TestRepeatedLookupSpawnsOnce:
         _commit_file(root, "state/handoffs/foo.md")
 
         spawn_count = [0]
-        orig_run = dag.subprocess.run
+        orig_run = dag.run_git
 
         def counting_run(argv, *a, **kw):
             spawn_count[0] += 1
             return orig_run(argv, *a, **kw)
 
-        monkeypatch.setattr(dag.subprocess, "run", counting_run)
+        monkeypatch.setattr(dag, "run_git", counting_run)
 
         results = [
             dag._git_path_ever_tracked("state/handoffs/foo.md", str(root))
@@ -109,13 +110,13 @@ class TestNegativeResultCached:
         _commit_file(root, "state/handoffs/other.md")
 
         spawn_count = [0]
-        orig_run = dag.subprocess.run
+        orig_run = dag.run_git
 
         def counting_run(argv, *a, **kw):
             spawn_count[0] += 1
             return orig_run(argv, *a, **kw)
 
-        monkeypatch.setattr(dag.subprocess, "run", counting_run)
+        monkeypatch.setattr(dag, "run_git", counting_run)
 
         results = [
             dag._git_path_ever_tracked("archive/handoffs/never-existed.md", str(root))
@@ -226,13 +227,13 @@ class TestBuildGitHistoryCacheWidening:
         assert cache is not None and "state/handoffs/new-name.md" in cache
 
         spawn_count = [0]
-        orig_run = dag.subprocess.run
+        orig_run = dag.run_git
 
         def counting_run(argv, *a, **kw):
             spawn_count[0] += 1
             return orig_run(argv, *a, **kw)
 
-        monkeypatch.setattr(dag.subprocess, "run", counting_run)
+        monkeypatch.setattr(dag, "run_git", counting_run)
 
         memo: dict = {}
         result = dag._memoized_ever_tracked(
@@ -294,13 +295,13 @@ class TestCacheMissIsAuthoritativeWhenComplete:
         assert "archive/handoffs/never-existed.md" not in cache
 
         spawn_count = [0]
-        orig_run = dag.subprocess.run
+        orig_run = dag.run_git
 
         def counting_run(argv, *a, **kw):
             spawn_count[0] += 1
             return orig_run(argv, *a, **kw)
 
-        monkeypatch.setattr(dag.subprocess, "run", counting_run)
+        monkeypatch.setattr(dag, "run_git", counting_run)
 
         memo: dict = {}
         result = dag._memoized_ever_tracked(
@@ -318,13 +319,13 @@ class TestCacheMissIsAuthoritativeWhenComplete:
         _commit_file(root, "state/handoffs/seed.md")
 
         spawn_count = [0]
-        orig_run = dag.subprocess.run
+        orig_run = dag.run_git
 
         def counting_run(argv, *a, **kw):
             spawn_count[0] += 1
             return orig_run(argv, *a, **kw)
 
-        monkeypatch.setattr(dag.subprocess, "run", counting_run)
+        monkeypatch.setattr(dag, "run_git", counting_run)
 
         memo: dict = {}
         result = dag._memoized_ever_tracked(
@@ -392,13 +393,13 @@ class TestCacheMissIsAuthoritativeWhenComplete:
         )
 
         spawn_count = [0]
-        orig_run = dag.subprocess.run
+        orig_run = dag.run_git
 
         def counting_run(argv, *a, **kw):
             spawn_count[0] += 1
             return orig_run(argv, *a, **kw)
 
-        monkeypatch.setattr(dag.subprocess, "run", counting_run)
+        monkeypatch.setattr(dag, "run_git", counting_run)
 
         memo: dict = {}
         dag._memoized_ever_tracked(
@@ -413,19 +414,14 @@ class TestCacheMissIsAuthoritativeWhenComplete:
         root = _init_repo(tmp_path)
         _commit_file(root, "state/handoffs/seed.md")
 
-        orig_run = dag.subprocess.run
-
-        class _FakeCompletedProcess:
-            def __init__(self, stdout: str, returncode: int = 0) -> None:
-                self.stdout = stdout
-                self.returncode = returncode
+        orig_run = dag.run_git
 
         def fake_run(argv, *a, **kw):
             if "config" in argv and "remote.origin.promisor" in argv:
-                return _FakeCompletedProcess("true\n")
+                return GitResult(0, "true\n", "", False)
             return orig_run(argv, *a, **kw)
 
-        monkeypatch.setattr(dag.subprocess, "run", fake_run)
+        monkeypatch.setattr(dag, "run_git", fake_run)
 
         assert dag._git_history_is_complete(str(root)) is False, (
             "a promisor (partial/filtered clone) remote must report incomplete history"

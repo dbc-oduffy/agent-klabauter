@@ -113,8 +113,8 @@ drift.
 
 Semantic brightline guard (for C2/C3 to implement, documented here as the
 contract this module commits to): `holder_repo_root()` MUST assert the
-resolved holder root is not claude-klabauter's own root
-(`_claude_klabauter_source_tree()` — the checkout, not the engine root), raising if
+resolved holder root is not agent-klabauter's own root
+(`_agent_klabauter_source_tree()` — the checkout, not the engine root), raising if
 it is. `write_root_for()` MUST
 additionally assert the resolved holder root is not equal to the
 caller-supplied `repo_root`, raising if it is — this second check needs the
@@ -179,7 +179,7 @@ trust boundary as `repos.<key>` itself (`machine-local set repos.<key>
 never treated that as a defect requiring a live check). This module does
 NOT add a per-write cross-check against `origin` — that would reintroduce
 exactly the per-write git spawn (a) was rejected for. Staying honest is an
-install-time/doctor-cadence concern (e.g. a future `claude-klabauter-doctor-probe.py`
+install-time/doctor-cadence concern (e.g. a future `agent-klabauter-doctor-probe.py`
 row comparing a registered slug against `git remote get-url origin` for each
 `repos.*` member, run at doctor cadence, not per write) — out of this
 chunk's scope (`writes:` is this file only) and explicitly not built here.
@@ -234,11 +234,11 @@ from coordinator_core.machine_resolver import registry_get
 
 _ROLE_KEY = "tracker.holder_repo"
 
-_CLAUDE_KLABAUTER_SOURCE_TREE_KEY = "repos.claude_klabauter"
+_AGENT_KLABAUTER_SOURCE_TREE_KEY = "repos.agent_klabauter"
 
 
-def _claude_klabauter_source_tree() -> Path:
-    """Resolve the claude-klabauter SOURCE TREE (the checkout), never the engine root.
+def _agent_klabauter_source_tree() -> Path:
+    """Resolve the agent-klabauter SOURCE TREE (the checkout), never the engine root.
 
     Reads the registry directly and honours NO env rung. That omission is the
     point, not an oversight: the engine-root ladder's first rung returns the
@@ -251,17 +251,17 @@ def _claude_klabauter_source_tree() -> Path:
     Consistent with this module's standing "No bespoke env rung" stance (see
     module docstring), which is why the read goes through `registry_get`.
     """
-    value = registry_get(_CLAUDE_KLABAUTER_SOURCE_TREE_KEY)
+    value = registry_get(_AGENT_KLABAUTER_SOURCE_TREE_KEY)
     if not value:
         # foreign-identity: SUBJECT — same shape as state_root.py:223; remedy
-        # names the live checkout (claude-klabauter) the reader must point at
+        # names the live checkout (agent-klabauter) the reader must point at
         # (audit row 19)
         raise RuntimeError(
             "cannot check the holder brightline: the machine-local registry "
-            f"has no '{_CLAUDE_KLABAUTER_SOURCE_TREE_KEY}' entry, so claude-klabauter's own source "
-            "tree is unknown and a holder that IS claude-klabauter cannot be refused. "
+            f"has no '{_AGENT_KLABAUTER_SOURCE_TREE_KEY}' entry, so agent-klabauter's own source "
+            "tree is unknown and a holder that IS agent-klabauter cannot be refused. "
             "Remediation: machine-local set "
-            f"{_CLAUDE_KLABAUTER_SOURCE_TREE_KEY} /path/to/claude-klabauter"
+            f"{_AGENT_KLABAUTER_SOURCE_TREE_KEY} /path/to/agent-klabauter"
         )
     return Path(value)
 
@@ -301,7 +301,7 @@ def holder_repo_root() -> Path:
            not-configured message of rungs 1/2.
 
     Semantic brightline guard (AC12): additionally raises if the resolved
-    holder root is claude-klabauter's own SOURCE TREE (`_claude_klabauter_source_tree()`, which
+    holder root is agent-klabauter's own SOURCE TREE (`_agent_klabauter_source_tree()`, which
     honours no env rung) —
     closes the brightline mechanically, not lexically. The caller-root half
     of this guard (holder != caller's own repo_root) is `write_root_for()`'s
@@ -338,13 +338,13 @@ def holder_repo_root() -> Path:
             f"clone {holder_key} to {resolved}"
         )
 
-    claude_klabauter_root = _claude_klabauter_source_tree()
-    if resolved.resolve() == claude_klabauter_root.resolve():
+    agent_klabauter_root = _agent_klabauter_source_tree()
+    if resolved.resolve() == agent_klabauter_root.resolve():
         raise RuntimeError(
             f"designated holder repo '{holder_key}' resolves to "
-            f"'{resolved}', which is claude-klabauter's own root — the holder repo "
-            "must never be claude-klabauter itself (brightline guard). Remediation: "
-            f"point {repos_key} at a different repo, not claude-klabauter"
+            f"'{resolved}', which is agent-klabauter's own root — the holder repo "
+            "must never be agent-klabauter itself (brightline guard). Remediation: "
+            f"point {repos_key} at a different repo, not agent-klabauter"
         )
 
     return resolved
@@ -403,7 +403,7 @@ def write_root_for(*, owning_repo: str | None, repo_root: Path) -> Path:
     Semantic brightline guard (AC12, this function's half): on the arm-3
     (`owning_repo is None`) path ONLY, additionally raises if the resolved
     HOLDER root equals the caller-supplied `repo_root`. `holder_repo_root()`
-    already guards holder-root != claude-klabauter-live-root; this guard needs the caller's
+    already guards holder-root != agent-klabauter-live-root; this guard needs the caller's
     root and so lives here instead.
 
     Deliberately NOT applied to arm 2: a producer that STATES an owning repo

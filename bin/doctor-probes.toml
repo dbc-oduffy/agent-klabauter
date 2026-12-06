@@ -21,36 +21,36 @@
 
 
 [[probe]]
-id = "claude-klabauter.root.resolve"
+id = "agent-klabauter.root.resolve"
 cluster = "registry"
 weight = "standard"
 interactivity = "assert"
-fix = "machine-local set repos.claude_klabauter <path> (or export COORDINATOR_ENGINE_ROOT=<path>)"
-symptom_keywords = ["CLAUDE_KLABAUTER_ROOT unresolvable", "machine-local key missing", "repos.claude_klabauter absent", "path not found", "coordinator_core dir missing"]
+fix = "machine-local set repos.agent_klabauter <path> (or export COORDINATOR_ENGINE_ROOT=<path>)"
+symptom_keywords = ["AGENT_KLABAUTER_ROOT unresolvable", "machine-local key missing", "repos.agent_klabauter absent", "path not found", "coordinator_core dir missing"]
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_claude_klabauter_root"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_agent_klabauter_root"
 required = true
 severity_if_fail = "error"
-remediation = "Run python3 scripts/setup.py to register repos.claude_klabauter, or: export COORDINATOR_ENGINE_ROOT=/path/to/claude-klabauter"
+remediation = "Run python3 scripts/setup.py to register repos.agent_klabauter, or: export COORDINATOR_ENGINE_ROOT=/path/to/agent-klabauter"
 
 [[probe]]
-id = "claude-klabauter.root.pointer"
+id = "agent-klabauter.root.pointer"
 cluster = "registry"
 weight = "cheap"
 interactivity = "assert"
-fix = "none (on a cold box, run scripts/setup.py --claude-klabauter-live-root <path>; on a warm/registry-resolved box, gen-claude-klabauter-live-root-pointer.py is the install-time alternative)"
-symptom_keywords = ["claude-klabauter-live-root pointer absent", "stale pointer", "bash-fallback subprocess hang", "Windows per-invoke latency", "5s timeout", "gen-claude-klabauter-live-root-pointer.py", "cold box no registry", "setup.py --claude-klabauter-live-root"]
+fix = "none (on a cold box, run scripts/setup.py --agent-klabauter-live-root <path>; on a warm/registry-resolved box, gen-agent-klabauter-live-root-pointer.py is the install-time alternative)"
+symptom_keywords = ["agent-klabauter-live-root pointer absent", "stale pointer", "bash-fallback subprocess hang", "Windows per-invoke latency", "5s timeout", "gen-agent-klabauter-live-root-pointer.py", "cold box no registry", "setup.py --agent-klabauter-live-root"]
 
 
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_root_pointer"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_root_pointer"
 required = false
 severity_if_fail = "degraded"
-remediation = "On a cold box (no registry to resolve from), run scripts/setup.py --claude-klabauter-live-root <path> to populate <settings-home>/machine-local/.claude-klabauter-live-root; on a warm/registry-resolved box, gen-claude-klabauter-live-root-pointer.py is the install-time alternative"
+remediation = "On a cold box (no registry to resolve from), run scripts/setup.py --agent-klabauter-live-root <path> to populate <settings-home>/machine-local/.agent-klabauter-live-root; on a warm/registry-resolved box, gen-agent-klabauter-live-root-pointer.py is the install-time alternative"
 
 
 [[probe]]
-id = "claude-klabauter.root.channels_reconciled"
+id = "agent-klabauter.root.channels_reconciled"
 cluster = "registry"
 weight = "cheap"
 interactivity = "assert"
@@ -59,39 +59,53 @@ symptom_keywords = ["pointer disagrees with registry", "root resolution disagree
 
 
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_root_channels_reconciled"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_root_channels_reconciled"
 required = false
 severity_if_fail = "degraded"
 remediation = "Run python3 -m coordinator_core.root_channel_reconcile to list every channel and the path it names, then correct the one that is wrong"
 
 [[probe]]
-id = "claude-klabauter.publish.mirror_clean"
+id = "agent-klabauter.registry.content_root_stale"
+cluster = "registry"
+weight = "cheap"
+interactivity = "assert"
+fix = "none (run the machine-local set or unset line the probe prints; the old value is never honoured)"
+symptom_keywords = ["content root unresolved after rename", "old content-root key stored", "old repo environment variable set", "repos.content_root not stored", "engine.working_repos.content_root not stored"]
+
+triage = true
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_content_root_stale"
+required = false
+severity_if_fail = "degraded"
+remediation = "Run each machine-local set or unset line the probe prints, then re-run the doctor"
+
+[[probe]]
+id = "agent-klabauter.publish.mirror_clean"
 cluster = "registry"
 weight = "cheap"
 interactivity = "assert"
 fix = "none (a hand-edit to the published engine is either already in source or must be landed there first -- which is an operator decision)"
-symptom_keywords = ["publish mirror dirty", "hand-edit to published engine", "klabauter clone uncommitted changes", "publish.mirrors.claude_klabauter.path"]
+symptom_keywords = ["publish mirror dirty", "hand-edit to published engine", "klabauter clone uncommitted changes", "publish.mirrors.agent_klabauter.path"]
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_publish_mirror_clean"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_publish_mirror_clean"
 required = false
 severity_if_fail = "degraded"
-remediation = "Land each listed change in claude-klabauter source, then git restore it in the mirror clone; the next publish carries it"
+remediation = "Land each listed change in agent-klabauter source, then git restore it in the mirror clone; the next publish carries it"
 
 [[probe]]
-id = "claude-klabauter.registry.machine_profile"
+id = "agent-klabauter.registry.machine_profile"
 cluster = "registry"
 weight = "cheap"
 interactivity = "assert"
 fix = "none (read-only diagnostic -- to change the profile: machine-local set coordinator.machine_profile consumer)"
 symptom_keywords = ["machine_profile author on consumer box", "author profile unexpected", "dev-repo sentinel", "which rung decided machine profile"]
 triage = false
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_machine_profile"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_machine_profile"
 required = false
 severity_if_fail = "degraded"
 remediation = "Read the detail line: rung=explicit-key names the key, rung=sentinel names the registered repo carrying .coordinator-dev-repo, rung=default is consumer."
 
 [[probe]]
-id = "claude-klabauter.publish.provenance"
+id = "agent-klabauter.publish.provenance"
 cluster = "registry"
 weight = "cheap"
 interactivity = "assert"
@@ -100,37 +114,50 @@ symptom_keywords = ["published engine stale", "which revision is dispatched", "p
 
 
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_publish_provenance"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_publish_provenance"
 required = false
 severity_if_fail = "degraded"
-remediation = "An engine edit in claude-klabauter takes effect only when a publish round lands it — editing coordinator_core/ does not change what runs. Publish with: python coordinator/bin/coordinator-publish.py; that round-end write also refreshes the provenance record this probe reads"
+remediation = "An engine edit in agent-klabauter takes effect only when a publish round lands it — editing coordinator_core/ does not change what runs. Publish with: python coordinator/bin/coordinator-publish.py; that round-end write also refreshes the provenance record this probe reads"
 
 [[probe]]
-id = "claude-klabauter.registry.key"
+id = "agent-klabauter.door.provenance"
+cluster = "registry"
+weight = "cheap"
+interactivity = "assert"
+fix = "python3 scripts/setup.py"
+symptom_keywords = ["did not exit within 86400s", "stale door", "door provenance mismatch", "orphan door provenance sidecar", "installed door older than door sources"]
+triage = true
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_door_provenance"
+required = false
+severity_if_fail = "degraded"
+remediation = "Run python3 scripts/setup.py from the engine root to rebuild the installed door; for an orphan sidecar, delete the named file (it describes no installed binary)"
+
+[[probe]]
+id = "agent-klabauter.registry.key"
 cluster = "registry"
 weight = "standard"
 interactivity = "assert"
-fix = "machine-local set repos.claude_klabauter <resolved-root>"
-symptom_keywords = ["repos.claude_klabauter not registered", "machine-local key absent", "CLAUDE_KLABAUTER_ROOT unresolved", "cc_invoke dispatch fails to resolve CLAUDE_KLABAUTER_ROOT", "CLAUDE_KLABAUTER_ROOT is set but is NO LONGER HONOURED"]
+fix = "machine-local set repos.agent_klabauter <resolved-root>"
+symptom_keywords = ["repos.agent_klabauter not registered", "machine-local key absent", "AGENT_KLABAUTER_ROOT unresolved", "cc_invoke dispatch fails to resolve AGENT_KLABAUTER_ROOT", "AGENT_KLABAUTER_ROOT is set but is NO LONGER HONOURED"]
 
 
 triage = false
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_registry_key"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_registry_key"
 required = false
 severity_if_fail = "degraded"
-remediation = "Run python3 scripts/setup.py (authoritative standalone path) to register repos.claude_klabauter; if coordinator-claude is absent, no key is required"
+remediation = "Run python3 scripts/setup.py (authoritative standalone path) to register repos.agent_klabauter; if coordinator-claude is absent, no key is required"
 
 [[probe]]
-id = "claude-klabauter.registry.engine_target_rollout"
+id = "agent-klabauter.registry.engine_target_rollout"
 cluster = "registry"
 weight = "cheap"
 interactivity = "silent"
 fix = "none"
-symptom_keywords = ["engine.target not yet rolled out", "repos.claude_klabauter registered without engine.target", "not-yet-rolled-out set", "AC20"]
+symptom_keywords = ["engine.target not yet rolled out", "repos.agent_klabauter registered without engine.target", "not-yet-rolled-out set", "AC20"]
 
 
 triage = false
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_engine_target_rollout"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_engine_target_rollout"
 required = false
 
 # severity_if_fail is notional (staff-eng C8 review, Finding 12): this
@@ -140,21 +167,21 @@ required = false
 
 
 severity_if_fail = "degraded"
-remediation = "Run python3 scripts/setup.py to write the install-class engine.target default (candidate on a box with the claude-klabauter or DoE source tree, main otherwise)"
+remediation = "Run python3 scripts/setup.py to write the install-class engine.target default (candidate on a box with the agent-klabauter or DoE source tree, main otherwise)"
 
 
 [[probe]]
-id = "claude-klabauter.core.import"
+id = "agent-klabauter.core.import"
 cluster = "install"
 weight = "standard"
 interactivity = "assert"
-fix = "none (verify coordinator_core/ is present in CLAUDE_KLABAUTER_ROOT; Python 3.11+ required)"
+fix = "none (verify coordinator_core/ is present in AGENT_KLABAUTER_ROOT; Python 3.11+ required)"
 symptom_keywords = ["coordinator_core import error", "ImportError", "engine not importable", "stdlib only"]
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_core_import"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_core_import"
 required = true
 severity_if_fail = "error"
-remediation = "Verify coordinator_core/ directory exists in CLAUDE_KLABAUTER_ROOT (run: python3 -c 'import coordinator_core' from CLAUDE_KLABAUTER_ROOT); re-clone if missing"
+remediation = "Verify coordinator_core/ directory exists in AGENT_KLABAUTER_ROOT (run: python3 -c 'import coordinator_core' from AGENT_KLABAUTER_ROOT); re-clone if missing"
 
 
 # guard declining to rule, not crashing) -- but a DISARMED state going
@@ -163,24 +190,24 @@ remediation = "Verify coordinator_core/ directory exists in CLAUDE_KLABAUTER_ROO
 # otherwise-healthy install to a required DEGRADED. weight = "standard":
 
 [[probe]]
-id = "claude-klabauter.dialect_guard.armed"
+id = "agent-klabauter.dialect_guard.armed"
 cluster = "install"
 weight = "standard"
 interactivity = "assert"
 fix = "none (install tree_sitter and tree_sitter_pwsh under the named interpreter(s); an install-chain chunk to provision them by default is tracked separately)"
 symptom_keywords = ["powershell guard disarmed", "dialect guard silent", "tree_sitter not importable", "tree-sitter-pwsh missing", "PowerShell classification disabled", "PARSER-UNAVAILABLE"]
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_dialect_guard_armed"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_dialect_guard_armed"
 required = false
 severity_if_fail = "degraded"
 remediation = "Install tree_sitter and tree_sitter_pwsh under the named interpreter(s): <interpreter> -m pip install tree_sitter tree_sitter_pwsh. See the durable record path in this probe's data.durable_record for prior occurrences."
 
 
-# claude-klabauter.settings_home.complete -- "is <settings-home>
+# agent-klabauter.settings_home.complete -- "is <settings-home>
 # (~/.coordinator-claude-settings) actually populated?" Population was
 # emergent before C5 (docs/plans/2026-08-17-machine-first-install-surface.md):
 # bin/ forwarders, .percolate-identity, the machine-local registry, and the
-# .claude-klabauter-live-root pointer each landed via their own step with no single
+# .agent-klabauter-live-root pointer each landed via their own step with no single
 # verified statement of completeness. Shares its check
 # (coordinator_core.install.settings_home_report) with scripts/setup.py's
 # own "Install: settings-home completeness" report line -- one oracle, not
@@ -191,34 +218,34 @@ remediation = "Install tree_sitter and tree_sitter_pwsh under the named interpre
 # subprocess spawn.
 
 [[probe]]
-id = "claude-klabauter.settings_home.complete"
+id = "agent-klabauter.settings_home.complete"
 cluster = "install"
 weight = "cheap"
 interactivity = "assert"
-fix = "none (re-run scripts/setup.py from claude-klabauter -- its settings-home completeness step re-lands missing members)"
-symptom_keywords = ["settings-home incomplete", "coordinator-claude-settings missing", "bin forwarder missing", "percolate-identity missing", "claude-klabauter-live-root pointer missing", "settings home not populated"]
+fix = "none (re-run scripts/setup.py from agent-klabauter -- its settings-home completeness step re-lands missing members)"
+symptom_keywords = ["settings-home incomplete", "coordinator-claude-settings missing", "bin forwarder missing", "percolate-identity missing", "agent-klabauter-live-root pointer missing", "settings home not populated"]
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_settings_home_complete"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_settings_home_complete"
 required = false
 severity_if_fail = "degraded"
-remediation = "Re-run scripts/setup.py from claude-klabauter -- its 'Install: settings-home completeness' step re-lands the missing members. See this probe's data.fixed_missing / data.forwarder_missing_count for what is absent."
+remediation = "Re-run scripts/setup.py from agent-klabauter -- its 'Install: settings-home completeness' step re-lands the missing members. See this probe's data.fixed_missing / data.forwarder_missing_count for what is absent."
 
 
 [[probe]]
-id = "claude-klabauter.entrypoints.path_resolved"
+id = "agent-klabauter.entrypoints.path_resolved"
 cluster = "install"
 weight = "standard"
 interactivity = "assert"
-fix = "none (re-run scripts/setup.py from claude-klabauter, then open a NEW shell before re-checking)"
+fix = "none (re-run scripts/setup.py from agent-klabauter, then open a NEW shell before re-checking)"
 symptom_keywords = ["coordinator-invoke not found", "coordinator-cockpit-emit-schema not found", "command not found", "entrypoint not on PATH", "forwarder missing", "PATH not refreshed"]
 triage = false
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_entrypoints_path_resolved"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_entrypoints_path_resolved"
 required = false
 severity_if_fail = "degraded"
-remediation = "Re-run scripts/setup.py from claude-klabauter -- its bin-forwarder step re-lands the entrypoints. Then open a NEW shell/session before re-checking: a PATH write only takes effect in a shell started after it."
+remediation = "Re-run scripts/setup.py from agent-klabauter -- its bin-forwarder step re-lands the entrypoints. Then open a NEW shell/session before re-checking: a PATH write only takes effect in a shell started after it."
 
 [[probe]]
-id = "claude-klabauter.resident.debris"
+id = "agent-klabauter.resident.debris"
 cluster = "install"
 weight = "cheap"
 interactivity = "assert"
@@ -231,7 +258,7 @@ symptom_keywords = ["stale coordinator debris", "retired daemon sentinel", "sock
 # NOT DEGRADED: stale resident debris is harmless (no running process attaches to it
 
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_resident_debris"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_resident_debris"
 
 # This probe emits INFO on debris-found, never BROKEN/DEGRADED. With required=true, a probe-itself
 # crash (not debris-found but the probe code erroring) would drag verdict to DEGRADED via
@@ -245,7 +272,7 @@ severity_if_fail = "degraded"
 remediation = "Stale resident debris is harmless but can be cleaned: remove .git/coordinator-service/ sentinels and /tmp/coordinator-svc-<uid>/ sockets (uid is your numeric user id)"
 
 [[probe]]
-id = "claude-klabauter.worktree.bloat"
+id = "agent-klabauter.worktree.bloat"
 cluster = "install"
 weight = "cheap"
 interactivity = "assert"
@@ -263,7 +290,7 @@ symptom_keywords = ["runaway file", "disk bloat", "large untracked file", "workt
 
 
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_worktree_bloat"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_worktree_bloat"
 # Not an install-took check: it walks the worktree, so it stays off the --required-only install path.
 required = false
 
@@ -272,14 +299,14 @@ severity_if_fail = "degraded"
 remediation = "Inspect each flagged large file and rm it if confirmed junk (e.g. output from a mis-quoted shell redirect)"
 
 [[probe]]
-id = "claude-klabauter.version.sanity"
+id = "agent-klabauter.version.sanity"
 cluster = "install"
 weight = "standard"
 interactivity = "assert"
 fix = "none (verify coordinator_core/ is not partially stripped; re-clone if retired submodules are dangling-imported)"
 symptom_keywords = ["version resolution failed", "retired submodule imported", "coordinator_core.client dangling", "module strip incomplete", "half-stripped engine", "stale pyc from retired submodule"]
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_version_sanity"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_version_sanity"
 required = true
 severity_if_fail = "error"
 remediation = "A retired coordinator_core submodule is still importable (e.g. coordinator_core.client); re-clone or run git clean to remove stale .pyc/__init__ artifacts from the retired submodule path"
@@ -292,32 +319,32 @@ remediation = "A retired coordinator_core submodule is still importable (e.g. co
 
 
 [[probe]]
-id = "claude-klabauter.invoke.smoke"
+id = "agent-klabauter.invoke.smoke"
 cluster = "dispatch"
 weight = "standard"
 interactivity = "assert"
-fix = "none (spawn failure surfaces as SKIP/BROKEN envelope; verify python3 -m coordinator_core.invoke ping '{}' manually from CLAUDE_KLABAUTER_ROOT)"
+fix = "none (spawn failure surfaces as SKIP/BROKEN envelope; verify python3 -m coordinator_core.invoke ping '{}' manually from AGENT_KLABAUTER_ROOT)"
 symptom_keywords = ["invoke entrypoint failed", "spawn-per-call dispatch failed", "coordinator_core.invoke crash", "registry unpopulated", "dispatch smoke failed", "ping op dispatch error"]
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_invoke_smoke"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_invoke_smoke"
 required = false
 severity_if_fail = "degraded"
-remediation = "Run: python3 -m coordinator_core.invoke ping '{}' from CLAUDE_KLABAUTER_ROOT; verify claude-klabauter.core.import passes and the op registry is populated"
+remediation = "Run: python3 -m coordinator_core.invoke ping '{}' from AGENT_KLABAUTER_ROOT; verify agent-klabauter.core.import passes and the op registry is populated"
 
 [[probe]]
-id = "claude-klabauter.invoke.latency"
+id = "agent-klabauter.invoke.latency"
 cluster = "dispatch"
 weight = "standard"
 interactivity = "assert"
-fix = "none (ensure the claude-klabauter-live-root pointer is present so per-invoke resolution avoids the bash-fallback subprocess; see claude-klabauter.root.pointer)"
+fix = "none (ensure the agent-klabauter-live-root pointer is present so per-invoke resolution avoids the bash-fallback subprocess; see agent-klabauter.root.pointer)"
 symptom_keywords = ["invoke round-trip slow", "per-invoke latency over budget", "bash-fallback subprocess hang", "hook budget exceeded", "Windows per-invoke latency", "invoke timeout"]
 
 
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_invoke_latency"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_invoke_latency"
 required = false
 severity_if_fail = "degraded"
-remediation = "Ensure the claude-klabauter-live-root pointer is present (see claude-klabauter.root.pointer probe) so per-invoke resolution avoids the bash-fallback subprocess; see docs/plans/2026-07-14-claude-klabauter-windows-portability.md"
+remediation = "Ensure the agent-klabauter-live-root pointer is present (see agent-klabauter.root.pointer probe) so per-invoke resolution avoids the bash-fallback subprocess; see docs/plans/2026-07-14-agent-klabauter-windows-portability.md"
 
 
 # OPTIONAL, NEVER-FATAL probe (DEC-5 nudge, not a scheduler): checks whether
@@ -329,7 +356,7 @@ remediation = "Ensure the claude-klabauter-live-root pointer is present (see cla
 
 
 [[probe]]
-id = "claude-klabauter.strategic.draft_staleness"
+id = "agent-klabauter.strategic.draft_staleness"
 cluster = "install"
 weight = "cheap"
 interactivity = "assert"
@@ -338,7 +365,7 @@ symptom_keywords = ["strategic draft stale", "self-description draft out of date
 
 
 triage = false
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_strategic_draft_staleness"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_strategic_draft_staleness"
 required = false
 severity_if_fail = "degraded"
 remediation = "Run strategic.generate to refresh state/strategic/self-description.draft.yaml, then invoke the DoE refresh ceremony to reconcile it against the canonical self-description.yaml"
@@ -358,28 +385,28 @@ remediation = "Run strategic.generate to refresh state/strategic/self-descriptio
 
 
 [[probe]]
-id = "claude-klabauter.schema.vendor_drift"
+id = "agent-klabauter.schema.vendor_drift"
 cluster = "install"
 weight = "standard"
 interactivity = "assert"
-fix = "none (run bin/claude-klabauter-revendor-schema.py <name> — it re-vendors the bytes AND moves the gating pin together; never hand-copy)"
+fix = "none (run bin/agent-klabauter-revendor-schema.py <name> — it re-vendors the bytes AND moves the gating pin together; never hand-copy)"
 symptom_keywords = ["vendored schema drift", "schema out of date with DoE", "re-vendor schema", "sibling repo rejects valid value", "improvement-queue.schema.json stale", "schema pin behind DoE HEAD", "SchemaDriftError after re-vendor", "_QUEUE_SCHEMA_PINS out of date"]
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_vendored_schema_drift"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_vendored_schema_drift"
 required = false
 severity_if_fail = "degraded"
-remediation = "ADVISORY, never gating — this probe is required=false and cannot break an install; action it on its own cadence. To fix: python3 bin/claude-klabauter-revendor-schema.py <name> --dry-run, then re-run without --dry-run (add --reason '<why>' if it reports a pin move, and --ack-major if it reports a MAJOR advance). That entrypoint writes the vendored bytes AND updates the gating pin in coordinator_core/frontmatter/tests/test_schema_validate.py::_QUEUE_SCHEMA_PINS in one verified operation, then re-checks both. Do NOT cp the schema in by hand — this probe compares against DoE HEAD but the gating tamper-check compares against that pinned SHA, so a hand copy turns this probe green while breaking check_schema_drift."
+remediation = "ADVISORY, never gating — this probe is required=false and cannot break an install; action it on its own cadence. To fix: python3 bin/agent-klabauter-revendor-schema.py <name> --dry-run, then re-run without --dry-run (add --reason '<why>' if it reports a pin move, and --ack-major if it reports a MAJOR advance). That entrypoint writes the vendored bytes AND updates the gating pin in coordinator_core/frontmatter/tests/test_schema_validate.py::_QUEUE_SCHEMA_PINS in one verified operation, then re-checks both. Do NOT cp the schema in by hand — this probe compares against DoE HEAD but the gating tamper-check compares against that pinned SHA, so a hand copy turns this probe green while breaking check_schema_drift."
 
 
 [[probe]]
-id = "claude-klabauter.generator.output_staleness"
+id = "agent-klabauter.generator.output_staleness"
 cluster = "install"
 weight = "standard"
 interactivity = "assert"
 fix = "none (re-run the generator named in the STALE pair's `detail` field, which regenerates the artifact; then re-run this probe)"
 symptom_keywords = ["generator output stale", "artifact behind its generator", "GENERATES pair drifted", "STALE verdict", "UNDECLARED generator", "vendored artifact drift", "generated_from_sha behind HEAD"]
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_generator_output_staleness"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_generator_output_staleness"
 required = false
 severity_if_fail = "degraded"
 remediation = "ADVISORY, never gating — this probe is required=false and cannot break an install. A STALE entry names the drifted pair in `detail`; re-run the generator that emits that artifact to refresh it, then re-run this probe. An UNDECLARED or INDETERMINATE entry means coverage or resolution is incomplete, not that regeneration is owed — see the entry's own `detail` for the specific cause."
@@ -392,14 +419,14 @@ remediation = "ADVISORY, never gating — this probe is required=false and canno
 
 
 [[probe]]
-id = "claude-klabauter.commitments.recheck"
+id = "agent-klabauter.commitments.recheck"
 cluster = "install"
 weight = "standard"
 interactivity = "assert"
 fix = "none (a human reviews the named record(s) and applies the status flip — this probe never auto-mutates status:)"
 symptom_keywords = ["cross-repo commitment stale", "commitment ledger out of date", "now satisfied but still open", "commitment evidence resolved", "sibling commitment re-resolve"]
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_commitments_recheck"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_commitments_recheck"
 required = false
 severity_if_fail = "degraded"
 remediation = "Review the named state/cross-repo-commitments/<entry>.yaml record(s) — evidence: now resolves truthy while status: is still open; if genuinely satisfied, flip status: by hand (this probe never auto-mutates it)."
@@ -427,14 +454,14 @@ remediation = "Review the named state/cross-repo-commitments/<entry>.yaml record
 
 
 [[probe]]
-id = "claude-klabauter.execnet.orphaned_gateways"
+id = "agent-klabauter.execnet.orphaned_gateways"
 cluster = "dispatch"
 weight = "standard"
 interactivity = "assert"
 fix = "none (read-only diagnostic — the operator terminates the named pid(s) directly; this probe never kills anything)"
 symptom_keywords = ["orphaned execnet gateway", "leaked pytest worker", "xdist worker leak", "aborted test run leak", "execnet gateway leak", "SIGKILL orphaned gateway", "process-group teardown residual"]
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_orphaned_execnet_gateways"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_orphaned_execnet_gateways"
 required = false
 severity_if_fail = "degraded"
 remediation = "Confirm the named pid(s) are not your own in-flight pytest -n run, then terminate them directly. A gateway under a live controller is never flagged (AC4) — only a gateway whose controller has died is reported."
@@ -449,28 +476,28 @@ remediation = "Confirm the named pid(s) are not your own in-flight pytest -n run
 
 
 [[probe]]
-id = "claude-klabauter.launch.shim_chain"
+id = "agent-klabauter.launch.shim_chain"
 cluster = "install"
 weight = "cheap"
 interactivity = "assert"
 fix = "none (re-render the shim with gen-claude-author-shim.py, passing the template that matches --shell)"
 symptom_keywords = ["vanilla claude session", "no coordinator skills", "plugin not loading", "shim disabled", "commented out shim", "claude-author-shim.ps1 bash", "wrong shell dialect", "claude() not defined", "--plugin-dir missing"]
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_launch_chain"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_launch_chain"
 required = false
 severity_if_fail = "degraded"
 remediation = "Re-render the shim: python3 <engine-clone>/coordinator/bin/gen-claude-author-shim.py --shell powershell --template <content-root>/coordinator/templates/shell/claude-author-shim.ps1.tmpl (use --shell bash and the .sh.tmpl on POSIX). Then open a NEW shell -- an already-open one holds the old profile."
 
 
 [[probe]]
-id = "claude-klabauter.session.stable_pid_miss"
+id = "agent-klabauter.session.stable_pid_miss"
 cluster = "install"
 weight = "cheap"
 interactivity = "assert"
 fix = "none (investigate the session-init capture path, coordinator_core/session/core.py::init, for the named session(s))"
 symptom_keywords = ["stable_pid missing", "stable_pid capture miss", "F0 hazard", "K-006", "session reads dead while alive", "heartbeat deregistered", "session_heartbeat removed", "Layer-1 disarmed", "reap-eligible while alive"]
 triage = true
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_stable_pid_miss"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_stable_pid_miss"
 required = false
 severity_if_fail = "degraded"
 remediation = "ADVISORY, never gating -- this probe is required=false and cannot break an install. One or more sessions are missing stable_pid capture (or its birth-instant witness) -- the F0 hazard K-006 ruled safe-to-deregister-heartbeat-because-0%% is live again. The probe's `detail`/`data.misses` names the affected session(s) and reason (`empty` or `no_witness`); investigate coordinator_core/session/core.py::init before assuming this is transient."
@@ -483,31 +510,31 @@ remediation = "ADVISORY, never gating -- this probe is required=false and cannot
 
 
 [[probe]]
-id = "claude-klabauter.warm.residency"
+id = "agent-klabauter.warm.residency"
 cluster = "warm"
 weight = "standard"
 interactivity = "assert"
 fix = "none (read-only diagnostic -- no automated remediation is safe; see AC10)"
 symptom_keywords = ["warm server orphaned", "resident warm process unreachable", "stranded warm generation", "warm pipe unaddressable", "warm engine residency", "warm-engine-stop kills the wrong server"]
 triage = false
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_warm_residency"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_warm_residency"
 required = false
 severity_if_fail = "degraded"
 remediation = "No automated remediation is named -- the only stop mechanism targets the current, breadcrumb-elected server, not a specific orphaned pid; naming it here would risk killing the live server 50-70 sessions are using while leaving the named orphan(s) running. Investigate the named pid(s) manually before acting."
 
 
-# claude-klabauter.warm.generation -- compares the pipe-name token segment recorded in
+# agent-klabauter.warm.generation -- compares the pipe-name token segment recorded in
 # the resident server's breadcrumb (`breadcrumb.read_breadcrumb`) against a
 # freshly recomputed `skew.compute_client_token(engine_root)`. PURE LOCAL
 # READ: never connects (no `_warm_check_pipe_reachable` call, unlike
-# claude-klabauter.warm.residency above) and never elects (`election.elect()` is never
+# agent-klabauter.warm.residency above) and never elects (`election.elect()` is never
 # called -- it mutates, contesting the first named-pipe instance). Does not
 # use `ServerVersionState.is_skewed` either: that triggers a throttled (2s)
 # source-hash refresh, not a zero-cost read.
 #
 # Attribution note (baton AC6, "resident engine predates last mirror
 # publish"): this probe's stale-token reading covers the resident-vs-publish
-# angle; `claude-klabauter.publish.provenance` (pre-existing) answers the
+# angle; `agent-klabauter.publish.provenance` (pre-existing) answers the
 # published-vs-source half.
 #
 # AC8: a stale token is reported (DEGRADED) without a connect attempt.
@@ -517,19 +544,19 @@ remediation = "No automated remediation is named -- the only stop mechanism targ
 
 
 [[probe]]
-id = "claude-klabauter.warm.generation"
+id = "agent-klabauter.warm.generation"
 cluster = "warm"
 weight = "standard"
 interactivity = "assert"
 fix = "none (read-only diagnostic -- see AC8)"
 symptom_keywords = ["warm generation skew", "resident engine predates last mirror publish", "stale warm generation token", "warm pipe token mismatch", "warm engine serving stale generation"]
 triage = false
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_warm_generation"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_warm_generation"
 required = false
 severity_if_fail = "degraded"
 remediation = "A stale generation drains on its own via warm.idle's superseded-generation arm once a fresh server binds; no direct action is named here."
 
-# claude-klabauter.warm.route_share -- TRANSLATES coordinator_core.telemetry.engine_report
+# agent-klabauter.warm.route_share -- TRANSLATES coordinator_core.telemetry.engine_report
 
 
 # Translation: reader verdict "ok" -> PASS; "degraded" -> DEGRADED (reserved
@@ -543,14 +570,14 @@ remediation = "A stale generation drains on its own via warm.idle's superseded-g
 
 # generations (bounded by MAX_ROWS_SCANNED) -- no subprocess, no network.
 [[probe]]
-id = "claude-klabauter.warm.route_share"
+id = "agent-klabauter.warm.route_share"
 cluster = "warm"
 weight = "standard"
 interactivity = "assert"
 fix = "none (read-only diagnostic -- see the reader's verdict_reason for the specific coverage/share figure)"
 symptom_keywords = ["warm route share unknown", "route coverage below floor", "warm share cannot be verdicted", "DR-328", "route distribution reader", "op-latency sink route coverage"]
 triage = false
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_warm_route_share"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_warm_route_share"
 required = false
 severity_if_fail = "degraded"
 remediation = "This probe reports 'cannot tell' (skipped) when route coverage is below the reader's floor -- that is the honest reading at today's coverage, not a fault. See data.route_distribution / data.reader_verdict for the coverage figures."
@@ -563,14 +590,14 @@ remediation = "This probe reports 'cannot tell' (skipped) when route coverage is
 
 
 [[probe]]
-id = "claude-klabauter.warm.roundtrip"
+id = "agent-klabauter.warm.roundtrip"
 cluster = "warm"
 weight = "heavy"
 interactivity = "assert"
 fix = "none (read-only diagnostic -- a MISS is a normal, supported outcome; cold dispatch always works)"
 symptom_keywords = ["warm round-trip live probe", "warm server unreachable", "warm pipe connect hang", "warm hit/miss latency", "live warm connection attempt", "include-live-roundtrip"]
 triage = false
-body = "bin/claude-klabauter-doctor-probe.py:_run_probe_warm_roundtrip"
+body = "bin/agent-klabauter-doctor-probe.py:_run_probe_warm_roundtrip"
 required = false
 severity_if_fail = "degraded"
-remediation = "Run with --cluster warm --include-live-roundtrip to exercise this probe for real; without that flag it reports skipped=True and attempts no connection. A join-timeout (thread still alive after the connect deadline) means the attempt hung, not a clean miss -- investigate the resident warm server via claude-klabauter.warm.residency."
+remediation = "Run with --cluster warm --include-live-roundtrip to exercise this probe for real; without that flag it reports skipped=True and attempts no connection. A join-timeout (thread still alive after the connect deadline) means the attempt hung, not a clean miss -- investigate the resident warm server via agent-klabauter.warm.residency."

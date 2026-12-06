@@ -14,21 +14,21 @@ def test_absent_is_claude():
     assert sf.resolve("") == "claude"
 
 
-@pytest.mark.parametrize("fam", ["claude", "codex", "grok", "agy"])
+@pytest.mark.parametrize("fam", ["claude", "codex", "grok", "agy", "mistral", "muse"])
 def test_known_families_resolve(fam):
     assert sf.resolve(fam) == fam
 
 
 @pytest.mark.parametrize("bad", ["gpt", "Codex", " codex", 3])
 def test_unknown_family_refused_naming_set(bad):
-    with pytest.raises(ValueError, match=r"claude\|codex\|grok\|agy"):
+    with pytest.raises(ValueError, match=r"claude\|codex\|grok\|agy\|mistral\|muse"):
         sf.resolve(bad)
 
 
 def test_runner_agent_only_for_non_claude():
     assert sf.runner_agent("claude") is None
     assert sf.runner_agent(None) is None
-    for fam in ("codex", "grok", "agy"):
+    for fam in ("codex", "grok", "agy", "mistral", "muse"):
         assert sf.runner_agent(fam) == "coordinator:family-stage-runner"
     with pytest.raises(ValueError):
         sf.runner_agent("gpt")

@@ -4,7 +4,7 @@ coordinator_core.ops.queue_scaffold_baton — JSON-RPC "handoff.scaffold_from_qu
 Purpose: MUTATING engine primitive that turns a queue-triage selection (solo entry or
 themed cluster) into a real ``state/handoffs/*.md`` baton, carrying queue-family and
 class context forward instead of leaving the EM to hand-author one. This is the
-op-proposes half of the queue-triage terminus (DR-047 boundary: claude-klabauter owns the op that
+op-proposes half of the queue-triage terminus (DR-047 boundary: agent-klabauter owns the op that
 produces/transforms structured state; the sibling ceremony that disposes the source rows
 — stamping ``closed_by`` — is EM-side and NOT this op's job).
 

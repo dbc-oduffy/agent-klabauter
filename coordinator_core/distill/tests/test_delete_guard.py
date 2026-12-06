@@ -468,7 +468,7 @@ def test_distill_fate_flows_into_receipts_blocked_by(tmp_path: Path):
     memo.write_text(
         "---\n"
         "from: sibling-em\n"
-        "to: claude-klabauter-em\n"
+        "to: agent-klabauter-em\n"
         "status: actioned\n"
         "realized_by: inline\n"
         "distill_fate: ratification\n"
@@ -493,7 +493,7 @@ def test_commitment_inline_no_docs_citation_blocks_via_harvest_provenance(tmp_pa
     memo.write_text(
         "---\n"
         "from: sibling-em\n"
-        "to: claude-klabauter-em\n"
+        "to: agent-klabauter-em\n"
         "status: actioned\n"
         "realized_by: inline\n"
         "distill_fate: commitment\n"
@@ -522,7 +522,7 @@ def test_commitment_inline_with_docs_citation_passes(tmp_path: Path):
     memo.write_text(
         "---\n"
         "from: sibling-em\n"
-        "to: claude-klabauter-em\n"
+        "to: agent-klabauter-em\n"
         "status: actioned\n"
         "realized_by: inline\n"
         "distill_fate: commitment\n"
@@ -573,7 +573,7 @@ def _full_memo_candidate(tmp_path: Path, basis_refs: tuple[str, ...]) -> DeleteC
     memo.write_text(
         "---\n"
         "from: sibling-em\n"
-        "to: claude-klabauter-em\n"
+        "to: agent-klabauter-em\n"
         "status: actioned\n"
         "realized_by: inline\n"
         "distill_fate: ephemeral\n"

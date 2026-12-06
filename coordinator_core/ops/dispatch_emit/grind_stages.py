@@ -31,7 +31,7 @@ This module owns the trap text every stage-kind prompt must carry:
 
 A call of a DoE-defined agent type takes its model from ``emit._AGENT_MODELS``
 through ``emit.resolve_agent_model``, which refuses a run ``models`` override
-that changes it. A general-purpose stage takes ``STAGE_MODELS`` (keyed by
+that changes it. A grind-worker stage takes ``STAGE_MODELS`` (keyed by
 stage), overridable per run by a ``models`` mapping.
 
 Every prompt is a pure function of its arguments: no counters, no spend, no
@@ -92,6 +92,7 @@ from coordinator_core.ops.dispatch_emit.land_run_grind import CLOSE_REFUSED_KEY
 from coordinator_core.ops.dispatch_emit.emit import (
     _AGENT_MODELS,
     _COMMIT_AGENT_TYPE,
+    _EXECUTOR_AGENT_TYPE,
     _INDETERMINATE_RECONCILE_CLAUSE,
     _INVOKE_LITERAL_CLAUSE,
     _TEST_AGENT_TYPE,
@@ -112,7 +113,10 @@ RULING_ON_TRADEOFF = ("accepts", "rejects", "silent", "no-ruling")
 #: ``OP_RUNNER_AGENT_TYPE`` (imported above) is the op-runner type: its spec runs
 #: ``coordinator-invoke <op>`` and refuses any other command, so a call that also carries a
 #: ``backlog-grind-assemble`` command (undo, drain) never rides it.
-GENERAL_PURPOSE_AGENT_TYPE = "general-purpose"
+GRIND_WORKER_AGENT_TYPE = _EXECUTOR_AGENT_TYPE
+GRIND_WORKER_CLAUSE = (
+    "\n\nThis is a queue-grind stage with no plan; its own commands outrank your plan duties."
+)
 COMMIT_AGENT_TYPE = _COMMIT_AGENT_TYPE
 #: The routing verify judges a verdict and what the row cites, which the test-runner's role refuses
 #: as review work; the premise-checker resolves citations against the tree and can run the ledger command.
@@ -263,12 +267,6 @@ _JUDGE_AGAINST_HEAD_CLAUSE = (
     "peers share this checkout."
 )
 
-#: A run anchored on its own clone (`WORK_ROOT`): no peer holds the tree the agent edits.
-_JUDGE_IN_CLONE_CLAUSE = "Your clone holds only HEAD plus this run's edits: judge a file by its content there."
-
-#: Run-clone expression `grind_compose` binds from the fire-time `args.work_root`; equal to `REPO_ROOT` when absent.
-WORK_ROOT_JS = "WORK_ROOT"
-
 
 SIDECAR_WORKFLOW = "grind"
 
@@ -324,11 +322,15 @@ def _agent_call(
     if carve_out_model:
         resolve_agent_model(agent_type, override)  # called for its refusal of a run override; result unused
         model = carve_out_model
+    elif agent_type == GRIND_WORKER_AGENT_TYPE:
+        model = override or STAGE_MODELS[stage]
     elif agent_type in _AGENT_MODELS:
         model = resolve_agent_model(agent_type, override)
     else:
         model = override or STAGE_MODELS[stage]
     clause = sidecar_clause(sidecar_dir(SIDECAR_WORKFLOW, run_key, label))
+    if agent_type == GRIND_WORKER_AGENT_TYPE:
+        clause += GRIND_WORKER_CLAUSE
     prompt_text = f"{prompt} + {_js_string_literal(clause)}" if is_expr else _js_string_literal(prompt + clause)
     return (
         "  await agent("
@@ -372,9 +374,14 @@ def _evidence_path_parts(
 RUNNER_CMD = f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}}/bin/{RUNNER_CLI_NAME}"'
 
 _FOREIGN_UNCOMMITTED_CLAUSE = (
-    f"`{OUTCOME_FOREIGN_UNCOMMITTED}` means it is live at HEAD and passes only on another "
-    "holder's uncommitted edits: never already-fixed; quote the record's `foreign_holders` "
+    f"`{OUTCOME_FOREIGN_UNCOMMITTED}` means the pass ran over another "
+    "holder's uncommitted edits, so HEAD is unproven: never already-fixed; quote the record's `foreign_holders` "
     "in `evidence`."
+)
+
+_FAILED_LIVE_CLAUSE = (
+    "`failed` means the defect is live at HEAD only when the record's `foreign_holders` is empty; with "
+    "holders the row stays open and no held file is edited."
 )
 
 _BASE_SHA_CLAUSE = (
@@ -463,23 +470,15 @@ _REPO_ANCHOR_PARTS: tuple[tuple[str, str], ...] = (
 
 
 def _repo_anchor_parts(repo_root_js: str) -> list[tuple[str, str]]:
-    """`_REPO_ANCHOR_PARTS` over ``repo_root_js``: the worker's cwd is the run clone when a stage is anchored on it."""
+    """`_REPO_ANCHOR_PARTS` over ``repo_root_js``: the worker's cwd is ``repo_root_js``."""
     if repo_root_js == "REPO_ROOT":
         return list(_REPO_ANCHOR_PARTS)
     return [_REPO_ANCHOR_PARTS[0], ("expr", repo_root_js), _REPO_ANCHOR_PARTS[2]]
 
 
-def _judge_parts(repo_root_js: str, before: str, after: str) -> list[tuple[str, str]]:
-    """``before`` + the judge-against-HEAD clause + ``after``. Over a stage anchored on a run clone
-    (``repo_root_js`` other than `REPO_ROOT`) the clause is picked at run time: the clone's own wording when
-    the fire args supplied a clone, the shared-checkout wording when `WORK_ROOT` fell back to `REPO_ROOT`."""
-    if repo_root_js == "REPO_ROOT":
-        return [("lit", before + _JUDGE_AGAINST_HEAD_CLAUSE + after)]
-    clause = (
-        f"({repo_root_js} !== REPO_ROOT ? {_js_string_literal(_JUDGE_IN_CLONE_CLAUSE)}"
-        f" : {_js_string_literal(_JUDGE_AGAINST_HEAD_CLAUSE)})"
-    )
-    return [("lit", before), ("expr", clause), ("lit", after)]
+def _judge_parts(before: str, after: str) -> list[tuple[str, str]]:
+    """``before`` + the judge-against-HEAD clause + ``after``."""
+    return [("lit", before + _JUDGE_AGAINST_HEAD_CLAUSE + after)]
 
 
 def _preamble_parts(preamble_expr: Optional[str], repo_root_js: str = "REPO_ROOT") -> list[tuple[str, str]]:
@@ -592,7 +591,7 @@ def compose_triage_call(
         depth_part,
     ]
     if not targeted_runner:
-        parts.extend(_judge_parts(repo_root_js, "'. ", " " + _NO_STAGING_CLAUSE))
+        parts.extend(_judge_parts("'. "," " + _NO_STAGING_CLAUSE))
     else:
         parts.append(("lit", "'. "))
         parts.append((
@@ -611,9 +610,9 @@ def compose_triage_call(
         parts.append((
             "lit",
             " and cite its `outcome` and, for `passed`, its `base_sha` in `evidence`: `passed` means the defect is "
-            "already fixed at that sha; `failed` means it is live. Run no other test command. ",
+            "already fixed at that sha; " + _FAILED_LIVE_CLAUSE + " Run no other test command. ",
         ))
-        parts.extend(_judge_parts(repo_root_js, "", " " + _NO_STAGING_CLAUSE))
+        parts.extend(_judge_parts(""," " + _NO_STAGING_CLAUSE))
     row_schema = {
         "type": "object",
         "required": list(TRIAGE_RECORD_FIELDS) + ["has_tradeoff", "ruling_on_tradeoff"],
@@ -659,7 +658,7 @@ def compose_triage_call(
         models=models,
         label=label,
         phase_title=phase_title,
-        agent_type=GENERAL_PURPOSE_AGENT_TYPE,
+        agent_type=GRIND_WORKER_AGENT_TYPE,
         agent_type_host=agent_type_host,
         run_key=run_key,
         effort="low",
@@ -723,7 +722,7 @@ def compose_refute_close_call(
             "Each proposal also carries its own `origin` -- where it came from -- "
             "for your own reference; it does not change how you judge it. ",
         ),
-        *_judge_parts(repo_root_js, "", " " + _NO_STAGING_CLAUSE),
+        *_judge_parts("", " " + _NO_STAGING_CLAUSE),
     ]
     schema = {
         "type": "object",
@@ -766,7 +765,7 @@ def compose_refute_close_call(
         models=models,
         label=label,
         phase_title=phase_title,
-        agent_type=GENERAL_PURPOSE_AGENT_TYPE,
+        agent_type=GRIND_WORKER_AGENT_TYPE,
         agent_type_host=agent_type_host,
         run_key=run_key,
         effort="medium",
@@ -814,7 +813,7 @@ def compose_size_call(
             ". " + SCOUT_RETURN_CLAUSE + " Name the row's path in premise_evidence, so "
             "the sizing records the row it came from. ",
         ),
-        *_judge_parts(repo_root_js, "", " " + _NO_STAGING_CLAUSE + " Your closing act, once your fields are settled: "),
+        *_judge_parts("", " " + _NO_STAGING_CLAUSE + " Your closing act, once your fields are settled: "),
         ("expr", "_sizeAssembleWhen()"),
         (
             "lit",
@@ -949,7 +948,7 @@ def compose_fix_call(
     preamble_expr: Optional[str] = None,
     targeted_runner: bool = False,
 ) -> str:
-    """`fix` (general-purpose, sonnet, high). Holds the lock on its files
+    """`fix` (grind worker, sonnet, high). Holds the lock on its files
     plus `ledger:<row-id>`. Pre-checks its locked files for peer dirt
     (trap 5, `PEER_DIRTY`) before doing any work. Returns
     `NEEDS_WIDER_SCOPE` with the extra files, or `NEEDS_PLAN` (engine-mapped
@@ -996,7 +995,9 @@ def compose_fix_call(
     parts.append(
         (
             "lit",
-            "\nA row without images lands only files no peer holds. Then "
+            "\nIf that command exits non-zero with `peer_held`, edit nothing and report PEER_DIRTY, "
+            "still listing in `touched_files` any file you edited for this row on an earlier attempt. "
+            "A row without images lands only files no peer holds. Then "
             "pre-check every locked file for peer dirt -- if a locked file has "
             "changed under you since the lock was acquired, stop and report "
             "PEER_DIRTY rather than fixing over it. If the fix needs files "
@@ -1078,8 +1079,8 @@ def compose_fix_call(
             + _BASE_SHA_CLAUSE
             + " Before reporting NOT_REPRODUCED, run it again with the same arguments and "
             "`--committed-head` (judges committed HEAD, no uncommitted file counts): report "
-            "NOT_REPRODUCED only when that `outcome` is `passed`; `failed` means the defect is "
-            "live at HEAD, so fix it.",
+            "NOT_REPRODUCED only when that `outcome` is `passed`; " + _FAILED_LIVE_CLAUSE
+            + " With empty `foreign_holders`, a `failed` outcome means fix it.",
         ))
     if feedback_js:
         parts.append(("expr", feedback_js))
@@ -1090,7 +1091,7 @@ def compose_fix_call(
     if ruling_note_js:
         parts.append(("expr", ruling_note_js))
     parts.extend(_declared_delete_clause_parts(fix_run_id_part, row_id_part))
-    parts.extend(_judge_parts(repo_root_js, " ", " " + _NO_STAGING_CLAUSE))
+    parts.extend(_judge_parts(" "," " + _NO_STAGING_CLAUSE))
     schema = {
         "type": "object",
         "required": ["outcome", "has_tradeoff", "ruling_on_tradeoff"],
@@ -1125,7 +1126,7 @@ def compose_fix_call(
         models=models,
         label=label,
         phase_title=phase_title,
-        agent_type=GENERAL_PURPOSE_AGENT_TYPE,
+        agent_type=GRIND_WORKER_AGENT_TYPE,
         agent_type_host=agent_type_host,
         run_key=run_key,
         effort="medium",
@@ -1511,7 +1512,7 @@ def compose_verify_op_call(
             models=models,
             label=label,
             phase_title=phase_title,
-            agent_type=GENERAL_PURPOSE_AGENT_TYPE,
+            agent_type=GRIND_WORKER_AGENT_TYPE,
             agent_type_host=agent_type_host,
             run_key=run_key,
             effort="low",
@@ -1566,7 +1567,7 @@ def compose_verify_op_call(
         models=models,
         label=label,
         phase_title=phase_title,
-        agent_type=GENERAL_PURPOSE_AGENT_TYPE if undo_paths_js else OP_RUNNER_AGENT_TYPE,
+        agent_type=GRIND_WORKER_AGENT_TYPE if undo_paths_js else OP_RUNNER_AGENT_TYPE,
         agent_type_host=agent_type_host,
         run_key=run_key,
         effort="low",
@@ -1823,50 +1824,6 @@ def _piece_blocks_part(enc_js: str, file_js: str) -> tuple[str, str]:
     )
 
 
-def compose_work_clone_call(
-    *,
-    models: Optional[Mapping[str, str]] = None,
-    label: str,
-    phase_title: str,
-    agent_type_host: Optional[str] = None,
-    run_key: str = DEFAULT_RUN_KEY,
-    work_root_js: str = WORK_ROOT_JS,
-) -> str:
-    """The run's one worker-clone provision: a Bash-only call to `targeted-test-run provision`, fired once before
-    the first stage reads `work_root_js`. Returns `exit_code` and `stderr` of that command; the script throws on a
-    non-zero exit, so no stage edits the shared checkout when the clone cannot be made."""
-    parts: list[tuple[str, str]] = [
-        *_REPO_ANCHOR_PARTS,
-        ("lit", "Run exactly this one command as ONE Bash call, with no wrapper and no edit to it:\n```\n"
-                + RUNNER_CMD + " provision --repo "),
-        _shq_part("REPO_ROOT"),
-        ("lit", " --run-id "),
-        _shq_part("RUN_ID"),
-        ("lit", " --work-root "),
-        _shq_part(work_root_js),
-        ("lit", "\n```\nReturn its exit code as `exit_code` and its stderr verbatim as `stderr`. "
-                "Do not retry or repair it. " + _NO_STAGING_CLAUSE),
-    ]
-    schema = {
-        "type": "object",
-        "required": ["exit_code"],
-        "properties": {"exit_code": {"type": "integer"}, "stderr": {"type": "string"}},
-    }
-    return _agent_call(
-        _join_prompt_parts(parts),
-        stage="ledger-sweep",
-        models=models,
-        label=label,
-        phase_title=phase_title,
-        agent_type=GENERAL_PURPOSE_AGENT_TYPE,
-        agent_type_host=agent_type_host,
-        run_key=run_key,
-        effort="low",
-        schema=schema,
-        is_expr=True,
-    )
-
-
 def compose_ledger_sweep_call(
     *,
     models: Optional[Mapping[str, str]] = None,
@@ -1970,7 +1927,7 @@ def compose_ledger_sweep_call(
         models=models,
         label=label,
         phase_title=phase_title,
-        agent_type=GENERAL_PURPOSE_AGENT_TYPE,
+        agent_type=GRIND_WORKER_AGENT_TYPE,
         agent_type_host=agent_type_host,
         run_key=run_key,
         effort="low",

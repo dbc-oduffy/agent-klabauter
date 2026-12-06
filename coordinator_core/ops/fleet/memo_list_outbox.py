@@ -2,7 +2,7 @@
 coordinator_core.ops.fleet.memo_list_outbox — memo.list_outbox COMPUTE_ONLY UDS op handler.
 
 Purpose: Enumerate the CALLING repo's own `state/memo-outbox/*.md` draft
-memos — the claude-klabauter-native port of the DoE `cross-repo-memo` CLI's `list`
+memos — the agent-klabauter-native port of the DoE `cross-repo-memo` CLI's `list`
 verb, which today owns this enumeration logic locally. Moving it into the
 engine lets the CLI verb become pure invocation (dispatch + format), matching
 the DR-210 Option-A boundary move already applied to memo.draft/memo.compose/

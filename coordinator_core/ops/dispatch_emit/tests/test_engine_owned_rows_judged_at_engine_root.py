@@ -74,7 +74,7 @@ def test_engine_owner_rows_routes_the_engine_row_with_root_and_class(world) -> N
     assert rows[0]["owner_root"] == root
     assert rows[0]["root_class"] == ENGINE_CLASS
     assert rows[0]["engine"] is True
-    assert rows[0]["owner_repo"] == "claude-klabauter"
+    assert rows[0]["owner_repo"] == "agent-klabauter"
 
 
 def test_stage_manifest_carries_engine_rows_for_the_engine_row_only(world) -> None:

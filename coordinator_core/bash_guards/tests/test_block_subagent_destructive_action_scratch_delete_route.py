@@ -73,15 +73,20 @@ def test_backslash_windows_operand_names_the_route(tmp_path: Path) -> None:
     assert ROUTE in _reason(f"{RM} -rf {backslashed}")
 
 
-def test_verdict_still_denies_through_check(tmp_path: Path) -> None:
-    result = guard.check(
+def _check(tmp_path: Path, command: str):
+    return guard.check(
         {
             "tool_name": "Bash",
-            "tool_input": {"command": f"{RM} -rf scratch/baseline-7fa01de"},
+            "tool_input": {"command": command},
             "session_id": "s",
             "cwd": str(tmp_path),
             "agent_id": "deadbeef0123",
             "agent_type": "coordinator:executor",
         }
     )
-    assert result is not None
+
+
+def test_scratch_target_allowed_and_non_scratch_still_denied_through_check(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    assert _check(tmp_path, f"{RM} -rf scratch/baseline-7fa01de") is None
+    assert _check(tmp_path, f"{RM} -rf build/out") is not None

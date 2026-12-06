@@ -1,0 +1,2 @@
+EM context (not the PM's words):
+Fixture EM owns the stock witness, resolver and metadata. Coordinate with the existing Wrap and GNM owners; do not launch duplicates. Keep the synthetic head only until verified pass. Editor or GPU needs admission. Consult example-retrieval-repo exact Unreal plugin and editor bands before Unreal decisions. Record each source query and use exact file fallback for missing signatures. Record the synthetic copied-reopen false-pass control. Exclude held-out banks.                                 

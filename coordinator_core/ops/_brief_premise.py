@@ -21,6 +21,8 @@ _PAIR = re.compile(
 _HEX = re.compile(r"(?<![A-Za-z0-9_/.-])@?([0-9a-f]{7,40})(?![A-Za-z0-9_/.-])")
 _URL = re.compile(r"https?://\S+")
 _EVIDENCE_CAP = 200
+_BARE_REF = "bare sha not resolved without a git spawn; cite repo@sha to name its repo"
+_QUALIFIED_REF = "repo@sha not resolved without a git spawn; check it in the named repo"
 
 
 def _path_shaped(token: str) -> bool:
@@ -145,7 +147,10 @@ def check_brief_claims(text: str, repo_root: Path, base_ref: Optional[str] = Non
         key = ("ref", ref)
         if key not in seen:
             seen.add(key)
-            rows.append(_row(ref, "ref", "UNCHECKABLE", "hex ref is not resolved without a git spawn"))
+            before = scrubbed[max(0, match.start(1) - 2):match.start(1)]
+            qualified = len(before) == 2 and before[0] != "@" and before[1] == "@" and (before[0].isalnum() or before[0] in "_.-")
+            evidence = _QUALIFIED_REF if qualified else _BARE_REF
+            rows.append(_row(ref, "ref", "UNCHECKABLE", evidence))
     if base_ref and any(r["kind"] in ("path", "symbol") for r in rows):
         _reconcile_at_base(rows, base_ref, Path(repo_root))
     return rows

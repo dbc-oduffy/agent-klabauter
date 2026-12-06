@@ -62,30 +62,30 @@ def _trust_opt_out(monkeypatch, tmp_path):
     # harness does (COORDINATOR_PLUGIN_ROOT_TRUSTED=1 env var).
     monkeypatch.setenv("COORDINATOR_PLUGIN_ROOT_TRUSTED", "1")
     monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
-    # main() unconditionally resolves coordinator_claude_klabauter_root() before
+    # main() unconditionally resolves coordinator_agent_klabauter_root() before
     # running any leg (see install_health_run.py's fail-loud contract) — pin
     # it deterministically via the COORDINATOR_ENGINE_ROOT env var (Rung 1 of
     # the resolver's chain) rather than depend on this machine's real
-    # machine-local registry having repos.claude_klabauter set. This is the
+    # machine-local registry having repos.agent_klabauter set. This is the
     # exact 3/13-on-the-PM's-machine exposure the 2026-07-22 kill-first memo
-    # flagged: any test resolving claude-klabauter through the registry ladder is
+    # flagged: any test resolving agent-klabauter through the registry ladder is
     # environment-dependent by construction.
-    # The retired CLAUDE_KLABAUTER_ROOT is deleted rather than left alone: C14 closed the
+    # The retired AGENT_KLABAUTER_ROOT is deleted rather than left alone: C14 closed the
     # dual-read window, so a name inherited from an ancestor process no longer
     # answers Rung 1 and instead makes engine_root emit its retired-name
     # advisory to stderr, which the exact-stderr assertions below read as noise.
     # The residual glob-discovery directory (main()'s "hypothetical FUTURE
-    # foreign drop-in" hook) resolves off coordinator_claude_klabauter_root() as
-    # <claude_klabauter_root>/coordinator/bin/install-health/ — pin
+    # foreign drop-in" hook) resolves off coordinator_agent_klabauter_root() as
+    # <agent_klabauter_root>/coordinator/bin/install-health/ — pin
     # COORDINATOR_ENGINE_ROOT to the SAME `tmp_path / "root"` that
     # `_mk_root()` below builds under, so a
     # drop-in written to `root / "coordinator" / "bin" / "install-health"`
     # is the directory main() actually globs, not an orphaned sibling tree.
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(tmp_path / "root"))
     # seed-skill-overrides is a real `_NATIVE_LEGS` entry that runs
     # unconditionally in main() — with no real
-    # <claude_klabauter_root>/coordinator/bin/seed-skill-overrides.py helper under the
+    # <agent_klabauter_root>/coordinator/bin/seed-skill-overrides.py helper under the
     # stub root above, its own graceful-degrade path (module docstring:
     # "Degrades gracefully (exit 0, WARNING to stderr) when the helper
     # script [is absent]") would emit stderr noise into every test below
@@ -426,7 +426,7 @@ def test_declared_launch_oserror_counts_one_failure_and_loop_continues(tmp_path,
 
 # ---------------------------------------------------------------------------
 # Regression: native in-process repoint (DR-079). seed-skill-overrides.sh has
-# a direct claude-klabauter port and must be called IN-PROCESS — no subprocess spawn at
+# a direct agent-klabauter port and must be called IN-PROCESS — no subprocess spawn at
 # all — rather than dispatched through a shebang-sniffing launcher + subprocess.call.
 # ---------------------------------------------------------------------------
 
@@ -983,7 +983,7 @@ def _patch_door_route_base(monkeypatch, *, door_installed=True):
     )
     monkeypatch.setattr(
         "coordinator_core.ops.install_health_run.expected_forwarders",
-        lambda claude_klabauter_root: {"coordinator-invoke": "coordinator-invoke.py"},
+        lambda agent_klabauter_root: {"coordinator-invoke": "coordinator-invoke.py"},
     )
     monkeypatch.setattr(
         "coordinator_core.ops.install_health_run._names_the_installer_gives_an_image",

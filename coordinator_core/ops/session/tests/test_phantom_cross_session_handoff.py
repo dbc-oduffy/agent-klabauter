@@ -64,7 +64,7 @@ def _init_repo_with_origin(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir()
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "phantom-handoff@claude-klabauter.test")
+    _git(root, "config", "user.email", "phantom-handoff@agent-klabauter.test")
     _git(root, "config", "user.name", "Phantom Handoff Test")
     _git(root, "config", "commit.gpgsign", "false")
     (root / ".gitkeep").write_text("", encoding="utf-8")

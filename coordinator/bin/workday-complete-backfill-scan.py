@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# workday-complete-backfill-scan.py — CLI trampoline over claude-klabauter
+# workday-complete-backfill-scan.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.workday_complete_backfill_scan (skipped-workday
 # backfill detector — TSV rows of days with commits but no daily-summary
 # record). Finish-strangler port (DR-047/DR-059): the bash implementation
@@ -7,11 +7,11 @@
 # commit main-exclusion escape hatch, dangling-defer guard) has been fully
 # ported to coordinator_core/ops/workday_complete_backfill_scan.py (co-located
 # pytest: test_workday_complete_backfill_scan.py). This file is now a thin
-# DoE-side (contract) trampoline over that claude-klabauter (engine) module, per DR-047
-# (DoE owns contract/generator, claude-klabauter owns engine).
+# DoE-side (contract) trampoline over that agent-klabauter (engine) module, per DR-047
+# (DoE owns contract/generator, agent-klabauter owns engine).
 #
 # Exit codes (this trampoline):
-#   0 — claude-klabauter-link (transport) failure: the engine root unresolved or
+#   0 — agent-klabauter-link (transport) failure: the engine root unresolved or
 #       coordinator_core.ops.workday_complete_backfill_scan not importable.
 #       This scanner only ever feeds an auto-backfill fan-out
 #       (`/workday-complete` Step 3.5) — never a hard
@@ -36,7 +36,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.workday_complete_backfill_scan import main as _op_main
 
     return _op_main

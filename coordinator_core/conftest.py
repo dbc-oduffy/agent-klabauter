@@ -292,21 +292,14 @@ try:
 except ImportError:  # pragma: no cover - defensive, see NEGATIVE SPEC above
     pass
 
-# Captured at collection time, under the REAL (un-quarantined) HOME — before any
-# per-test fixture below has a chance to monkeypatch HOME/USERPROFILE. A test
-# process that spawns a subprocess later (many do, via `subprocess.run([sys.executable,
-# ...], env=dict(os.environ))`) inherits whatever HOME the PARENT test process had at
-# spawn time; that subprocess then computes ITS OWN user-site path fresh, based on the
-# (quarantined) HOME it inherited — so a package installed only in the real user-site
-# (e.g. jsonschema, pydantic on this machine) silently vanishes for the child, even
-# though the parent test process still sees it fine. See the fixture docstring below
-# for the concrete failure this fixes (`ModuleNotFoundError` in a HOME-quarantined
-# subprocess) and why the fix belongs here rather than in the package under test.
-_REAL_USER_SITE = site.getusersitepackages()
+# invariant: captured under the real HOME, before the per-test quarantine; see the PYTHONUSERBASE pin below.
+_REAL_USER_BASE = site.getuserbase()
 
 
 def _capture_real_settings_home() -> str:
-    """This operator's REAL `<home>/.coordinator-claude-settings`, resolved
+    """This operator's REAL settings home (`<home>/.agent-coordinator-settings`,
+    else the legacy `.coordinator-claude-settings` while only that exists; the
+    leak check refuses both names), resolved
     from the actual account home -- `pwd.getpwuid(os.getuid()).pw_dir` on
     POSIX, `USERPROFILE` captured here (at conftest IMPORT time, before any
     test's `monkeypatch.setenv` can touch it) on Windows. Deliberately NOT
@@ -334,16 +327,18 @@ def _capture_real_settings_home() -> str:
             home = ""
     if not home:
         return ""
-    return str(Path(home) / ".coordinator-claude-settings")
+    from coordinator_core._settings_home import default_settings_home
+
+    return str(default_settings_home(Path(home)))
 
 
 _REAL_SETTINGS_HOME = _capture_real_settings_home()
 
 
 def _flatten_registry_for_seed(table: dict, prefix: str = "") -> dict:
-    """Flatten a parsed registry TOML into dotted keys (`repos.claude_klabauter`
+    """Flatten a parsed registry TOML into dotted keys (`repos.agent_klabauter`
     from either a nested `[repos]` table or a quoted top-level dotted key),
-    mirroring the read shape `coordinator/lib/resolve-claude-klabauter::_registry_value`
+    mirroring the read shape `coordinator/lib/resolve-agent-klabauter::_registry_value`
     uses. Used only to seed the quarantine's machine-local registry."""
     flat: dict = {}
     for key, value in table.items():
@@ -361,7 +356,7 @@ def _capture_real_content_root() -> str:
     into a throwaway stub (see ``_build_stub_content_root`` below). The real path itself
     is never seeded into a quarantined test's content-root pointer.
 
-    Same capture-before-quarantine shape as ``_REAL_USER_SITE`` above, for the
+    Same capture-before-quarantine shape as ``_REAL_USER_BASE`` above, for the
     same class of reason. ``coordinator/bin/lib/coordinator_registry.py``
     resolves its manifest (``coordinator/schemas/coordinator-registry.manifest
     .json``, which DR-047 keeps in coordinator-content-repo while this repo owns the engine)
@@ -566,7 +561,7 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
     # fixtures must supply their own values rather than inherit the Codex/agy/grok
     # session running pytest (which can otherwise claim test writes as live work).
     for name in ("CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "GROK_SESSION_ID",
-                 "COORDINATOR_AGENT_VENDOR", "COORDINATOR_AGENT_MODEL", "COORDINATOR_AGENT_SESSION"):
+                 "MUSE_SESSION_ID", "COORDINATOR_AGENT_VENDOR", "COORDINATOR_AGENT_MODEL", "COORDINATOR_AGENT_SESSION"):
         monkeypatch.delenv(name, raising=False)
 
     if _REAL_SETTINGS_HOME:
@@ -595,24 +590,11 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
     # which only anything reads if settings-home resolves INTO the quarantine.
     monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
 
-    # Preserve subprocess access to real user-site packages (2026-07-21 cluster-A fix).
-    # Quarantining HOME/USERPROFILE also, as an unintended side effect, hides whatever
-    # is installed ONLY in the real user-site directory from any subprocess a test
-    # spawns — a dependency-resolution failure, not anything about the code under test
-    # (see module-level `_REAL_USER_SITE` comment above for the exact mechanism). Fold
-    # the real user-site path into PYTHONPATH so a spawned child's `sys.path` still
-    # resolves it even though its HOME points at the throwaway quarantine dir. This is
-    # read-only import-path plumbing — it does NOT restore real-HOME file access, so it
-    # does not reopen the live-machine-config-corruption hole this fixture exists to
-    # close (see module docstring above).
-    if _REAL_USER_SITE:
-        existing_pythonpath = os.environ.get("PYTHONPATH", "")
-        pythonpath_entries = existing_pythonpath.split(os.pathsep) if existing_pythonpath else []
-        if _REAL_USER_SITE not in pythonpath_entries:
-            monkeypatch.setenv(
-                "PYTHONPATH",
-                os.pathsep.join([_REAL_USER_SITE, *pythonpath_entries]),
-            )
+    # trap: the user site derives from HOME, so a quarantined HOME hides user-site packages from every child,
+    # including engine spawns that replace PYTHONPATH. Pinning the user base keeps them importable; it restores
+    # no real-HOME file access.
+    if _REAL_USER_BASE:
+        monkeypatch.setenv("PYTHONUSERBASE", _REAL_USER_BASE)
 
     monkeypatch.setenv("GIT_AUTHOR_NAME", "coordinator-test")
     monkeypatch.setenv("GIT_AUTHOR_EMAIL", "coordinator-test@invalid")
@@ -735,7 +717,7 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
     # one read the quarantine would otherwise break outright: the content-root
     # pointer that `coordinator_registry`'s import-time manifest bootstrap
     # resolves through (see `_capture_real_content_root` above for the mechanism).
-    # Seeded as a FILE inside the quarantine, not as a `REPO_DOE_CLAUDE` env
+    # Seeded as a FILE inside the quarantine, not as a `REPO_CONTENT_ROOT` env
     # override: the env route outranks the machine-local registry in the
     # ratified DR-071 precedence and would silently mask the rung a test is
     # exercising, whereas the pointer file sits at the same rung a real install
@@ -772,11 +754,11 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
     # Seed the quarantined machine-local registry the same way a real
     # installation does, READ-ONLY from the real settings home (same capture-
     # before-quarantine discipline as `_REAL_CONTENT_ROOT` above): copy the
-    # real `repos.claude_klabauter` engine registration into the quarantine's
+    # real `repos.agent_klabauter` engine registration into the quarantine's
     # `machine-local/registry.local.toml`. Without it, the HOME quarantine
     # makes the box look UNINSTALLED — `coordinator_engine_root_with_class()`
-    # (engine_root.py, wrapping coordinator/lib/resolve-claude-klabauter) falls through
-    # the empty registry rung and refuses per PM ruling 2026-11-05 (a claude-klabauter
+    # (engine_root.py, wrapping coordinator/lib/resolve-agent-klabauter) falls through
+    # the empty registry rung and refuses per PM ruling 2026-11-05 (a agent-klabauter
     # tree is never an engine root; only a stamped root qualifies) — so the
     # install-substrate tests measure a refusal instead of the mechanism they
     # name. Only the single registration key is carried, and only when the
@@ -795,7 +777,7 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
                 _real_flat = _flatten_registry_for_seed(_tomllib.load(_fh))
         except (OSError, ValueError, ImportError):
             _real_flat = {}
-        _seed_engine = _real_flat.get("repos.claude_klabauter", "")
+        _seed_engine = _real_flat.get("repos.agent_klabauter", "")
         _seed_root = Path(_seed_engine) if _seed_engine else None
         if _seed_root and _seed_root.is_dir() and (_seed_root / "coordinator_core").is_dir():
             try:
@@ -809,10 +791,10 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
                 _registry_seed.parent.mkdir(parents=True, exist_ok=True)
                 _registry_seed.write_text(
                     '# Seeded by the root conftest HOME-quarantine: mirrors the one\n'
-                    '# real-install engine registration (repos.claude_klabauter) so the\n'
+                    '# real-install engine registration (repos.agent_klabauter) so the\n'
                     '# quarantined box does not look uninstalled to the engine-root\n'
                     '# resolution ladder. Never written back to the real tree.\n'
-                    f'"repos.claude_klabauter" = {json.dumps(str(_seed_root))}\n',
+                    f'"repos.agent_klabauter" = {json.dumps(str(_seed_root))}\n',
                     encoding="utf-8",
                 )
 
@@ -1009,7 +991,7 @@ def _fail_on_environ_leak(request: pytest.FixtureRequest):
     Restoring would make the suite green and hide the defect, which is precisely how the
     original leak survived: production resolvers were exporting env vars as a side effect
     of being CALLED, and every downstream failure pointed at an innocent victim test (a
-    ``CLAUDE_KLABAUTER_ROOT`` resolution error three files away) rather than the resolver that
+    ``AGENT_KLABAUTER_ROOT`` resolution error three files away) rather than the resolver that
     dirtied the environment. The signal IS the deliverable here. This fixture names the
     offending test in its own failure, so the report points at the cause not the casualty.
 
@@ -1256,7 +1238,7 @@ _OWN_LIVE_STATE_DIRS = (
 )
 
 def _resolve_live_doe_lessons_outbox():
-    root = (os.environ.get("REPO_DOE_CLAUDE") or "").strip()
+    root = (os.environ.get("REPO_CONTENT_ROOT") or "").strip()
     if not root:
         # Load coordinator_registry BY LOCATION, and do not leave
         # `coordinator/bin/lib` on `sys.path`. An earlier version inserted it at
@@ -1317,7 +1299,7 @@ def _no_live_state_corpus_writes(request: pytest.FixtureRequest):
                 f"{request.node.nodeid} -- a write-root rung was not neutralized. "
                 f"Set the seam's isolation root (QUEUE_APPEND_OUTPUT_ROOT / "
                 f"LESSON_PROMOTE_OUTBOX_ROOT, dir must EXIST), strip "
-                f"REPO_DOE_CLAUDE / CLAUDE_KLABAUTER_ROOT, and run the child cold -- a "
+                f"REPO_CONTENT_ROOT / AGENT_KLABAUTER_ROOT, and run the child cold -- a "
                 f"warm-served CLI never receives any of them.",
                 pytrace=False,
             )
@@ -2106,7 +2088,7 @@ def default_basetemp_to_temp_layout(config) -> None:
     chosen = str(root / ("%d-%s" % (os.getpid(), os.urandom(3).hex())))
     config.option.basetemp = chosen
     setattr(config, _CHOSEN_BASETEMP_ATTR, Path(chosen))
-    config._claude_klabauter_default_basetemp = chosen
+    config._agent_klabauter_default_basetemp = chosen
     # tmpdir's pytest_configure may already have built its factory from the empty option.
     factory = getattr(config, "_tmp_path_factory", None)
     if factory is not None and getattr(factory, "_given_basetemp", None) is None:
@@ -2200,7 +2182,7 @@ def _managed_temp_left_by(seen: "dict | None", name: str) -> str:
 
 def _reap_default_basetemp(session: pytest.Session, exitstatus) -> None:
     """Remove a basetemp this module minted, on exit 0/5. A leftover is renamed into ``.reap``."""
-    chosen = getattr(session.config, "_claude_klabauter_default_basetemp", None)
+    chosen = getattr(session.config, "_agent_klabauter_default_basetemp", None)
     if not chosen or int(exitstatus) not in (0, 5):
         return
     path = Path(chosen)

@@ -4,16 +4,20 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime
 
 import pytest
 
 from coordinator_core.hooks import submit_engine_ask as mod
 from coordinator_core.hooks.tests.test_submit_engine_ask_fresh_refire import RUN, _marker, _payload, _repo
 from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+from coordinator_core.ops.dispatch_emit import resume_gate
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.resume_gate import REFUSE_FOREIGN_DRIVER, TAKEOVER_LOG, ResumeRefused, check_resume
-
-pytestmark = pytest.mark.complete
 
 from coordinator_core.hooks.tests.test_submit_engine_ask_fresh_refire import SIZING_REL
 
@@ -215,3 +219,224 @@ def test_a_run_live_under_a_foreign_session_is_refused_even_with_takeover(tmp_pa
     assert minted == [] and not (root / RECORD_DIR_ROOT / RUN / TAKEOVER_LOG).exists()
     stage = json.loads((root / RECORD_DIR_ROOT / RUN / "run-stage.json").read_text(encoding="utf-8"))
     assert stage["session_id"] == "other"
+
+
+BOOT = 1_700_000_000.0
+
+
+@pytest.fixture
+def iso_liveness(tmp_path_factory, monkeypatch):
+    """An empty harness registry and projects root, so liveness reads only what a test writes."""
+    from coordinator_core.session import liveness
+
+    cfg = tmp_path_factory.mktemp("claude-config")
+    (cfg / "sessions").mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(cfg))
+    monkeypatch.setattr(liveness, "_registry_snapshot_cache", None)
+    monkeypatch.setattr(liveness, "_registry_snapshot_cache_at", None)
+    yield cfg
+    monkeypatch.setattr(liveness, "_registry_snapshot_cache", None)
+    monkeypatch.setattr(liveness, "_registry_snapshot_cache_at", None)
+
+
+pytestmark = [pytest.mark.complete, pytest.mark.usefixtures("iso_liveness")]
+
+
+def dead_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    proc.wait()
+    return proc.pid
+
+
+def write_session(root, sid, *, pid=None, start=None, last_activity=None) -> None:
+    """A real local session record: a meta.json naming a stable pid, or recency only."""
+    from coordinator_core.session import core
+
+    sdir = core.session_dir(sid, str(root))
+    os.makedirs(sdir)
+    meta = {}
+    if pid is not None:
+        meta.update(stable_pid=str(pid), stable_pid_start_epoch=str(int(start)))
+    if last_activity is not None:
+        meta["last_activity"] = last_activity
+    with open(os.path.join(sdir, "meta.json"), "w", encoding="utf-8") as fh:
+        json.dump(meta, fh)
+    if last_activity is not None:
+        stamp = datetime.fromisoformat(last_activity.replace("Z", "+00:00")).timestamp()
+        os.utime(os.path.join(sdir, "meta.json"), (stamp, stamp))
+
+
+def write_live_session(root, sid) -> None:
+    import psutil
+
+    write_session(root, sid, pid=os.getpid(), start=psutil.Process().create_time())
+
+
+def write_dead_session(root, sid) -> int:
+    pid = dead_pid()
+    write_session(root, sid, pid=pid, start=time.time() - 3600)
+    return pid
+
+
+def write_transcript(cfg, sid, mtime) -> None:
+    path = cfg / "projects" / "-slug" / f"{sid}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}\n", encoding="utf-8")
+    os.utime(path, (mtime, mtime))
+
+
+def takeover_rows(root) -> list:
+    path = root / RECORD_DIR_ROOT / RUN / TAKEOVER_LOG
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_a_dead_driver_is_taken_over_by_a_default_refire_and_logged(tmp_path, monkeypatch):
+    root = _repo(tmp_path, stamp=None)
+    _stage(root, "other")
+    pid = write_dead_session(root, "other")
+    envelope, result, minted = _drive(root, monkeypatch, "s1")
+    assert envelope is not None or result is not None
+    assert "s1" in minted
+    (row,) = takeover_rows(root)
+    assert (row["from_session"], row["to_session"], row["automatic"]) == ("other", "s1", True)
+    assert row["liveness_basis"] == "stable-pid" and row["evidence"]["stable_pid"] == str(pid)
+    assert "proven dead" in row["reason"] and row["at"]
+
+
+def test_a_live_driver_is_refused_by_a_default_refire(tmp_path, monkeypatch):
+    root = _repo(tmp_path, stamp=None)
+    _stage(root, "other")
+    write_live_session(root, "other")
+    envelope, result, minted = _drive(root, monkeypatch, "s1")
+    text = _refusal(envelope)
+    assert result is None and "other" in text and "is live" in text and "takeover" in text and "fresh" in text
+    assert minted == [] and takeover_rows(root) == []
+
+
+def test_a_dead_external_host_driver_is_taken_over_by_default(tmp_path, monkeypatch):
+    from coordinator_core.session import liveness
+
+    root = _repo(tmp_path, stamp=None)
+    _stage(root, "old-vibe")
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda sid, cwd: (False, "host-gone"))
+    envelope, result, minted = _drive(root, monkeypatch, "s1")
+    assert envelope is not None or result is not None
+    assert "s1" in minted
+    (row,) = takeover_rows(root)
+    assert (row["from_session"], row["to_session"], row["automatic"]) == ("old-vibe", "s1", True)
+    assert row["liveness_basis"] == "host-gone"
+
+
+def test_a_driver_with_no_local_record_is_refused_as_unproven(tmp_path, monkeypatch):
+    root = _repo(tmp_path, stamp=None)
+    _stage(root, "other")
+    monkeypatch.setattr(resume_gate, "_boot_epoch", lambda: time.time())
+    envelope, _, minted = _drive(root, monkeypatch, "s1")
+    text = _refusal(envelope)
+    assert "could not be proven dead" in text and "takeover" in text and "fresh" in text
+    assert minted == [] and takeover_rows(root) == []
+
+
+def test_a_driver_whose_only_trace_is_a_transcript_from_before_the_boot_is_taken_over(
+    tmp_path, monkeypatch, iso_liveness
+):
+    root = _repo(tmp_path, stamp=None)
+    _stage(root, "other")
+    write_transcript(iso_liveness, "other", BOOT - 3600)
+    monkeypatch.setattr(resume_gate, "_boot_epoch", lambda: BOOT)
+    envelope, result, minted = _drive(root, monkeypatch, "s1")
+    assert envelope is not None or result is not None
+    (row,) = takeover_rows(root)
+    assert row["automatic"] is True and row["liveness_basis"] == "unknown"
+    assert row["evidence"]["boot_time"] > row["evidence"]["last_activity"]
+
+
+@pytest.mark.parametrize("transcript_age_before_boot", [-3600, 30])
+def test_a_transcript_from_after_the_boot_or_inside_the_margin_keeps_the_refusal(
+    tmp_path, monkeypatch, iso_liveness, transcript_age_before_boot
+):
+    root = _repo(tmp_path, stamp=None)
+    _stage(root, "other")
+    write_transcript(iso_liveness, "other", BOOT - transcript_age_before_boot)
+    monkeypatch.setattr(resume_gate, "_boot_epoch", lambda: BOOT)
+    envelope, _, minted = _drive(root, monkeypatch, "s1")
+    assert "could not be proven dead" in _refusal(envelope)
+    assert minted == [] and takeover_rows(root) == []
+
+
+@pytest.mark.parametrize("boot", [None, 0.0])
+def test_a_recency_only_record_without_boot_evidence_is_refused(tmp_path, monkeypatch, boot):
+    root = _repo(tmp_path, stamp=None)
+    _stage(root, "other")
+    write_session(root, "other", last_activity="2020-01-01T00:00:00Z")
+    monkeypatch.setattr(resume_gate, "_boot_epoch", lambda: boot)
+    envelope, _, _ = _drive(root, monkeypatch, "s1")
+    assert "could not be proven dead" in _refusal(envelope) and takeover_rows(root) == []
+
+
+def test_a_recency_only_record_from_before_the_boot_is_taken_over(tmp_path, monkeypatch):
+    root = _repo(tmp_path, stamp=None)
+    _stage(root, "other")
+    write_session(root, "other", last_activity="2020-01-01T00:00:00Z")
+    monkeypatch.setattr(resume_gate, "_boot_epoch", lambda: time.time())
+    envelope, result, _ = _drive(root, monkeypatch, "s1")
+    assert envelope is not None or result is not None
+    (row,) = takeover_rows(root)
+    assert row["liveness_basis"] == "recency-window" and row["evidence"]["last_activity"] == "2020-01-01T00:00:00Z"
+
+
+def test_an_unreadable_boot_time_is_read_as_none_not_a_crash(monkeypatch):
+    import builtins
+
+    real = builtins.__import__
+
+    def refuse_psutil(name, *a, **k):
+        if name == "psutil":
+            raise ImportError(name)
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", refuse_psutil)
+    assert resume_gate._boot_epoch() is None
+
+
+def test_the_real_boot_time_is_a_past_epoch():
+    boot = resume_gate._boot_epoch()
+    assert boot is not None and 0 < boot < time.time()
+
+
+def test_a_live_submitter_of_a_dead_child_keeps_the_refusal(tmp_path):
+    root = _repo(tmp_path, stamp=None)
+    _stage_with(root, session_id="child", submitter_session_id="sub")
+    write_dead_session(root, "child")
+    write_live_session(root, "sub")
+    with pytest.raises(ResumeRefused) as exc:
+        check_resume(root, RUN, "third", None)
+    assert exc.value.reason == REFUSE_FOREIGN_DRIVER and "sub" in str(exc.value) and "is live" in str(exc.value)
+
+
+def test_a_dead_child_and_dead_submitter_are_taken_over_and_both_are_logged(tmp_path, monkeypatch):
+    root = _repo(tmp_path, stamp=None)
+    _stage_with(root, session_id="child", submitter_session_id="sub")
+    write_dead_session(root, "child")
+    write_dead_session(root, "sub")
+    _, result, _ = _drive(root, monkeypatch, "third")
+    (row,) = takeover_rows(root)
+    assert row["from_session"] == "child"
+    assert [d["session"] for d in row["other_dead_drivers"]] == ["sub"]
+
+
+def test_a_session_in_adopted_from_has_lost_the_run_and_does_not_block_a_dead_driver(tmp_path):
+    root = _repo(tmp_path, stamp=None)
+    _stage_with(root, session_id="child", adopted_from=["old"])
+    write_dead_session(root, "child")
+    write_live_session(root, "old")
+    assert check_resume(root, RUN, "third", None) == "child"
+
+
+def test_an_explicit_takeover_reason_logs_no_automatic_evidence(tmp_path, monkeypatch):
+    root = _repo(tmp_path, stamp=None)
+    _stage(root, "other")
+    write_live_session(root, "other")
+    _drive(root, monkeypatch, "s1", takeover={"reason": "peer died"})
+    (row,) = takeover_rows(root)
+    assert row["reason"] == "peer died" and "automatic" not in row and "evidence" not in row

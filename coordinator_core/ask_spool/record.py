@@ -220,8 +220,12 @@ def spool_ask(
     reason: str,
     op: str = OP,
     spooled_at: Optional[float] = None,
+    header_extra: Optional[dict] = None,
 ) -> tuple[str, bool]:
-    """Write one entry; return (spool_id, created). created False = already spooled."""
+    """Write one entry; return (spool_id, created). created False = already spooled.
+
+    `header_extra` keys join the header in the same atomic replace; a key the base header
+    already carries is never overridden."""
     spool_id = spool_id_for(session_id, tool_use_id, payload)
     header = {
         "spool_id": spool_id,
@@ -231,6 +235,8 @@ def spool_ask(
         "session_id": session_id,
         "repo_root": repo_root,
     }
+    for key, value in (header_extra or {}).items():
+        header.setdefault(key, value)
     body = json.dumps(header, separators=(",", ":")).encode("utf-8") + b"\n" + payload
     os.makedirs(spool_dir(repo_root), mode=DIR_MODE, exist_ok=True)
     final = entry_path(repo_root, spool_id)
@@ -412,23 +418,34 @@ def same_ask(a: dict, b: dict) -> bool:
     return normalized_ask_hash(text_a) == normalized_ask_hash(text_b)
 
 
-def pending_duplicate(repo_root: str, payload: dict) -> Optional[str]:
+def _same_issued_scope(repo_root: str, spool_id: str, header: dict, payload: bytes,
+                       expected: Optional[dict]) -> bool:
+    from coordinator_core.ops.workflow_fire import queue_grant
+
+    spec = header.get("fire")
+    spec = spec if isinstance(spec, dict) else None
+    current = spec.get("issued_deadline") if spec else None
+    return expected == current and queue_grant.issued_spool_verified(repo_root, spool_id, payload, spec)
+
+
+def pending_duplicate(repo_root: str, payload: dict, *, issued_deadline: Optional[dict] = None) -> Optional[str]:
     """The id of a pending entry that asks what `payload` asks (`same_ask`), else None. One listing plus a read
     per pending entry; no spawn. An unreadable entry is skipped."""
     if not (coalesce_key(payload) or raw_ask_text(payload)):
         return None
     for spool_id in list_pending(repo_root):
         try:
-            _, raw = read_entry(entry_path(repo_root, spool_id))
+            header, raw = read_entry(entry_path(repo_root, spool_id))
             other = json.loads(raw)
         except (OSError, ValueError):
             continue
-        if isinstance(other, dict) and same_ask(payload, other):
+        if (isinstance(other, dict) and same_ask(payload, other)
+                and _same_issued_scope(repo_root, spool_id, header, raw, issued_deadline)):
             return spool_id
     return None
 
 
-def supersede_pending(repo_root: str, payload: dict, run_id: str) -> list:
+def supersede_pending(repo_root: str, payload: dict, run_id: str, *, issued_deadline: Optional[dict] = None) -> list:
     """Retire every pending entry of `repo_root`'s spool that asks what `payload` asked, as superseded
     by `run_id` (named in the header). A claimed entry is left to the drain. Returns the retired ids.
     Reads entries only when `payload` names a key or a free-text ask."""
@@ -437,9 +454,12 @@ def supersede_pending(repo_root: str, payload: dict, run_id: str) -> list:
     retired = []
     for spool_id in list_pending(repo_root):
         try:
-            _, raw = read_entry(entry_path(repo_root, spool_id))
+            header, raw = read_entry(entry_path(repo_root, spool_id))
             other = json.loads(raw)
-            if isinstance(other, dict) and same_ask(payload, other) and withdraw(
+            if not (isinstance(other, dict) and same_ask(payload, other)
+                    and _same_issued_scope(repo_root, spool_id, header, raw, issued_deadline)):
+                continue
+            if withdraw(
                 repo_root, spool_id, f"superseded by {run_id}", by="hook", superseded_by=run_id
             )["withdrawn"]:
                 retired.append(spool_id)

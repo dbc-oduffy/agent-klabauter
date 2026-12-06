@@ -167,12 +167,12 @@ def _err(msg: str) -> None:
     print(msg, file=sys.stderr)
 
 
-def _ensure_claude_klabauter_on_path() -> None:
+def _ensure_agent_klabauter_on_path() -> None:
     _bootstrap_engine()
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
 
 
 def _slug_self_heal(key: str, live_func, drift_label: str, machine_rename_option: bool) -> None:
@@ -204,21 +204,21 @@ def _slug_self_heal(key: str, live_func, drift_label: str, machine_rename_option
 
 
 def machine_slug_self_heal() -> None:
-    _ensure_claude_klabauter_on_path()
+    _ensure_agent_klabauter_on_path()
     from coordinator_core.machine_resolver import compute_machine_live
     _slug_self_heal("coordinator.machine_slug", compute_machine_live,
                     "Machine-slug drift", machine_rename_option=True)
 
 
 def contributor_slug_self_heal() -> None:
-    _ensure_claude_klabauter_on_path()
+    _ensure_agent_klabauter_on_path()
     from coordinator_core.machine_resolver import compute_contributor_live
     _slug_self_heal("coordinator.contributor_slug", compute_contributor_live,
                     "Contributor-slug drift", machine_rename_option=False)
 
 
 def _exec_reconcile() -> int:
-    _ensure_claude_klabauter_on_path()
+    _ensure_agent_klabauter_on_path()
 
     # Converted from a subprocess spawn to a direct in-process import+call
     # (P055-C2): the callee's own main() prints its stdout/stderr line
@@ -460,7 +460,7 @@ def main(argv: list[str]) -> int:
         return 0
 
     try:
-        _ensure_claude_klabauter_on_path()
+        _ensure_agent_klabauter_on_path()
     except RuntimeError as exc:
         _err(f"ERROR: daily-branch native module unreachable — engine-root resolution failed: {exc}")
         return 1

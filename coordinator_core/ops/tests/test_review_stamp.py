@@ -556,7 +556,7 @@ def test_subject_plan_cutoff_and_slate_exemption() -> None:
         m.is_subject_plan(
             {
                 "execution_authorized_at": "2026-12-01T00:00:00Z",
-                "deliverable_id": "dlv-coordinator-claude-klabauter-restructure-to-beat-v-9a5ca9",
+                "deliverable_id": "dlv-coordinator-agent-klabauter-restructure-to-beat-v-9a5ca9",
             }
         )
         is False
@@ -608,7 +608,7 @@ def test_mint_refuses_when_integration_sidecar_lacks_prep_sidecar(tmp_path: Path
 
 
 def test_mint_repair_builds_record_when_resolved_sidecar_lacks_prep_sidecar(tmp_path: Path) -> None:
-    """claude-klabauter-shaped case (docs/plans/2026-09-28-batch-discharge-landed-
+    """agent-klabauter-shaped case (docs/plans/2026-09-28-batch-discharge-landed-
     batons.md, terminal e7c93434ca): the trailer resolves a real sidecar via
     the existing plan_id/session fallback, but that sidecar predates
     wave_bookkeeping and carries no `prep_sidecar`. `--repair` discovers the
@@ -637,7 +637,7 @@ def test_mint_repair_builds_record_when_resolved_sidecar_lacks_prep_sidecar(tmp_
 
     # A pre-fix "integrator" sidecar: it resolves via the trailer, and even
     # carries lead_session_id, but has NO prep_sidecar/unresolved shape --
-    # exactly the claude-klabauter real-world coordinator-code-reviewer sidecar shape.
+    # exactly the agent-klabauter real-world coordinator-code-reviewer sidecar shape.
     integration = share / "2026-09-28-integration-old.md"
     _write_sidecar(
         integration,

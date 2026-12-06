@@ -3,7 +3,7 @@ resolution over a doctrine wiki corpus.
 
 Purpose: `check-citation-integrity` (coordinator-content-repo) is a DoE-only script; DoE's
 `coordinator/lib` is not published, so DoE's mirror sources this module from
-Claude-klabauter instead. This is the engine-hosted twin of coordinator-content-repo's
+Agent-klabauter instead. This is the engine-hosted twin of coordinator-content-repo's
 `coordinator/lib/citation_graph.py` (`docs/plans/2026-08-30-citation-
 integrity-tier-1.md`, chunk C1) — ported near-verbatim per
 `docs/plans/2026-09-18-doe-holds-no-scripts.md` chunk W2-C3 (DoE's tree
@@ -81,7 +81,7 @@ from typing import Iterable
 #: coordinator_core/ -> <repo root>.
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-#: claude-klabauter's own doctrine wiki corpus lives at `docs/wiki/` (unlike
+#: agent-klabauter's own doctrine wiki corpus lives at `docs/wiki/` (unlike
 #: coordinator-content-repo, where the corpus is nested under `coordinator/docs/wiki/`) --
 #: used only as this module's own default; a caller (coordinator-content-repo's
 #: check-citation-integrity) always passes its own `wiki_root`/`repo_root`

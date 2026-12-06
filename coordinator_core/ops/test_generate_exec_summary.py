@@ -132,19 +132,19 @@ def test_t3_hand_block_preserved_verbatim_on_regen(repo):
 
 
 def test_identity_skips_leading_hero_comment_and_image(repo):
-    """Fixture: claude-klabauter's own README.md (hero attribution comment plus
-    `![claude-klabauter](assets/hero.jpg)` immediately after the H1) — the
+    """Fixture: agent-klabauter's own README.md (hero attribution comment plus
+    `![agent-klabauter](assets/hero.jpg)` immediately after the H1) — the
     lead paragraph must be the real prose, not the comment/image lines."""
     readme = repo / "README.md"
     readme.write_text(
         textwrap.dedent(
             """\
-            # claude-klabauter
+            # agent-klabauter
 
             <!-- Hero art mirrored from example-store-repo; source: wallup.net. Third-party, rights reserved. -->
-            ![claude-klabauter](assets/hero.jpg)
+            ![agent-klabauter](assets/hero.jpg)
 
-            **claude-klabauter is the control-plane engine for a fleet of repositories.** It exists to
+            **agent-klabauter is the control-plane engine for a fleet of repositories.** It exists to
             answer one question.
 
             ## Other section
@@ -158,7 +158,7 @@ def test_identity_skips_leading_hero_comment_and_image(repo):
     assert rc == 0
 
     content = target.read_text(encoding="utf-8")
-    assert "claude-klabauter is the control-plane engine" in content
+    assert "agent-klabauter is the control-plane engine" in content
     assert "Hero art mirrored" not in content
     assert "assets/hero.jpg" not in content
 
@@ -323,17 +323,17 @@ def test_t10_resolved_engine_class_refuses_write_loudly(repo, tmp_path, monkeypa
     """Spec backlink: commit 5dedf53b9 (state_root's published-mirror guard).
 
     When the meta-repo branch resolves via `coordinator_engine_root_with_class`
-    to a `resolved-engine` class (a published claude-klabauter-style mirror,
+    to a `resolved-engine` class (a published agent-klabauter-style mirror,
     not a live working tree), the generator must refuse loudly rather than
-    write claude-klabauter state into the mirror. Reuses
-    `coordinator_core.state_root._claude_klabauter_state`'s own guard -- this test
+    write agent-klabauter state into the mirror. Reuses
+    `coordinator_core.state_root._agent_klabauter_state`'s own guard -- this test
     monkeypatches `coordinator_engine_root_with_class` as SEEN THROUGH
     `state_root`'s own import binding (not generate_exec_summary's), which is
     only reachable if the fix actually calls through that shared mechanism
     rather than a reimplemented copy.
 
     Patched under the name state_root imports it as: `848072a10` renamed it
-    from `coordinator_claude_klabauter_root_with_class` and did not carry this stub or
+    from `coordinator_agent_klabauter_root_with_class` and did not carry this stub or
     substrate's, so both sites died in setup on AttributeError rather than on
     anything they assert.
     """
@@ -345,7 +345,7 @@ def test_t10_resolved_engine_class_refuses_write_loudly(repo, tmp_path, monkeypa
         return (mirror_root, "resolved-engine")
 
     monkeypatch.setattr(state_root_mod, "coordinator_engine_root_with_class", _fake_with_class)
-    # `resolved-engine` alone does not refuse: _claude_klabauter_state first offers the
+    # `resolved-engine` alone does not refuse: _agent_klabauter_state first offers the
     # write to a registered live authoring tree and raises only when there is
     # none. Without this stub the redirect rung fires from the developer's own
     # machine-local config, the write succeeds legitimately, and this test goes
@@ -377,7 +377,7 @@ def test_t10b_resolved_engine_redirects_to_a_registered_live_tree(repo, tmp_path
     monkeypatch.setattr(meta_repo_identity, "is_meta_repo", lambda _root: True)
 
     mirror_root = str(tmp_path / "published-mirror-checkout")
-    live_root = str(tmp_path / "live-claude-klabauter-checkout")
+    live_root = str(tmp_path / "live-agent-klabauter-checkout")
     os.makedirs(os.path.join(live_root, "state"), exist_ok=True)
 
     def _fake_with_class():
@@ -398,7 +398,7 @@ def test_t11_live_working_tree_class_unchanged_behavior(repo, tmp_path, monkeypa
     `resolved-engine`, never on a genuine working tree."""
     monkeypatch.setattr(meta_repo_identity, "is_meta_repo", lambda _root: True)
 
-    live_root = str(tmp_path / "live-claude-klabauter-checkout")
+    live_root = str(tmp_path / "live-agent-klabauter-checkout")
     os.makedirs(live_root, exist_ok=True)
 
     def _fake_with_class():
@@ -704,6 +704,15 @@ def test_derive_project_title_falls_back_to_basename(tmp_path):
     repo_dir = tmp_path / "no-readme-repo"
     repo_dir.mkdir()
     assert mod._derive_project_title(str(repo_dir)) == "no-readme-repo"
+
+
+@pytest.mark.parametrize("name", ["AGENTS.md", "CLAUDE.md"])
+def test_title_and_identity_read_the_doctrine_file_when_no_readme(tmp_path, name):
+    repo_dir = tmp_path / "doctrine-only"
+    repo_dir.mkdir()
+    (repo_dir / name).write_text("# Heading\n\nThe doctrine first line.\n", encoding="utf-8")
+    assert mod._derive_project_title(str(repo_dir)) == "The doctrine first line."
+    assert mod._derive_identity(str(repo_dir)) == "The doctrine first line."
 
 
 def test_derive_project_title_cap_200_chars(tmp_path):

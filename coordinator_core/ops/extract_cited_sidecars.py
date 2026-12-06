@@ -30,7 +30,7 @@ Both extractions share ONE `git ls-files` process spawn and ONE tree walk
 (reading each candidate file's content once, scanning it for both patterns)
 -- never a per-UUID or per-file subprocess. At 678 candidate UUIDs alone,
 a per-UUID subprocess would be 678 spawns against the repo's 500ms
-brightline (`docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md`);
+brightline (`docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md`);
 this op holds to the "one git ls-files pass and one walk" budget the C4 stub
 names explicitly.
 
@@ -82,7 +82,7 @@ _UUID_AUDIT_PATH = "state/audits/2026-09-02-cited-subagent-share-sidecars.md"
 _SHA_AUDIT_PATH = "state/audits/2026-09-02-cited-commit-shas.md"
 
 # Generator-provenance declaration (coordinator_core/ops/generator_census reader).
-# `main` writes both audit records above into claude-klabauter's own tracked tree, so
+# `main` writes both audit records above into agent-klabauter's own tracked tree, so
 # this is a real emitter, not a DECLARED-EMPTY one. `sources` names this
 # module: the scan, both renderers, and the write all live here, so its own
 # movement is what changes either artifact's content -- there is no deeper

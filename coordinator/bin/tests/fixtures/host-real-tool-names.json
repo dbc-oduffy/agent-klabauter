@@ -15,7 +15,7 @@
     {"name": "run_command", "kind": "shell", "source": "coordinator-content-repo docs/research/2026-11-04-peer-hook-surfaces/agy.md at 06d2c90b77 § Shell (`run_command`)", "version": "unrecorded in source"},
     {"name": "write_file", "kind": "write", "source": "coordinator-content-repo docs/research/2026-11-04-peer-hook-surfaces/agy.md at 06d2c90b77 § File edit/write (`edit_file`, `write_file`)", "version": "unrecorded in source"},
     {"name": "edit_file", "kind": "edit", "source": "coordinator-content-repo docs/research/2026-11-04-peer-hook-surfaces/agy.md at 06d2c90b77 § File edit/write (`edit_file`, `write_file`)", "version": "unrecorded in source"},
-    {"name": "write_to_file", "kind": "write", "source": "claude-klabauter docs/research/claude-klabauter-klabauter-on-agy-codex-9c3013/2026-11-04-claude-klabauter-klabauter-on-agy-codex-9c3013/outputs/web/synthesis.md (agy tool names `run_command`/`write_to_file`/`call_mcp_tool`)", "version": "unrecorded in source"}
+    {"name": "write_to_file", "kind": "write", "source": "agent-klabauter docs/research/agent-klabauter-klabauter-on-agy-codex-9c3013/2026-11-04-agent-klabauter-klabauter-on-agy-codex-9c3013/outputs/web/synthesis.md (agy tool names `run_command`/`write_to_file`/`call_mcp_tool`)", "version": "unrecorded in source"}
   ],
   "codex": [
     {"name": "Bash", "kind": "shell", "source": "coordinator-content-repo docs/research/2026-11-04-peer-hook-surfaces/codex.md at 06d2c90b77 (shell launch: PreToolUse matcher `Bash`; observed `tool_name: Bash`)", "version": "unrecorded in source"},

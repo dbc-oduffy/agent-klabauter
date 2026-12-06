@@ -9,7 +9,7 @@ resolve_git_root behaves like production) -- mirrors test_engine.py's
 git_repo/policy_path fixture conventions and _write_backpointer helper for
 the subagent_type back-pointer leg.
 
-Spec backlink: pln-claude-klabauter-subagent-run-report-aut-f51428 (C4)
+Spec backlink: pln-agent-klabauter-subagent-run-report-aut-f51428 (C4)
 Module under test: coordinator_core/subagent_sandbox/provision_report.py
 """
 
@@ -1047,7 +1047,7 @@ def test_dispatch_feed_frontmatter_validates_against_run_report_schema() -> None
     run-report.schema.json's declared sub-property types) with every shape
     test above still green. This test runs the actual emitted frontmatter
     through the real validator (``coordinator_core.frontmatter.
-    schema_validate``) against the claude-klabauter-owned
+    schema_validate``) against the agent-klabauter-owned
     ``coordinator_core/frontmatter/schemas/run-report.schema.json`` and
     asserts it is schema-VALID, not merely shape-plausible.
 

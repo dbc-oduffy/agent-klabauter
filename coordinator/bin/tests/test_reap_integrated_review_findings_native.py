@@ -5,7 +5,7 @@ Spec backlink: state/review-trail/findings/2026-07-17-codereview-sliceslicebigpo
 Finding 4 — the native-dispatch branch (the actual DR-215 payload of this
 port item) had zero automated test coverage: `test-reap-integrated-review-findings.sh`
 forces `COORDINATOR_FORCE_LEGACY=1` on every assertion (or a bogus
-`CLAUDE_KLABAUTER_ROOT` for the seam-absent case), so none of `_reap_native`'s four
+`AGENT_KLABAUTER_ROOT` for the seam-absent case), so none of `_reap_native`'s four
 outcome branches were ever exercised.
 
 Coverage (stubs `cc_invoke.cc_invoke` directly rather than forcing legacy):

@@ -25,16 +25,16 @@ Port of: setup-seed-health-ledger.sh (DoE 6fb5fb37, 2026-07-22)
 Spec backlink: coordinator-content-repo:pln-bash-polyglot-clean-slate-full-5c71ee
 
 State-root seam: the bash original routes a meta-repo REPO_ROOT through the
-Claude-klabauter state seam (C4/stop-the-rot) via `command -v coordinator_is_meta_repo`
+Agent-klabauter state seam (C4/stop-the-rot) via `command -v coordinator_is_meta_repo`
 guards — a check that is only ever true when the calling shell had already
-sourced coordinator-is-meta-repo.sh/coordinator-claude-klabauter-root.sh, which never
+sourced coordinator-is-meta-repo.sh/coordinator-agent-klabauter-root.sh, which never
 happens for THIS script's actual invocation (skills/repo-setup/SKILL.md always
 runs it as a bare `bash <path>` subprocess — confirmed via grep, no
 `export -f` of either function exists anywhere in the DoE tree). This port
 performs the equivalent redirection unconditionally instead of gating on a
 shell-function-existence probe that has no Python analogue — same intent,
 strictly more correct than the always-false bash gate. Local
-`_claude_home`/`_same_path`/`_claude_klabauter_root` helpers are a deliberate duplicate
+`_claude_home`/`_same_path`/`_agent_klabauter_root` helpers are a deliberate duplicate
 of the same trio in `coordinator_core.orientation.regenerate_cache` (that
 module's own docstring documents this as the established convention pending a
 canonical `coordinator_core.state_root` seam — not yet landed as of this
@@ -56,7 +56,7 @@ Negative-spec:
 
 from __future__ import annotations
 
-GENERATES = []  # writes <repo_root>/state/health-ledger.md for a caller-supplied REPO_ROOT (any target repo /repo-setup runs against), not scoped to claude-klabauter's own tree
+GENERATES = []  # writes <repo_root>/state/health-ledger.md for a caller-supplied REPO_ROOT (any target repo /repo-setup runs against), not scoped to agent-klabauter's own tree
 
 import os
 import sys
@@ -105,20 +105,20 @@ def _machine_local_get(key: str) -> Optional[str]:
     return registry_get(key)
 
 
-def _claude_klabauter_root() -> Optional[str]:
-    """Resolve the claude-klabauter repo root: COORDINATOR_ENGINE_ROOT env (via the
+def _agent_klabauter_root() -> Optional[str]:
+    """Resolve the agent-klabauter repo root: COORDINATOR_ENGINE_ROOT env (via the
     accessor), else machine-local registry."""
     override = (coordinator_engine_root_env(__name__) or "").strip()
     if override:
         return override
-    return _machine_local_get("repos.claude_klabauter")
+    return _machine_local_get("repos.agent_klabauter")
 
 
 def _resolve_state_root(repo_root: str) -> str:
     if _same_path(repo_root, _claude_home()):
-        claude_klabauter_root = _claude_klabauter_root()
-        if claude_klabauter_root:
-            return os.path.join(claude_klabauter_root, "state")
+        agent_klabauter_root = _agent_klabauter_root()
+        if agent_klabauter_root:
+            return os.path.join(agent_klabauter_root, "state")
     return os.path.join(repo_root, "state")
 
 

@@ -365,7 +365,7 @@ def test_double_invocation_is_idempotent(tmp_path):
 
 
 def test_process_time_is_well_under_the_brightline(tmp_path):
-    """claude-klabauter's 200ms single-process bar; measured with process_time, never
+    """agent-klabauter's 200ms single-process bar; measured with process_time, never
     wall clock. Fixture: 1,000 lines of clean, invariant-shaped comments.
     """
     repo = _init_repo(tmp_path)

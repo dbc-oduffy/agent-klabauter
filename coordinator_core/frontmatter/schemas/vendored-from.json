@@ -85,9 +85,9 @@
     "mirror_blob": "7655aeb610640a8154db26c867419c26f69aab2c"
   },
   "initiative.schema.json": {
-    "blob": "59cecad0245274c395e5f50c5efbc884ec8fc1f3",
-    "doe_commit": "ccd0645b195c55122837d6e98f6c749e4d17c363",
-    "mirror_blob": "c8ecb8ddfec00470ea1db06fb5af5e9f1c292220"
+    "blob": "49d157314a5c0dc20467a2d79ee9018827be95b1",
+    "doe_commit": "be5958eb5008c534bed2dcf64d134d1278222adc",
+    "mirror_blob": "376aa74fae5bbf301903b2e735c33d157dd85c75"
   },
   "lesson-entry.schema.json": {
     "blob": "d53cedfd36baad3ee7cbe7cda3a9793775ff1d16",
@@ -120,14 +120,14 @@
     "mirror_blob": "80aafde5f3c7ae10273a189b17d1ac8200f3d5f9"
   },
   "plan-tasks.schema.json": {
-    "blob": "0e5b3d2a87b455508d015d3765a2c75ea704b48d",
-    "doe_commit": "9eaf5d7b9981036892d09d8e4251a385c133ccd8",
-    "mirror_blob": "0e5b3d2a87b455508d015d3765a2c75ea704b48d"
+    "blob": "2919437f76db7d27bb8523b392441612dffd0b8e",
+    "doe_commit": "be5958eb5008c534bed2dcf64d134d1278222adc",
+    "mirror_blob": "2919437f76db7d27bb8523b392441612dffd0b8e"
   },
   "plan.schema.json": {
-    "blob": "84d40ad396bd52e28fa9c0bcfd6e512f744b734f",
-    "doe_commit": "1f41e2a5be32cf327e74e793ca331b0f9a46b734",
-    "mirror_blob": "a5d8f46d056900af23d43bbe43d240dc276a8f41"
+    "blob": "277ef174d83f296561f84c0da300dbfbaaed890b",
+    "doe_commit": "be5958eb5008c534bed2dcf64d134d1278222adc",
+    "mirror_blob": "0e8333f76138728f7fc19ddfbbe6d0a07343928e"
   },
   "prior-art-check.schema.json": {
     "blob": "70f770c2a1c104737f62f617b071f577575d309f",
@@ -175,14 +175,14 @@
     "mirror_blob": "2eeff7dd7e5542850c9a90722a04d45fc08c7458"
   },
   "roadmap.schema.json": {
-    "blob": "babeb11cb9e0015b9dad4de2476a823e0f90513d",
-    "doe_commit": "ccd0645b195c55122837d6e98f6c749e4d17c363",
-    "mirror_blob": "64b5b41a11bc1d9b5f015dc076b65d1a1bc6f950"
+    "blob": "1b17acb3a3e546660dfcbb72388e8e3a026928a3",
+    "doe_commit": "be5958eb5008c534bed2dcf64d134d1278222adc",
+    "mirror_blob": "e39b2b95111b5d26afe2e5aa38d8ec8a2f4264b6"
   },
   "run-report.schema.json": {
-    "blob": "cdf831d739af01f56c3c2b24138046881d830096",
-    "doe_commit": "33a89a443a9e6377f7c5222a3e988437c375984e",
-    "mirror_blob": "cdf831d739af01f56c3c2b24138046881d830096"
+    "blob": "d6e076c9169ef3932c6b3c7aa2d86404480778ea",
+    "doe_commit": "be5958eb5008c534bed2dcf64d134d1278222adc",
+    "mirror_blob": "d6e076c9169ef3932c6b3c7aa2d86404480778ea"
   },
   "seam-check.schema.json": {
     "blob": "74c5e7593c239261f9af33c6a96079cee1212e36",

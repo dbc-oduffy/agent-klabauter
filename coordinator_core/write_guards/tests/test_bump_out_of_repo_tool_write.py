@@ -702,11 +702,11 @@ def test_em_repro_payload_unanchored_session_fails_open_and_matches_bash_parity(
     asymmetry between the Bash and tool-write legs."""
     session_id = "verify-boundary-probe"
     if os.name == "nt":
-        cwd = r"C:\claude-klabauter"
+        cwd = r"C:\agent-klabauter"
         foreign_file = r"C:\experiments\coordinator.local.md"
         foreign_dir_for_bash = "C:/experiments"
     else:
-        cwd = "/opt/claude-klabauter"
+        cwd = "/opt/agent-klabauter"
         foreign_file = "/opt/experiments/coordinator.local.md"
         foreign_dir_for_bash = "/opt/experiments"
     payload = {
@@ -1122,7 +1122,7 @@ def test_regression_real_harness_scratchpad_shape_never_bumps(tmp_path, monkeypa
     scratchpad = (
         real_tmp_stand_in
         / "claude-501"
-        / "-Users-example-operator-X-claude-klabauter"
+        / "-Users-example-operator-X-agent-klabauter"
         / session_id
         / "scratchpad"
     )
@@ -1162,7 +1162,7 @@ def test_settings_home_write_never_bumps_on_tool_surface(tmp_path, monkeypatch):
     settings_home.mkdir()
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
 
-    target = str(settings_home / "claude-klabauter" / "anchor.json")
+    target = str(settings_home / "agent-klabauter" / "anchor.json")
     payload = _payload("Write", target, session_id, str(own))
 
     assert guard.check(payload) is None
@@ -1221,7 +1221,7 @@ def test_settings_home_exemption_parity_with_bash_surface(tmp_path, monkeypatch)
     settings_home.mkdir()
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
 
-    target = settings_home / "claude-klabauter" / "anchor.json"
+    target = settings_home / "agent-klabauter" / "anchor.json"
 
     tool_payload = _payload("Write", str(target), session_id, str(own))
     tool_verdict = guard.check(tool_payload) is not None
@@ -1540,7 +1540,7 @@ def test_ac4_registered_repo_destination_still_bumps(tmp_path, monkeypatch):
     claude_home = tmp_path / "claude-home-ac4-reg"
     _isolate_home(monkeypatch, claude_home)
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry-ac4"))
-    _write_registry(tmp_path / "registry-ac4", claude_klabauter=str(registered))
+    _write_registry(tmp_path / "registry-ac4", agent_klabauter=str(registered))
     session_id = "sess-ac4-reg"
     session_start.write_session_start_record(session_id, launch_cwd=str(own))
 
@@ -1553,7 +1553,7 @@ def test_ac4_registered_repo_destination_still_bumps(tmp_path, monkeypatch):
 
 
 def test_target_is_lessons_outbox_write_helper_path_shape(tmp_path):
-    content_root = str(tmp_path / "coordinator-content-repo")
+    content_root = str(tmp_path / "DoE-claude")
     from coordinator_core.bash_guards._out_of_repo_allowlist import is_lessons_outbox_write
 
     assert is_lessons_outbox_write(
@@ -1884,7 +1884,7 @@ def test_c4c_msys_settings_home_write_never_bumps(tmp_path, monkeypatch):
     settings_home.mkdir()
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
 
-    target_dir = settings_home / "claude-klabauter"
+    target_dir = settings_home / "agent-klabauter"
     target_dir.mkdir()
     msys_target = _msys_form(target_dir) + "/anchor.json"
     payload = _payload("Write", msys_target, session_id, str(own))

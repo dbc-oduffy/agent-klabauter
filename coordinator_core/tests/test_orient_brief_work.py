@@ -111,7 +111,7 @@ def test_a_failing_probe_loses_only_its_own_entries(tmp_path, monkeypatch, capsy
     root = _repo(tmp_path)
     _handoff(root, "a.md")
 
-    def boom(_root):
+    def boom(*_args):
         raise OSError("disk")
 
     monkeypatch.setattr(_work, "_scan_handoffs", boom)
@@ -543,3 +543,170 @@ def test_family_spawns_nothing_without_an_agent_worktree(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "run", forbidden)
     monkeypatch.setattr(subprocess, "Popen", forbidden)
     assert _collect(root).directives
+
+
+# ---------------------------------------------------------------------------
+# Month folders and unfired reviewed batons
+# ---------------------------------------------------------------------------
+
+_BATON = "d-unfired-reviewed-batons"
+
+
+def _month_handoff(root: Path, name: str, *, created: str = "2026-11-02", extra: str = "", month: str = "2026-11") -> str:
+    rel = f"state/handoffs/{month}/{name}"
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"---\ntitle: baton {name}\nstatus: open\ndeployment_state: ready_to_fire\ncreated: {created}\n"
+        f"deliverable_id: dlv-1\n{extra}---\nbody\n",
+        encoding="utf-8",
+    )
+    return rel
+
+
+def _reviewed_plan(root: Path, status: str = "reviewed") -> None:
+    path = root / "docs" / "plans" / "2026-11" / "p.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\ntitle: p\nstatus: {status}\ndeliverable_id: dlv-1\ncreated: 2026-11-01\n---\nb\n", encoding="utf-8")
+
+
+def test_month_folder_handoff_lists_at_its_real_path_in_the_ready_triage(tmp_path):
+    root = _repo(tmp_path)
+    rel = _month_handoff(root, "a.md")
+    detail = _by_id(_collect(root).directives)["d-handoff-triage-ready"]["detail"]
+    assert detail == f"- [baton a.md]({rel}) — ready_to_fire"
+
+
+def test_month_folder_live_ledger_claim_resolves_at_the_month_path(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    _month_handoff(root, "held.md", created="2026-11-03")
+    _month_handoff(root, "free.md", created="2026-11-02")
+    claim = hub_for_common(root / ".git") / "handoff-claims" / "held.md"
+    claim.mkdir(parents=True)
+    (claim / "session_id").write_text("live-session")
+    seen = []
+
+    def live(claim_dir):
+        seen.append(Path(claim_dir).name)
+        return True
+
+    monkeypatch.setattr("coordinator_core.claim_state.cs_claim_holder_live", live)
+    detail = _by_id(_collect(root).directives)["d-handoff-triage-ready"]["detail"]
+    assert "free.md" in detail and "held.md" not in detail and seen
+
+
+def test_month_folder_plans_join_the_orphan_census(tmp_path):
+    root = _repo(tmp_path)
+    path = root / "docs" / "plans" / "2026-11" / "authorized.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("---\nstatus: executing\ncreated: 2026-11-01\nexecution_authorized_by: PM\n---\nb\n", encoding="utf-8")
+    done = root / "docs" / "plans" / "2026-11" / "done.md"
+    done.write_text("---\nstatus: implemented\ncreated: 2026-11-01\nexecution_authorized_by: PM\n---\nb\n", encoding="utf-8")
+    detail = _by_id(_collect(root).directives)["d-plan-orphan-tiers"]["detail"]
+    assert detail == "P1 authorized_orphan: docs/plans/2026-11/authorized.md (execution_authorized_by=PM)"
+
+
+def test_authorized_orphans_cap_at_fifteen_with_a_more_line(tmp_path):
+    root = _repo(tmp_path)
+    for i in range(20):
+        _plan(root, f"2026-10-{i + 1:02d}-a.md", extra="execution_authorized_by: PM\n")
+    lines = _by_id(_collect(root).directives)["d-plan-orphan-tiers"]["detail"].splitlines()
+    assert len(lines) == 16 and lines[-1] == "P1 authorized_orphan: +5 more"
+
+
+def test_unfired_reviewed_baton_in_a_month_folder_is_named(tmp_path):
+    root = _repo(tmp_path)
+    rel = _month_handoff(root, "a.md")
+    _reviewed_plan(root)
+    entry = _by_id(_collect(root, "session").directives)[_BATON]
+    assert entry["detail"].startswith(f"- [baton a.md]({rel}) — reviewed and ready, unfired since 2026-11-02; plan docs/plans/2026-11/p.md")
+    assert entry["detail"].endswith("OVERDUE for the Group EM page")
+
+
+@pytest.mark.parametrize("plan_status", ["draft", "executing"])
+def test_unfired_directive_skips_a_plan_that_is_not_reviewed(tmp_path, plan_status):
+    root = _repo(tmp_path)
+    _month_handoff(root, "a.md")
+    _reviewed_plan(root, plan_status)
+    assert _BATON not in _by_id(_collect(root, "session").directives)
+
+
+def test_unfired_directive_is_oldest_first_and_uncapped(tmp_path):
+    root = _repo(tmp_path)
+    _reviewed_plan(root)
+    for i in range(40):
+        _month_handoff(root, f"b{i:02d}.md", created=f"2026-10-{(39 - i) % 28 + 1:02d}")
+    lines = _by_id(_collect(root, "session").directives)[_BATON]["detail"].splitlines()
+    assert len(lines) == 40 and not any("more" in l.split("—")[0] for l in lines)
+    stamps = [l.split("unfired since ")[1].split(";")[0] for l in lines]
+    assert stamps == sorted(stamps)
+
+
+def test_unfired_directive_lists_the_reading_sessions_own_batons_first(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    _reviewed_plan(root)
+    _month_handoff(root, "oldest-other.md", created="2026-10-01", extra="authoring_session: other\n")
+    _month_handoff(root, "newer-mine.md", created="2026-10-05", extra="authoring_session: me\n")
+    _month_handoff(root, "newest-other.md", created="2026-10-09", extra="authoring_session: other\n")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "me")
+    lines = _by_id(_collect(root, "session").directives)[_BATON]["detail"].splitlines()
+    assert [l.split("[")[1].split("]")[0] for l in lines] == [
+        "baton newer-mine.md", "baton oldest-other.md", "baton newest-other.md"
+    ]
+    assert lines[0].startswith("- (yours) ") and not lines[1].startswith("- (yours)")
+
+
+def test_unfired_directive_is_absent_when_nothing_is_unfired(tmp_path):
+    root = _repo(tmp_path)
+    _month_handoff(root, "a.md")
+    assert _BATON not in _by_id(_collect(root, "session").directives)
+
+
+def test_orphan_census_reads_no_plan_frontmatter_beyond_the_index(tmp_path, monkeypatch):
+    root = _repo(tmp_path)
+    for i in range(5):
+        _plan(root, f"2026-10-{i + 1:02d}-a.md", extra="execution_authorized_by: PM\n")
+    index = _work.baton_index.load(root)
+    read: list = []
+    real = _work._read_frontmatter
+    monkeypatch.setattr(_work, "_read_frontmatter", lambda path, *a, **k: read.append(path) or real(path, *a, **k))
+
+    out = _work._plan_directives(root, [], date(2026, 11, 30), index)
+
+    assert read == []
+    assert out[0]["detail"].count("P1 authorized_orphan") == 5
+
+
+def _ledger(root: Path, entries: dict) -> None:
+    path = root / ".coordinator-local" / "unlanded-ask" / "state.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"notified": entries, "settled": {}}), encoding="utf-8")
+
+
+def _ask(n: int) -> tuple[str, dict]:
+    return f"stem{n}|k", {"run": f"run-{n}", "cause": "halted", "ended": 1000 + n, "call": f"resume --run run-{n}"}
+
+
+def test_unlanded_asks_point_names_each_run_and_resume_call_at_session(tmp_path):
+    root = _repo(tmp_path)
+    _ledger(root, dict([_ask(1), _ask(2)]))
+    point = _by_id(_collect(root, "session").judgment_points)["j-unlanded-asks"]
+    for n in (1, 2):
+        assert f"run-{n}" in point["evidence"] and f"resume --run run-{n}" in point["evidence"]
+    assert point["evidence"].index("run-2") < point["evidence"].index("run-1")
+
+
+def test_unlanded_asks_point_is_absent_on_an_empty_or_missing_ledger(tmp_path):
+    root = _repo(tmp_path)
+    assert "j-unlanded-asks" not in _by_id(_collect(root, "session").judgment_points)
+    _ledger(root, {})
+    assert "j-unlanded-asks" not in _by_id(_collect(root, "session").judgment_points)
+
+
+def test_unlanded_asks_point_caps_at_ten_and_counts_the_total(tmp_path):
+    root = _repo(tmp_path)
+    _ledger(root, dict(_ask(n) for n in range(1, 14)))
+    point = _by_id(_collect(root, "week").judgment_points)["j-unlanded-asks"]
+    assert point["question"].startswith("13 PM ask")
+    assert "run-13" in point["evidence"] and "run-4 " in point["evidence"] + " "
+    assert "run-3 " not in point["evidence"] + " " and "+3 more" in point["evidence"]

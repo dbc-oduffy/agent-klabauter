@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.agent_pipe import __main__ as relay
+from coordinator_core.agent_pipe import peer
 from coordinator_core.codex_runner import codex_spawn_env
 from coordinator_core.codex_runner.identity_env import independent_child_env
 from coordinator_core.install import host_registry
@@ -41,10 +42,19 @@ def _assert_worker(env: dict, provider: str) -> None:
     assert env["COORDINATOR_PARENT_SESSION_ID"] == PARENT
 
 
-def test_muse_is_an_em_host_not_an_agent_pipe_provider() -> None:
+def test_muse_is_a_provider_kind_outside_the_roster_pair_and_not_an_engine_host() -> None:
     assert host_registry.spec("muse").engine_host is False
-    from coordinator_core.agent_pipe import contract
-    assert "muse" not in contract.AGENTS
+    from coordinator_core.agent_pipe import contract, peer, reviewer_provider, reviewer_run, worker_mode
+    assert "muse" not in contract.AGENTS and "muse" in contract.KINDS
+    assert "muse" in reviewer_provider.OPUS_EQUIVALENT_MODELS and "muse" in reviewer_run._PROVIDERS
+    assert "muse" in worker_mode.WORKER_ARGV and callable(peer.muse_participant)
+
+
+def test_relay_participant_of_a_muse_em_is_a_worker_that_names_muse(monkeypatch, muse_em) -> None:
+    env = peer._Relay._participant_env(peer.muse_participant("mu", "hi"))
+    assert env["COORDINATOR_AGENT_VENDOR"] == "muse" and env["COORDINATOR_AGENT_ROLE"] == "worker"
+    assert env["COORDINATOR_PARENT_SESSION_ID"] == PARENT
+    assert "CODEX_THREAD_ID" not in env and "COORDINATOR_AGENT_SESSION" not in env and "COORDINATOR_AGENT_MODEL" not in env
 
 
 @pytest.mark.parametrize("extra", [{"prompt": "hi"}, {"conversation": "c", "text": "t"}],

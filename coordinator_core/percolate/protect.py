@@ -58,6 +58,36 @@ def mask_protected_literals(
     return text, restore_map
 
 
+#: invariant: span token indexes never collide with `mask_protected_literals` indexes (from 0); both restore by plain replace.
+_SPAN_TOKEN_BASE = 100000
+
+
+def mask_spans(text: str, spans) -> tuple[str, dict[str, str]]:
+    """Replace each `(start, end)` span of `text` with a token; one token per distinct literal.
+
+    Spans index the text as passed in and must not overlap. The restore map is the shape
+    `restore_protected_literals` takes.
+    """
+    if not spans:
+        return text, {}
+    token_for: dict[str, str] = {}
+    restore_map: dict[str, str] = {}
+    pieces: list[str] = []
+    cursor = 0
+    for start, end in sorted(spans):
+        literal = text[start:end]
+        token = token_for.get(literal)
+        if token is None:
+            token = _TOKEN_TEMPLATE.format(index=_SPAN_TOKEN_BASE + len(token_for))
+            token_for[literal] = token
+            restore_map[token] = literal
+        pieces.append(text[cursor:start])
+        pieces.append(token)
+        cursor = end
+    pieces.append(text[cursor:])
+    return ''.join(pieces), restore_map
+
+
 def restore_protected_literals(text: str, restore_map: dict[str, str]) -> str:
     for token, literal in restore_map.items():
         text = text.replace(token, literal)

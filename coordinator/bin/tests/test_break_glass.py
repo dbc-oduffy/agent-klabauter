@@ -206,7 +206,7 @@ def test_is_tmp_shaped_positive(value):
     "value",
     [
         "/Users/alice/X/coordinator-content-repo",
-        r"C:\Users\pm\claude-klabauter",
+        r"C:\Users\pm\agent-klabauter",
         "/home/ci/repo",
     ],
 )

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """coordinator/bin/generate-doctrine-surfaces.py — emits
 <coordinator-content-repo>/coordinator/doctrine-surfaces.json, the DoE-supplied
-doctrine-surface manifest consumed by claude-klabauter's
+doctrine-surface manifest consumed by agent-klabauter's
 `coordinator_core.ops.verify_skill_anchor_links`.
 
 WHY THIS EXISTS. That gate resolves each `<path>.md § <section>` citation
@@ -33,7 +33,7 @@ Usage:
 
 DOE-INTERNAL. This CLI generates a file that lives and is committed inside
 the coordinator-content-repo checkout (`<content_root>/coordinator/doctrine-surfaces.json`),
-never anything in this repo — claude-klabauter owns and runs it, coordinator-content-repo is where
+never anything in this repo — agent-klabauter owns and runs it, coordinator-content-repo is where
 its output lands.
 
 Path resolution: "doctrine asset" class (§ Path resolution,
@@ -47,7 +47,7 @@ uses for its own doctrine-asset seam. The DoE original derived its own repo
 root from `Path(__file__).resolve().parent.parent.parent` — the
 Coordinator-content-repo@b644d5a9 lesson this whole wave exists to fix: that resolved
 correctly only so long as the file stayed inside coordinator-content-repo's own
-`coordinator/lib/`. Arriving here, `__file__` resolves inside claude-klabauter's own
+`coordinator/lib/`. Arriving here, `__file__` resolves inside agent-klabauter's own
 tree, which has neither a `global-doctrine/` nor a `coordinator/docs/wiki/`
 to walk. A bare CLI invocation of this script (no warm-server payload in
 front of it) is exactly the "genuinely fresh dispatch" case

@@ -56,7 +56,7 @@ remember to enumerate a superseded name in a `prune-stale-paths` entry, which is
 Door-facing emissions (`emit_published_name_map` / `emit_published_at`, § docs/plans/
 2026-08-28-the-currency-signal-stops-one-hop-short-of-the-door.md chunk C2) -- TWO
 best-effort, sibling-to-the-rename artifacts written INTO the published tree, for a
-consumer (`coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py`) that is stdlib-only,
+consumer (`coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py`) that is stdlib-only,
 installed into a bare `bin/` with no package context, and forbidden from importing
 `coordinator_core` (~75ms). Neither may ever fail a publish round -- every failure
 (OSError, serialisation problem) is swallowed, same discipline as `coordinator_core/
@@ -152,7 +152,7 @@ only because a `strict` `xfail` forced a real end-to-end `run_round` call rather
 than stopping at a staging-only assertion -- a future emitter at this same seam
 should budget for the same end-to-end proof, not a direct-write check alone.
 
-Spec backlink: pln-percolation-engine-for-claude-klabauter--30c51f § Transform-kind
+Spec backlink: pln-percolation-engine-for-agent-klabauter--30c51f § Transform-kind
 taxonomy (`basename-rename` row), § Store schema (old->new basename pairs, `pathPair`
 schema shape), chunk C5c (v3-amend c8366f2e / 7a88cf92: rename-manifest seam).
 
@@ -165,13 +165,13 @@ that makes reconciliation possible.
 
 Directory basename renames (state/audits/2026-08-05-first-full-payload-identity-
 findings.md Group E) -- a fleet codename carried by a DIRECTORY's own name (e.g.
-`lib/resolve-claude-klabauter/`) is a leak identical in kind to a file's basename carrying one,
+`lib/resolve-agent-klabauter/`) is a leak identical in kind to a file's basename carrying one,
 but no mechanism reached it before this: `path-rewrite` (rewrite_path.py) only rewrites
 path-shaped TEXT inside file content, never the physical tree, and the file-rename loop
 below explicitly skips every non-file path. `rename_directories` (below) closes that gap
 by REUSING `basename_rename`'s existing src/dst vocabulary rather than inventing a
 parallel one, opted into per-entry via a TRAILING SLASH on both `src` and `dst`
-(`{"src": "resolve-claude-klabauter/", "dst": "resolve-claude-klabauter/"}`) -- deliberately not a
+(`{"src": "resolve-agent-klabauter/", "dst": "resolve-agent-klabauter/"}`) -- deliberately not a
 new schema field: `pathPair`'s shape (this module's own store contract,
 coordinator_core/frontmatter/schemas/percolate-store.schema.json) is a cross-repo
 VENDORED, tamper-gated file (coordinator_core/percolate/tests/test_store.py
@@ -219,7 +219,7 @@ _LOG = logging.getLogger(__name__)
 # Generator-provenance declaration (coordinator_core/ops/generator_census). This module's writes
 # (physical renames under a caller-supplied `target_root` publish-destination tree,
 # and a rename-generation ledger under `consumer_state_home()`, an out-of-tree state
-# root) never land inside claude-klabauter's own tracked repo tree.
+# root) never land inside agent-klabauter's own tracked repo tree.
 GENERATES = []
 
 # `.git`/`.fleet-env` are destination-repo plumbing / a dest-local virtualenv, never
@@ -1116,7 +1116,7 @@ def declared_file_dst_names(basename_pairs: list[dict]) -> "frozenset[str]":
     cases the destination holds a name the source does not.
 
     Needed once the sweep reached top-level FILES (2026-08-26, § `publish_sync.
-    _sweep_mirror_top_level_orphans`). Measured on the `claude-klabauter-
+    _sweep_mirror_top_level_orphans`). Measured on the `agent-klabauter-
     coordinator-bin` row the moment that sweep was first previewed: 10 of its 12
     proposed deletions were engine-renamed published files, not orphans -- they
     would have been deleted and re-created under the same names by the very next
@@ -1374,8 +1374,8 @@ def published_name_map_key(src_basename: str) -> str:
     unrecoverability. Do not reach for this helper as though it were the
     latter.
 
-    DUPLICATED BY NECESSITY in `coordinator/lib/resolve-claude-klabauter/
-    _resolve_claude_klabauter.py::_published_name_map_key`. That module is installed
+    DUPLICATED BY NECESSITY in `coordinator/lib/resolve-agent-klabauter/
+    _resolve_agent_klabauter.py::_published_name_map_key`. That module is installed
     standalone into a bare `bin/` with no package context and is stdlib-only
     by contract (an engine import on the exec path costs ~75ms before any work
     happens), so it cannot import this one -- the same reason it hardcodes
@@ -1445,7 +1445,7 @@ class DoorEmission:
 
 def is_door_bin_destination(dest_prefix: "str | None") -> bool:
     """True iff `dest_prefix` names the destination subtree the door
-    (`coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py`) reads an exec
+    (`coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py`) reads an exec
     target's published name from -- i.e. the row `PUBLISHED_NAME_MAP_BASENAME`
     belongs to.
 
@@ -1527,7 +1527,7 @@ def emit_door_name_map_for_row(
     SOURCES AND MUST NEVER BE RE-DERIVED THAT WAY. The map is written by the
     process that performs the rename, and by nothing else. It cannot be
     reconstructed by inferring a token rewrite from the source basename:
-    `check-claude-klabauter-doctor-sentinel.sh` -> `check-claude-klabauter-doctor-
+    `check-agent-klabauter-doctor-sentinel.sh` -> `check-agent-klabauter-doctor-
     sentinel.py` looks inferable and three of the four live renames are, but
     `probe-cwd-example-retrieval-repo-relevance.py` publishes as
     `probe-cwd-example-retrieval-repo-relevance.py`, derivable from nothing in

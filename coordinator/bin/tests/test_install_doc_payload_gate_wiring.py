@@ -165,7 +165,7 @@ def _engine_row(tmp_path: Path, repo_root: Path):
     src.mkdir(exist_ok=True)
     (src / "DIRECTORY.md").write_text("# map\n", encoding="utf-8")
     return publish.ResolvedTarget(
-        name="claude-klabauter", mode="mirror", source_dir=src, dest_dir=repo_root / "coordinator_core"
+        name="agent-klabauter", mode="mirror", source_dir=src, dest_dir=repo_root / "coordinator_core"
     )
 
 
@@ -179,12 +179,12 @@ class TestInstallDocSkippedRowAttribution:
             [repo_root],
             target_filtered=False,
             rows_by_repo_root={repo_root: [row]},
-            skipped_row_names=["claude-klabauter"],
+            skipped_row_names=["agent-klabauter"],
         )
         assert ok is False
         err = capsys.readouterr().err
         assert "coordinator_core/DIRECTORY.md" in err
-        assert "caused by row 'claude-klabauter'" in err
+        assert "caused by row 'agent-klabauter'" in err
 
     def test_unrelated_finding_is_not_attributed_and_still_fails(self, tmp_path, capsys):
         repo_root = tmp_path / "repo"
@@ -198,7 +198,7 @@ class TestInstallDocSkippedRowAttribution:
             [repo_root],
             target_filtered=False,
             rows_by_repo_root={repo_root: [row]},
-            skipped_row_names=["claude-klabauter"],
+            skipped_row_names=["agent-klabauter"],
         )
         assert ok is False
         err = capsys.readouterr().err
@@ -234,7 +234,7 @@ class TestInstallDocSkippedRowAttribution:
         assert capsys.readouterr().err == ""
 
 
-class _StubClaudeKlabauter:
+class _StubAgentKlabauter:
 
     def resolve_target(self, store, name):
         return {
@@ -285,8 +285,8 @@ def _wire_main_preconditions(monkeypatch, *, setup_dir: Path, rows: list) -> Non
         publish, "load_targets", lambda setup_dir, target_filter="", **kwargs: rows
     )
     monkeypatch.setattr(publish, "locate_percolate_store", lambda setup_dir: setup_dir / "store.yaml")
-    monkeypatch.setattr(publish, "_import_claude_klabauter_percolate", lambda: _StubClaudeKlabauter())
-    monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda claude_klabauter_root, store_path: {"targets": {}})
+    monkeypatch.setattr(publish, "_import_agent_klabauter_percolate", lambda: _StubAgentKlabauter())
+    monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda agent_klabauter_root, store_path: {"targets": {}})
     monkeypatch.setattr(publish, "check_identity_file_present", lambda *a, **k: None)
     monkeypatch.setattr(publish, "check_identity_file_safe", lambda *a, **k: None)
     monkeypatch.setattr(

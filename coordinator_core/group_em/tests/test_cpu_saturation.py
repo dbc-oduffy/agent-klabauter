@@ -11,7 +11,7 @@ PER_S = ctime_units_per_second()
 NOW = 10_000 * PER_S
 
 
-def _row(pid=10, ppid=5, age_s=600, name="burn.exe"):
+def _orphan(pid=10, ppid=5, age_s=600, name="burn.exe"):
     return SimpleNamespace(pid=pid, ppid=ppid, ctime=NOW - age_s * PER_S, name=name)
 
 
@@ -33,24 +33,120 @@ def test_at_threshold_none_and_malformed_do_not_count() -> None:
 
 
 def test_saturation_line_names_box_and_top() -> None:
-    line = cs.saturation_line("gipsy", 97.4, 3, [{"name": "ffmpeg", "pid": 7, "cpu": 380}])
-    assert line == "SATURATION box=gipsy busy=97% ticks=3 top: ffmpeg[7](380%)"
-    assert "top: none" in cs.saturation_line("a", None, 3, None)
+    top = [{"name": "ffmpeg", "pid": 7, "cpu": 380, "session": "s-1", "repo": "agent-klabauter"}, {"comm": "node", "pid": 8, "pct": 50.0}]
+    line = cs.saturation_line("gipsy", 97.4, 3, top, 38.46, 10)
+    assert line == (
+        "SATURATION box=gipsy busy=97% load5=38.5 cores=10 ticks=3 "
+        "top: ffmpeg[7](380%) s-1@agent-klabauter, node[8](50%) -- decide what to kill"
+    )
+    assert cs.saturation_line("a", None, 3, None) == (
+        "SATURATION box=a busy=? load5=? cores=? ticks=3 top: none -- decide what to kill")
+    assert "busy=412%" in cs.saturation_line("a", 412.0, 3, None)
+
+
+def _row(box_id="mini", sampled_at=1000.0, load5=38.0, cores=10, os="Darwin", cpu_pct=None, stale=False, local=None):
+    return {"box_id": box_id, "alias": box_id, "stale": stale, "sampled_at": sampled_at, "os": os,
+            "cpu_pct": cpu_pct, "load5": load5, "cores": cores, "top_cpu": [], **({"local": local} if local is not None else {})}
+
+
+def test_box_busy_pct_prefers_load_over_cores_off_windows() -> None:
+    assert cs.box_busy_pct(_row()) == 380.0
+    assert cs.box_busy_pct(_row(load5=None, cpu_pct=55.0)) == 55.0
+    assert cs.box_busy_pct(_row(os="Windows", cpu_pct=20.0)) == 20.0
+    assert cs.box_busy_pct(_row(cores=0, cpu_pct=None)) is None
+    assert cs.box_busy_pct(_row(load5=None, cores=None)) is None
+    assert cs.box_busy_pct(None) is None
+
+
+def test_box_busy_pct_local_measured_cpu_outranks_load_over_cores() -> None:
+    assert cs.box_busy_pct(_row(local=True, cpu_pct=12.0)) == 12.0
+    assert cs.box_busy_pct(_row(cpu_pct=12.0)) == 380.0
+    assert cs.box_busy_pct(_row(local=True, cpu_pct=None)) == 380.0
+
+
+def _advance(state, row, ticks=3, **kw):
+    return cs.advance_boxes(state, [row], 90.0, ticks, **kw)
+
+
+def test_advance_boxes_fires_once_on_the_nth_distinct_sample_then_rearms() -> None:
+    state, fired = None, []
+    for i, load in enumerate((38, 38, 38, 38, 1, 38, 38, 38)):
+        state, f = _advance(state, _row(sampled_at=1000.0 + 60 * i, load5=load))
+        fired.append([r["box_id"] for r in f])
+    assert fired == [[], [], ["mini"], [], [], [], [], ["mini"]]
+
+
+def test_advance_boxes_fired_row_carries_the_measured_busy() -> None:
+    state, _ = _advance(None, _row(sampled_at=1000.0))
+    state, _ = _advance(state, _row(sampled_at=1060.0))
+    _, fired = _advance(state, _row(sampled_at=1120.0))
+    assert fired[0]["busy"] == 380.0 and fired[0]["load5"] == 38.0
+
+
+def test_advance_boxes_a_repeated_or_older_sample_does_not_advance() -> None:
+    state, _ = _advance(None, _row(sampled_at=1000.0))
+    again, fired = _advance(state, _row(sampled_at=1000.0))
+    assert again == state and fired == []
+    older, _ = _advance(state, _row(sampled_at=900.0))
+    assert older == state
+
+
+def test_advance_boxes_a_burst_under_the_min_gap_holds() -> None:
+    state, _ = _advance(None, _row(sampled_at=1000.0))
+    held, fired = _advance(state, _row(sampled_at=1000.0 + cs.MIN_SAMPLE_GAP_S - 1))
+    assert held == state and fired == []
+    counted, _ = _advance(state, _row(sampled_at=1000.0 + cs.MIN_SAMPLE_GAP_S))
+    assert counted["mini"]["count"] == 2
+    rearmed, _ = _advance(state, _row(sampled_at=1001.0, load5=1))
+    assert rearmed["mini"] == {"count": 0, "sampled_at": 1001.0}
+
+
+def test_advance_boxes_stale_or_unmeasured_holds_and_never_fires() -> None:
+    state, _ = _advance(None, _row(sampled_at=1000.0))
+    for bad in (_row(sampled_at=1100.0, stale=True), _row(sampled_at=1100.0, load5=None, cpu_pct=None),
+                _row(sampled_at=None)):
+        held, fired = _advance(state, bad, ticks=2)
+        assert held == state and fired == []
+
+
+def test_advance_boxes_a_gap_over_max_restarts_the_streak() -> None:
+    state, _ = _advance(None, _row(sampled_at=1000.0), ticks=2)
+    restarted, fired = _advance(state, _row(sampled_at=1000.0 + 601), ticks=2)
+    assert restarted["mini"]["count"] == 1 and fired == []
+    kept, fired = _advance(state, _row(sampled_at=1000.0 + 601), ticks=2, max_gap_s=700)
+    assert kept["mini"]["count"] == 2 and len(fired) == 1
+
+
+def test_advance_boxes_keys_by_box_drops_absent_and_survives_json() -> None:
+    import json
+
+    rows = [_row("a", 1000.0), _row("b", 1000.0, load5=1)]
+    state, _ = cs.advance_boxes(None, rows, 90.0, 3)
+    assert state["a"]["count"] == 1 and state["b"]["count"] == 0
+    state = json.loads(json.dumps(state))
+    state, _ = cs.advance_boxes(state, [_row("a", 1060.0)], 90.0, 3)
+    assert list(state) == ["a"] and state["a"]["count"] == 2
+
+
+def test_advance_boxes_a_malformed_or_old_load_state_is_the_initial_state() -> None:
+    for bad in (None, "x", {"count": 2}, {"mini": 5}, {"mini": {"count": "x", "sampled_at": "y"}}, {"mini": {"count": -1}}):
+        state, fired = _advance(bad, _row(sampled_at=1000.0))
+        assert state == {"mini": {"count": 1, "sampled_at": 1000.0}} and fired == []
 
 
 def test_orphan_requires_dead_parent_age_and_cpu() -> None:
     by_pid = {}  # parent 5 absent, no primitives: death confirmed
-    assert cs.is_cpu_orphan(_row(), by_pid, None, NOW, 95)
-    assert not cs.is_cpu_orphan(_row(age_s=60), by_pid, None, NOW, 95)  # young
-    assert not cs.is_cpu_orphan(_row(), by_pid, None, NOW, 10)  # not CPU-bound
-    assert not cs.is_cpu_orphan(_row(), by_pid, None, NOW, None)  # no sample
+    assert cs.is_cpu_orphan(_orphan(), by_pid, None, NOW, 95)
+    assert not cs.is_cpu_orphan(_orphan(age_s=60), by_pid, None, NOW, 95)  # young
+    assert not cs.is_cpu_orphan(_orphan(), by_pid, None, NOW, 10)  # not CPU-bound
+    assert not cs.is_cpu_orphan(_orphan(), by_pid, None, NOW, None)  # no sample
     live = {5: SimpleNamespace(pid=5, ppid=1, ctime=NOW - 9000 * PER_S, name="shell")}
-    assert not cs.is_cpu_orphan(_row(), live, None, NOW, 95)  # live parent
+    assert not cs.is_cpu_orphan(_orphan(), live, None, NOW, 95)  # live parent
     assert not cs.is_cpu_orphan(SimpleNamespace(pid=1, ppid=5, ctime=0), by_pid, None, NOW, 95)
 
 
 def test_orphan_has_no_name_restriction_and_never_raises() -> None:
-    assert cs.is_cpu_orphan(_row(name="whatever"), {}, None, NOW, 95)
+    assert cs.is_cpu_orphan(_orphan(name="whatever"), {}, None, NOW, 95)
     assert cs.is_cpu_orphan(None, {}, None, NOW, 95) is False
 
 

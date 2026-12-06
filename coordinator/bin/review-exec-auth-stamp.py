@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# review-exec-auth-stamp — CLI trampoline over claude-klabauter
+# review-exec-auth-stamp — CLI trampoline over agent-klabauter
 # coordinator_core.review_assemble.exec_auth_stamp (the mutating assembler
 # that collapses /review's ordinal-narrated execution-authorization stamp
 # sequence into one named op). Direct-import variant (template-variant #1,
@@ -73,7 +73,7 @@ def _import_module():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     import coordinator_core.review_assemble.exec_auth_stamp as _mod
 
     return _mod
@@ -83,7 +83,7 @@ def main(argv: list[str]) -> int:
     try:
         mod = _import_module()
     except RuntimeError as exc:
-        print(f"review-exec-auth-stamp: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"review-exec-auth-stamp: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
         print(

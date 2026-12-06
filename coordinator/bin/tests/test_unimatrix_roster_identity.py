@@ -69,7 +69,7 @@ def test_relay_exports_additive_identity_without_mutating_native_registration(tm
 def test_strict_legacy_peer_name_is_readable_without_retargeting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     legacy = "codex-" + UUID
     entry = {"pid": 812, "name": legacy, "sessionId": "peer-" + legacy + "-812",
-             "pidDomain": "darwin", "cwd": "/Users/me/X/claude-klabauter", "messagingSocketPath": "/far.sock"}
+             "pidDomain": "darwin", "cwd": "/Users/me/X/agent-klabauter", "messagingSocketPath": "/far.sock"}
     monkeypatch.setattr(roster, "spawn", lambda command: SimpleNamespace(pid=31337))
     monkeypatch.setattr(roster.time, "sleep", lambda _: None)
     monkeypatch.setattr(roster, "proc_start", lambda pid: "local-start")
@@ -82,7 +82,7 @@ def test_strict_legacy_peer_name_is_readable_without_retargeting(tmp_path: Path,
     row = {"entry": entry, "key": "test-token"}
     roster.mirror(row, cfg, lambda _: None, scan=[])
     first = json.loads((tmp_path / "31337.json").read_text())
-    assert first["name"].startswith("codex-claude-klabauter-") and first["name"].endswith("-on-macmini")
+    assert first["name"].startswith("codex-agent-klabauter-") and first["name"].endswith("-on-macmini")
     assert "@" not in first["name"] and first["unimatrixFarName"] == legacy
     assert first["farPid"] == 812 and first["macSocketPath"] == "/far.sock"
     assert first["box"] == "macmini" and first["vendor"] == "codex"
@@ -141,9 +141,9 @@ def test_legacy_agy_alias_keeps_its_single_on_box_label() -> None:
 
 def test_two_boxes_with_identical_far_socket_and_name_get_distinct_display_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     far_socket = "/tmp/cc-socks/cc-msg-086bf13a2ac11a310327603bcc2288c5.sock"
-    name = "codex-claude-klabauter"
-    entry = {"pid": 812, "name": name, "sessionId": "peer-codex-claude-klabauter-812",
-             "cwd": "/work/claude-klabauter", "messagingSocketPath": far_socket}
+    name = "codex-agent-klabauter"
+    entry = {"pid": 812, "name": name, "sessionId": "peer-codex-agent-klabauter-812",
+             "cwd": "/work/agent-klabauter", "messagingSocketPath": far_socket}
     pids = iter((31337, 31338))
     monkeypatch.setattr(roster, "spawn", lambda command: SimpleNamespace(pid=next(pids)))
     monkeypatch.setattr(roster.time, "sleep", lambda _: None)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-normalize-snippet — CLI trampoline over claude-klabauter coordinator_core.text.normalize_snippet.
+normalize-snippet — CLI trampoline over agent-klabauter coordinator_core.text.normalize_snippet.
 
 Reads a snippet body on stdin, strips leading/trailing blank lines and
 per-line trailing whitespace (byte-parity port of the retired
@@ -35,7 +35,7 @@ def _import_normalize_snippet():
     """Resolve the engine root, put it on sys.path, and import the ported function.
 
     Reuses cc_invoke's battle-tested engine-root resolution ladder (env var ->
-    settings-home pointer file -> coordinator-claude-klabauter-root.sh) rather than
+    settings-home pointer file -> coordinator-agent-klabauter-root.sh) rather than
     re-deriving it — this is a plain in-process import, not an RPC invoke, so
     cc_invoke's subprocess-spawn transport (cc_invoke()/route()) is
     deliberately NOT used here.
@@ -43,7 +43,7 @@ def _import_normalize_snippet():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.text.normalize_snippet import normalize_snippet
 
     return normalize_snippet
@@ -62,7 +62,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         normalize_snippet = _import_normalize_snippet()
     except RuntimeError as exc:
-        print(f"normalize-snippet: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"normalize-snippet: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(

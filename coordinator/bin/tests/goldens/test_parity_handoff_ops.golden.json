@@ -5,7 +5,7 @@
     "lint-frontmatter.js": "coordinator/bin/lint-frontmatter.js"
   },
   "consuming_suite": "coordinator_core/frontmatter/tests/test_parity_handoff_ops.py",
-  "note": "normalize-handoff-frontmatter.js legacy path is NOT captured \u2014 its claude-klabauter-side parity class (TestNormalizeParity) is permanently @pytest.mark.skip'd there ('legacy path was intentionally removed in the finish-strangler collapse; there is no JS side left to compare against'). Capturing a golden for a retired comparison target is dead weight.",
+  "note": "normalize-handoff-frontmatter.js legacy path is NOT captured \u2014 its agent-klabauter-side parity class (TestNormalizeParity) is permanently @pytest.mark.skip'd there ('legacy path was intentionally removed in the finish-strangler collapse; there is no JS side left to compare against'). Capturing a golden for a retired comparison target is dead weight.",
   "cases": {
     "consume_basic": {
       "verb": "consume",

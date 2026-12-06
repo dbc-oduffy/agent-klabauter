@@ -398,7 +398,7 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     cited once, was deleted under DR-344's kill bar): the
     `repo_root` handler arg is unused (always None for scope-"none" ops); the
     real target repo is the REQUIRED `repo_root` wire param, since a `/pickup`
-    may consume a handoff in a repo different from claude-klabauter's own dispatching
+    may consume a handoff in a repo different from agent-klabauter's own dispatching
     tree (the exact foreign-repo case the bash `_hp_rec` guard already covers
     on the read side of the payload this op receives).
 
@@ -409,7 +409,7 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                                          handoff (e.g. "state/handoffs/foo.md").
                                          Must not be absolute or parent-escaping.
       repo_root        (str, required): the target repo root (any git repo,
-                                         not necessarily claude-klabauter's own tree).
+                                         not necessarily agent-klabauter's own tree).
       deliverable_id   (str, optional): the consumed handoff's `deliverable_id`
                                          frontmatter, if it carries one. A
                                          non-string or blank value is treated

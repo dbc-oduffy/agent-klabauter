@@ -121,3 +121,45 @@ def test_fully_covered_record_passes(tmp_path: Path) -> None:
     assert result["exit_code"] == 0
     assert "VERDICT=PASS" in result["verdict_line"]
     assert result["derivation_history_entry"]["derived_count"] == 1
+
+
+def _pin_root(root: Path, pin: str) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "coordinator.local.md").write_text(f'---\ntargeted_test_python: "{pin}"\n---\n', encoding="utf-8")
+    return root
+
+
+def test_foreign_root_with_an_unresolved_pin_refuses_every_ref_without_spawning(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.ops import cutover_gate
+
+    monkeypatch.setattr(cutover_gate.subprocess, "run", lambda *a, **k: pytest.fail("spawned"))
+    root = _pin_root(tmp_path / "foreign", "/no/such/python-xyz")
+    out = cutover_gate._run_pytest_batch(root, ["tests/test_a.py::test_x", "tests/test_b.py::test_y"])
+    assert set(out) == {"tests/test_a.py::test_x", "tests/test_b.py::test_y"}
+    assert all(ok is False and "interpreter-pin-defect" in detail for ok, detail in out.values())
+
+
+def test_foreign_root_runs_its_distinct_pin_and_an_engine_root_keeps_the_engine_interpreter(tmp_path: Path, monkeypatch) -> None:
+    import subprocess as sp
+
+    from coordinator_core.ops import cutover_gate
+    from coordinator_core.ops.dispatch_emit import interpreter_pin
+
+    monkeypatch.setattr(interpreter_pin, "_imports_pytest", lambda command: True)
+    pin = tmp_path / "bin" / "python3.13"
+    pin.parent.mkdir()
+    pin.write_text("")
+    pin.chmod(0o755)
+    seen: list = []
+
+    def fake_run(argv, **kwargs):
+        seen.append(argv[0])
+        return sp.CompletedProcess(argv, 0, stdout="PASSED tests/test_a.py::test_x\n", stderr="")
+
+    monkeypatch.setattr(cutover_gate.subprocess, "run", fake_run)
+    foreign = _pin_root(tmp_path / "foreign", str(pin))
+    assert cutover_gate._run_pytest_batch(foreign, ["tests/test_a.py::test_x"])["tests/test_a.py::test_x"][0] is True
+    engine = tmp_path / "engine"
+    (engine / "coordinator_core").mkdir(parents=True)
+    cutover_gate._run_pytest_batch(engine, ["tests/test_a.py::test_x"])
+    assert seen == [str(pin), cutover_gate.sys.executable]

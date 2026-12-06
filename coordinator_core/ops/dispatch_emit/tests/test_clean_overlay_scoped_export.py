@@ -53,14 +53,26 @@ def test_each_prepare_step_reads_the_scaled_budget_for_the_paths_it_handles(tmp_
     assert max(t for _v, t in seen) > cov.TEST_TIMEOUT_S
 
 
-def test_the_env_value_sets_every_prepare_step_budget(tmp_path, monkeypatch):
-    monkeypatch.setenv(cov.EXPORT_TIMEOUT_ENV, "900")
+def test_the_env_value_narrows_every_prepare_step_budget(tmp_path, monkeypatch):
+    monkeypatch.setenv(cov.EXPORT_TIMEOUT_ENV, "3")
     seen = _spy_run(monkeypatch)
 
     cov._ls_tree(tmp_path, SHA, ["a.py"])
     cov._stage_and_write(tmp_path, [("a.py", "100644", "b" * 40)])
 
-    assert seen and {t for _v, t in seen} == {900.0}, seen
+    assert seen and {t for _v, t in seen} == {3.0}, seen
+
+
+def test_an_env_value_above_the_computed_budget_leaves_every_step_at_the_computed_budget(tmp_path, monkeypatch):
+    monkeypatch.delenv(cov.EXPORT_TIMEOUT_ENV, raising=False)
+    computed = cov.export_step_timeout_s(1)
+    monkeypatch.setenv(cov.EXPORT_TIMEOUT_ENV, str(computed * 10))
+    seen = _spy_run(monkeypatch)
+
+    cov._ls_tree(tmp_path, SHA, ["a.py"])
+    cov._stage_and_write(tmp_path, [("a.py", "100644", "b" * 40)])
+
+    assert seen and {t for _v, t in seen} == {computed}, seen
 
 
 def test_a_slow_step_under_a_small_env_value_names_the_env_key(tmp_path, monkeypatch):

@@ -2,7 +2,7 @@
 """
 plan-evidence-append — record per-row evidence for a plan WITHOUT editing the plan body.
 
-A trampoline over claude-klabauter's plan.tasks.mutate 'evidence-append' verb
+A trampoline over agent-klabauter's plan.tasks.mutate 'evidence-append' verb
 (coordinator_core/ops/plan_tasks_mutate.py, _evidence_append). The evidence lands in
 <plan-stem>.evidence.yaml beside the plan, so the plan body bytes and approved_body_sha
 never move (a body append would make dispatch.emit refuse "plan body changed since
@@ -84,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError(
             "plan-evidence-append: coordinator_core.invoke seam absent — no legacy "
             "path exists for plan.tasks.mutate. Verify COORDINATOR_ENGINE_ROOT "
-            "and the claude-klabauter coordinator_core install."
+            "and the agent-klabauter coordinator_core install."
         )
 
     try:

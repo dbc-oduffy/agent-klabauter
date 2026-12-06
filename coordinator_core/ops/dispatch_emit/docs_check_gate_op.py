@@ -181,6 +181,44 @@ def _unreadable(branch: str, reason: str, queryable: Any) -> dict:
     return {"verdict": rag_use.TRANSCRIPT_UNREADABLE, "reason": reason, "branch": branch}
 
 
+def _headless_verdict(root: str, run_id: str, label: str, queryable: Any, branch: str, reason: str,
+                      *, expected_fire: Optional[str] = None) -> dict:
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    evidence = headless_transcript.read_headless_evidence(root, run_id, expected_fire=expected_fire)
+    if evidence.fire_id is None:
+        return _unreadable(branch, reason, queryable)
+    stamp = {"fire_id": evidence.fire_id, "backend": evidence.backend}
+    checkers = [r for r in evidence.rows if r.get("label") == label]
+    if len(checkers) != 1 or any(not r.get("label") for r in evidence.rows):
+        return {**_unreadable("headless_checker_not_located", evidence.reason or
+                              f"no unique headless checker labelled {label!r}", queryable), **stamp}
+    row = checkers[0]
+    text = row.get("final_text")
+    cites = docs_check_citations.parse(text or "")
+    calls_by_form = {
+        form: [(c["tool"], json.dumps(c["arguments"], ensure_ascii=False))
+               for r in evidence.rows for c in r.get(key, ())]
+        for form, key in (("rag", "rag_evidence"), ("live", "tool_evidence"))
+    }
+    missing = [c for c in cites if docs_check_citations.unbacked([c], calls_by_form[c.form])]
+    citation_unknown = text is None or any(c.form == "live" for c in missing) or (
+        bool(missing) and any(not r.get("tool_evidence_complete") for r in evidence.rows)
+    )
+    if row.get("rag_calls") is None:
+        out = _unreadable("headless_transcript_unreadable", row.get("reason") or
+                          f"headless checker {_CORPUS} coverage unavailable", queryable)
+        if not citation_unknown:
+            out["unbacked"] = [f"[{c.form}: {c.tool} {c.subject}]" for c in missing]
+    else:
+        out = _judge(row, queryable, lambda: missing)
+        if citation_unknown and out["verdict"] != rag_use.HALT_RAG_CORPUS_DOWN and out.get("branch") != "reprobe_recovered":
+            out.update(verdict=rag_use.TRANSCRIPT_UNREADABLE, branch="headless_citation_evidence_incomplete",
+                       reason="headless checker claims or run-wide invocation evidence unavailable")
+            out.pop("unbacked", None)
+    return {**out, **stamp}
+
+
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """`_verdict` plus ``index_freshness {state, refresh_queued}``, raised before the RAG-use judgment.
@@ -217,6 +255,9 @@ def _verdict(params: dict, repo_root: Optional[Path] = None) -> dict:
     queryable = params.get("engine_queryable")
     if not run_id or not label:
         return _unreadable("params_missing", "run_id and label are required", queryable)
+    if params.get("headless") is True:
+        return _headless_verdict(root, run_id, label, queryable, "headless_not_located", "headless fire not located",
+                                 expected_fire=params.get("headless_fire_id"))
     try:
         from coordinator_core.session import core
         from coordinator_core.usage import agent_usage, run_locate
@@ -224,12 +265,11 @@ def _verdict(params: dict, repo_root: Optional[Path] = None) -> dict:
         session_id = str(params.get("session_id") or core.resolve_session_id(root) or "")
         session_dir = run_locate.session_dir_for(session_id) if session_id else None
         if session_dir is None:
-            return _unreadable("session_dir_not_located", "session dir not located", queryable)
+            return _headless_verdict(root, run_id, label, queryable, "session_dir_not_located", "session dir not located")
         located = _locate_agent(session_dir, run_id, label)
         if located is None:
-            return _unreadable(
-                "agent_not_located",
-                f"no unique agent labelled {label!r} in a run naming {run_id!r}", queryable)
+            return _headless_verdict(root, run_id, label, queryable, "agent_not_located",
+                                     f"no unique agent labelled {label!r} in a run naming {run_id!r}")
         run_dir, agent_id = located
         from coordinator_core.workflow_watch.stall import _transcript_path
 
@@ -242,6 +282,10 @@ def _verdict(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _unreadable(
             "transcript_unreadable",
             f"transcript unreadable: {type(exc).__name__}: {exc}", queryable)
+    return _judge(row, queryable, lambda: _unbacked_citations(Path(run_dir), agent_id))
+
+
+def _judge(row: dict, queryable: Any, check_citations: Callable[[], list]) -> dict:
     calls, failed = int(row.get("rag_calls") or 0), int(row.get("rag_failed") or 0)
     timeouts, refused = int(row.get("rag_timeouts") or 0), int(row.get("rag_refused") or 0)
     verdict = rag_use.docs_check_rag_verdict(
@@ -266,7 +310,7 @@ def _verdict(params: dict, repo_root: Optional[Path] = None) -> dict:
             return out
     if verdict == rag_use.RAG_NOT_USED:
         out["branch"] = "zero_rag_calls"
-    missing = _unbacked_citations(Path(run_dir), agent_id)
+    missing = check_citations()
     if missing:
         out["verdict"] = HALT_CITATION_UNBACKED
         out["unbacked"] = [f"[{c.form}: {c.tool} {c.subject}]" for c in missing]

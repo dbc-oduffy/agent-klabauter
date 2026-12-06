@@ -43,7 +43,12 @@ def repo(tmp_path: Path) -> Path:
     _write(root, HEAD_FILES)
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "head")
+    _pin(root, sys.executable)
     return root
+
+
+def _pin(root: Path, command: str) -> None:
+    (root / "coordinator.local.md").write_text(f'---\ntargeted_test_python: "{command}"\n---\n', encoding="utf-8")
 
 
 def _verify(repo: Path, *paths: str):
@@ -121,3 +126,33 @@ def test_not_a_git_repo_could_not_run(tmp_path: Path):
     res = _verify(tmp_path, "x.py")
     assert res.returncode == 2
     assert "allowed" in res.stdout
+
+
+def test_foreign_repo_with_an_unresolved_pin_could_not_run_never_the_engine_interpreter(repo: Path):
+    _pin(repo, "/no/such/python-xyz")
+    _write(repo, {"pkg/mod.py": HEAD_FILES["pkg/mod.py"] + "\n# touched\n"})
+    res = _verify(repo, "pkg/mod.py")
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "interpreter-pin-defect" in res.stdout and "PASS" not in res.stdout
+
+
+def test_foreign_repo_whose_pin_does_not_resolve_could_not_run(repo: Path):
+    (repo / "coordinator.local.md").write_text("---\ntargeted_test_python: no-such-python\n---\n", encoding="utf-8")
+    _write(repo, {"pkg/mod.py": HEAD_FILES["pkg/mod.py"] + "\n# touched\n"})
+    res = _verify(repo, "pkg/mod.py")
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "interpreter-pin-defect" in res.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX wrapper script")
+def test_foreign_repo_tests_run_under_the_repos_distinct_pin(repo: Path, tmp_path: Path):
+    log = tmp_path / "pin-ran.log"
+    wrapper = tmp_path / "bin" / "python3.13"
+    wrapper.parent.mkdir()
+    wrapper.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    wrapper.chmod(0o755)
+    _pin(repo, str(wrapper))
+    _write(repo, {"pkg/mod.py": HEAD_FILES["pkg/mod.py"] + "\n# touched\n"})
+    res = _verify(repo, "pkg/mod.py")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "-m pytest" in log.read_text(encoding="utf-8")

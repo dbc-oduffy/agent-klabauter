@@ -15,8 +15,9 @@ from pathlib import Path
 pytestmark = pytest.mark.complete
 
 UE = "example-game-repo-control:ue-editor"
+UE_PLUGIN = UE.split(":", 1)[0]
 UE_TRIAGE = "example-game-repo-control:ue-triage"
-MCP = "mcp__example_game_repo-control__"
+MCP = "mcp__holodeck-control__"
 
 #: Resolved at import: the `env` fixture repoints CLAUDE_HOME at an empty tree.
 _DOE_SCHEMA_PATH = _resolve_doctrine_asset("schemas", "route-table.schema.json")
@@ -38,7 +39,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (agents / "executor.md").write_text(_agent_md("executor", "Read, Edit, Write, Bash"), encoding="utf-8")
     (agents / "notools.md").write_text(_agent_md("notools"), encoding="utf-8")
     home = tmp_path / "home"
-    plug = home / ".claude" / "plugins" / "example-game-repo-control" / "agents"
+    plug = home / ".claude" / "plugins" / UE_PLUGIN / "agents"
     plug.mkdir(parents=True)
     (plug / "ue-editor.md").write_text(_agent_md("ue-editor", f"Read, {MCP}manage_asset, {MCP}inspect"), encoding="utf-8")
     (plug / "ue-triage.md").write_text(_agent_md("ue-triage", "Read", model="haiku"), encoding="utf-8")
@@ -89,7 +90,7 @@ def test_absent_table_is_identity(env) -> None:
 def test_non_ue_repo_without_table_is_identity_with_plugin_roots_set(env, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops.dispatch_emit import ue_route_source
 
-    monkeypatch.setenv("COORDINATOR_PLUGIN_ROOTS", str(env.parent / "home" / ".claude" / "plugins" / "example-game-repo-control"))
+    monkeypatch.setenv("COORDINATOR_PLUGIN_ROOTS", str(env.parent / "home" / ".claude" / "plugins" / UE_PLUGIN))
     ue_route_source.clear_caches()
     rows = [_row(body="ExecutePythonScript")]
     out, routes, notes = ar.route_rows(rows, env)

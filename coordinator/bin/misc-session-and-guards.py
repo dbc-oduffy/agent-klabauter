@@ -260,7 +260,7 @@ def _cmd_autonomous_sentinel(argv: list[str]) -> int:
     try:
         resolve_session_id = _import_resolve_session_id()
     except RuntimeError as exc:
-        print(f"misc-session-and-guards.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"misc-session-and-guards.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
         print(

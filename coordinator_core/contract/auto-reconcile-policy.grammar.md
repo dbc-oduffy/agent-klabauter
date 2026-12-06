@@ -1,18 +1,18 @@
 # `auto-reconcile-policy.yaml` grammar pin
 
-Spec backlink: `pln-claude-klabauter-auto-reconcile-pass-off-425848` § C9, DEC-1.
+Spec backlink: `pln-agent-klabauter-auto-reconcile-pass-off-425848` § C9, DEC-1.
 Boundary authority: `/Users/example-operator/X/coordinator-content-repo/docs/decisions/DR-047-content-engine-boundary-redraw-contract-vs-e.md`
-("DoE owns rules, claude-klabauter owns machine").
+("DoE owns rules, agent-klabauter owns machine").
 
 ## Ownership
 
-This grammar is the schema/shape **claude-klabauter ships and validates against**. The policy
+This grammar is the schema/shape **agent-klabauter ships and validates against**. The policy
 **data** file itself, `coordinator/auto-reconcile-policy.yaml`, is **authored and owned by
-DoE** (the sibling `claude-central-em` repo) — claude-klabauter's `coordinator_core/reconcile/policy_loader.py`
+DoE** (the sibling `claude-central-em` repo) — agent-klabauter's `coordinator_core/reconcile/policy_loader.py`
 reads it fresh on every call and never writes it. This mirrors the existing
 `subagent-sandbox-policy.yaml` ← `coordinator_core/subagent_sandbox` precedent (DR-047
 contract-vs-engine split): a threshold/data amendment on DoE's side is a policy-YAML edit,
-zero claude-klabauter code change.
+zero agent-klabauter code change.
 
 ## Reader
 
@@ -24,7 +24,7 @@ zero claude-klabauter code change.
 
 | key | type | required | meaning |
 |---|---|---|---|
-| `three_signal` | mapping | yes | Tuning knobs for the DEC-1 three-signal shipped-ness bar (signal (a) commit-subject match, (b) named-deliverable-on-disk, (c) SHA-reachable-on-HEAD). Accepted as a mapping with OPTIONAL sub-keys (see below) — all sub-keys have code-side defaults, so an absent/empty `three_signal: {}` is valid and matches today's ratified behavior baseline. `policy_loader._validate_grammar` only checks the required top-level keys; these sub-keys are not independently type-validated by the loader, so adding/amending one is a DoE-side YAML data edit, zero claude-klabauter code change and zero re-validation. |
+| `three_signal` | mapping | yes | Tuning knobs for the DEC-1 three-signal shipped-ness bar (signal (a) commit-subject match, (b) named-deliverable-on-disk, (c) SHA-reachable-on-HEAD). Accepted as a mapping with OPTIONAL sub-keys (see below) — all sub-keys have code-side defaults, so an absent/empty `three_signal: {}` is valid and matches today's ratified behavior baseline. `policy_loader._validate_grammar` only checks the required top-level keys; these sub-keys are not independently type-validated by the loader, so adding/amending one is a DoE-side YAML data edit, zero agent-klabauter code change and zero re-validation. |
 | `auto_ship_enabled` | boolean | no (optional) | Gates whether `handoff.reconcile_open` may actually apply an auto-ship mutation; **default `false` (fail-closed)** — absent from the file resolves to `false`. `auto_ship_enabled` is INDEPENDENT of `dry_run`: flipping `dry_run: false` alone does NOT arm auto-ship. To arm auto-ship the author must ALSO explicitly write `auto_ship_enabled: true`. |
 
 ### `three_signal` optional sub-keys (2026-07-20 claude-central-em false-positive memo, Defect 2)
@@ -105,5 +105,5 @@ dry_run: true
   surfaces / partial-narrows / fail-loud-asymmetry) — those are C3's compute-engine contract,
   cited by the C5 producer-contract doc, not policy-YAML data.
 - Amending `mechanical_commit_denylist` values, the `cross_handoff_attribution` toggle, or the
-  `dry_run` default is a DoE-side YAML data edit — it does NOT require a claude-klabauter code change or
+  `dry_run` default is a DoE-side YAML data edit — it does NOT require a agent-klabauter code change or
   a re-read of this grammar doc, provided the shape stays within the table above.

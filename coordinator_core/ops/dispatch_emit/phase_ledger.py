@@ -45,6 +45,7 @@ DEPENDS = {
 HALT_PHASE = {
     "review_blocked": "review",
     "review_floor": "review",
+    "test_infra_failure": "test",
     "footprint_gap": "execute",
     "criterion_not_met": "execute",
     "plan_gate": "plan_gate_rulings",

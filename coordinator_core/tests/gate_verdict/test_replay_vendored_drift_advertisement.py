@@ -1,4 +1,4 @@
-"""Replay guard: `claude-klabauter-revendor-schema --list` claims a gate only where a drift oracle backs it.
+"""Replay guard: `agent-klabauter-revendor-schema --list` claims a gate only where a drift oracle backs it.
 
 BACKED is derived by AST over test_schema_validate.py: a schema is backed when a test function
 calls `check_schema_drift` with an argument naming `<name>.schema.json`, as a string constant or
@@ -23,13 +23,13 @@ GATE_VERDICT_CASE = "vendored-schema-drift"
 
 _REPO = Path(__file__).resolve().parents[3]
 _ORACLES = _REPO / "coordinator_core/frontmatter/tests/test_schema_validate.py"
-_SCRIPT = _REPO / "bin/claude-klabauter-revendor-schema.py"
+_SCRIPT = _REPO / "bin/agent-klabauter-revendor-schema.py"
 # _check_vendored_against_doe routes to check_schema_drift, or to the ahead check while an
 # ahead-pin is live; both gate against DoE.
 _ORACLE_FNS = frozenset({"check_schema_drift", "_check_vendored_against_doe"})
 _SCHEMA_NAME_RE = re.compile(r"([A-Za-z0-9_-]+)\.schema\.json$")
 
-# The script is authoring-only: the claude-klabauter-bin row excludes it, so the
+# The script is authoring-only: the agent-klabauter-bin row excludes it, so the
 # published tree has no subject here, and an unguarded load fails collection there.
 if not _SCRIPT.is_file():
     pytest.skip(f"{_SCRIPT.name} is not shipped in this tree", allow_module_level=True)

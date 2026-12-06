@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-coordinator-git-maintenance — CLI trampoline over claude-klabauter
+coordinator-git-maintenance — CLI trampoline over agent-klabauter
 coordinator_core.ops.git_maintenance.
 
 Purpose: give the six ceremony call sites in coordinator-content-repo-em's tree something to

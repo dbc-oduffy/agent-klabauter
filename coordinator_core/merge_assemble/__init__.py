@@ -50,6 +50,7 @@ import dataclasses
 import os
 
 from coordinator_core.git.run import REMOTE_BUDGET_SECS
+from coordinator_core.release_tag_prefix import TagPrefixError, read_tag_prefix, tag_stem
 import re
 import subprocess
 from pathlib import Path
@@ -68,10 +69,48 @@ BRANCH_STATE_DIVERGED = "diverged"
 NODE_CEREMONY_TEST_RELPATH = ("tests", "plugin-ecosystem", "run.js")
 
 def node_ceremony_gate_entrypoint(plugin_root: Path) -> Path:
-    """Resolves `NODE_CEREMONY_TEST_RELPATH` against the coordinator-claude
+    """Resolves `NODE_CEREMONY_TEST_RELPATH` against the agent-coordinator
     plugin CONTENT root (the `coordinator/` dir of a DoE clone), never the
     merging repo: the plugin-ecosystem contract suite ships with the plugin."""
     return plugin_root.joinpath(*NODE_CEREMONY_TEST_RELPATH)
+
+
+#: Every name one engine installs under: the d0 plugin-root lookup treats them as one engine.
+ENGINE_NAME_ALIASES = ("agent-klabauter", "claude-klabauter", "agent-klabauter")
+
+
+def engine_alias_plugin_root(config_dir: Path) -> Optional[str]:
+    """The plugin content root (the dir holding `snippets/`) of an install made under any
+    `ENGINE_NAME_ALIASES` name, found as `<config_dir>/plugins/<name>` or an
+    `installed_plugins.json` key `<name>@...`; `None` when no such install has content.
+    Never raises."""
+    import json  # noqa: PLC0415
+
+    def _content(base: Path) -> Optional[str]:
+        for candidate in (base / "coordinator", base):
+            if (candidate / "snippets").is_dir():
+                return str(candidate)
+        return None
+
+    plugins = config_dir / "plugins"
+    for name in ENGINE_NAME_ALIASES:
+        found = _content(plugins / name)
+        if found:
+            return found
+    try:
+        registry = json.loads((plugins / "installed_plugins.json").read_text(encoding="utf-8"))
+        entries = registry.get("plugins", {}) if isinstance(registry, dict) else {}
+    except (OSError, ValueError):
+        return None
+    for key, installs in entries.items():
+        if not isinstance(installs, list) or key.partition("@")[0] not in ENGINE_NAME_ALIASES:
+            continue
+        for install in installs:
+            install_path = install.get("installPath") if isinstance(install, dict) else None
+            found = _content(Path(install_path)) if install_path else None
+            if found:
+                return found
+    return None
 
 
 def portability_sweep_entrypoint() -> Path:
@@ -86,7 +125,7 @@ def portability_sweep_entrypoint() -> Path:
 
     `coordinator/bin/` is resolved from the engine clone through the one seam
     that computes it (`merge_assemble.apply` resolves through the same call) —
-    `portability-sweep.py` is a producer this claude-klabauter install ships (or doesn't),
+    `portability-sweep.py` is a producer this agent-klabauter install ships (or doesn't),
     never a path inside the target repo `repo_root` names (unlike
     `NODE_CEREMONY_TEST_RELPATH`).
 
@@ -196,7 +235,9 @@ def origin_tag_names(repo_root: Path) -> set[str]:
     return parse_ls_remote_tags(proc.stdout) if proc.returncode == 0 else set()
 
 
-def compute_version_bump_proposal(repo_root: Path, *, tag_prefix: str = "v") -> dict[str, Any]:
+def compute_version_bump_proposal(
+    repo_root: Path, *, tag_prefix: str = "v", taken_out: Optional[set[str]] = None
+) -> dict[str, Any]:
     """Computes a PROPOSAL only (judgment residue `version_bump_final` is
     what the EM/PM confirms the final number on — see negative-spec in the
     module docstring: this function never claims to pick the real number).
@@ -206,7 +247,8 @@ def compute_version_bump_proposal(repo_root: Path, *, tag_prefix: str = "v") -> 
     `None` when no matching tag exists yet (first release). When the repo
     declares a version (`_declared_package_version`) it is named under
     `declared`, and when it is ahead of the latest tag and free it is the
-    proposal (`bump: "declared"`) instead of a patch bump."""
+    proposal (`bump: "declared"`) instead of a patch bump. A caller passing
+    `taken_out` receives the taken-tag set the proposal was computed against."""
     try:
         proc = _run_git(["tag", "--list", f"{tag_prefix}*", "--sort=-v:refname"], repo_root)
     except (OSError, subprocess.SubprocessError):
@@ -215,11 +257,13 @@ def compute_version_bump_proposal(repo_root: Path, *, tag_prefix: str = "v") -> 
         return {"current": None, "proposed": None, "bump": "patch"}
     lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
     if not lines:
-        return {"current": None, "proposed": None, "bump": "patch"}
+        return _first_tag_of_series(repo_root, tag_prefix, taken_out)
     current = lines[0]
     if _parse_version_tag(current, tag_prefix) is None:
         return {"current": current, "proposed": None, "bump": "patch"}
     taken = set(lines) | origin_tag_names(repo_root)
+    if taken_out is not None:
+        taken_out |= taken
     declared = _declared_package_version(repo_root)
     result: dict[str, Any] = {"current": current, "bump": "patch"}
     if declared is not None:
@@ -236,6 +280,45 @@ def compute_version_bump_proposal(repo_root: Path, *, tag_prefix: str = "v") -> 
             return {**result, "proposed": declared_tag, "bump": "declared"}
     result["proposed"] = next_free_patch_tag(current, taken)
     return result
+
+
+def _first_tag_of_series(
+    repo_root: Path, stem: str, taken_out: Optional[set[str]]
+) -> dict[str, Any]:
+    """The proposal for a series with no tag yet: the version the bundle
+    manifest declares when `<stem><declared>` is not on origin, else none."""
+    none_yet: dict[str, Any] = {"current": None, "proposed": None, "bump": "patch"}
+    declared = _declared_bundle_version(repo_root)
+    if declared is None:
+        return none_yet
+    declared_tag = f"{stem}{declared}"
+    if _parse_version_tag(declared_tag, stem) is None:
+        return none_yet
+    taken = origin_tag_names(repo_root)
+    if taken_out is not None:
+        taken_out |= taken
+    if declared_tag in taken:
+        return none_yet
+    return {"current": None, "declared": declared, "proposed": declared_tag, "bump": "declared"}
+
+
+def _declared_bundle_version(repo_root: Path) -> Optional[str]:
+    """`plugin.json` version of the agent-coordinator
+    bundle under `repo_root`; `None` when the repo holds no such bundle."""
+    import contextlib  # noqa: PLC0415
+    import io  # noqa: PLC0415
+
+    from coordinator_core.ops import check_version_consistency as cvc  # noqa: PLC0415
+
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            surfaces = cvc.locate_surfaces(str(repo_root))
+            if surfaces is None:
+                return None
+            version = cvc._extract_json_version(surfaces["plugin_json"])
+    except (OSError, ValueError, cvc._GateFailure):
+        return None
+    return version or None
 
 
 def _declared_package_version(repo_root: Path) -> Optional[str]:
@@ -271,6 +354,18 @@ def _parse_version_tag(value: str, tag_prefix: str) -> Optional[tuple[int, int, 
 
 _VERSION_BUMP_FINAL_BARE_DECLINE = ("decline",)
 
+_VERSION_BUMP_FINAL_BUMPS = ("patch", "minor")
+
+VERSION_BUMP_FINAL_DISPOSITIONS = ("confirmed", "override", *_VERSION_BUMP_FINAL_BUMPS, "decline")
+
+
+def _accepted_values_text() -> str:
+    return (
+        "accepted values: "
+        + ", ".join(f'"{v}"' for v in VERSION_BUMP_FINAL_DISPOSITIONS)
+        + " (override takes a value of the form <tag_prefix>MAJOR.MINOR.PATCH)"
+    )
+
 
 def normalize_decisions(decisions: Optional[dict[str, Any]]) -> dict[str, Any]:
     """Normalizes a bare-string `version_bump_final` decisions entry into
@@ -304,7 +399,7 @@ def normalize_decisions(decisions: Optional[dict[str, Any]]) -> dict[str, Any]:
     entry = decisions.get("version_bump_final")
     if isinstance(entry, str):
         normalized = dict(decisions)
-        if entry in _VERSION_BUMP_FINAL_BARE_DECLINE:
+        if entry in _VERSION_BUMP_FINAL_BARE_DECLINE or entry in _VERSION_BUMP_FINAL_BUMPS:
             normalized["version_bump_final"] = {"disposition": entry}
         else:
             normalized["version_bump_final"] = {"disposition": "override", "value": entry}
@@ -323,10 +418,57 @@ def _resolve_version_override(
     if parsed is None:
         return None, (
             f"version_bump_final override {value!r} does not match "
-            f"the required {tag_prefix}MAJOR.MINOR.PATCH shape"
+            f"the required {tag_prefix}MAJOR.MINOR.PATCH shape; {_accepted_values_text()}"
         )
     major, minor, patch = parsed
     return f"{tag_prefix}{major}.{minor}.{patch}", None
+
+
+def _unrecognized_disposition_error(decisions: dict[str, Any]) -> Optional[str]:
+    entry = (decisions or {}).get("version_bump_final")
+    if not isinstance(entry, dict):
+        return None
+    disposition = entry.get("disposition")
+    if disposition in VERSION_BUMP_FINAL_DISPOSITIONS:
+        return None
+    return (
+        f"version_bump_final disposition {disposition!r} is not recognized; "
+        f"{_accepted_values_text()}"
+    )
+
+
+def _resolve_bump_disposition_tag(
+    decisions: dict[str, Any],
+    version_bump: dict[str, Any],
+    taken: set[str],
+    tag_prefix: str,
+) -> tuple[Optional[str], Optional[str]]:
+    """The tag a `patch`/`minor` disposition cuts, or a named reason and no tag."""
+    entry = (decisions or {}).get("version_bump_final")
+    if not isinstance(entry, dict) or entry.get("disposition") not in _VERSION_BUMP_FINAL_BUMPS:
+        return None, None
+    disposition = entry["disposition"]
+    current = version_bump.get("current")
+    parsed = _parse_version_tag(current, tag_prefix) if isinstance(current, str) else None
+    if parsed is None:
+        return None, (
+            f"version_bump_final {disposition!r} needs a latest {tag_prefix}MAJOR.MINOR.PATCH "
+            "tag to bump from, and none exists; supply "
+            f"{{\"disposition\": \"override\", \"value\": \"{tag_prefix}MAJOR.MINOR.PATCH\"}}"
+        )
+    major, minor, _patch = parsed
+    if disposition == "patch":
+        patch_tag = next_free_patch_tag(current, taken)
+        if patch_tag is None:
+            return None, f"version_bump_final \"patch\" found no free patch tag after {current}; supply an explicit override"
+        return patch_tag, None
+    minor_tag = f"{tag_prefix}{major}.{minor + 1}.0"
+    if minor_tag in taken:
+        return None, (
+            f"version_bump_final \"minor\" would cut {minor_tag}, which is already taken; "
+            "supply an explicit override or choose \"patch\""
+        )
+    return minor_tag, None
 
 
 GATE_DIRECTIVE_IDS: dict[str, str] = {
@@ -388,8 +530,11 @@ def build_judgment_points(
             None,
             id="version_bump_final",
             question=(
-                "Confirm the proposed version bump is the number to cut, "
-                "override it by supplying "
+                "Confirm the proposed version bump is the number to cut "
+                "(decisions[\"version_bump_final\"] = {\"disposition\": \"confirmed\"}), "
+                "cut the next minor or the next free patch of the latest tag "
+                "(\"minor\" or \"patch\", as {\"disposition\": \"minor\"} or the bare "
+                "string), override it by supplying "
                 "decisions[\"version_bump_final\"] = "
                 "{\"disposition\": \"override\", \"value\": \"<tag_prefix>MAJOR.MINOR.PATCH\"} "
                 "(a bare string of that shape is also accepted and normalized "
@@ -402,6 +547,8 @@ def build_judgment_points(
             dispositions=[
                 build_disposition("confirmed", resolves=["d2", "d4"]),
                 build_disposition("override", resolves=["d2", "d4"]),
+                build_disposition("patch", resolves=["d2", "d4"]),
+                build_disposition("minor", resolves=["d2", "d4"]),
                 build_disposition("decline", resolves=["d4"]),
             ],
             evidence=(
@@ -526,7 +673,7 @@ def build_directives(
     brief-derived import.
 
     **`d0` is presence-conditional on its own entrypoint.** The suite it runs
-    is coordinator-claude's plugin-ecosystem contract suite; in a repo that
+    is agent-coordinator's plugin-ecosystem contract suite; in a repo that
     does not carry that suite the dispatch is a `MODULE_NOT_FOUND` abort on
     the FIRST hard gate, which wedges the whole ceremony over a subject the
     repo does not own. Absence therefore lands `d0` as `already_satisfied`
@@ -705,7 +852,7 @@ def brief(
     *,
     decisions: Optional[dict[str, Any]] = None,
     repo_root: Optional[Path] = None,
-    tag_prefix: str = "v",
+    tag_prefix: Optional[str] = None,
 ) -> BriefResult:
     """Computes and returns the merge decision object: `branch_state`,
     `version_bump` (the PROPOSAL, plus an `override` key when one is in
@@ -720,7 +867,9 @@ def brief(
     proposes a patch bump, so the override channel is the only way a
     PM-chosen minor/major number reaches the cut. A malformed override
     fails loud through this function's own `EXIT_BUSINESS_FAIL` error
-    channel rather than silently falling back to the proposal."""
+    channel rather than silently falling back to the proposal.
+    `tag_prefix=None` reads the repo's declared `tag_prefix`; either form is
+    reduced to its stem here, the only resolution point."""
     root = repo_root or resolve_repo_root()
     if root is None:
         return BriefResult(
@@ -732,10 +881,34 @@ def brief(
             exit_code=EXIT_TRANSPORT_FAIL,
         )
 
+    try:
+        tag_prefix = tag_stem(read_tag_prefix(root) if tag_prefix is None else tag_prefix)
+    except TagPrefixError as exc:
+        return BriefResult(
+            decision_object={
+                "error": str(exc),
+                "narration": f"merge-assemble brief: {exc}",
+                "next_move": "Fix tag_prefix in coordinator.local.md (unquoted, e.g. `tag_prefix: agent-coordinator-`) and re-run.",
+            },
+            exit_code=EXIT_BUSINESS_FAIL,
+        )
+
     effective_decisions = normalize_decisions(decisions)
 
+    disposition_error = _unrecognized_disposition_error(effective_decisions)
+    if disposition_error:
+        return BriefResult(
+            decision_object={
+                "error": disposition_error,
+                "narration": f"merge-assemble brief: {disposition_error}",
+                "next_move": "Supply a recognized version_bump_final disposition and re-run.",
+            },
+            exit_code=EXIT_BUSINESS_FAIL,
+        )
+
     branch_state = compute_branch_state(root)
-    version_bump = compute_version_bump_proposal(root, tag_prefix=tag_prefix)
+    taken_tags: set[str] = set()
+    version_bump = compute_version_bump_proposal(root, tag_prefix=tag_prefix, taken_out=taken_tags)
 
     override_tag, override_error = _resolve_version_override(effective_decisions, tag_prefix)
     if override_error:
@@ -753,6 +926,19 @@ def brief(
             exit_code=EXIT_BUSINESS_FAIL,
         )
 
+    bump_tag, bump_error = _resolve_bump_disposition_tag(
+        effective_decisions, version_bump, taken_tags, tag_prefix
+    )
+    if bump_error:
+        return BriefResult(
+            decision_object={
+                "error": bump_error,
+                "narration": f"merge-assemble brief: {bump_error}",
+                "next_move": f"Resolve version_bump_final differently ({_accepted_values_text()}) and re-run.",
+            },
+            exit_code=EXIT_BUSINESS_FAIL,
+        )
+
     version_bump_final_entry = effective_decisions.get("version_bump_final")
     declined_version_bump = (
         isinstance(version_bump_final_entry, dict)
@@ -761,7 +947,13 @@ def brief(
     if declined_version_bump:
         cut_tag_input = None
     else:
-        cut_tag_input = override_tag if override_tag is not None else version_bump.get("proposed")
+        cut_tag_input = (
+            override_tag
+            if override_tag is not None
+            else bump_tag if bump_tag is not None else version_bump.get("proposed")
+        )
+    if bump_tag is not None:
+        version_bump = {**version_bump, "requested": version_bump_final_entry["disposition"]}
     if override_tag is not None:
         version_bump = {**version_bump, "override": override_tag}
 

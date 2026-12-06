@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.git import call_io_scope
+from coordinator_core.ops.dispatch_emit import halt_pauses
 from coordinator_core.ops.dispatch_emit import halted_run as hr
 from coordinator_core.ops.dispatch_emit import halted_withheld_index as idx
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
@@ -39,6 +40,8 @@ def test_round_trip(tmp_path: Path) -> None:
     written.pop(hr.HALT_ENGINE_FIELD, None)
     assert written == {
         "status": "halted", "halted": "criterion_not_met", "sizing_rel": SIZING, "test_leg": NO_LEG_STAMP,
+        "resume_command": halt_pauses.resume_command_for(d.name),
+        "reason": hr.halt_reason_for("criterion_not_met"),
     }
     assert hr.halted_run_for(tmp_path, SIZING) == d.name
     assert hr.mark_resumed(d) is True
@@ -470,17 +473,22 @@ def _ask(root, stamp):
 
 
 def test_marker_without_base_is_byte_identical_and_with_base_carries_it(tmp_path: Path) -> None:
+    def _body(path: Path) -> dict:
+        marker = json.loads(path.read_text())
+        assert marker.pop("resume_command") == halt_pauses.resume_command_for(path.parent.name)
+        return marker
+
     a = hr.write_halt_marker(_dir(tmp_path, "20261016T010000-aaaaaa"), halted="x", sizing_rel=SIZING)
     b = hr.write_halt_marker(_dir(tmp_path, "20261016T020000-bbbbbb"), halted="x", sizing_rel=SIZING,
                              run_base_sha=None)
-    assert a.read_bytes() == b.read_bytes()
+    assert _body(a) == _body(b)
     assert hr.HALT_RUN_BASE_FIELD not in json.loads(a.read_text())
     c = hr.write_halt_marker(_dir(tmp_path, "20261016T030000-cccccc"), halted="x", sizing_rel=SIZING,
                              run_base_sha=BASE)
     assert json.loads(c.read_text())[hr.HALT_RUN_BASE_FIELD] == BASE
     d = hr.write_halt_marker(_dir(tmp_path, "20261016T040000-dddddd"), halted="x", sizing_rel=SIZING,
                              run_base_sha="nothex")
-    assert d.read_bytes() == a.read_bytes()
+    assert _body(d) == _body(a)
 
 
 def test_halted_run_base_reader(tmp_path: Path) -> None:
@@ -536,7 +544,7 @@ def test_undated_sizing_name_returns_none(tmp_path: Path) -> None:
     assert hr.halted_ask_run_for(tmp_path, rel) is None
 
 
-def test_halt_marker_carries_the_reason_only_when_given(tmp_path: Path) -> None:
+def test_halt_marker_carries_the_given_reason_else_the_kind_reason(tmp_path: Path) -> None:
     import json
 
     from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE, write_halt_marker
@@ -544,7 +552,9 @@ def test_halt_marker_carries_the_reason_only_when_given(tmp_path: Path) -> None:
     with_reason = write_halt_marker(tmp_path / "a", halted="dependents_unstarted", sizing_rel=None, reason="A: half")
     assert json.loads(with_reason.read_text(encoding="utf-8"))["reason"] == "A: half"
     without = write_halt_marker(tmp_path / "b", halted="dependents_unstarted", sizing_rel=None)
-    assert "reason" not in json.loads((tmp_path / "b" / HALTED_FILE).read_text(encoding="utf-8"))
+    assert json.loads((tmp_path / "b" / HALTED_FILE).read_text(encoding="utf-8"))["reason"] == (
+        "dependent rows were never started"
+    )
 
 
 def test_halt_marker_carries_held_rows_only_when_given(tmp_path: Path) -> None:
@@ -875,6 +885,15 @@ def test_rag_corpus_down_marker_carries_the_restore_message_in_a_refire_envelope
     assert "next_action" not in other
 
 
+def test_judge_missing_marker_carries_a_judge_leg_refire_envelope(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261016T010000-aaaaaa")
+    data = json.loads(hr.write_halt_marker(d, halted="judge_missing", sizing_rel=SIZING).read_text())
+    assert data["next_action"]["kind"] == "refire"
+    assert "re-run the judge leg" in data["next_action"]["detail"]
+    bare = json.loads(hr.write_halt_marker(_dir(tmp_path, "20261016T020000-bbbbbb"), halted="judge_missing", sizing_rel=None).read_text())
+    assert "next_action" not in bare
+
+
 def test_citation_unbacked_marker_names_the_unbacked_citations_through_its_reason(tmp_path: Path) -> None:
     reason = "docs-check citations the run does not back: [rag: project_symbol FooBar]"
     d = _dir(tmp_path, "20261016T010000-aaaaaa")
@@ -1040,3 +1059,34 @@ def test_halt_marker_reads_a_non_object_leg_as_no_leg(tmp_path: Path) -> None:
     written = json.loads(hr.write_halt_marker(d, halted="criterion_not_met", sizing_rel=SIZING).read_text())
     assert written["test_leg"] == NO_LEG_STAMP
     assert hr.HALT_FIXTURE_EDITS_FIELD not in written
+
+
+def test_stage_wait_park_records_its_blockers_a_reason_and_a_refire_envelope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import stage_wait
+    from coordinator_core.ops.dispatch_emit.halt_refire import is_refire_next_action
+
+    monkeypatch.setattr(stage_wait, "read", lambda root, run_id: {"blockers": ["warp-b-20261016T000000-bbbbbb"], "started": False})
+    d = _dir(tmp_path, "20261016T010000-aaaaaa")
+    written = json.loads(hr.write_halt_marker(d, halted="parked", sizing_rel=SIZING, next_action="engine resumes later").read_text())
+    assert written[hr.HALT_WAITS_ON_FIELD] == ["warp-b-20261016T000000-bbbbbb"]
+    assert "warp-b-20261016T000000-bbbbbb" in written["reason"]
+    assert is_refire_next_action(written["next_action"])
+    assert written["next_action"]["detail"] == "engine resumes later"
+
+
+def test_stop_after_park_waits_on_the_plan_stop_and_a_started_wait_record_is_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import stage_wait
+
+    monkeypatch.setattr(stage_wait, "read", lambda root, run_id: {"blockers": ["warp-b-20261016T000000-bbbbbb"], "started": True})
+    d = _dir(tmp_path, "20261016T010000-aaaaaa")
+    written = json.loads(hr.write_halt_marker(d, halted="parked", sizing_rel=SIZING, plan_rel="docs/plans/p.md", reason="mine").read_text())
+    assert written[hr.HALT_WAITS_ON_FIELD] == {"stop_after": "plan"}
+    assert written["reason"] == "mine"
+    assert "docs/plans/p.md" in written["next_action"]["detail"]
+
+
+def test_a_non_parked_halt_carries_neither_waits_on_nor_a_synthesized_next_action(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261016T010000-aaaaaa")
+    written = json.loads(hr.write_halt_marker(d, halted="criterion_not_met", sizing_rel=SIZING).read_text())
+    assert hr.HALT_WAITS_ON_FIELD not in written
+    assert "next_action" not in written

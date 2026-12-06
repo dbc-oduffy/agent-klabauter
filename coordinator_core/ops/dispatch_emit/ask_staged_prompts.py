@@ -12,6 +12,7 @@ leaves the run inline rather than guessing its text.
 from __future__ import annotations
 
 import functools
+import hashlib
 import re
 from typing import Callable
 
@@ -29,6 +30,7 @@ _ESC = re.compile(r"\\(.)", re.S)
 _JOIN = " + "
 
 Stager = Callable[[str, str], str]
+_PROMPT_TAIL = ".md in full and follow it as the rest of this brief.\n"
 
 
 def stage(name: str, text: str, sink: dict[str, str], *, record_dir: str) -> str:
@@ -42,18 +44,40 @@ def stage(name: str, text: str, sink: dict[str, str], *, record_dir: str) -> str
     committed composer keeps the portable `python -m coordinator_core...` form, but the agent reading
     the file may not have that `python` or an importable `coordinator_core`.
     """
-    text = bind_engine_commands(text)
+    _record_prompt(name, bind_engine_commands(text), sink)
+    return _js_string_literal(f"Read {record_dir}/{PROMPTS_DIR}/{name}{_PROMPT_TAIL}")
+
+
+def _record_prompt(name: str, text: str, sink: dict[str, str]) -> None:
     if sink.get(name, text) != text:
         raise ValueError(f"staged prompt {name!r} already recorded with different text")
     sink[name] = text
-    return _js_string_literal(
-        f"Read {record_dir}/{PROMPTS_DIR}/{name}.md in full and follow it as the rest of this brief.\n"
-    )
+
+
+def compact_staging(sink: dict[str, str], record_dir: str) -> tuple[Stager, str]:
+    """Share one path builder and one file per delivered body, including pointers inside templates."""
+    fn = "_readStagedPrompt"
+    names: dict[str, str] = {}
+
+    def staged(_name: str, text: str) -> str:
+        name = names.get(text)
+        if name is None:
+            body = bind_engine_commands(text)
+            name = "p-" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+            _record_prompt(name, body, sink)
+            names[text] = name
+        return f"{fn}({_js_string_literal(name)})"
+
+    prefix = _js_string_literal(f"Read {record_dir}/{PROMPTS_DIR}/")
+    tail = _js_string_literal(_PROMPT_TAIL)
+    return staged, f"const {fn} = (n) => {prefix} + n + {tail};"
 
 
 @functools.lru_cache(maxsize=4096)
 def _decode(content: str) -> str | None:
     """The text a single-quoted literal's escaped ``content`` denotes, or None on an escape not decoded."""
+    if "\\" not in content:
+        return content
     for m in _ESC.finditer(content):
         if m.group(1) not in _ESCAPES:
             return None
@@ -116,6 +140,13 @@ def bind_script_literals(js: str) -> str:
     return "".join(out)
 
 
+def deliver_script(js: str) -> str:
+    """The emitted run script as written to disk: literals bound and every `agent()` model fixed by its agentType."""
+    from coordinator_core.hooks.block_workflow_unmodeled_agent import agent_tier_table, pin_agent_tiers
+
+    return pin_agent_tiers(bind_script_literals(js), agent_tier_table())[0]
+
+
 _TEMPLATE_ESCAPES = {"\\": "\\", "`": "`", "$": "$", "{": "{", "n": "\n", "t": "\t"}
 
 
@@ -174,22 +205,23 @@ def _skip_expr(js: str, i: int) -> int:
     return -1
 
 
+_TEMPLATE_SEGMENT_EDGE = re.compile(r"\\|\$\{")
+
+
 def _template_segments(js: str, start: int, end: int) -> list[tuple[int, int]] | None:
     """Raw spans of the static segments of the template ``js[start:end]``, split at each `${...}`; None when unparseable."""
     segs: list[tuple[int, int]] = []
     i, seg_a, stop = start + 1, start + 1, end - 1
-    while i < stop:
-        c = js[i]
-        if c == "\\":
+    while (edge := _TEMPLATE_SEGMENT_EDGE.search(js, i, end)) and edge.start() < stop:
+        i = edge.start()
+        if js[i] == "\\":
             i += 2
-        elif c == "$" and js.startswith("{", i + 1):
+        else:
             segs.append((seg_a, i))
             i = _skip_expr(js, i + 2)
             if i < 0 or i > stop:
                 return None
             seg_a = i
-        else:
-            i += 1
     segs.append((seg_a, stop))
     return segs
 
@@ -231,7 +263,7 @@ def _is_tagged(js: str, start: int) -> bool:
     return False
 
 
-def stage_literal_runs(js: str, name: str, stager: Stager) -> str:
+def stage_literal_runs(js: str, name: str, stager: Stager, *, floor: int = MIN_STAGE_BYTES) -> str:
     """``js`` with each large static run replaced by its pointer literal.
 
     A run is single-quoted literals joined by ` + `, or the static text of a template literal between its
@@ -249,7 +281,7 @@ def stage_literal_runs(js: str, name: str, stager: Stager) -> str:
         if lead == 0 and js[max(0, run[0][0] - len(_JOIN)) : run[0][0]] == _JOIN:
             lead = len(text[:tail]) - len(text[:tail].lstrip())
         body = text[lead:tail]
-        if len(body.encode("utf-8")) < MIN_STAGE_BYTES and not needs_binding(body):
+        if len(body.encode("utf-8")) < floor and not needs_binding(body):
             continue
 
         def build(nm: str, text=text, lead=lead, tail=tail, body=body) -> str:
@@ -279,7 +311,7 @@ def stage_literal_runs(js: str, name: str, stager: Stager) -> str:
             if lead == 0 and a > ts + 1:
                 lead = len(text[:tail]) - len(text[:tail].lstrip())
             body = text[lead:tail]
-            if len(body.encode("utf-8")) < MIN_STAGE_BYTES:
+            if len(body.encode("utf-8")) < floor:
                 continue
 
             def build_t(nm: str, text=text, lead=lead, tail=tail, body=body) -> str:

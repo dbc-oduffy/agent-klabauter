@@ -110,7 +110,7 @@ def _install_hooks(repo: Path, ran_log: Path, restage_file: str | None) -> None:
         sys.path.pop(0)
     bin_dir = str(_ENGINE_ROOT / "coordinator" / "bin")
     rc = ghi.ensure_prepare_commit_msg_hook(
-        bin_dir, root=str(repo), registry={"repos.claude_klabauter": str(_ENGINE_ROOT)}
+        bin_dir, root=str(repo), registry={"repos.agent_klabauter": str(_ENGINE_ROOT)}
     )
     assert rc == 0
     hooks = repo / ".git" / "hooks"

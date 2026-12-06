@@ -9,11 +9,11 @@ through the orientation cache's ``## Housekeeping`` section
 (`coordinator_core.orientation.regenerate_cache`).
 
 Deliberately NOT a registry (plan `docs/plans/2026-07-23-wsc-tail-slim-down.md` C17, finding
-10): claude-klabauter does not own doctrine (project CLAUDE.md § Project Overview), and a registry
+10): agent-klabauter does not own doctrine (project CLAUDE.md § Project Overview), and a registry
 asserting "the tracker refreshes at /handoff" would drift silently the moment a DoE edit
 quietly removed that call — looking authoritative while lying, which is worse than today's
 honest silence. A timestamp makes NO claim about WHERE or WHY a class fires, only THAT it
-last fired, computed entirely from claude-klabauter's own substrate with zero dependency on DoE's
+last fired, computed entirely from agent-klabauter's own substrate with zero dependency on DoE's
 prose being accurate. Do not "improve" this into a call-site registry.
 
 This module lands the stamp-writing helper + the staleness check only (C17b's remit). The

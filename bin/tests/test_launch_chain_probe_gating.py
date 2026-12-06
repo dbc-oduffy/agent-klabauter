@@ -1,7 +1,7 @@
 """
 bin/tests/test_launch_chain_probe_gating.py
 
-Regression guard for `claude-klabauter.launch.shim_chain`'s gating contract.
+Regression guard for `agent-klabauter.launch.shim_chain`'s gating contract.
 
 The probe sets `required` PER RESULT, and both halves of that are load-bearing:
 
@@ -13,7 +13,7 @@ The probe sets `required` PER RESULT, and both halves of that are load-bearing:
 
 - The SKIP paths (no content root resolves — the marketplace population, which never
   has this chain; or a cloud/headless box, where the harness launches sessions and
-  no interactive shell exists to carry one, claude-klabauter#29) return
+  no interactive shell exists to carry one, pre-rename repo issue #29) return
   `required=False`. A skipped REQUIRED probe reduces to
   DEGRADED in `_local_reduce_overall`, so a blanket `required=True` would degrade
   every marketplace install for lacking something it should not have.
@@ -37,23 +37,23 @@ import pytest
 pytestmark = [pytest.mark.cadence]
 
 _REPO_ROOT = Path(__file__).parent.parent.parent.resolve()
-_BIN_PROBE = _REPO_ROOT / "bin" / "claude-klabauter-doctor-probe.py"
+_BIN_PROBE = _REPO_ROOT / "bin" / "agent-klabauter-doctor-probe.py"
 
 
 def _require_module() -> ModuleType:
     if not _BIN_PROBE.exists():
-        pytest.skip("bin/claude-klabauter-doctor-probe.py not on disk")
-    key = "claude_klabauter_doctor_probe_launch_chain_unit"
+        pytest.skip("bin/agent-klabauter-doctor-probe.py not on disk")
+    key = "agent_klabauter_doctor_probe_launch_chain_unit"
     spec = importlib.util.spec_from_file_location(key, _BIN_PROBE)
     if spec is None or spec.loader is None:
-        pytest.skip("bin/claude-klabauter-doctor-probe.py not importable")
+        pytest.skip("bin/agent-klabauter-doctor-probe.py not importable")
     mod = importlib.util.module_from_spec(spec)
     sys.modules[key] = mod
     try:
         spec.loader.exec_module(mod)
     except Exception:  # pragma: no cover - environment-dependent
         sys.modules.pop(key, None)
-        pytest.skip("bin/claude-klabauter-doctor-probe.py not importable")
+        pytest.skip("bin/agent-klabauter-doctor-probe.py not importable")
     return mod
 
 

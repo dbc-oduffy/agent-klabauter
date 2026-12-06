@@ -87,6 +87,72 @@ def codex_holder(pid=None):
     return holder
 
 
+def codex_cli_ancestor(pid) -> "int | None":
+    """Pid of the nearest codex CLI/TUI strictly above pid; None when there is none or ancestry is unreadable."""
+    try:
+        import psutil
+        is_cli = load_sibling("unimatrix-liveness").codex_cli_process
+        return next((p.pid for p in psutil.Process(pid).parents() if is_cli(p.pid)), None)
+    except Exception:
+        return None
+
+
+def _session_server() -> "ModuleType | None":
+    """The private session-server module, or None when the engine is not importable."""
+    try:
+        from coordinator_core.codex_status import session_server
+        return session_server
+    except Exception:  # a hook must never break the session
+        return None
+
+
+def _parent_argv() -> "list[str]":
+    """argv of this hook's parent process; empty when unreadable."""
+    try:
+        return load_sibling("unimatrix-liveness")._process_argv(os.getppid()) or []
+    except Exception:
+        return []
+
+
+def hosted_by_session_server() -> "tuple | None":
+    """(session_server, sock, host pid) when this hook's parent is the process serving the private socket in the environment.
+
+    trap: a nested embedded codex or a shared daemon inherits the env but its argv lacks the socket path."""
+    server = _session_server()
+    sock = os.environ.get(server.SOCK_ENV) if server else None
+    try:
+        host = int(os.environ.get(server.HOST_PID_ENV, "")) if server else 0
+    except ValueError:
+        return None
+    if not sock or host <= 0 or not any(sock in arg for arg in _parent_argv()):
+        return None
+    return server, sock, host
+
+
+def recorded_holder(thread) -> dict:
+    """Holder to record for thread: the parent if a codex CLI/TUI, else the private server's host TUI, else its nearest codex ancestor, else the logged writer, else the parent.
+
+    trap: a resumed thread's newest log row can name its previous, dead process, so the log is read after the ancestors."""
+    first = codex_holder()
+    try:
+        liveness = load_sibling("unimatrix-liveness")
+        pid = first.get("codexPid")
+        if pid and liveness.codex_cli_process(pid):
+            return first
+        hosted = hosted_by_session_server()
+        if hosted and liveness.codex_cli_process(hosted[2]):
+            return codex_holder(hosted[2])
+        ancestor = codex_cli_ancestor(pid) if pid else None
+        if ancestor:
+            return codex_holder(ancestor)
+        logged = liveness.codex_thread_holder(liveness.codex_locks_dir().parent, thread)
+        if logged:
+            return logged
+    except Exception:
+        pass
+    return first
+
+
 @contextlib.contextmanager
 def _peers_lock(peers_file, *, wait=True):
     """Hold the exclusive peers.json writer lock (flock; msvcrt byte zero with a 15s deadline on Windows)."""
@@ -257,6 +323,18 @@ def worker_pointer(env=None):
     return WORKER_POINTER if str(env.get(worker_env_name(), "")).strip() else None
 
 
+def resolve_engine_root(explicit) -> tuple:
+    """(engine root, None): an old --engine-root while it exists, else registry repos.agent_klabauter; (None, error text) on a miss."""
+    try:
+        bin_dir = str(Path(__file__).resolve().parent)
+        if bin_dir not in sys.path:
+            sys.path.insert(0, bin_dir)
+        from _unimatrix.hook_roots import effective_engine_root
+        return str(effective_engine_root(__file__, explicit)), None
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
 def allocate_engine_address(payload, engine_root) -> dict | None:
     """Run the published engine's registration for a root thread so its address exists before publishing.
 
@@ -351,6 +429,28 @@ def _retained_worker(sid, registry_dir):
     return _worker_binding(row, sid)
 
 
+def _is_child(payload, registry_dir=None, pointer=None) -> bool:
+    """True for a worker, subagent or retained-worker session, which never registers."""
+    sid = payload.get("session_id")
+    return bool(pointer or payload.get("agent_id") or payload.get("agent_transcript_path")
+                or payload.get("parent_session_id") or os.environ.get("COORDINATOR_PARENT_SESSION_ID")
+                or os.environ.get("COORDINATOR_AGENT_ROLE") in _WORKER_ROLES or _retained_worker(sid, registry_dir))
+
+
+def _publish_session_record(sid) -> None:
+    """Record the private socket for sid when this hook runs under it, so the title refresh reaches the right server."""
+    hosted = hosted_by_session_server()
+    if not hosted or not isinstance(sid, str):
+        return
+    server, sock, host = hosted
+    start = codex_holder(host).get("codexProcStart")
+    if start:
+        try:
+            server.write_record(sid, sock, host, start)
+        except (OSError, ValueError):
+            pass
+
+
 def run(payload, peers_file=None, registry_dir=None, engine_root=None) -> "dict | None":
     """Register the payload's thread; return the hook's stdout object, or None when nothing applies.
 
@@ -360,11 +460,10 @@ def run(payload, peers_file=None, registry_dir=None, engine_root=None) -> "dict 
     model_status = verify_startup_model(payload)
     pointer = worker_pointer()
     sid = payload.get("session_id")
-    child = (pointer or payload.get("agent_id") or payload.get("agent_transcript_path")
-             or payload.get("parent_session_id") or os.environ.get("COORDINATOR_PARENT_SESSION_ID")
-             or os.environ.get("COORDINATOR_AGENT_ROLE") in _WORKER_ROLES or _retained_worker(sid, registry_dir))
+    child = _is_child(payload, registry_dir, pointer)
     out = None
     if not child:
+        _publish_session_record(sid)
         binding = allocate_engine_address(payload, engine_root) if engine_root else None
         if not _worker_binding(binding, sid):
             out = _register(payload, peers_file, registry_dir, binding=binding)
@@ -375,7 +474,22 @@ def run(payload, peers_file=None, registry_dir=None, engine_root=None) -> "dict 
     return out
 
 
-def _register(payload, peers_file=None, registry_dir=None, *, binding=None):
+def bind_thread(payload, holder, engine_root=None, peers_file=None, registry_dir=None) -> "dict | None":
+    """Register a root thread at launch with an explicit holder; the model check is the SessionStart hook's.
+
+    Applies run()'s child and worker exclusion; engine_root defaults to the registry's engine."""
+    if engine_root is None:
+        engine_root, _ = resolve_engine_root(None)
+    if _is_child(payload, registry_dir, worker_pointer()):
+        return None
+    sid = payload.get("session_id")
+    binding = allocate_engine_address(payload, engine_root) if engine_root else None
+    if _worker_binding(binding, sid):
+        return None
+    return _register(payload, peers_file, registry_dir, binding=binding, holder=holder)
+
+
+def _register(payload, peers_file=None, registry_dir=None, *, binding=None, holder=None) -> "dict | None":
     """Register the payload's thread; return the hook's stdout object, or None when nothing applies."""
     thread = payload.get("session_id")
     if not isinstance(thread, str) or not thread.strip():
@@ -397,7 +511,8 @@ def _register(payload, peers_file=None, registry_dir=None, *, binding=None):
         chosen.append(address['name'])
         return chosen[0]
 
-    status = register_peer(peers_file, pick, VENDOR, thread, address=address, holder=codex_holder())
+    status = register_peer(peers_file, pick, VENDOR, thread, address=address,
+                           holder=holder if holder is not None else recorded_holder(thread))
     if (isinstance(binding, dict) and binding.get("role") == "em"
             and binding.get("session_id") == thread and binding.get("name") == chosen[0]):
         try:
@@ -429,7 +544,9 @@ def recover_bound_peer(thread: str, caller_pid: int) -> None:
     if not address:
         return
     pid = row["pid"]
-    holder = codex_holder(pid)
+    server = _session_server()
+    record = server.read_record(thread) if server else None
+    holder = codex_holder(record["host_pid"] if record else pid)
     if not holder.get("codexProcStart"):
         return
     try:
@@ -457,9 +574,13 @@ def main() -> int:
         payload = json.load(sys.stdin)
         argv = sys.argv[1:]
         root = argv[argv.index("--engine-root") + 1] if "--engine-root" in argv[:-1] else None
+        root, root_error = resolve_engine_root(root)
         if not isinstance(payload, dict):
             raise ValueError("hook payload must be an object")
         out = run(payload, engine_root=root)
+        if root_error:
+            note = f"{HOOK}: engine root unresolved: {root_error}"
+            out = {**(out or {}), "systemMessage": "\n".join(filter(None, [(out or {}).get("systemMessage"), note]))}
         if out:
             print(json.dumps(out))
     except StartupModelError as exc:

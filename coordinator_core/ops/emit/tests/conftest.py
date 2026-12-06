@@ -42,6 +42,6 @@ def requires_vendor_pin() -> None:
     if not _vendor_pin_present():
         pytest.skip(
             "Vendored cockpit-contract pin not installed — "
-            "run python bin/claude-klabauter-revendor-cockpit-contract.py to populate "
+            "run python bin/agent-klabauter-revendor-cockpit-contract.py to populate "
             "coordinator_core/ops/emit/_vendor/ and unblock emit-dependent tests."
         )

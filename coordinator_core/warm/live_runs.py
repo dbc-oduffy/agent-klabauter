@@ -102,10 +102,15 @@ def _owner_live(session_id: object, memo: Optional[dict] = None) -> bool:
         return False
     if memo is not None and session_id in memo:
         return memo[session_id]
+    from coordinator_core.session import external_registry
     from coordinator_core.session.liveness import session_live
 
     try:
-        live = bool(session_live(session_id))
+        gone = bool(external_registry.host_gone(session_id))
+    except Exception:
+        gone = False
+    try:
+        live = False if gone else bool(session_live(session_id))
     except Exception:
         live = False
     if memo is not None:

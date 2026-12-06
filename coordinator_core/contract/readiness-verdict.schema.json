@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://claude-klabauter/coordinator_core/contract/readiness-verdict.schema.json",
+  "$id": "https://agent-klabauter/coordinator_core/contract/readiness-verdict.schema.json",
   "title": "plan.readiness_verdict reply",
   "description": "Reply of the plan.readiness_verdict op: the prep gate computed in-process plus the mechanical readiness verdict. verdict 'ready' with empty mechanical_repairs means no prep-gate or readiness agent is owed. Spec: coordinator_core/contract/readiness-verdict-producer-contract.md.",
   "type": "object",

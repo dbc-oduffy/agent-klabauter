@@ -90,7 +90,7 @@ below can no longer walk it back.
 
 Spec backlink: coordinator-content-repo
   docs/plans/2026-07-30-boot-doctrine-cut-and-refill-gate.md § C12, AC14.
-  claude-klabauter ``state/tasks/2026-08-21-memory-cap-hard-deny-and-count-cap.md``,
+  agent-klabauter ``state/tasks/2026-08-21-memory-cap-hard-deny-and-count-cap.md``,
   ``docs/decisions/DR-345-memory-cap-is-hard-deny-with-a-file-count-cap.md``.
 Sibling guards this module's idiom is copied from (coordinator-content-repo repo, no
   ``.sh``/``.py`` reference hook of its own — C12 is a net-new guard, not a

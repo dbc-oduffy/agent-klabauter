@@ -131,7 +131,7 @@ KNOWN_UNCONVERTED_SITES: frozenset[str] = frozenset(
         "coordinator/bin/tests/test_claude_machine_local.py::_cli_get",
         "coordinator/bin/workday-start-step0.py::_slug_self_heal",
         "coordinator/lib/resolve-coordinator-clone.py::_registry_content_root",
-        "coordinator_core/_claude_klabauter_root.py::_machine_local_get",
+        "coordinator_core/_agent_klabauter_root.py::_machine_local_get",
         "coordinator_core/engine_root.py::coordinator_engine_root",
         "coordinator_core/ops/gen_claude_author_shim.py::main",
         "coordinator_core/ops/repo_bootstrap.py::_machine_local_registry_get",
@@ -139,7 +139,7 @@ KNOWN_UNCONVERTED_SITES: frozenset[str] = frozenset(
 )
 # Keys are `path::enclosing.scope` (see `_site_keys`), not line numbers: the
 # prose below cites line numbers from the census it narrates and is history, not
-# the inventory. `gen-claude-klabauter-live-root-pointer.py` is gone from the tree.
+# the inventory. `gen-agent-klabauter-live-root-pointer.py` is gone from the tree.
 # Burn-down inventory (33 sites, 2026-08-20 census -- 13 carried forward from
 # the 2026-08-16 census below, minus 2 that dropped out (see "2026-08-20 C3
 # WIDENING -- DROPPED ROWS" at the end of this comment), plus 20 newly-visible
@@ -307,7 +307,7 @@ KNOWN_UNCONVERTED_SITES: frozenset[str] = frozenset(
 # target) carries a repo-root `.coordinator-dev-repo` marker with
 # `slug: coordinator-content-repo`, so the CLI's rung-2 autodiscovery is a real,
 # load-bearing path for this exact key on a real machine -- the
-# `REPO_DOE_CLAUDE` env rung each site already preserved does not cover it.
+# `REPO_CONTENT_ROOT` env rung each site already preserved does not cover it.
 # the pointer generator's own module
 # docstring negative-spec ("does NOT reimplement the machine-local
 # registry.toml/registry.local.toml parser -- shells out to the
@@ -320,7 +320,7 @@ KNOWN_UNCONVERTED_SITES: frozenset[str] = frozenset(
 # (immediately follows a `machine-local set` of the same key in the same
 # call, so `registry.local.toml` -- the one rung `registry_get` reaches --
 # is guaranteed fresh; no autodiscovery case exists to lose) and
-# `bin/claude-klabauter-doctor-probe.py`'s two `repos.claude_klabauter` sites (rung-2
+# `bin/agent-klabauter-doctor-probe.py`'s two `repos.agent_klabauter` sites (rung-2
 # registry read backed by the probe's own rung-3 git-root autodiscovery from
 # its own `bin/` location, and its registry-key probe's whole documented
 # purpose is checking explicit-registration state, not resolvability, per
@@ -333,7 +333,7 @@ KNOWN_UNCONVERTED_SITES: frozenset[str] = frozenset(
 #
 # 2026-08-20 C3 WIDENING -- DROPPED ROWS (code churn, not this dispatch's
 # doing -- landed by `9245fd0d5`-adjacent and `b12a51e75` ("C14: port
-# claude_klabauter_root fixture and replace machine-local CLI calls") between the
+# agent_klabauter_root fixture and replace machine-local CLI calls") between the
 # 2026-08-16 census and this one):
 #
 # `coordinator_core/ops/check_machine_local_regeneratability.py:277`
@@ -399,7 +399,7 @@ KNOWN_UNCONVERTED_SITES: frozenset[str] = frozenset(
 # `coordinator/bin/coordinator-doc-new.py:481`, `:523`,
 # `coordinator/bin/coordinator-lesson-add.py:109`,
 # `coordinator/bin/fan-out-dispatch.py:360`,
-# `coordinator/bin/gen-claude-klabauter-live-root-pointer.py:139`,
+# `coordinator/bin/gen-agent-klabauter-live-root-pointer.py:139`,
 # `coordinator/bin/lib/cc_invoke.py:396`,
 # `coordinator/bin/lib/cli_shared.py:100`, `:148`,
 # `coordinator/bin/tests/test_claude_machine_local.py:110`,

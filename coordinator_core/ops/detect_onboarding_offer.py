@@ -39,7 +39,7 @@ logic.
 Exit codes (main(), advisory-only, never blocks):
     0 -- always. This is a best-effort/advisory probe (mirrors the bash oracle's
          own "Callers MUST NOT infer meaning from exit code" contract) -- a
-         claude-klabauter import/transport failure at the TRAMPOLINE layer degrades to a
+         agent-klabauter import/transport failure at the TRAMPOLINE layer degrades to a
          loud stderr message + exit 0 (see the .sh trampoline), never a nonzero
          exit from this module. There is no business-failure state to encode.
 
@@ -160,19 +160,19 @@ def detect_onboarding_offer(repo_root: str, plugin_root: str) -> str:
     # plugin co-located with the repo being checked?" (plugin path inside
     # repo/plugins/), not "is the repo's git root the claude-home dir?".
     #
-    # coordinator_currency.py lives in claude-klabauter's own coordinator/lib/ (it
+    # coordinator_currency.py lives in agent-klabauter's own coordinator/lib/ (it
     # migrated out of the DoE plugin_root tree during the executable-surface
-    # relocation), not under plugin_root -- resolve it off the claude-klabauter root
+    # relocation), not under plugin_root -- resolve it off the agent-klabauter root
     # via the canonical resolver, never plugin_root, so this branch stays
     # reachable instead of silently always missing the file and returning ""
     # regardless of actual drift.
     try:
-        claude_klabauter_root = coordinator_engine_root()
+        agent_klabauter_root = coordinator_engine_root()
     except RuntimeError as exc:
         print(f"skip: detect_onboarding_offer: coordinator_engine_root(): {exc}", file=sys.stderr)
-        claude_klabauter_root = ""
+        agent_klabauter_root = ""
 
-    currency_lib = os.path.join(claude_klabauter_root, "coordinator", "lib", "coordinator_currency.py") if claude_klabauter_root else ""
+    currency_lib = os.path.join(agent_klabauter_root, "coordinator", "lib", "coordinator_currency.py") if agent_klabauter_root else ""
     if currency_lib and os.path.isfile(currency_lib):
         repo_norm = _strip_one_trailing_slash(repo_root).replace(os.sep, "/")
         plugin_norm = _strip_one_trailing_slash(plugin_root).replace(os.sep, "/")

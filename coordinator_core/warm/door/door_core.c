@@ -813,6 +813,24 @@ int door_basename_is_install_class(const char *basename) {
     return 0;
 }
 
+/* Entrypoints declared short-running -- see door_core.h. Keep this name and spelling exact; the
+ * parity test parses it textually. */
+static const char *const door_short_running_basenames[] = {
+    "coordinator-ceremony-hook",
+    "coordinator-invoke",
+};
+
+#define DOOR_SHORT_RUNNING_BASENAMES_COUNT \
+    (sizeof(door_short_running_basenames) / sizeof(door_short_running_basenames[0]))
+
+int door_basename_is_short_running(const char *basename) {
+    if (basename == NULL) return 0;
+    for (size_t i = 0; i < DOOR_SHORT_RUNNING_BASENAMES_COUNT; i++) {
+        if (strcmp(basename, door_short_running_basenames[i]) == 0) return 1;
+    }
+    return 0;
+}
+
 /* Replay-safe `<basename> <subcommand>` table -- see door_core.h. Keep this
  * name and spelling exact; the parity test parses it textually. */
 static const char *const door_replay_safe_invocations[] = {
@@ -981,43 +999,204 @@ done:
     return ok;
 }
 
-int build_hook_pass_loudly_envelope(buf_t *out, const char *reason, const char *event_name) {
-    int ok = 1;
-    ok &= buf_append_cstr(out, "{\"systemMessage\":\"coordinator: guard did not run (");
-    ok &= buf_append_json_escaped(out, reason, strlen(reason));
-    ok &= buf_append_cstr(out, ")\",\"suppressOutput\":false");
-    if (event_name && *event_name && strcmp(event_name, "SessionEnd") != 0) {
-        ok &= buf_append_cstr(out, ",\"hookSpecificOutput\":{\"hookEventName\":\"");
-        ok &= buf_append_json_escaped(out, event_name, strlen(event_name));
-        ok &= buf_append_cstr(out, "\",\"additionalContext\":\"A coordinator guard for ");
-        ok &= buf_append_json_escaped(out, event_name, strlen(event_name));
-        ok &= buf_append_cstr(out, " could not be evaluated (");
-        ok &= buf_append_json_escaped(out, reason, strlen(reason));
-        ok &= buf_append_cstr(out, "). It did not pass -- it did not run.\"}");
+int door_hook_event_continues(const char *event_name) {
+    return event_name && (strcmp(event_name, "Stop") == 0 || strcmp(event_name, "SubagentStop") == 0);
+}
+
+static int event_takes_context(const char *event_name) {
+    return event_name && *event_name && strcmp(event_name, "SessionEnd") != 0 &&
+           !door_hook_event_continues(event_name);
+}
+
+static int ci_contains(const char *hay, const char *needle) {
+    size_t n = strlen(needle);
+    for (; *hay; hay++) {
+        size_t i = 0;
+        while (i < n && hay[i]) {
+            char a = hay[i], b = needle[i];
+            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+            if (a != b) break;
+            i++;
+        }
+        if (i == n) return 1;
     }
-    ok &= buf_append_cstr(out, "}\n");
+    return 0;
+}
+
+int door_hook_failure_kind(const char *detail) {
+    if (!detail || !*detail) return DOOR_FAIL_OTHER;
+    if (ci_contains(detail, "routing key") || ci_contains(detail, "_origin_worktree") ||
+        ci_contains(detail, "not a git")) return DOOR_FAIL_NOT_GIT;
+    if (strncmp(detail, "server error", 12) == 0) return DOOR_FAIL_OTHER;
+    if (strstr(detail, "no cold entrypoint")) return DOOR_FAIL_NOT_FOUND;
+    if (strstr(detail, "in time") || strstr(detail, "no response within") ||
+        strstr(detail, "within the hook deadline")) return DOOR_FAIL_TIMEOUT;
+    if (strstr(detail, "could not be started") || strstr(detail, "no verdict") ||
+        strstr(detail, "connection closed") || strstr(detail, "not a well-formed")) return DOOR_FAIL_BROKEN;
+    return DOOR_FAIL_OTHER;
+}
+
+const char *door_hook_failure_kind_name(int kind) {
+    switch (kind) {
+    case DOOR_FAIL_NOT_GIT: return "not_git";
+    case DOOR_FAIL_NOT_FOUND: return "not_found";
+    case DOOR_FAIL_BROKEN: return "broken";
+    case DOOR_FAIL_TIMEOUT: return "timeout";
+    default: return "error";
+    }
+}
+
+void door_hook_session_token(const char *payload, size_t len, char *dst, size_t cap) {
+    buf_t sid;
+    size_t w = 0;
+    if (cap == 0) return;
+    dst[0] = '\0';
+    if (!payload || !buf_init(&sid, 64)) return;
+    if (door_json_top_string(payload, len, "session_id", &sid)) {
+        for (size_t i = 0; i < sid.len && sid.data[i] && w + 1 < cap; i++) {
+            char c = sid.data[i];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
+                dst[w++] = c;
+        }
+        dst[w] = '\0';
+    }
+    free(sid.data);
+}
+
+int door_hook_failure_repeats(const char *tail, size_t len, const char *session, int kind,
+                              int logged_by_this_run) {
+    char want_session[96], want_kind[48];
+    if (!tail || !session || !*session) return 0;
+    if (snprintf(want_session, sizeof want_session, " session=%s ", session) >= (int)sizeof want_session) return 0;
+    snprintf(want_kind, sizeof want_kind, " kind=%s ", door_hook_failure_kind_name(kind));
+    int count = 0;
+    size_t i = 0;
+    while (i < len) {
+        const char *nl = (const char *)memchr(tail + i, '\n', len - i);
+        size_t end = nl ? (size_t)(nl - tail) : len;
+        size_t n = end - i;
+        char *line = (char *)malloc(n + 1);
+        if (!line) return 0;
+        memcpy(line, tail + i, n);
+        line[n] = '\0';
+        if (strstr(line, want_session) && strstr(line, want_kind)) count++;
+        free(line);
+        i = end + 1;
+    }
+    return count > logged_by_this_run;
+}
+
+size_t door_log_oneline(char *dst, size_t cap, const char *src) {
+    size_t w = 0;
+    if (cap == 0) return 0;
+    for (; src && *src && w + 2 < cap; src++) {
+        if (*src == '\n' || *src == '\r') {
+            dst[w++] = '\\';
+            dst[w++] = *src == '\n' ? 'n' : 'r';
+        } else {
+            dst[w++] = *src;
+        }
+    }
+    dst[w] = '\0';
+    return w;
+}
+
+static const char *failure_short_cause(int kind) {
+    switch (kind) {
+    case DOOR_FAIL_NOT_GIT: return "this folder is not a git project";
+    case DOOR_FAIL_NOT_FOUND: return "the engine was not found";
+    case DOOR_FAIL_BROKEN: return "the engine is broken or too old";
+    case DOOR_FAIL_TIMEOUT: return "the engine did not answer in time";
+    default: return "the engine reported an error";
+    }
+}
+
+/* The reader-facing message: what did not run, why, whether work is affected, what to do. */
+static int build_failure_text(buf_t *t, int kind, int allowed, const door_fail_note_t *note) {
+    const char *where = note && note->where && *note->where ? note->where : NULL;
+    const char *log = note && note->log_path && *note->log_path ? note->log_path : NULL;
+    int ok = 1;
+    if (note && note->repeat) {
+        ok &= buf_append_cstr(t, allowed ? "coordinator: guard not evaluated again, command allowed ("
+                                         : "coordinator: guard did not run again (");
+        ok &= buf_append_cstr(t, failure_short_cause(kind));
+        ok &= buf_append_cstr(t, ")");
+        if (log) {
+            ok &= buf_append_cstr(t, "; details in ");
+            ok &= buf_append_cstr(t, log);
+        }
+        ok &= buf_append_cstr(t, ".");
+        return ok;
+    }
+    ok &= buf_append_cstr(t, allowed ? "coordinator: guard not evaluated, command allowed. "
+                                     : "coordinator: guard did not run. ");
+    switch (kind) {
+    case DOOR_FAIL_NOT_GIT:
+        ok &= buf_append_cstr(t, "This folder is not a git project, so the coordinator has nothing to check here. "
+                                 "Your work is not affected. Open a git project (or run git init) to turn the guards back on.");
+        break;
+    case DOOR_FAIL_NOT_FOUND:
+        ok &= buf_append_cstr(t, "The coordinator engine was not found");
+        if (where) { ok &= buf_append_cstr(t, " (looked in "); ok &= buf_append_cstr(t, where); ok &= buf_append_cstr(t, ")"); }
+        ok &= buf_append_cstr(t, ". Your work is not affected. Reinstall or update the coordinator plugin.");
+        break;
+    case DOOR_FAIL_BROKEN:
+        ok &= buf_append_cstr(t, "The coordinator engine was found");
+        if (where) { ok &= buf_append_cstr(t, " (in "); ok &= buf_append_cstr(t, where); ok &= buf_append_cstr(t, ")"); }
+        ok &= buf_append_cstr(t, " but would not run; it may be broken or too old. "
+                                 "Your work is not affected. Update or reinstall the coordinator plugin.");
+        break;
+    case DOOR_FAIL_TIMEOUT:
+        ok &= buf_append_cstr(t, "The coordinator engine did not answer in time; it may be busy or stuck. "
+                                 "Your work is not affected. Retry; if it keeps happening, restart the session.");
+        break;
+    default:
+        ok &= buf_append_cstr(t, "The coordinator engine reported an error. Your work is not affected.");
+        break;
+    }
+    if (log) {
+        ok &= buf_append_cstr(t, " Details: ");
+        ok &= buf_append_cstr(t, log);
+        ok &= buf_append_cstr(t, ".");
+    }
     return ok;
 }
 
-int build_hook_engine_failure_allow_envelope(buf_t *out, const char *detail, const char *event_name) {
+/* invariant: the systemMessage never carries `detail`; the context keeps it except for the
+ * not-a-git cause, whose raw text is routing-key jargon. Stop and SubagentStop get no context. */
+static int build_failure_envelope(buf_t *out, const char *detail, const char *event_name,
+                                  const door_fail_note_t *note, int allowed) {
     buf_t text;
     if (!buf_init(&text, 512)) return 0;
-    int ok = buf_append_cstr(&text, "coordinator: engine failed (");
-    ok &= buf_append_cstr(&text, (detail && *detail) ? detail : "no detail");
-    ok &= buf_append_cstr(&text, "); guard not evaluated, command allowed.");
+    int kind = door_hook_failure_kind(detail);
+    int ok = build_failure_text(&text, kind, allowed, note);
     ok &= buf_append_cstr(out, "{\"systemMessage\":\"");
     ok &= buf_append_json_escaped(out, text.data, text.len);
     ok &= buf_append_cstr(out, "\",\"suppressOutput\":false");
-    if (event_name && *event_name && strcmp(event_name, "SessionEnd") != 0) {
+    if (event_takes_context(event_name)) {
         ok &= buf_append_cstr(out, ",\"hookSpecificOutput\":{\"hookEventName\":\"");
         ok &= buf_append_json_escaped(out, event_name, strlen(event_name));
         ok &= buf_append_cstr(out, "\",\"additionalContext\":\"");
         ok &= buf_append_json_escaped(out, text.data, text.len);
+        if (kind != DOOR_FAIL_NOT_GIT && !(note && note->repeat) && detail && *detail) {
+            ok &= buf_append_json_escaped(out, " Detail: ", 9);
+            ok &= buf_append_json_escaped(out, detail, strlen(detail));
+        }
         ok &= buf_append_cstr(out, "\"}");
     }
     ok &= buf_append_cstr(out, "}\n");
     free(text.data);
     return ok;
+}
+
+int build_hook_pass_loudly_envelope(buf_t *out, const char *reason, const char *event_name,
+                                    const door_fail_note_t *note) {
+    return build_failure_envelope(out, reason, event_name, note, 0);
+}
+
+int build_hook_engine_failure_allow_envelope(buf_t *out, const char *detail, const char *event_name,
+                                             const door_fail_note_t *note) {
+    return build_failure_envelope(out, (detail && *detail) ? detail : "no detail", event_name, note, 1);
 }
 
 void door_format_server_error_detail(char *dst, size_t cap, long code, const buf_t *message) {
@@ -1199,7 +1378,7 @@ int build_hook_spooled_envelope(buf_t *out, const char *spool_id, const char *ev
     ok &= buf_append_cstr(out, "{\"systemMessage\":\"coordinator: ");
     ok &= buf_append_json_escaped(out, text, strlen(text));
     ok &= buf_append_cstr(out, "\",\"suppressOutput\":false");
-    if (event_name && *event_name && strcmp(event_name, "SessionEnd") != 0) {
+    if (event_takes_context(event_name)) {
         ok &= buf_append_cstr(out, ",\"hookSpecificOutput\":{\"hookEventName\":\"");
         ok &= buf_append_json_escaped(out, event_name, strlen(event_name));
         ok &= buf_append_cstr(out, "\",\"additionalContext\":\"coordinator: ");
@@ -1230,15 +1409,13 @@ int is_provably_undispatched(long code) {
            code == JSONRPC_SETTINGS_HOME_MISMATCH;
 }
 
+int door_relays_server_error(long code) {
+    return code == JSONRPC_WARM_DISPATCH_INDETERMINATE ||
+           code == JSONRPC_POOL_NOT_STARTED;
+}
+
 int build_indeterminate_envelope(buf_t *out, const char *detail) {
-    static const char *PREFIX =
-        "warm dispatch indeterminate: door delivered this request to the "
-        "warm engine and did not get back a response it could prove was "
-        "safe to re-run. The op may have COMPLETED. Reconcile against "
-        "real state before re-running; the door will not re-execute a "
-        "delivered request. To tell whether it landed: for a commit, run "
-        "`git log -1 -- <path>` and `git status` and look for your commit; "
-        "for any other op, call warm.request_status. (";
+    static const char *PREFIX = DOOR_INDETERMINATE_PREFIX;
     int ok = 1;
     ok &= buf_append_cstr(out,
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32004,\"message\":\"");
@@ -1765,17 +1942,59 @@ static int pc_key_is(const buf_t *key, const char *name) {
 #define PC_STATE_DIR_ENV "COORDINATOR_RAG_STATE_DIR"
 #define PC_STATE_DIR_POINTER "rag-state-dir"
 
+#define PC_SETTINGS_DIR ".agent-coordinator-settings"
+#define PC_LEGACY_SETTINGS_DIR ".coordinator-claude-settings"
+
+static int pc_dir_exists(const char *base, const char *name) {
+    char p[1024];
+    struct stat st;
+    int n = snprintf(p, sizeof p, "%s/%s", base, name);
+    return n > 0 && (size_t)n < sizeof p && stat(p, &st) == 0;
+}
+
+/* Lexical equality ignoring trailing separators; on Windows also case and
+ * the separator kind. */
+static int pc_path_equal(const char *a, const char *b) {
+    size_t la = strlen(a), lb = strlen(b);
+    while (la > 1 && (a[la - 1] == '/' || a[la - 1] == '\\')) la--;
+    while (lb > 1 && (b[lb - 1] == '/' || b[lb - 1] == '\\')) lb--;
+    if (la != lb) return 0;
+    for (size_t i = 0; i < la; i++) {
+        char x = a[i], y = b[i];
+#ifdef _WIN32
+        if (x == '\\') x = '/';
+        if (y == '\\') y = '/';
+        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+#endif
+        if (x != y) return 0;
+    }
+    return 1;
+}
+
+/* Same rule as `coordinator_core._settings_home.settings_home`; no memo. */
 static int pc_settings_home(char *dst, size_t cap) {
+    const char *base = getenv("CLAUDE_HOME");
+    if (!base || !base[0]) base = getenv("USERPROFILE");
+    if (!base || !base[0]) base = getenv("HOME");
     const char *sh = getenv("COORDINATOR_SETTINGS_HOME");
     int n;
     if (sh && sh[0]) {
+        if (base && base[0] && pc_dir_exists(base, PC_SETTINGS_DIR)) {
+            char legacy[1024];
+            int ln = snprintf(legacy, sizeof legacy, "%s/%s", base, PC_LEGACY_SETTINGS_DIR);
+            if (ln > 0 && (size_t)ln < sizeof legacy && pc_path_equal(sh, legacy)) {
+                n = snprintf(dst, cap, "%s/%s", base, PC_SETTINGS_DIR);
+                return n > 0 && (size_t)n < cap;
+            }
+        }
         n = snprintf(dst, cap, "%s", sh);
     } else {
-        const char *home = getenv("CLAUDE_HOME");
-        if (!home || !home[0]) home = getenv("USERPROFILE");
-        if (!home || !home[0]) home = getenv("HOME");
-        if (!home || !home[0]) return 0;
-        n = snprintf(dst, cap, "%s/.coordinator-claude-settings", home);
+        if (!base || !base[0]) return 0;
+        const char *name = PC_SETTINGS_DIR;
+        if (!pc_dir_exists(base, PC_SETTINGS_DIR) && pc_dir_exists(base, PC_LEGACY_SETTINGS_DIR))
+            name = PC_LEGACY_SETTINGS_DIR;
+        n = snprintf(dst, cap, "%s/%s", base, name);
     }
     return n > 0 && (size_t)n < cap;
 }
@@ -2705,9 +2924,13 @@ out:
     return r;
 }
 
+int door_hook_op_is_submit(const char *op) {
+    return op && (strcmp(op, DOOR_HOOK_OP_SUBMIT_ASK) == 0 ||
+                  strcmp(op, DOOR_HOOK_OP_SUBMIT_BUG_BLITZ) == 0);
+}
+
 int door_hook_first_read_ms(const char *op) {
-    return (op && strcmp(op, "hooks.submit_engine_ask") == 0) ? DOOR_HOOK_LIVE_READ_MS
-                                                              : DOOR_HOOK_PROBE_MS;
+    return door_hook_op_is_submit(op) ? DOOR_HOOK_LIVE_READ_MS : DOOR_HOOK_PROBE_MS;
 }
 
 int door_hook_read_plan(const char *op, int peer_open, int engine_alive) {

@@ -18,8 +18,9 @@ Rows rank by the plan's sizing `estimate.tshirt`, XXL first, `?` (unreadable) la
 md output, one bullet per row: `- [TSHIRT] TITLE -- SUMMARY (PATH @ SHA)`.
 --preview-chars N (default 0, off) appends the first N chars of the plan.
 
-Cost: four git spawns (two rev-list, diff --raw, one cat-file --batch) however many commits
-or plans the window holds; stdlib only. Exit: 0 listed (an empty window lists
+Cost: two rev-list, one diff --raw, one cat-file --batch over plan bodies and one over sizing
+objects, however many commits or plans the window holds, every spawn through
+`coordinator_core.git.run`. Exit: 0 listed (an empty window lists
 nothing), 1 ROOT is not a git work tree or git failed, 2 bad arguments.
 """
 
@@ -28,8 +29,8 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
-import subprocess
 import sys
 
 PLANS_DIR = "docs/plans"
@@ -43,8 +44,8 @@ SUMMARY_CAP = 200
 _KEY_LINE = re.compile(r"^([A-Za-z_][\w-]*):[ \t]*(.*?)\s*$")
 _TSHIRT_LINE = re.compile(r"^[ \t]+tshirt:[ \t]*([A-Za-z]+)")
 
-
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_BIN_DIR = os.path.dirname(os.path.abspath(__file__))
+_AGENT_KLABAUTER_ROOT = os.path.abspath(os.path.join(_BIN_DIR, "..", ".."))
 
 
 def _scalar(raw: str) -> str:
@@ -117,41 +118,44 @@ class GitError(RuntimeError):
 
 
 def _run(root: str, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", root, *args], capture_output=True, text=True,
-        encoding="utf-8", errors="replace", creationflags=_NO_WINDOW,
-    )
+    if _AGENT_KLABAUTER_ROOT not in sys.path:
+        sys.path.insert(0, _AGENT_KLABAUTER_ROOT)
+    from coordinator_core.git.run import run_git
+
+    proc = run_git(["-C", root, *args])
     if proc.returncode != 0:
         raise GitError(proc.stderr.strip() or f"git {args[0]} exited {proc.returncode}")
     return proc.stdout
 
 
-class Objects:
-    """One `git cat-file --batch` process answering `<rev>:<path>` / blob-id lookups."""
+def _batch(root: str, specs: list[str]) -> dict:
+    """`{spec: text | None}` for every object the `specs` name, one `git cat-file --batch` spawn;
+    None when the spec names no object. Two spawns per window at most (plan bodies, sizing objects)."""
+    if not specs:
+        return {}
+    if _AGENT_KLABAUTER_ROOT not in sys.path:
+        sys.path.insert(0, _AGENT_KLABAUTER_ROOT)
+    from coordinator_core.git.run import run_git
 
-    def __init__(self, root: str) -> None:
-        self._p = subprocess.Popen(
-            ["git", "-C", root, "cat-file", "--batch"], stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=False, creationflags=_NO_WINDOW,
-        )
-        assert self._p.stdin is not None and self._p.stdout is not None
-        self._in = self._p.stdin
-        self._out = self._p.stdout
-
-    def get(self, spec: str) -> str | None:
-        """Text of the object `spec` names, or None when it does not exist."""
-        self._in.write(spec.encode("utf-8") + b"\n")
-        self._in.flush()
-        header = self._out.readline().split()
+    payload = "".join(spec + "\n" for spec in specs).encode("utf-8")
+    done = run_git(["-C", root, "cat-file", "--batch"], input=payload)
+    out = done.stdout_bytes
+    texts: dict = {}
+    pos = 0
+    for spec in specs:
+        nl = out.find(b"\n", pos)
+        if nl == -1:
+            texts[spec] = None
+            continue
+        header = out[pos:nl].split()
+        pos = nl + 1
         if len(header) != 3:
-            return None
+            texts[spec] = None
+            continue
         size = int(header[2])
-        body = self._out.read(size + 1)[:size]
-        return body.decode("utf-8", errors="replace")
-
-    def close(self) -> None:
-        self._in.close()
-        self._p.wait()
+        texts[spec] = out[pos : pos + size].decode("utf-8", errors="replace")
+        pos += size + 1
+    return texts
 
 
 def window_edges(root: str, since: str, until: str) -> tuple[str, str] | None:
@@ -181,10 +185,7 @@ def changed_plans(root: str, base: str, newest: str) -> list[tuple[str, str, str
     return rows
 
 
-def _terminal_blob(objs: Objects, spec: str) -> bool:
-    if set(spec) <= {"0"}:
-        return False
-    text = objs.get(spec)
+def _terminal_text(text: "str | None") -> bool:
     return text is not None and status_of(text) in TERMINAL_STATUSES
 
 
@@ -194,31 +195,39 @@ def build_rows(root: str, since: str, until: str, preview_chars: int = 0) -> lis
     if edges is None:
         return []
     base, newest = edges
+    changed = changed_plans(root, base, newest)
+    if not changed:
+        return []
+    texts = _batch(root, [blob for _p, old, new in changed for blob in (new, old)])
     rows = []
-    objs = Objects(root)
-    try:
-        for path, old_blob, new_blob in changed_plans(root, base, newest):
-            if not _terminal_blob(objs, new_blob) or _terminal_blob(objs, old_blob):
-                continue
-            text = objs.get(new_blob) or ""
-            fm = parse_frontmatter(text)
-            sizing = fm.get("sizing_object", "")
-            sizing_text = objs.get(f"{newest}:{sizing}") if sizing and sizing != "null" else None
-            title = fm.get("title") or path.rsplit("/", 1)[-1][:-3]
-            summary = fm.get("summary") or problem_line(text) or title
-            row = {
-                "plan_path": path,
-                "title": title,
-                "summary": " ".join(summary.split())[:SUMMARY_CAP],
-                "tshirt": tshirt_of(sizing_text) if sizing_text else "?",
-                "commit": newest[:SHORT_SHA],
-                "status": status_of(text),
-            }
-            if preview_chars > 0:
-                row["preview"] = text[:preview_chars]
-            rows.append(row)
-    finally:
-        objs.close()
+    pending: list[tuple[dict, str]] = []
+    for path, old_blob, new_blob in changed:
+        if not _terminal_text(texts.get(new_blob)) or _terminal_text(texts.get(old_blob)):
+            continue
+        text = texts.get(new_blob) or ""
+        fm = parse_frontmatter(text)
+        sizing = fm.get("sizing_object", "")
+        title = fm.get("title") or path.rsplit("/", 1)[-1][:-3]
+        summary = fm.get("summary") or problem_line(text) or title
+        row = {
+            "plan_path": path,
+            "title": title,
+            "summary": " ".join(summary.split())[:SUMMARY_CAP],
+            "tshirt": "?",
+            "commit": newest[:SHORT_SHA],
+            "status": status_of(text),
+        }
+        if preview_chars > 0:
+            row["preview"] = text[:preview_chars]
+        rows.append(row)
+        if sizing and sizing != "null":
+            pending.append((row, f"{newest}:{sizing}"))
+    if pending:
+        sizing_texts = _batch(root, [spec for _row, spec in pending])
+        for row, spec in pending:
+            sizing_text = sizing_texts.get(spec)
+            if sizing_text:
+                row["tshirt"] = tshirt_of(sizing_text)
     rows.sort(key=lambda r: (-TSHIRT_ORDER.get(r["tshirt"], -1), r["plan_path"]))
     return rows
 

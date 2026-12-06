@@ -116,7 +116,7 @@ def test_session_repo_is_plane_matches_a_registered_plane_root(tmp_path, monkeyp
     monkeypatch.setattr(
         fpf,
         "registry_get",
-        lambda key: str(tmp_path) if key == "repos.claude_klabauter" else None,
+        lambda key: str(tmp_path) if key == "repos.agent_klabauter" else None,
     )
     assert fpf.session_repo_is_plane(str(tmp_path)) is True
     assert fpf.session_repo_is_plane(str(tmp_path / "elsewhere")) is False

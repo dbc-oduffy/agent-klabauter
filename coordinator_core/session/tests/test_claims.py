@@ -17,10 +17,9 @@ Oracle bash functions cited per test class:
   - self_claim            -> cs_self_claim
 
 REGRESSION MATRIX FOCUS (from the bash contract comments):
-  - PLAN-CLASS-ONLY re-entrancy: a same-session re-claim of a PLAN is ACCEPTED
-    (execute-plan + workstream-complete seams), while a same-session re-claim of
-    a HANDOFF or MEMO is REJECTED (T16a/T18c — the claim-lock pid-death
-    false-positive regression net).
+  - Re-entrancy for every class: a same-session re-claim (PLAN, HANDOFF, MEMO,
+    even with a dead transient recorded PID) is held, never taken over; a
+    foreign live holder is still refused.
   - Dead-holder takeover vs live-holder rejection, both keyed on the HOLDER's
     OWN metadata (never the caller's pid/sid).
 
@@ -147,12 +146,14 @@ def _set_me(monkeypatch, sid="me-sid"):
     # self_claim's fast path reads only these two; clear them so claim tests use
     # the COORDINATOR_SESSION_ID tier-1 resolution deterministically.
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
 
 def _clear_all_sid_env(monkeypatch):
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
 
@@ -383,7 +384,7 @@ class TestAtomicDedupAppendLockedBranch:
 
         n = 8
         env = dict(os.environ)
-        for key in ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "COORDINATOR_SESSION_ID"):
+        for key in ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "COORDINATOR_SESSION_ID", "MUSE_SESSION_ID"):
             env.pop(key, None)
         procs = [
             subprocess.Popen(
@@ -677,6 +678,7 @@ class TestClaimArtifact:
         # Original claim recorded when ONLY the platform-native var was set.
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", cloud_native_id)
         _make_claim(repo, "plan", "p-drift", session_id=cloud_native_id)
         _write_session(repo, cloud_native_id, _fresh())
@@ -706,21 +708,55 @@ class TestClaimArtifact:
             _claim_dir(repo, "plan", "p-foreign") / "session_id"
         ).read_text().strip() == "a-different-live-sid"
 
-    def test_handoff_same_session_reclaim_rejected_T16a(self, tmp_path, monkeypatch):
+    def test_handoff_same_session_reclaim_held_live(self, tmp_path, monkeypatch):
         repo = _make_repo(tmp_path)
         _set_me(monkeypatch)
-        # I hold my OWN handoff claim and I am LIVE — but handoff has NO
-        # re-entrant branch, so the live-holder check fires against MYSELF.
         _make_claim(repo, "handoff", "h-me", session_id="me-sid")
         _write_session(repo, "me-sid", _fresh())
-        assert claims.claim_artifact("handoff", "h-me", cwd=str(repo)) is False
+        assert claims.claim_artifact("handoff", "h-me", cwd=str(repo)) is True
 
-    def test_memo_same_session_reclaim_rejected_T18c(self, tmp_path, monkeypatch):
+    def test_memo_same_session_reclaim_held_live(self, tmp_path, monkeypatch):
         repo = _make_repo(tmp_path)
         _set_me(monkeypatch)
         _make_claim(repo, "memo", "m-me", session_id="me-sid")
         _write_session(repo, "me-sid", _fresh())
-        assert claims.claim_artifact("memo", "m-me", cwd=str(repo)) is False
+        assert claims.claim_artifact("memo", "m-me", cwd=str(repo)) is True
+
+    def test_handoff_same_session_reclaim_dead_pid_held_not_taken_over(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-me-dead", session_id="me-sid", pid=999999999)
+        _write_session(repo, "me-sid", _stale(pid="999999999"))
+        assert claims.claim_artifact("handoff", "h-me-dead", cwd=str(repo)) is True
+        assert "taking over" not in capsys.readouterr().err
+        assert (
+            _claim_dir(repo, "handoff", "h-me-dead") / "pid"
+        ).read_text().strip() == "999999999"
+
+    def test_handoff_live_foreign_session_still_refused(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-foreign", session_id="other-sid")
+        _write_session(repo, "other-sid", _fresh())
+        assert claims.claim_artifact("handoff", "h-foreign", cwd=str(repo)) is False
+        assert "concurrent /pickup detected" in capsys.readouterr().err
+
+    def test_handoff_dead_foreign_holder_still_taken_over(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-dead-foreign", session_id="other-sid")
+        _write_session(repo, "other-sid", _stale())
+        assert claims.claim_artifact("handoff", "h-dead-foreign", cwd=str(repo)) is True
+        assert "taking over" in capsys.readouterr().err
+        assert (
+            _claim_dir(repo, "handoff", "h-dead-foreign") / "session_id"
+        ).read_text().strip() == "me-sid"
 
     def test_plan_reentrant_only_when_same_sid_dead_other_takes_over(
         self, tmp_path, monkeypatch
@@ -745,17 +781,63 @@ class TestClaimArtifact:
         # not merely "recorded at claim time". The pre-fix message printed
         # "recorded-at-claim-time PID <n> (not confirmed live)" for this
         # branch too, contradicting the liveness verdict we're inside.
-        # os.getpid() is used as the "held" pid because it is guaranteed
-        # alive for the duration of this test process.
+        # os.getppid() is used as the "held" pid because it is alive for the
+        # duration of this test process and is not this process (a pid-only
+        # claim recorded by os.getpid() reads as the caller's own).
         repo = _make_repo(tmp_path)
         _set_me(monkeypatch)
-        held_pid = str(os.getpid())
+        held_pid = str(os.getppid())
         _make_claim(repo, "handoff", "legacy-x", session_id=None, pid=held_pid)
         assert claims.claim_artifact("handoff", "legacy-x", cwd=str(repo)) is False
         err = capsys.readouterr().err
         assert f"live PID {held_pid}" in err
         assert "not confirmed live" not in err
         assert "confirmed via legacy pid-liveness check" in err
+
+    def test_live_holder_by_recency_only_names_the_recency_basis(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-recency", session_id="other-sid", pid="1")
+        monkeypatch.setattr(claims.liveness, "claim_holder_live", lambda *a, **k: True)
+        monkeypatch.setattr(
+            claims.liveness, "session_verdict", lambda *a, **k: (True, "recency-window-x")
+        )
+        assert claims.claim_artifact("handoff", "h-recency", cwd=str(repo)) is False
+        assert "live by session recency (recency-window-x)" in capsys.readouterr().err
+
+    def test_live_holder_without_recency_basis_is_not_called_recency_live(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-norecency", session_id="other-sid", pid="1")
+        monkeypatch.setattr(claims.liveness, "claim_holder_live", lambda *a, **k: True)
+        monkeypatch.setattr(claims.liveness, "session_verdict", lambda *a, **k: (True, "pid"))
+        assert claims.claim_artifact("handoff", "h-norecency", cwd=str(repo)) is False
+        assert "live by session recency" not in capsys.readouterr().err
+
+    def test_granted_handover_returns_false_silently_only_for_a_granted_live_holder(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        from coordinator_core import pickup_brief
+
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-grant", session_id="other-sid", pid="1")
+        monkeypatch.setattr(claims.liveness, "claim_holder_live", lambda *a, **k: True)
+        monkeypatch.setattr(
+            pickup_brief, "resolve_artifact", lambda *a, **k: {"path": "x", "frontmatter": {}}
+        )
+        grant = {"verdict": "granted", "holder": "other-sid", "holder_live": True, "held_by_self": False}
+        monkeypatch.setattr(pickup_brief, "compute_claim_grant", lambda *a, **k: dict(grant))
+        assert claims.claim_artifact("handoff", "h-grant", cwd=str(repo)) is False
+        assert capsys.readouterr().err == ""
+
+        grant["verdict"] = "refused"
+        assert claims.claim_artifact("handoff", "h-grant", cwd=str(repo)) is False
+        assert capsys.readouterr().err != ""
 
 
 # ---------------------------------------------------------------------------
@@ -2443,7 +2525,7 @@ def _write_successor(repo, basename, predecessor_basename, field="predecessor"):
 class TestReconcileDeadHandoffClaimFrontmatter:
     """The succeeded-baton carve-out (2026-07-30 break-class fix).
 
-    Three claude-klabauter chains were resurrected by the crash-orphan reaper: it unclaimed
+    Three agent-klabauter chains were resurrected by the crash-orphan reaper: it unclaimed
     a predecessor whose successor had already shipped and archived, restoring
     ``status: open`` + ``pickup_ready: true`` AND destroying the predecessor-side
     ``claimed`` evidence DR-242's gate needs, which left the baton permanently
@@ -3625,3 +3707,144 @@ class TestReleaseSideSitesKeepResolveSessionIdPermanently:
             ok = claims.release_artifact("handoff", "some-handoff.md", cwd=str(repo))
         assert ok is True
         assert "claims.release_artifact" in capsys.readouterr().err
+
+
+class TestTakeOverHandoffClaim:
+    """take_over_handoff_claim: grants only over relinquishment evidence or a
+    positive dead basis; every bare not-live read and a pid-only claim refuse."""
+
+    def _basis(self, monkeypatch, live, basis):
+        monkeypatch.setattr(
+            claims.liveness, "session_live_with_basis", lambda sid, cwd=None: (live, basis)
+        )
+
+    def _take(self, repo, justification="PM ordered takeover"):
+        return claims.take_over_handoff_claim("h-1", justification, cwd=str(repo))
+
+    def test_grant_over_host_gone_holder(self, tmp_path, monkeypatch):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        self._basis(monkeypatch, False, "host-gone")
+        assert self._take(repo) is True
+        cdir = _claim_dir(repo, "handoff", "h-1")
+        assert (cdir / "session_id").read_text().strip() == "me-sid"
+        assert (cdir / "taken_from_session_id").read_text().strip() == "other-sid"
+        assert (cdir / "justification").read_text().strip() == "PM ordered takeover"
+        assert (cdir / "takeover_evidence").read_text().strip() == "dead:host-gone"
+
+    def test_grant_over_harness_registry_superseded_holder(self, tmp_path, monkeypatch):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        self._basis(monkeypatch, False, "harness-registry-superseded")
+        assert self._take(repo) is True
+
+    def test_grant_over_relinquished_holder_even_if_live(self, tmp_path, monkeypatch):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        cdir = _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        (cdir / "relinquished.json").write_text(
+            json.dumps({"session_id": "other-sid", "at": core.now_iso()}), encoding="utf-8"
+        )
+        self._basis(monkeypatch, True, "stable-pid")
+        assert self._take(repo) is True
+        assert (cdir / "session_id").read_text().strip() == "me-sid"
+        assert (cdir / "takeover_evidence").read_text().strip() == "marker relinquished.json"
+        assert not (cdir / "relinquished.json").exists()
+
+    @pytest.mark.parametrize("basis", ["recency-window", "unknown", "no-record"])
+    def test_refuse_bare_not_live_verdict(self, tmp_path, monkeypatch, capsys, basis):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        self._basis(monkeypatch, False, basis)
+        assert self._take(repo) is False
+        assert (
+            _claim_dir(repo, "handoff", "h-1") / "session_id"
+        ).read_text().strip() == "other-sid"
+        assert "no positive dead verdict" in capsys.readouterr().err
+
+    def test_refuse_live_holder(self, tmp_path, monkeypatch, capsys):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        _write_session(repo, "other-sid", _fresh())
+        self._basis(monkeypatch, True, "recency-window")
+        assert self._take(repo) is False
+        assert "live session" in capsys.readouterr().err
+        assert (
+            _claim_dir(repo, "handoff", "h-1") / "session_id"
+        ).read_text().strip() == "other-sid"
+
+    def test_refuse_pid_only_claim(self, tmp_path, monkeypatch, capsys):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-1", pid=99999999)
+        self._basis(monkeypatch, False, "host-gone")
+        assert self._take(repo) is False
+        assert "pid-only" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("justification", ["", "   "])
+    def test_refuse_empty_justification(self, tmp_path, monkeypatch, justification):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        self._basis(monkeypatch, False, "host-gone")
+        assert self._take(repo, justification) is False
+        assert (
+            _claim_dir(repo, "handoff", "h-1") / "session_id"
+        ).read_text().strip() == "other-sid"
+
+    def test_refuse_absent_claim(self, tmp_path, monkeypatch, capsys):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        assert self._take(repo) is False
+        assert "no claim" in capsys.readouterr().err
+
+    def test_caller_already_holds_is_noop_true(self, tmp_path, monkeypatch):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        cdir = _make_claim(repo, "handoff", "h-1", session_id="me-sid")
+        self._basis(monkeypatch, False, "recency-window")
+        assert self._take(repo) is True
+        assert not (cdir / "justification").exists()
+
+    def test_racer_mkdir_file_exists_fails_loud(self, tmp_path, monkeypatch, capsys):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        cdir = _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        self._basis(monkeypatch, False, "host-gone")
+
+        def _lose_race(_path):
+            raise FileExistsError
+
+        monkeypatch.setattr(claims.os, "mkdir", _lose_race)
+        assert self._take(repo) is False
+        assert "racer" in capsys.readouterr().err
+        assert not (cdir / "justification").exists()
+
+    def test_read2_ground_vanishing_aborts(self, tmp_path, monkeypatch, capsys):
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "handoff", "h-1", session_id="other-sid")
+        verdicts = iter([(False, "host-gone"), (True, "stable-pid")])
+        monkeypatch.setattr(
+            claims.liveness, "session_live_with_basis", lambda sid, cwd=None: next(verdicts)
+        )
+        assert self._take(repo) is False
+        assert "no longer verifies" in capsys.readouterr().err
+        assert (
+            _claim_dir(repo, "handoff", "h-1") / "session_id"
+        ).read_text().strip() == "other-sid"
+
+    def test_plan_take_over_claim_still_refuses_host_gone_only_holder(
+        self, tmp_path, monkeypatch
+    ):
+        """take_over_claim's own gate is unchanged: a positive dead verdict is
+        not grounds for the plan verb."""
+        repo = _make_repo(tmp_path)
+        _set_me(monkeypatch)
+        _make_claim(repo, "plan", "p-1", session_id="other-sid")
+        self._basis(monkeypatch, False, "host-gone")
+        assert claims.take_over_claim("p-1", "why", cwd=str(repo)) is False

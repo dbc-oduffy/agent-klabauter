@@ -198,7 +198,7 @@ def _clean_bump_env(monkeypatch, tmp_path):
     write-confinement guards it now primarily resolves through), and any
     settings-home write this suite's own fixtures trigger would otherwise
     land in the developer's real `~/.coordinator-claude-settings/
-    claude-klabauter/`. Isolated per-test via `tmp_path`, matching every
+    agent-klabauter/`. Isolated per-test via `tmp_path`, matching every
     other isolation root this fixture builds.
 
     ALSO repoints the SHARED classifier's recognized-temp-root primitives
@@ -1145,7 +1145,7 @@ def test_regression_real_harness_scratchpad_shape_never_bumps(env, monkeypatch):
     scratchpad = (
         real_tmp_stand_in
         / "claude-501"
-        / "-Users-example-operator-X-claude-klabauter"
+        / "-Users-example-operator-X-agent-klabauter"
         / session_id
         / "scratchpad"
     )

@@ -71,7 +71,10 @@ def test_whole_diff_agents_stay_in_the_post_barrier_wave_and_slice_agents_leave_
     assert "overengineering-reviewer" in by["Review wave"]
     assert "overengineering-reviewer" not in by[REVIEW_GROUPS_PHASE]
     assert "coordinator:code-reviewer" in by[REVIEW_GROUPS_PHASE]
-    assert "agentType: 'coordinator:code-reviewer'" not in by["Review wave"]
+    wave = by["Review wave"]
+    code_reviewer_calls = wave.split("agentType: 'coordinator:code-reviewer'")[1:]
+    assert len(code_reviewer_calls) == 1
+    assert "_deliveryNotRunReason = 'rejected: '" in code_reviewer_calls[0]
     assert "Slice: " not in by["Review wave"]
 
 

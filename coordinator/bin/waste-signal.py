@@ -6,7 +6,7 @@ work-vs-question ratio for one live-executed callable.
 Arrival record: state/audits/doe-script-arrivals/W3-C3.yaml
 (docs/plans/2026-09-18-doe-holds-no-scripts.md, chunk W3-C3). Mechanical move from coordinator-content-repo
 coordinator/bin/waste-signal.py (1405 lines). `DR-180`'s "hosted in coordinator/bin/, not
-Claude-klabauter's" line is the plane call this whole plan's PM ruling supersedes (DoE holds no
+Agent-klabauter's" line is the plane call this whole plan's PM ruling supersedes (DoE holds no
 scripts) -- the instrument itself is unchanged; only its host tree moves. The only DoE-relative
 seam this module carried was `_import_test_target_mapper`'s reach into `coordinator_core` across
 a repo boundary via the DoE-side `_engine_root` shim (`coordinator/hooks/scripts/_engine_root.py`);
@@ -631,7 +631,7 @@ def _ensure_engine_on_path() -> None:
     § Path resolution (docs/plans/2026-09-18-doe-holds-no-scripts.md): `coordinator_core` is
     engine class here -- this module's own tree IS the engine root now, so there is no repo
     boundary left to cross. This replaces the DoE version's `_resolve_engine_root_or_raise`,
-    which reached across a repo boundary into claude-klabauter via the DoE-side `_engine_root`
+    which reached across a repo boundary into agent-klabauter via the DoE-side `_engine_root`
     shim (`coordinator/hooks/scripts/_engine_root.py`); that shim is deleted outright, not
     ported, per the engine-class resolution rule every other moved `coordinator/bin/*.py`
     CLI in this plan follows."""

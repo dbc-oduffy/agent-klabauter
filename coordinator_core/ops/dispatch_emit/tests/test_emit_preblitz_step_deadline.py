@@ -3,6 +3,8 @@ a determinate not-started reply naming the step, mints no run, and a re-send pro
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import threading
 import time
 
@@ -35,8 +37,25 @@ def planned(repo, monkeypatch):  # noqa: F811
     (repo / "docs" / "plans").mkdir(parents=True)
     (repo / PLAN_REL).write_text(PLAN, encoding="utf-8", newline="\n")
     (repo / "fixture.txt").write_text("needle\n", encoding="utf-8")
+    shutil.rmtree(repo / ".git")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t.invalid", "-C", str(repo)]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.run([*git, "init", "-q"], check=True, creationflags=flags)
+    subprocess.run([*git, "add", "fixture.txt"], check=True, creationflags=flags)
+    subprocess.run([*git, "commit", "-q", "-m", "fixture"], check=True, creationflags=flags)
     monkeypatch.setattr(ask_compose, "_static_plan_rel", lambda root, sizing: PLAN_REL)
     return repo
+
+
+def _blocking_in_preblitz(release, real):
+    """`_count_lines` that blocks only on the preblitz step's thread; earlier anchor scans run through."""
+
+    def count(*a, **k):
+        if threading.current_thread().name == "preblitz-anchor":
+            release.wait(30)
+        return real(*a, **k)
+
+    return count
 
 
 def _run_dirs(root):
@@ -48,7 +67,7 @@ def _run_dirs(root):
 def test_a_blocked_count_lines_parks_the_emit_not_started_naming_the_step(planned, monkeypatch):
     release = threading.Event()
     real = _anchor_check._count_lines
-    monkeypatch.setattr(_anchor_check, "_count_lines", lambda *a, **k: release.wait(30) or real(*a, **k))
+    monkeypatch.setattr(_anchor_check, "_count_lines", _blocking_in_preblitz(release, real))
     monkeypatch.setattr(ask_compose, "PREBLITZ_STEP_SECS", 0.3)
     try:
         started = time.monotonic()
@@ -67,7 +86,7 @@ def test_a_blocked_count_lines_parks_the_emit_not_started_naming_the_step(planne
 def test_a_resend_after_the_park_mints_one_run(planned, monkeypatch):
     release = threading.Event()
     real = _anchor_check._count_lines
-    monkeypatch.setattr(_anchor_check, "_count_lines", lambda *a, **k: release.wait(30) or real(*a, **k))
+    monkeypatch.setattr(_anchor_check, "_count_lines", _blocking_in_preblitz(release, real))
     monkeypatch.setattr(ask_compose, "PREBLITZ_STEP_SECS", 0.3)
     try:
         parked = op._dispatch_emit({"ask": True, "sizing_path": REL}, repo_root=planned)

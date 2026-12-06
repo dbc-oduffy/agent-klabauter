@@ -355,7 +355,7 @@ class SpecBacklinkTests(unittest.TestCase):
     """Coverage for the spec-backlink mechanism (gen-launcher-shim.py
     § SPEC BACKLINKS).
 
-    Spec backlink: pln-claude-klabauter-pure-python-shop-retire-0f8aee § C7
+    Spec backlink: pln-agent-klabauter-pure-python-shop-retire-0f8aee § C7
 
     The obligation being discharged: CLAUDE.md requires spec backlinks (the
     "RAG-bait exception" to the no-inline-comments rule), while
@@ -365,7 +365,7 @@ class SpecBacklinkTests(unittest.TestCase):
     regeneration and the guard enforced the destruction.
     """
 
-    ENTRY = "bin/claude-klabauter-doctor-probe.py"
+    ENTRY = "bin/agent-klabauter-doctor-probe.py"
 
     def setUp(self) -> None:
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -382,8 +382,8 @@ class SpecBacklinkTests(unittest.TestCase):
         .ps1. A dialect slip is silent — a `#` line in a .cmd is not a comment
         at all, it is a command cmd.exe will try to run."""
         value = "docs/plans/whatever.md § C7"
-        cmd = gls.render_cmd("claude-klabauter-doctor-probe.py", spec_backlink=value)
-        ps1 = gls.render_ps1("claude-klabauter-doctor-probe.py", spec_backlink=value)
+        cmd = gls.render_cmd("agent-klabauter-doctor-probe.py", spec_backlink=value)
+        ps1 = gls.render_ps1("agent-klabauter-doctor-probe.py", spec_backlink=value)
         self.assertIn(f"REM Spec backlink: {value}\n", cmd)
         self.assertIn(f"# Spec backlink: {value}\n", ps1)
         # Dialect purity, not merely presence.
@@ -434,8 +434,8 @@ class SpecBacklinkTests(unittest.TestCase):
         test writing into tmp_path is unaffected by this mechanism."""
         self.assertIsNone(gls.entry_rel_path("fake-tool.py", self.tmp))
         self.assertEqual(
-            gls.entry_rel_path("claude-klabauter-doctor-probe.py", gls.REPO_ROOT / "bin"),
-            "bin/claude-klabauter-doctor-probe.py",
+            gls.entry_rel_path("agent-klabauter-doctor-probe.py", gls.REPO_ROOT / "bin"),
+            "bin/agent-klabauter-doctor-probe.py",
         )
 
     def test_real_registry_declares_the_doctor_probe_backlink(self) -> None:
@@ -476,13 +476,13 @@ class SpecBacklinkTests(unittest.TestCase):
         coordinator_core/test_bin_launcher_parity.py.
         """
         declared = gls.spec_backlink_for_entry_path(self.ENTRY)
-        body = (gls.REPO_ROOT / "bin" / "claude-klabauter-doctor-probe.cmd").read_bytes()
+        body = (gls.REPO_ROOT / "bin" / "agent-klabauter-doctor-probe.cmd").read_bytes()
         self.assertIn(
             f"REM Spec backlink: {declared}".encode("utf-8"),
             body,
-            "bin/claude-klabauter-doctor-probe.cmd does not carry its declared backlink; "
+            "bin/agent-klabauter-doctor-probe.cmd does not carry its declared backlink; "
             "regenerate: python3 coordinator/bin/gen-launcher-shim.py "
-            "claude-klabauter-doctor-probe.py --dir bin",
+            "agent-klabauter-doctor-probe.py --dir bin",
         )
 
     def test_generate_resolves_the_declaration_itself(self) -> None:
@@ -499,7 +499,7 @@ class SpecBacklinkTests(unittest.TestCase):
         # ...and the in-repo resolution path composes to the registry key that
         # the .cmd on disk was actually written from.
         self.assertEqual(
-            gls.entry_rel_path("claude-klabauter-doctor-probe.py", gls.REPO_ROOT / "bin"),
+            gls.entry_rel_path("agent-klabauter-doctor-probe.py", gls.REPO_ROOT / "bin"),
             self.ENTRY,
         )
 

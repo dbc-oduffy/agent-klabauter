@@ -49,7 +49,7 @@ Invocation:
                          stdout and exit 0. No
                          <op> required. Lets an external caller (e.g. DoE's
                          cc_invoke, which applies a flat 10s cap) read
-                         claude-klabauter's real per-op dispatch-timeout budgets instead
+                         agent-klabauter's real per-op dispatch-timeout budgets instead
                          of guessing. Every ceremony op is projected
                          EXPLICITLY at its resolved wall deadline (the
                          dispatch backstop, `ipc._timeout_for`);
@@ -81,7 +81,7 @@ Exit codes:
         envelope) printed to stderr.
     2 — JSON-RPC error result printed to stdout, error.code ==
         coordinator_core.ipc.STRUCTURAL_PIN_ERROR — the op handler raised a
-        structurally-wedged contract-pin error (e.g. ContractPinError: claude-klabauter's own
+        structurally-wedged contract-pin error (e.g. ContractPinError: agent-klabauter's own
         CONTRACT_VERSION disagrees with the vendored cockpit-contract bundle). Distinct
         from exit 1 because this class of failure is NOT transient: it recurs on every
         subsequent invocation until the pin is remediated (re-vendor, or bump
@@ -108,7 +108,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Optional, Tuple
+from typing import Any, Callable, Optional, TextIO, Tuple
 
 from coordinator_core.invoke.warm_miss import (  # noqa: F401 -- re-exported for existing importers
     WARM_BOOT_WAIT_SECS,
@@ -436,7 +436,11 @@ Sending a mid-run revision to a warp run:
   stop_after ("plan": park the run after planning); retract_note ({note_id, reason});
   retract_row ({row_id, reason}: withdraws one open, unclaimed revision row); claim (bool, records the ruling as work; needs verbatim).
   accept_partial ([{chunk, reason}]: rules PARTIAL chunks good enough to release their dependents);
-  widened ([{row, path}]: adds a path to that plan row's writes); ledger_verdict ({landed_sha, items}:
+  order_rows ([chunk id]: the plan rows a refire schedules first; [] clears);
+  origin ("pm": the verbatim is the PM's own words) with turn ({session, ts}: the PM turn it cites);
+  widened ([{row, path}]: adds a path to that plan row's writes);
+  unwiden ([{row, reason}]: withdraws an open engine-written W<n> footprint row and its widen records; refuses
+  any other row; combines with note only); ledger_verdict ({landed_sha, items}:
   closes a halted run as landed); halted (dict), inline_review (dict), objective_loop (dict):
   run-close payloads carried from the ask outcome.
   Full contract: coordinator-invoke workflow.revise --describe
@@ -557,6 +561,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "exit. Default (flag absent) is byte-identical to pre-existing "
             "behavior."
         ),
+    )
+    p.add_argument(
+        "--stream",
+        action="store_true",
+        help="workflow.fire_wait only: send stage events to stdout before the final receipt. "
+             "By default, stage events go to stderr.",
     )
     p.add_argument(
         "--allow-unstamped-dispatch",
@@ -844,15 +854,26 @@ def _in_band_failure_line(response: dict, method: object, prior_stderr: str) -> 
     fire_error = _submit_fire_error(method, result)
     if fire_error:
         return f"[invoke] {method} launch unconfirmed for run {result.get('run_id')}: {fire_error}"
+    if _is_fire_status_lookup_failure(method, result):
+        return (
+            f"[invoke] {method} LOOKUP FAILED with process exit 1: fire "
+            f"{result.get('fire_id')} not found"
+        )
     refused = _refusal_code(result) if method in _REFUSAL_FAILS_PROCESS else None
     if refused is not None:
         reason = result.get("reason")
         text = reason.strip() if isinstance(reason, str) and reason.strip() else "no reason given"
         return f"[invoke] {method} REFUSED ({refused}) with process exit 1. Reason (result.reason): {text}"
     code = result.get("exit_code")
+    has_error = _result_error_text(result) is not None
     if isinstance(code, bool) or not isinstance(code, int) or code == 0:
+        if has_error:
+            return (
+                f"[invoke] {method} FAILED in-band: result carries an error with "
+                f"process exit 1. Reason (result.error): {_result_error_text(result)}"
+            )
         return None
-    proc = 1 if method in _IN_BAND_EXIT_FAILS_PROCESS else 0
+    proc = 1 if has_error or method in _IN_BAND_EXIT_FAILS_PROCESS else 0
     for field in ("error", "message", "reason"):
         value = result.get(field)
         if isinstance(value, str) and value.strip():
@@ -876,6 +897,29 @@ _IN_BAND_EXIT_FAILS_PROCESS = frozenset({"memo.send", "workflow.fire_wait"})
 #: Ops whose gate refusal (`{"refused": code, "reason": ...}`, no `exit_code`) is a
 #: process failure; every other op keeps exit 0 on a JSON-RPC success.
 _REFUSAL_FAILS_PROCESS = frozenset({"engine_ask.submit"})
+
+
+def _result_error_text(result: object) -> Optional[str]:
+    """The non-empty top-level `error` of a dict result as text, else None.
+
+    A blank string, an empty container, None and False are no error.
+    """
+    if not isinstance(result, dict):
+        return None
+    error = result.get("error")
+    if isinstance(error, str):
+        return error.strip() or None
+    if isinstance(error, (dict, list, tuple)) and error:
+        return json.dumps(error, ensure_ascii=False, default=str)
+    return None
+
+def _is_fire_status_lookup_failure(method: object, result: object) -> bool:
+    """True for a `workflow.fire_status` reply naming no fire (`found: false`).
+
+    A lookup failure exits 1; a found fire that itself failed exits 0 with its
+    `exit_code` and outcome in the payload and an in-band FAILED line on stderr.
+    """
+    return method == "workflow.fire_status" and isinstance(result, dict) and result.get("found") is False
 
 
 def _submit_fire_error(method: object, result: object) -> Optional[str]:
@@ -906,8 +950,9 @@ def _exit_code_for_response(
     Pure/testable in-process (unlike main(), which os._exit()s and can only be
     regression-tested via subprocess — see test_invoke_main.py's module docstring).
 
-    0 — no 'error' key (success), except a `method` in `_IN_BAND_EXIT_FAILS_PROCESS`
-        whose result carries a nonzero integer `exit_code`: that exits 1.
+    0 — no 'error' key (success), except a result dict carrying a non-empty
+        top-level `error` (any op), and a `method` in `_IN_BAND_EXIT_FAILS_PROCESS`
+        whose result carries a nonzero integer `exit_code`: those exit 1.
     2 — 'error' present and error.code == structural_pin_error_code (STRUCTURAL_PIN_ERROR)
         — a structurally-wedged contract-pin failure; see the module docstring's
         "Exit codes" section for why this is distinct from the generic exit 1.
@@ -916,9 +961,13 @@ def _exit_code_for_response(
     error = response.get("error")
     if error is None:
         result = response.get("result")
+        if _result_error_text(result) is not None:
+            return 1
         if _submit_fire_error(method, result):
             return 1
         if method in _REFUSAL_FAILS_PROCESS and _refusal_code(result) is not None:
+            return 1
+        if _is_fire_status_lookup_failure(method, result):
             return 1
         if method in _IN_BAND_EXIT_FAILS_PROCESS:
             code = result.get("exit_code") if isinstance(result, dict) else None
@@ -958,12 +1007,72 @@ def _fire_wait_poll_interval(params: dict) -> float:
     return float(min(max(raw, _FIRE_WAIT_POLL_MIN_S), _FIRE_WAIT_POLL_MAX_S))
 
 
+def _stage_event(result: dict) -> Optional[dict]:
+    """The `{"event": "stage"}` line for one fire_wait reply, or None when it names no run.
+
+    A `found: false` reply is a failed lookup (`lookup: "error: ..."`); a found fire carries
+    `lookup: "ok"` and, for an observed failed fire, `terminal_outcome: "failed"`.
+    """
+    view = result.get("run_view")
+    view = view if isinstance(view, dict) else {}
+    if result.get("found") is False:
+        reason = result.get("reason")
+        lookup = f"error: {reason}" if isinstance(reason, str) and reason else "error: fire not found"
+    elif view:
+        lookup = "ok"
+    else:
+        return None
+    return {
+        "event": "stage",
+        "lookup": lookup,
+        "fire_id": view.get("fire_id") or result.get("fire_id"),
+        "run_id": view.get("run_id"),
+        "stage": view.get("stage"),
+        "phase": view.get("phase"),
+        "freshness": view.get("freshness"),
+        "terminal_outcome": view.get("terminal_outcome"),
+        "next_action": view.get("next_action"),
+        "observed_at": view.get("observed_at"),
+    }
+
+
+def _write_stage_line(event: dict, stream: TextIO | None = None) -> None:
+    stream = stream if stream is not None else sys.stderr
+    try:
+        stream.write(json.dumps(event, ensure_ascii=False) + "\n")
+        stream.flush()
+    except (OSError, UnicodeError):
+        pass
+
+
+def _stage_line_and_title(repo_cwd: str, stage_stream: TextIO | None = None) -> Callable[[dict], None]:
+    """`on_transition` for a CLI wait: the stage line, then a title refresh only when `CODEX_SESSION_ID` is set."""
+
+    def on_transition(event: dict) -> None:
+        _write_stage_line(event, stage_stream)
+        sid = os.environ.get("CODEX_SESSION_ID")
+        if not sid:
+            return
+        try:
+            from coordinator_core.codex_status import hook
+            from coordinator_core.tui_status.session_status import SessionStatusStore
+
+            binding = SessionStatusStore().bound_run(sid, Path(repo_cwd))
+            if binding and binding[2] and binding[1:] == (event.get("run_id"), event.get("fire_id")):
+                hook.handle({"session_id": sid, "cwd": repo_cwd}, hook.WORKFLOW_PROGRESS)
+        except Exception:  # noqa: BLE001 -- a title failure never fails the wait
+            pass
+
+    return on_transition
+
+
 def _wait_for_fire(
     msg: dict,
     *,
     dispatch_tick=None,
     sleep=None,
     monotonic=None,
+    on_transition=None,
 ) -> Tuple[dict, Optional[int]]:
     """Re-dispatch the non-blocking `workflow.fire_wait` read until the fire exits.
 
@@ -972,9 +1081,18 @@ def _wait_for_fire(
     (the caller's usual exit-code mapping applies). Each tick is one in-process
     dispatch; the client deadline is ``timeout_s`` of ``time.monotonic()`` from the
     first tick, a backstop for a record with no start stamp.
+
+    ``on_transition(event)`` is called with a `{"event": "stage", ...}` dict on the first
+    tick (so a restarted wait names the current stage first) and on every later tick whose
+    `(stage, phase, freshness)` differs. ``event["lookup"]`` is `ok` for a found fire and
+    `error: <reason>` for a failed lookup, so an unknown fire is told apart from an
+    observed failed one (`terminal_outcome`). The default writes transitions to stderr.
     """
     import time as _time
 
+    on_transition = on_transition or _write_stage_line
+    last_view = None
+    seen_first = False
     sleep = sleep or _time.sleep
     monotonic = monotonic or _time.monotonic
     interval = _fire_wait_poll_interval(msg.get("params") or {})
@@ -1007,6 +1125,12 @@ def _wait_for_fire(
             result = response.get("result") if isinstance(response, dict) else None
             if not isinstance(result, dict):
                 return response, None
+            event = _stage_event(result)
+            if event is not None:
+                view = (event["lookup"], event["stage"], event["phase"], event["freshness"], event["terminal_outcome"])
+                if not seen_first or view != last_view:
+                    seen_first, last_view = True, view
+                    on_transition(event)
             if result.get("found") is False:
                 return response, 1
             if result.get("state") == "exited":
@@ -1030,7 +1154,10 @@ def _wait_for_fire(
 # Reusable core — argv in, (stdout, stderr, exit_code) out
 # ---------------------------------------------------------------------------
 
-def _dispatch_argv(argv: list, cwd: str, *, allow_warm: bool = True) -> Tuple[str, str, int]:
+def _dispatch_argv(
+    argv: list, cwd: str, *, allow_warm: bool = True, stage_stderr: TextIO | None = None,
+    stage_stdout: TextIO | None = None,
+) -> Tuple[str, str, int]:
     """Parse `argv`, dispatch the named op in-process, return (stdout, stderr, exit_code).
 
     The served-callable core behind BOTH `main()` (real CLI process,
@@ -1045,7 +1172,8 @@ def _dispatch_argv(argv: list, cwd: str, *, allow_warm: bool = True) -> Tuple[st
     Never touches `sys.argv`, never calls `os.getcwd()` (uses `cwd`
     EXPLICITLY everywhere a cwd is needed — repo_root resolution, a
     relative `--repo`/`--params-file` value, the `_caller_cwd` telemetry
-    stamp), never writes to the real stdout/stderr, and never calls
+    stamp), buffers output unless the CLI supplies a live stage
+    stream for fire-wait transitions, and never calls
     `os._exit()` or terminates the process. This matters beyond testability:
     served from inside the long-lived warm server process, "the caller's
     cwd" is the DOOR's cwd (the `cwd` argument), never this function's own
@@ -1076,7 +1204,9 @@ def _dispatch_argv(argv: list, cwd: str, *, allow_warm: bool = True) -> Tuple[st
     stderr_buf = io.StringIO()
     with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
         try:
-            _dispatch_argv_body(argv, cwd, allow_warm=allow_warm)
+            _dispatch_argv_body(
+                argv, cwd, allow_warm=allow_warm, stage_stderr=stage_stderr, stage_stdout=stage_stdout,
+            )
         except SystemExit as exc:
             code = exc.code
             if code is None:
@@ -1091,7 +1221,10 @@ def _dispatch_argv(argv: list, cwd: str, *, allow_warm: bool = True) -> Tuple[st
     raise AssertionError("_dispatch_argv_body must always raise SystemExit")
 
 
-def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
+def _dispatch_argv_body(
+    argv: list, cwd: str, *, allow_warm: bool, stage_stderr: TextIO | None = None,
+    stage_stdout: TextIO | None = None,
+) -> None:
     """Parse args, build JSON-RPC request, dispatch in-process, print result.
 
     Always exits via `raise SystemExit(<code>)` — never returns normally.
@@ -1170,6 +1303,8 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
 
     if args.op is None:
         parser.error("the following arguments are required: op (unless --dump-op-timeouts is passed)")
+    if args.stream and args.op != _FIRE_WAIT_OP:
+        parser.error(f"--stream requires {_FIRE_WAIT_OP}")
 
     # 1. Resolve params JSON source — --params-file, positional argv, or default '{}'.
     #    Mutually exclusive: a large params payload (e.g. ceremony.wsc_commit's
@@ -1238,7 +1373,7 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
                     "positional params JSON."
                 )
             try:
-                params_json_str = stdin_stream.buffer.read().decode("utf-8")
+                params_json_str = stdin_stream.buffer.read().decode("utf-8-sig")
             except (OSError, UnicodeDecodeError) as exc:
                 _fatal_stderr(f"Cannot read params JSON from stdin: {exc}")
         else:
@@ -1246,7 +1381,7 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
             # os.getcwd(), which is meaningless when served warm.
             try:
                 try:
-                    params_json_str = Path(cwd, args.params_file).read_text(encoding="utf-8")
+                    params_json_str = Path(cwd, args.params_file).read_text(encoding="utf-8-sig")
                 except FileNotFoundError:
                     from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel
 
@@ -1262,7 +1397,7 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
                             f"params file for run {recover_run} was absent; recovered it from the run's recorded land params or its spawn prompt.",
                             file=sys.stderr,
                         )
-                    params_json_str = found.read_text(encoding="utf-8")
+                    params_json_str = found.read_text(encoding="utf-8-sig")
             except FileNotFoundError as exc:
                 from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel
 
@@ -1369,7 +1504,18 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
     else:
         repo_root = None
 
-    # 5. Op registration is now LAZY (F6 / claude-klabauter-windows-portability § C4):
+    if args.params_file == "-" and args.op == "dispatch.land_run" and repo_root is not None:
+        from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as _tcpc
+
+        run_params_path = _tcpc.params_path(repo_root, params.get("run_id"))
+        if run_params_path is not None and run_params_path.is_file():
+            _fatal_stderr(
+                f"dispatch.land_run refuses --params-file - for run {params.get('run_id')}: "
+                f"its params file {run_params_path} already exists. Not dispatched; nothing "
+                f"committed. Pass --params-file {run_params_path}."
+            )
+
+    # 5. Op registration is now LAZY (F6 / agent-klabauter-windows-portability § C4):
     #    dispatch_message's registry-MISS path (ipc.py::_lazy_import_and_lookup)
     #    imports only the dispatched op's owning module on first lookup, instead
     #    of eagerly importing all ~55 op modules here (Windows cold-compile tax
@@ -1460,7 +1606,7 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
     #     warm/cold answer through it first, and skipping the `warm.client`
     #     import entirely when it says off, avoids paying that tax on the
     #     COORDINATOR_WARM=0 path — the same defect class
-    #     claude-klabauter-44 fixed for `detached_spawn`, through a different
+    #     agent-klabauter-44 fixed for `detached_spawn`, through a different
     #     door. Behaviourally identical to before: `try_warm_dispatch`
     #     itself would have returned None on this same disabled check, so
     #     `response` still resolves to None either way; only the import
@@ -1476,7 +1622,8 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
             raise FireWaitNotWarmServedError(
                 f"{_FIRE_WAIT_OP} blocks client-side: not dispatched, run it cold."
             )
-        response, wait_exit_code = _wait_for_fire(msg)
+        stage_stream = (stage_stdout or sys.stdout) if args.stream else stage_stderr
+        response, wait_exit_code = _wait_for_fire(msg, on_transition=_stage_line_and_title(cwd, stage_stream))
     if allow_warm and response is None:
         from coordinator_core.warm.settings import is_warm_enabled
 
@@ -1739,17 +1886,14 @@ def _dispatch_argv_body(argv: list, cwd: str, *, allow_warm: bool) -> None:
     #    partial-output corruption.
     # --bare (success path only): print just response["result"] with no
     # jsonrpc/id envelope and no indentation — the single-spawn transport
-    # contract for callers like cc_invoke. The error path is intentionally
-    # untouched below: it still prints the full envelope, because callers
-    # distinguish success/error via exit code (and stderr), never by
-    # inspecting stdout shape after a nonzero exit — so bare-vs-full only
-    # needs to differ where the caller actually reads stdout.
+    # contract for callers like cc_invoke. Errors keep the full envelope.
+    # fire_wait keeps its final JSON on one line in either case.
     is_bare_success = (args.bare or args.op == _FIRE_WAIT_OP) and "error" not in response
     try:
         if is_bare_success:
             output = json.dumps(response["result"], ensure_ascii=False)
         else:
-            output = json.dumps(response, indent=2, ensure_ascii=False)
+            output = json.dumps(response, indent=None if args.op == _FIRE_WAIT_OP else 2, ensure_ascii=False)
     except (TypeError, ValueError) as exc:
         _fatal_stderr(f"Handler returned non-serializable result: {exc}")
     print(output)
@@ -1782,7 +1926,7 @@ def main() -> None:
     `invoke.from_argv` op), so there is exactly one place that can diverge
     from the plain `python -m coordinator_core.invoke` CLI contract.
     """
-    # Lazy op registration (F6 / claude-klabauter-windows-portability § C4) is
+    # Lazy op registration (F6 / agent-klabauter-windows-portability § C4) is
     # unconditional as of 2026-08-22 (the import-path-costs-nothing sprint):
     # coordinator_core.ops never eagerly imports its op modules at
     # package-init time, flag or no flag, so this process no longer needs to
@@ -1791,7 +1935,9 @@ def main() -> None:
     # (Formerly armed `sys._coordinator_core_lazy_ops` here; retired along
     # with the two-channel flag it fed — see coordinator_core/ops/__init__.py.)
 
-    stdout, stderr, exit_code = _dispatch_argv(sys.argv[1:], os.getcwd())
+    stdout, stderr, exit_code = _dispatch_argv(
+        sys.argv[1:], os.getcwd(), stage_stderr=sys.stderr, stage_stdout=sys.stdout,
+    )
 
     if stdout:
         sys.stdout.write(stdout)

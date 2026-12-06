@@ -382,6 +382,29 @@ def _prune_run(root: Path, run_id: str, keep_sha: str) -> None:
                 pass
 
 
+def _slot_lines(lines: list[str]) -> list[int]:
+    return [i for i, line in enumerate(lines) if line.rstrip("\r\n") == _nested.STAGED_INLINE_SLOT]
+
+
+def _drop_planning_regions(lines: list[str]) -> list[str]:
+    """trap: an unpaired, nested or stray region marker returns ``lines`` whole, never half-removed text."""
+    out: list[str] = []
+    open_at = False
+    for line in lines:
+        mark = line.strip()
+        if mark == _nested.PLANNING_REGION_OPEN:
+            if open_at:
+                return lines
+            open_at = True
+        elif mark == _nested.PLANNING_REGION_CLOSE:
+            if not open_at:
+                return lines
+            open_at = False
+        elif not open_at:
+            out.append(line)
+    return lines if open_at else out
+
+
 def ensure_twin(
     root: Path,
     sidecar_rel: str,
@@ -432,7 +455,7 @@ def ensure_twin(
         lines = text.splitlines(keepends=True)
     except (OSError, UnicodeDecodeError) as exc:
         raise refuse(f"staged twin write failed: run script {script.name!r} is unreadable: {exc}") from exc
-    slots = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == _nested.STAGED_INLINE_SLOT]
+    slots = _slot_lines(lines)
     if not slots:
         return None
     if len(slots) != 1:
@@ -441,6 +464,11 @@ def ensure_twin(
     resume = _resume_block(Path(root), run_id)
     if resume is not None:
         extras[_nested.STAGED_RESUME_KEY] = resume
+        if isinstance(resume.get("arm"), str):
+            pruned = _drop_planning_regions(lines)
+            pruned_slots = _slot_lines(pruned)
+            if len(pruned_slots) == 1:
+                lines, slots = pruned, pruned_slots
     token = _run_token.escrowed(Path(root), run_id)
     if token is not None:
         extras["runToken"] = token

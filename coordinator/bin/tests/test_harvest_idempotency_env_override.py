@@ -87,8 +87,8 @@ def test_second_run_idempotent_with_env_override_and_mismatched_cwd(stamped_engi
         outbox_root = os.path.join(output_root, "state", "lessons-outbox")
         os.makedirs(outbox_root)
         env["LESSON_PROMOTE_OUTBOX_ROOT"] = outbox_root
-        env.pop("REPO_DOE_CLAUDE", None)
-        env.pop("CLAUDE_KLABAUTER_ROOT", None)
+        env.pop("REPO_CONTENT_ROOT", None)
+        env.pop("AGENT_KLABAUTER_ROOT", None)
 
         cmd = ["python3", os.path.abspath(_HARVEST_CLI), "--plan", plan_path]
 

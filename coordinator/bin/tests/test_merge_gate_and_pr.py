@@ -1,6 +1,6 @@
 """test_merge_gate_and_pr — pytest tests for merge-gate-and-pr.py.
 
-Spec backlink: docs/plans/2026-07-21-doe-skill-bash-to-claude-klabauter-python-port.md [DEAD-CITATION: plan file never committed to this repo]
+Spec backlink: docs/plans/2026-07-21-doe-skill-bash-to-agent-klabauter-python-port.md [DEAD-CITATION: plan file never committed to this repo]
   (M3 chunk MTM-2). Source: coordinator-content-repo
   coordinator/skills/merging-to-main/SKILL.md §§ Step 1.5, Step 1.65, Step 4.
 
@@ -256,6 +256,106 @@ def test_active_branch_guard_indeterminate_when_gh_and_git_fail(monkeypatch, cap
     assert "verdict=indeterminate" in capsys.readouterr().err
 
 
+def _old_iso() -> str:
+    return (
+        datetime.datetime.now(tz=datetime.timezone.utc) - datetime.timedelta(seconds=900)
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _narrow_path_with_standard_dir(monkeypatch, tmp_path, standard_dirs):
+    from coordinator_core import ambient_tool_path
+
+    narrow = tmp_path / "narrow"
+    narrow.mkdir()
+    monkeypatch.setenv("PATH", str(narrow))
+    monkeypatch.setattr(ambient_tool_path, "standard_tool_dirs", lambda *a, **k: standard_dirs)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="posix executable script")
+def test_active_branch_guard_finds_gh_in_a_standard_dir_the_process_path_lacks(
+    monkeypatch, tmp_path
+):
+    standard = tmp_path / "standard"
+    standard.mkdir()
+    gh = standard / "gh"
+    gh.write_text(f"#!/bin/sh\necho {_old_iso()}\n", encoding="utf-8")
+    gh.chmod(0o755)
+    _narrow_path_with_standard_dir(monkeypatch, tmp_path, [str(standard)])
+    monkeypatch.setattr(_mod, "_git_log_last_commit_iso", lambda pr: "")
+
+    assert _mod.main(["active-branch-guard", "--pr", "123"]) == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="posix executable script")
+def test_active_branch_guard_without_the_standard_dir_does_not_find_gh(
+    monkeypatch, tmp_path, capsys
+):
+    _narrow_path_with_standard_dir(monkeypatch, tmp_path, [])
+    monkeypatch.setattr(_mod, "_git_log_last_commit_iso", lambda pr: "")
+
+    assert _mod.main(["active-branch-guard", "--pr", "123"]) == 1
+    assert "verdict=indeterminate" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="posix executable script")
+def test_active_branch_guard_gh_absent_and_no_git_answer_names_gh_remedy_and_path(
+    monkeypatch, tmp_path, capsys
+):
+    _narrow_path_with_standard_dir(monkeypatch, tmp_path, [])
+    monkeypatch.setattr(_mod, "_git_log_last_commit_iso", lambda pr: "")
+
+    assert _mod.main(["active-branch-guard", "--pr", "123"]) == 1
+    err = capsys.readouterr().err
+    assert "gh was not found" in err
+    assert "install gh or add its directory to PATH" in err
+    assert str(tmp_path / "narrow") in err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="posix executable script")
+def test_active_branch_guard_gh_present_but_failing_does_not_say_gh_is_missing(
+    monkeypatch, tmp_path, capsys
+):
+    standard = tmp_path / "standard"
+    standard.mkdir()
+    gh = standard / "gh"
+    gh.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    gh.chmod(0o755)
+    _narrow_path_with_standard_dir(monkeypatch, tmp_path, [str(standard)])
+    monkeypatch.setattr(_mod, "_git_log_last_commit_iso", lambda pr: "")
+
+    assert _mod.main(["active-branch-guard", "--pr", "123"]) == 1
+    err = capsys.readouterr().err
+    assert "verdict=indeterminate" in err
+    assert "gh was not found" not in err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="posix exec search of the child PATH")
+def test_active_branch_guard_with_gh_absent_everywhere_uses_git_log_and_never_raises(
+    monkeypatch, tmp_path
+):
+    _narrow_path_with_standard_dir(monkeypatch, tmp_path, [])
+    monkeypatch.setattr(_mod, "_git_log_last_commit_iso", lambda pr: _old_iso())
+
+    assert _mod._gh_pr_view_json("123", "commits[-1].committedDate") == (127, "")
+    assert _mod.main(["active-branch-guard", "--pr", "123"]) == 0
+
+
+def test_active_branch_guard_git_log_child_gets_the_augmented_path(monkeypatch, tmp_path):
+    seen = {}
+
+    def _fake_run(argv, **kw):
+        seen["env"] = kw.get("env")
+        return subprocess.CompletedProcess(argv, 0, stdout=_old_iso() + "\n", stderr="")
+
+    standard = tmp_path / "standard"
+    standard.mkdir()
+    _narrow_path_with_standard_dir(monkeypatch, tmp_path, [str(standard)])
+    monkeypatch.setattr(_mod.subprocess, "run", _fake_run)
+
+    assert _mod._git_log_last_commit_iso("123")
+    assert str(standard) in seen["env"]["PATH"].split(os.pathsep)
+
+
 # ---------------------------------------------------------------------------
 # coverage-gate
 # ---------------------------------------------------------------------------
@@ -325,7 +425,7 @@ def test_coverage_gate_uncovered_refuses(monkeypatch, capsys):
     # ruleset was withdrawn the same day. The note tracks what is actually
     # enforced on the remote, so it is only true while a ruleset exists -- do
     # not re-word it to the server-side claim without checking
-    # `GET /repos/dbc-example-operator/claude-klabauter/rulesets` is non-empty first.
+    # `GET /repos/dbc-example-operator/agent-klabauter/rulesets` is non-empty first.
     assert "not enforced at the git-push layer" in err
     assert "review coverage is checked at merge, not at session close" in err
 
@@ -585,7 +685,7 @@ def test_active_branch_guard_runs_gh_in_the_named_repo_root(tmp_path, monkeypatc
     rc = _mod.main(["active-branch-guard", "--pr", "7", "--repo-root", str(fixture_repo)])
 
     assert rc == 1
-    assert [cwd for cmd, cwd in calls if cmd[0] == "gh"] == [str(fixture_repo)]
+    assert [cwd for cmd, cwd in calls if Path(cmd[0]).stem == "gh"] == [str(fixture_repo)]
 
 
 def test_coverage_gate_diffs_and_validates_the_named_repo_root(tmp_path, monkeypatch, capsys):

@@ -659,7 +659,7 @@ def _rel(path: str, root: str) -> str:
     return os.path.relpath(path, root)
 
 
-_MARKER_FREE_CACHE = "claude-klabauter-refresh-queries-marker-free.json"
+_MARKER_FREE_CACHE = "agent-klabauter-refresh-queries-marker-free.json"
 
 
 def _load_marker_free(root: str) -> Tuple[Optional[str], Dict[str, list]]:

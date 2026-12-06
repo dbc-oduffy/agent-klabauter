@@ -337,7 +337,7 @@ def test_uproject_present_and_trust_caveats_correct_is_clean(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 3-branch uproject detector: git-tracked, git-present-but-untracked, no-git.
+# root uproject, with and without git.
 # ---------------------------------------------------------------------------
 
 
@@ -363,9 +363,7 @@ def test_uproject_detector_git_tracked(git_repo):
     assert violations == []
 
 
-def test_uproject_detector_git_present_but_untracked_falls_back_to_find(git_repo):
-    # git ls-files reports nothing for an untracked file — the detector must
-    # fall back to the excluded-find branch and still find it.
+def test_uproject_detector_git_present_but_untracked(git_repo):
     (git_repo / "Game.uproject").write_text("{}")
 
     body = _PASS_BODY.replace(
@@ -377,9 +375,7 @@ def test_uproject_detector_git_present_but_untracked_falls_back_to_find(git_repo
     assert violations == []
 
 
-def test_uproject_detector_no_git_falls_back_to_unfiltered_find(tmp_path):
-    # tmp_path has no .git at all — the detector must use the unfiltered-find
-    # branch directly (no git subprocess success).
+def test_uproject_detector_without_git(tmp_path):
     (tmp_path / "Game.uproject").write_text("{}")
 
     body = _PASS_BODY.replace(

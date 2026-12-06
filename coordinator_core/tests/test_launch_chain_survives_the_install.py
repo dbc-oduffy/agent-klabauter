@@ -78,7 +78,7 @@ def test_a_readable_launcher_that_never_execs_fails(settings_bin) -> None:
 
 def test_the_generated_forwarder_is_judged_by_the_wrapper_it_execs(settings_bin, tmp_path: Path) -> None:
     (settings_bin / "claude-author").write_text(
-        "from _resolve_claude_klabauter import exec_cli\nexec_cli(\"claude-author.py\")\n",
+        "from _resolve_agent_klabauter import exec_cli\nexec_cli(\"claude-author.py\")\n",
         encoding="utf-8",
     )
     engine_bin = tmp_path / "engine" / "coordinator" / "bin"

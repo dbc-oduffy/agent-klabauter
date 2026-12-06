@@ -561,7 +561,7 @@ def _plan_blocks_spill(
 def _resolve_role_append_snippet_path() -> Optional[Path]:
     """Locate `snippets/agent-role-dispatched.md` under the coordinator-claude
     plugin's CONTENT root -- never a hardcoded plugin path. This module lives
-    in claude-klabauter, a different on-disk checkout than the coordinator-claude
+    in agent-klabauter, a different on-disk checkout than the coordinator-claude
     plugin the snippet ships in, so the Agent-path hook's own
     `Path(__file__).resolve().parents[2]` colocated resolution (that hook
     lives INSIDE the plugin it reads from) has nothing to anchor against
@@ -805,7 +805,7 @@ def _write_miss_sentinel(
     any failure or when no sentinel is derivable.
 
     The sentinel is never child-created (that plan's own anti-scope) --
-    claude-klabauter writes it eagerly, before the child's first tool call, so an EM
+    agent-klabauter writes it eagerly, before the child's first tool call, so an EM
     polling the derivable path never has to distinguish not-yet-written
     from never-provisioned.
 
@@ -1192,6 +1192,41 @@ def _compose_example_retrieval_repo_leg(payload: Dict[str, Any], cwd: Optional[s
     return "\n\n" + line
 
 
+_OP_RELAY_AGENT_TYPE = "coordinator:op-relay"
+
+
+def _compose_ue_citation_leg(
+    payload: Dict[str, Any],
+    cwd: Optional[str],
+    already: str,
+    agent_type: str,
+    subagent_type: str,
+) -> str:
+    """The cite-every-UE-fact clause for any worker but op-relay on a UE repo with example-game-repo, else "".
+
+    Dedupes on `CITATION_MARK` against `already` and the worker's own spawn prompt. No
+    subprocess; a lookup miss or error yields "".
+    """
+    if _OP_RELAY_AGENT_TYPE in (agent_type, subagent_type, payload.get("agent_type")):
+        return ""
+    from coordinator_core.ops.dispatch_emit.ue_engine_facts import CITATION_MARK, ue_citation_clause
+
+    if CITATION_MARK in already:
+        return ""
+    root = cwd or payload.get("cwd")
+    if not isinstance(root, str) or not root:
+        return ""
+    clause = ue_citation_clause(_show_toplevel_no_spawn(root) or root)
+    if not clause:
+        return ""
+    from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
+
+    prompt = chan.read_spawn_prompt(chan.spawn_transcript_path(payload))
+    if prompt and CITATION_MARK in prompt:
+        return ""
+    return "\n\n" + clause
+
+
 _RUN_ID_IN_PROMPT_RE = re.compile(
     r"(?:workflow-sidecars/[A-Za-z0-9_-]+|(?:state|scratch)/warp)/([A-Za-z0-9][A-Za-z0-9._-]{0,200})/"
 )
@@ -1207,7 +1242,7 @@ def _run_phase_for_stage(stage: str) -> str:
 
 
 def _advance_run_phase(payload: Dict[str, Any], cwd: Optional[str]) -> None:
-    """Stamp the claude-klabauter run's run-stage `phase` when this child is its plan-author or review stage.
+    """Stamp the agent-klabauter run's run-stage `phase` when this child is its plan-author or review stage.
 
     Any agent type: the Workflow child resolves through `run_stage_lookup`, its stage label picks
     the phase, and the run id comes from the spawn prompt's sidecar or `warp/<run>` path. In-process
@@ -1349,6 +1384,15 @@ def compose_catering(payload: Dict[str, Any], *, cwd: Optional[str] = None) -> s
     except Exception:
         rag_text = ""
 
+    ue_text = ""
+    try:
+        ue_text = _compose_ue_citation_leg(
+            payload, cwd, sidecar_text + blocks_leg_text + docs_checker_text + rag_text,
+            agent_type, subagent_type,
+        )
+    except Exception:
+        ue_text = ""
+
     _advance_run_phase(payload, cwd)
 
     parts: list[str] = []
@@ -1364,6 +1408,8 @@ def compose_catering(payload: Dict[str, Any], *, cwd: Optional[str] = None) -> s
         parts.append(params_text)
     if rag_text:
         parts.append(rag_text)
+    if ue_text:
+        parts.append(ue_text)
     if role_append:
         parts.append("\n\n" + role_append)
 

@@ -44,7 +44,8 @@ def test_recoverable_with_a_cold_guard_timeout_is_allowed_with_an_advisory(guard
     assert proc.returncode == 0, proc.stderr
     body = _decision(proc.stdout)
     assert "permissionDecision" not in json.dumps(body)
-    assert "returned no verdict in time" in body["systemMessage"]
+    assert "did not answer in time" in body["systemMessage"]
+    assert "returned no verdict in time" in body["hookSpecificOutput"]["additionalContext"]
 
 
 @pytest.mark.cadence

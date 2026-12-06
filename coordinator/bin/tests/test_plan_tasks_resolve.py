@@ -564,7 +564,7 @@ class TestParseWrittenIdMatchesRealAddTaskMessage(unittest.TestCase):
             subprocess.run(["git"] + list(args), cwd=str(repo), capture_output=True, check=True)
 
         _git("init", "-b", "main")
-        _git("config", "user.email", "plan-tasks-resolve-test@claude-klabauter.test")
+        _git("config", "user.email", "plan-tasks-resolve-test@agent-klabauter.test")
         _git("config", "user.name", "Plan Tasks Resolve Test")
         _git("config", "commit.gpgsign", "false")
         (repo / "docs" / "plans").mkdir(parents=True, exist_ok=True)

@@ -68,7 +68,7 @@ Negative-spec:
     - `_compute_open_day_goals` never raises and never fails the ceremony —
       an unresolvable repo root or any read error degrades to an empty
       today/stale partition (mirrors `goal.close_day`'s own read-side degrade
-      posture; every claude-klabauter-op consumer in DoE's commands carries this
+      posture; every agent-klabauter-op consumer in DoE's commands carries this
       "offers, not nags" mandatory degradation clause).
     - Does NOT add a mutating code path — every directive names an existing
       CLI for the apply half (`coordinator_core.workday_complete.apply`) to

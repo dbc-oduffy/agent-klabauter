@@ -2,7 +2,7 @@
 ceremony that minted its successor and then DELETED it, reporting the deletion
 as a successful rollback.
 
-Reproduced live in claude-klabauter over a `status: open` predecessor. d6
+Reproduced live in agent-klabauter over a `status: open` predecessor. d6
 (`handoff.supersede_predecessor`) raised on its DR-242 gate
 (`claimed_or_shipped_at_path` -> False), its own `_cleanup_successor` unlinked
 the successor d1 had just scaffolded, `_D1_COMPENSATORS` then ran, and the
@@ -62,7 +62,7 @@ from coordinator_core.test_baton_assemble import (  # noqa: E402
     _FAKE_OPERATOR_CONFIG,
     _PRED_REL,
     _PREDECESSOR_FM,
-    _REPO_CLAUDE_KLABAUTER_BIN,
+    _REPO_AGENT_KLABAUTER_BIN,
     _ReplayHarness,
 )
 
@@ -74,14 +74,14 @@ def _stub_operator_config(monkeypatch: pytest.MonkeyPatch) -> None:
     VALUES have one home -- both are imported above, never re-derived here.
 
     Without it this suite's HOME quarantine makes `resolve_operator_config()`
-    fail loud by design and every `apply()` run aborts at d1. `_resolve_claude_klabauter_
+    fail loud by design and every `apply()` run aborts at d1. `_resolve_agent_klabauter_
     bin` must point at the REAL in-repo `coordinator/bin`: the
     pristine-scaffold predicate decides whether to DELETE a file by re-rendering
     `coordinator-doc-new`'s own template, and a non-existent bin makes it
     decline for the wrong reason (generator unavailable), quietly asserting
     nothing in exactly the tests here that turn on it."""
     monkeypatch.setattr(ba, "resolve_operator_config", lambda: dict(_FAKE_OPERATOR_CONFIG))
-    monkeypatch.setattr(ba_apply, "_resolve_claude_klabauter_bin", lambda: _REPO_CLAUDE_KLABAUTER_BIN)
+    monkeypatch.setattr(ba_apply, "_resolve_agent_klabauter_bin", lambda: _REPO_AGENT_KLABAUTER_BIN)
 
 
 def _never_claimed_predecessor_fm() -> list[str]:
@@ -470,7 +470,7 @@ class TestAKilledArchiveTransitionDegradesToo:
     generic `except Exception: _cleanup_successor(); raise`, which is exactly
     the deterministic mint-then-delete loop the module docstring records --
     only now it fired for EVERY `/handoff` in the repo, not just an unclaimed
-    predecessor. Live repro, claude-klabauter 2026-08-28: three consecutive
+    predecessor. Live repro, agent-klabauter 2026-08-28: three consecutive
     `baton-assemble apply handoff` runs, each `status: partial`,
     `failed_directive: d6`, `compensation: [d5, d1] succeeded: true`, successor
     gone every time.

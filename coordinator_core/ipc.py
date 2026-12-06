@@ -58,7 +58,7 @@ Negative-spec (hard-won):
                                    (NEW sibling file, docs/plans/2026-08-14-receiver-state-sensor.md)
         Write confinement (hard): bookkeeping ops MUST NOT write state/, archive/, or any
         path outside .coordinator-local/coordinator-sessions/. The write target is session-runtime/liveness
-        layer — not coordinator substrate (claude-klabauter's disk-truth custody) and not rag's
+        layer — not coordinator substrate (agent-klabauter's disk-truth custody) and not rag's
         workstate_store projection (custody-vs-projection boundary,
         docs/decisions/DR-236-state-is-disk-truth-workstate-store-is-pro.md; the successor
         substrate-write carve-out DR for this confinement rule is DR-241, now authored —
@@ -111,7 +111,7 @@ Negative-spec (hard-won):
                                (handoff_phase: {continuation|execution} + execution-only
                                execution_authorized_{by,at,sha,note}, sourced from the cited
                                plan's frontmatter; see
-                               docs/plans/2026-07-17-claude-klabauter-handoff-phase-execution-emit-leg.md § C4)
+                               docs/plans/2026-07-17-agent-klabauter-handoff-phase-execution-emit-leg.md § C4)
         D2 bounds: per-file idempotent, single-target-file-only (handoff.normalize: scan-all
         exception per DR-212 D2(ii) — N per-file idempotent writes; transition/stamp/stamp_phase
         remain single-target-file-only), scope-limited to
@@ -124,7 +124,7 @@ Negative-spec (hard-won):
         archive/, MUST NOT issue git commits, MUST NOT write rag's relational store
         (dual-write ban, docs/decisions/DR-211-fleet-op-substrate-write-boundary.md
         Invariant-1; DR-212 D4).
-        Ownership authority: claude-klabauter owns the authoritative mutation mechanism for handoff
+        Ownership authority: agent-klabauter owns the authoritative mutation mechanism for handoff
         lifecycle stamps (DR-210 § 1 two-way ownership cut — "authoritative work-state-
         mutation ops"). MUTATING classification is orthogonal to reserved-noun-write
         permission (DR-211 § 1 two-axes framing); DR-212 resolves the latter for this noun.
@@ -403,7 +403,7 @@ Negative-spec (hard-won):
         only.
         Write confinement (hard): sanctioned writes MAY target ONLY
         state/sovereign-tracker/ in the CONSUMING repo's own tree — per-repo, never
-        fleet-wide and never claude-klabauter's tree on another repo's behalf (DEC-11); MUST NOT
+        fleet-wide and never agent-klabauter's tree on another repo's behalf (DEC-11); MUST NOT
         write any other state/ path, MUST NOT write archive/, MUST NOT write rag's
         relational store (dual-write ban,
         docs/decisions/DR-236-state-is-disk-truth-workstate-store-is-pro.md).
@@ -413,7 +413,7 @@ Negative-spec (hard-won):
         this no-op-registered status honest in code, not merely in prose.
 
       Backlinks:
-        docs/plans/2026-07-04-pcore-04-advisory-hook-ops-claude-klabauter-engine.md § AC4 / C7
+        docs/plans/2026-07-04-pcore-04-advisory-hook-ops-agent-klabauter-engine.md § AC4 / C7
         docs/plans/2026-07-04-pcore-08-async-bookkeeping-hooks-engine-vs-mcp.md § D2
         docs/decisions/DR-211-fleet-op-substrate-write-boundary.md § D2 / D3
         docs/decisions/DR-212-handoff-lifecycle-inplace-frontmatter-mutation-carveout.md § D2 / D3
@@ -588,7 +588,7 @@ WARM_DISPATCH_INDETERMINATE (-32004), which means a started op outran its deadli
 # ---------------------------------------------------------------------------
 # Dispatch-axis stamp gate (state/handoffs/2026-08-21_103635_reaching-the-
 # warm-engine.md; PM ruling verbatim: "for any live ops there should be no
-# fallback to claude-klabauter. none whatsoever ... I want that shit to fail hard every
+# fallback to agent-klabauter. none whatsoever ... I want that shit to fail hard every
 # time if it can't go via Klabauter").
 #
 # Four caller-side resolvers already existed on this box before this row
@@ -599,7 +599,7 @@ WARM_DISPATCH_INDETERMINATE (-32004), which means a started op outran its deadli
 # them is consulted by a caller that skips straight to `import coordinator_core`
 # or `python -m coordinator_core.invoke`, which is served instead by this
 # box's machine-wide editable install (unconditionally pointing at the live,
-# unstamped claude-klabauter tree). This gate closes that gap at the one seam
+# unstamped agent-klabauter tree). This gate closes that gap at the one seam
 # every dispatch -- cold or warm, CLI or hook, however it got here -- actually
 # passes through: `dispatch_message` itself, "the SOLE process-level dispatch
 # chokepoint" per its own docstring above.
@@ -608,7 +608,7 @@ WARM_DISPATCH_INDETERMINATE (-32004), which means a started op outran its deadli
 _unstamped_dispatch_allowed = False
 
 #: ARMED. PM ruling, verbatim: "for any live ops there should be no fallback to
-#: claude-klabauter. none whatsoever ... I want that shit to fail hard every time if it
+#: agent-klabauter. none whatsoever ... I want that shit to fail hard every time if it
 #: can't go via Klabauter." This flag is the single seam that decides whether
 #: the gate below REFUSES or merely stands ready, and it refuses.
 #:
@@ -618,7 +618,7 @@ _unstamped_dispatch_allowed = False
 #: `hooks.track_touched_files`, which would make an armed gate refuse every
 #: tool call fleet-wide. That reading does not reproduce: both of those ops go
 #: through `coordinator-content-repo/coordinator/hooks/scripts/postuse-advisory-dispatch.py`,
-#: which resolves via `_engine_root.resolve_claude_klabauter_root()` to the STAMPED
+#: which resolves via `_engine_root.resolve_agent_klabauter_root()` to the STAMPED
 #: klabauter mirror, and setuptools' `_EditableFinder` sits after `PathFinder`
 #: in `sys.meta_path`, so that script's `sys.path.insert(0, root)` wins over the
 #: machine-wide editable pin rather than losing to it.
@@ -626,7 +626,7 @@ _unstamped_dispatch_allowed = False
 #: The population that DOES resolve unstamped is a different family: the git
 #: hooks (`prepare-commit-msg`, `post-commit`, `pre-commit`, `pre-push`,
 #: `post-checkout`) exec through the settings-home forwarder, whose
-#: `_resolve_claude_klabauter.resolve_claude_klabauter_root_with_class()` returns
+#: `_resolve_agent_klabauter.resolve_agent_klabauter_root_with_class()` returns
 #: `(<live tree>, RESOLUTION_LIVE_WORKING_TREE)` by design. Those import the
 #: engine unstamped -- which is why they contribute `client-cold.jsonl` rows,
 #: `record_client_cold_fallback` keying `svc_dir` on `_engine_clone_root()` --
@@ -764,11 +764,11 @@ def _is_dispatch_engine_stamped() -> bool:
     once. That is the exact defect class `warm.client`'s own module
     docstring fights at length (`spawn_detached`'s lazy import, W11's
     `is_warm_enabled()`-before-`warm.client`-import ordering) -- and the
-    same tradeoff `coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py`
+    same tradeoff `coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py`
     already made for the identical reason (see that module's own
     `_is_stamped_engine_root` docstring: "cannot import
-    coordinator_core... its entire job is to FIND claude-klabauter, so it cannot
-    presuppose claude-klabauter is already importable"). This is that module's
+    coordinator_core... its entire job is to FIND agent-klabauter, so it cannot
+    presuppose agent-klabauter is already importable"). This is that module's
     pattern applied one layer down: a THIRD standalone twin of the same
     two-line predicate, not a fourth import edge onto a hot chokepoint.
     Never raises.
@@ -1246,7 +1246,7 @@ def _owning_module_is_ceremony(method: str) -> bool:
     this process — and neither is allowed to trigger an import. `coordinator_core.ops`
     costs ~420ms and 350 submodules to import; paying that inside a timeout resolver
     on the dispatch hot path would breach the brightline outright
-    (`docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md`), so
+    (`docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md`), so
     `_registry_map` is consulted only when something else already loaded it.
 
     Two independent sources, because each covers the other's blind spot:
@@ -2243,7 +2243,7 @@ def _record_registry_fallback(
 def _lazy_import_and_lookup(method: str, msg: Any = None) -> Optional[Callable]:
     """Import the owning module for *method* on a registry MISS, then re-check.
 
-    Lazy op registration (F6 / claude-klabauter-windows-portability § C4): imports fire each
+    Lazy op registration (F6 / agent-klabauter-windows-portability § C4): imports fire each
     op module's register_op(...) side-effect. This targets ONLY the missing op's
     module instead of the whole coordinator_core.ops package (~55 modules).
 
@@ -2625,7 +2625,7 @@ async def _dispatch_message_impl(msg: dict) -> dict:
 
     # Step 5: Look up handler (AC12: unknown method → -32601)
     #
-    # Lazy op registration (F6 / claude-klabauter-windows-portability § C4): the op-registry
+    # Lazy op registration (F6 / agent-klabauter-windows-portability § C4): the op-registry
     # is populated by each op module's register_op(...) side-effect at IMPORT time.
     # Rather than eagerly importing all ~55 op modules at process startup (Windows
     # cold-compile tax, no __pycache__ warm-up), a registry MISS here triggers a

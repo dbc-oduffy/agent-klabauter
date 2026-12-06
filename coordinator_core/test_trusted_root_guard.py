@@ -42,9 +42,9 @@ def test_untrusted_outside_any_anchor() -> None:
 def test_trusted_under_content_root_sentinel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = tmp_path
     (home / ".claude").mkdir()
-    (home / ".claude" / ".coordinator-content-root").write_text(str(tmp_path / "coordinator-content-repo") + "\n")
+    (home / ".claude" / ".coordinator-content-root").write_text(str(tmp_path / "DoE-claude") + "\n")
     env = {"HOME": str(home)}
-    assert is_trusted(str(tmp_path / "coordinator-content-repo" / "coordinator"), env=env)
+    assert is_trusted(str(tmp_path / "DoE-claude" / "coordinator"), env=env)
 
 
 def test_content_root_itself_is_trusted(tmp_path: Path) -> None:
@@ -60,9 +60,9 @@ def test_content_root_itself_is_trusted(tmp_path: Path) -> None:
 def test_content_root_trailing_slash_normalized(tmp_path: Path) -> None:
     home = tmp_path
     (home / ".claude").mkdir()
-    (home / ".claude" / ".coordinator-content-root").write_text(str(tmp_path / "coordinator-content-repo") + "/\n")
+    (home / ".claude" / ".coordinator-content-root").write_text(str(tmp_path / "DoE-claude") + "/\n")
     env = {"HOME": str(home)}
-    assert is_trusted(str(tmp_path / "coordinator-content-repo" / "coordinator"), env=env)
+    assert is_trusted(str(tmp_path / "DoE-claude" / "coordinator"), env=env)
 
 
 @pytest.mark.skipif(
@@ -76,10 +76,10 @@ def test_content_root_trailing_slash_normalized(tmp_path: Path) -> None:
 def test_content_root_only_single_trailing_slash_stripped(tmp_path: Path) -> None:
     home = tmp_path
     (home / ".claude").mkdir()
-    (home / ".claude" / ".coordinator-content-root").write_text(str(tmp_path / "coordinator-content-repo") + "//\n")
+    (home / ".claude" / ".coordinator-content-root").write_text(str(tmp_path / "DoE-claude") + "//\n")
     env = {"HOME": str(home)}
-    assert not is_trusted(str(tmp_path / "coordinator-content-repo" / "coordinator"), env=env)
-    assert is_trusted(str(tmp_path / "coordinator-content-repo") + "//coordinator", env=env)
+    assert not is_trusted(str(tmp_path / "DoE-claude" / "coordinator"), env=env)
+    assert is_trusted(str(tmp_path / "DoE-claude") + "//coordinator", env=env)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows path-spelling normalization")
@@ -94,7 +94,7 @@ def test_windows_separator_and_case_normalization(tmp_path: Path) -> None:
     """
     home = tmp_path
     (home / ".claude").mkdir()
-    doe = tmp_path / "coordinator-content-repo"
+    doe = tmp_path / "DoE-claude"
     (home / ".claude" / ".coordinator-content-root").write_text(str(doe).replace("\\", "/") + "\n")
     env = {"HOME": str(home)}
 
@@ -111,10 +111,10 @@ def test_windows_backslash_traversal_is_rejected(tmp_path: Path) -> None:
 
 def test_missing_content_root_sentinel_is_not_an_error(tmp_path: Path) -> None:
     env = {"HOME": str(tmp_path)}
-    assert not is_trusted(str(tmp_path / "coordinator-content-repo"), env=env)
+    assert not is_trusted(str(tmp_path / "DoE-claude"), env=env)
 
 
-def test_registry_repos_content_root_ranks_above_content_root_file_mirrors(tmp_path: Path) -> None:
+def test_registry_content_root_ranks_above_content_root_file_mirrors(tmp_path: Path) -> None:
     """DR-071: the settings-home registry `repos.content_root` key is the
     canonical anchor and must outrank BOTH the durable file mirror and the
     legacy `.coordinator-content-root` file — all three deliberately hold DIFFERENT values so
@@ -140,22 +140,22 @@ def test_registry_repos_content_root_ranks_above_content_root_file_mirrors(tmp_p
     assert not is_trusted(str(legacy_root / "coordinator"), env=env)
 
 
-def test_registry_repos_claude_klabauter_is_trusted_anchor(tmp_path: Path) -> None:
+def test_registry_repos_agent_klabauter_is_trusted_anchor(tmp_path: Path) -> None:
     settings_home_dir = tmp_path / "settings-home"
     (settings_home_dir / "machine-local").mkdir(parents=True)
-    claude_klabauter_root = tmp_path / "claude-klabauter"
+    agent_klabauter_root = tmp_path / "agent-klabauter"
     (settings_home_dir / "machine-local" / "registry.local.toml").write_text(
-        f"\"repos.claude_klabauter\" = '{claude_klabauter_root}'\n"
+        f"\"repos.agent_klabauter\" = '{agent_klabauter_root}'\n"
     )
 
     home = tmp_path / "home"
     env = {"HOME": str(home), "COORDINATOR_SETTINGS_HOME": str(settings_home_dir)}
 
-    assert is_trusted(str(claude_klabauter_root / "coordinator"), env=env)
-    assert not is_trusted(str(tmp_path / "claude-klabauter-evil" / "coordinator"), env=env)
+    assert is_trusted(str(agent_klabauter_root / "coordinator"), env=env)
+    assert not is_trusted(str(tmp_path / "agent-klabauter-evil" / "coordinator"), env=env)
 
 
-def test_absent_repos_claude_klabauter_key_degrades_cleanly(tmp_path: Path) -> None:
+def test_absent_repos_agent_klabauter_key_degrades_cleanly(tmp_path: Path) -> None:
     settings_home_dir = tmp_path / "settings-home"
     (settings_home_dir / "machine-local").mkdir(parents=True)
 
@@ -192,13 +192,13 @@ def test_a_flat_clone_root_is_trusted_as_itself_not_only_its_children(tmp_path: 
 def test_the_engine_root_is_trusted_as_itself(tmp_path: Path) -> None:
     settings_home_dir = tmp_path / "settings-home"
     (settings_home_dir / "machine-local").mkdir(parents=True)
-    claude_klabauter_root = tmp_path / "claude-klabauter"
+    agent_klabauter_root = tmp_path / "agent-klabauter"
     (settings_home_dir / "machine-local" / "registry.local.toml").write_text(
-        f"\"repos.claude_klabauter\" = '{claude_klabauter_root}'\n"
+        f"\"repos.agent_klabauter\" = '{agent_klabauter_root}'\n"
     )
     env = {"HOME": str(tmp_path / "home"), "COORDINATOR_SETTINGS_HOME": str(settings_home_dir)}
 
-    assert is_trusted(str(claude_klabauter_root), env=env)
+    assert is_trusted(str(agent_klabauter_root), env=env)
 
 
 def test_the_widening_stops_at_the_anchor_never_reaches_its_parent(tmp_path: Path) -> None:
@@ -300,7 +300,7 @@ def test_content_root_durable_rung_resolves_with_only_userprofile_set(tmp_path: 
     `is_trusted` reject a legitimately trusted clone."""
     settings_home_dir = tmp_path / "settings-home"
     (settings_home_dir / "machine-local").mkdir(parents=True)
-    content_root = tmp_path / "coordinator-content-repo"
+    content_root = tmp_path / "DoE-claude"
     (settings_home_dir / "machine-local" / ".coordinator-content-root").write_text(str(content_root) + "\n")
     env = {"USERPROFILE": str(tmp_path / "home"), "COORDINATOR_SETTINGS_HOME": str(settings_home_dir)}
 
@@ -367,12 +367,12 @@ def test_fail_loud_diagnostics_show_empty_anchor_and_caveat_override(capsys: pyt
     regression."""
     env = {"COORDINATOR_SETTINGS_HOME": str(tmp_path / "settings-home")}
     with pytest.raises(UntrustedRootError):
-        coordinator_trusted_root_guard(mode="fail-loud", root=str(tmp_path / "coordinator-content-repo" / "coordinator"), env=env)
+        coordinator_trusted_root_guard(mode="fail-loud", root=str(tmp_path / "DoE-claude" / "coordinator"), env=env)
     err = capsys.readouterr().err
     assert "EMPTY" in err
     assert "home:" in err
     assert "content_root resolved to:" in err
-    assert "claude_klabauter_root resolved to:" in err
+    assert "agent_klabauter_root resolved to:" in err
     assert "registry repos.content_root" in err
     assert "scripts/setup.py" in err
     assert "COORDINATOR_PLUGIN_ROOT_TRUSTED=1 would mask it" in err
@@ -383,18 +383,18 @@ def test_fail_loud_diagnostics_show_resolved_anchors_when_present(capsys: pytest
     (home / ".claude").mkdir(parents=True)
     settings_home_dir = tmp_path / "settings-home"
     (settings_home_dir / "machine-local").mkdir(parents=True)
-    content_root = tmp_path / "coordinator-content-repo"
+    content_root = tmp_path / "DoE-claude"
     (settings_home_dir / "machine-local" / ".coordinator-content-root").write_text(str(content_root) + "\n")
-    claude_klabauter_root = tmp_path / "claude-klabauter"
+    agent_klabauter_root = tmp_path / "agent-klabauter"
     (settings_home_dir / "machine-local" / "registry.local.toml").write_text(
-        f"\"repos.claude_klabauter\" = '{claude_klabauter_root}'\n"
+        f"\"repos.agent_klabauter\" = '{agent_klabauter_root}'\n"
     )
     env = {"HOME": str(home), "COORDINATOR_SETTINGS_HOME": str(settings_home_dir)}
 
     with pytest.raises(UntrustedRootError):
         coordinator_trusted_root_guard(mode="fail-loud", root="/tmp/evil", env=env)
     err = capsys.readouterr().err
-    assert "coordinator-content-repo" in err
+    assert "DoE-claude" in err
     assert "at least one anchor above resolved EMPTY" not in err
 
 
@@ -482,24 +482,24 @@ def test_the_engine_anchor_has_the_same_negative_boundary_as_the_doe_anchor(tmp_
     regression on the engine anchor alone would pass."""
     settings_home_dir = tmp_path / "settings-home"
     (settings_home_dir / "machine-local").mkdir(parents=True)
-    engine = tmp_path / "clones" / "claude-klabauter"
+    engine = tmp_path / "clones" / "agent-klabauter"
     (settings_home_dir / "machine-local" / "registry.local.toml").write_text(
-        f"\"repos.claude_klabauter\" = '{engine}'\n"
+        f"\"repos.agent_klabauter\" = '{engine}'\n"
     )
     env = {"HOME": str(tmp_path / "home"), "COORDINATOR_SETTINGS_HOME": str(settings_home_dir)}
 
     assert is_trusted(str(engine), env=env)
     assert not is_trusted(str(tmp_path / "clones"), env=env)
-    assert not is_trusted(str(tmp_path / "clones" / "claude-klabauter-evil"), env=env)
+    assert not is_trusted(str(tmp_path / "clones" / "agent-klabauter-evil"), env=env)
     assert not is_trusted(str(tmp_path), env=env)
 
 
 def test_a_traversal_under_a_widened_anchor_is_still_refused(tmp_path: Path) -> None:
     settings_home_dir = tmp_path / "settings-home"
     (settings_home_dir / "machine-local").mkdir(parents=True)
-    engine = tmp_path / "clones" / "claude-klabauter"
+    engine = tmp_path / "clones" / "agent-klabauter"
     (settings_home_dir / "machine-local" / "registry.local.toml").write_text(
-        f"\"repos.claude_klabauter\" = '{engine}'\n"
+        f"\"repos.agent_klabauter\" = '{engine}'\n"
     )
     env = {"HOME": str(tmp_path / "home"), "COORDINATOR_SETTINGS_HOME": str(settings_home_dir)}
 

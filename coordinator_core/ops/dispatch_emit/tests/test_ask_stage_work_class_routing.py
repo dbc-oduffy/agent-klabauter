@@ -12,7 +12,7 @@ from pathlib import Path
 
 UE = "example-game-repo-control:ue-editor"
 UE_TRIAGE = "example-game-repo-control:ue-triage"
-MCP = "mcp__example_game_repo-control__"
+MCP = "mcp__holodeck-control__"
 PLAN_REL = "docs/plans/2026-10-01-routing-fixture.md"
 
 
@@ -71,7 +71,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (content / "agents").mkdir(parents=True)
     (content / "agents" / "executor.md").write_text(_agent_md("executor", "Read, Edit, Write"), encoding="utf-8")
     home = tmp_path / "home"
-    plug = home / ".claude" / "plugins" / "example-game-repo-control" / "agents"
+    plug = home / ".claude" / "plugins" / "holodeck-control" / "agents"
     plug.mkdir(parents=True)
     (plug / "ue-editor.md").write_text(_agent_md("ue-editor", f"Read, {MCP}inspect"), encoding="utf-8")
     (plug / "ue-reader.md").write_text(_agent_md("ue-reader", "Read"), encoding="utf-8")

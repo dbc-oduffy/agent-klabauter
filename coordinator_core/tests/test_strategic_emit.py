@@ -9,7 +9,7 @@ Tests map to the stub's Acceptance criteria (tasks/strategic-feed-emission/stub.
     ProvenanceEnvelope record (ref=null, source_kind=coordinator_artifact, timezone-aware
     observed_at).
   - AC3 (canonical-absent no-op): typed no-op, NO file written, no crash — validated on
-    claude-klabauter's own root (which has only the draft) via the dogfood test below.
+    agent-klabauter's own root (which has only the draft) via the dogfood test below.
   - AC4 (guard behaviour): target_root missing -> ValueError; path-escape -> PathEscapeError.
   - AC5 (field-shape subset check): canonical record fields checked against the frozen
     canonical schema v1.0.0's required top-level keys.
@@ -56,7 +56,7 @@ pytestmark = [
 ]
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-_CLAUDE_KLABAUTER_ROOT = _PROJECT_ROOT  # this repo IS the claude-klabauter repo under test
+_AGENT_KLABAUTER_ROOT = _PROJECT_ROOT  # this repo IS the agent-klabauter repo under test
 _FROZEN_SCHEMA_PATH = (
     Path(resolve_content_root() or "/content-root-unresolved")
     / "coordinator" / "schemas" / "strategic-self-description.schema.json"
@@ -253,9 +253,9 @@ def test_handler_no_ops_on_draft_only_synthetic_root(tmp_path):
     correctly no-ops when routed through the wire handler (_strategic_emit), not just
     emit_strategic_feed directly.
 
-    CORRECTION (was: test_dogfood_claude_klabauter_own_root_no_ops_today): the original version called
-    the handler against ``_CLAUDE_KLABAUTER_ROOT`` (this repo's own live working tree), asserting that
-    claude-klabauter's own root had "only the draft, no curated canonical yet" as a permanent invariant.
+    CORRECTION (was: test_dogfood_agent_klabauter_own_root_no_ops_today): the original version called
+    the handler against ``_AGENT_KLABAUTER_ROOT`` (this repo's own live working tree), asserting that
+    agent-klabauter's own root had "only the draft, no curated canonical yet" as a permanent invariant.
     It is not one: ``/coordinator:strategic-self-description-refresh`` — a ceremony this repo
     itself ships — ratifies the draft into a canonical ``self-description.yaml`` and archives
     the draft. Commit ``3f1d07cc`` (2026-07-20) ran that ceremony in this working tree, so the

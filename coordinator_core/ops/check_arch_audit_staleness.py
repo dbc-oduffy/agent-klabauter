@@ -42,8 +42,8 @@ Negative-spec:
     - Does NOT modify any file, does NOT trigger /architecture-audit or
       /workweek-complete, does NOT read the atlas — health-ledger.md only.
     - Does NOT resolve state root via the shared coordinator_state_root seam
-      module (none exists yet in claude-klabauter — queued:
-      state/improvement-queue/2026-07-06-claude-klabauter-live-root-shared-helper-extraction.yaml).
+      module (none exists yet in agent-klabauter — queued:
+      state/improvement-queue/2026-07-06-agent-klabauter-live-root-shared-helper-extraction.yaml).
       Self-contains the DR-047/stop-the-rot Rule-5 default-branch resolution
       (bare `coordinator_state_root()`, no --central/--subject/--artifact):
       meta-repo cwd (git root == CLAUDE_HOME) routes to the engine root/state;
@@ -69,7 +69,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 
-from coordinator_core._claude_klabauter_root import _machine_local_get
+from coordinator_core._agent_klabauter_root import _machine_local_get
 from coordinator_core.engine_root import coordinator_engine_root_env
 from coordinator_core.git.repo_root import show_toplevel
 
@@ -90,13 +90,13 @@ def _claude_home() -> str:
     return os.path.join(os.path.expanduser("~"), ".claude")
 
 
-def _claude_klabauter_root() -> Optional[str]:
-    """Resolve the claude-klabauter repo root: COORDINATOR_ENGINE_ROOT env (via the
+def _agent_klabauter_root() -> Optional[str]:
+    """Resolve the agent-klabauter repo root: COORDINATOR_ENGINE_ROOT env (via the
     accessor), else machine-local, else None."""
     override = (coordinator_engine_root_env(__name__) or "").strip()
     if override:
         return override
-    return _machine_local_get("repos.claude_klabauter")
+    return _machine_local_get("repos.agent_klabauter")
 
 
 def _same_path(a: str, b: str) -> bool:
@@ -135,10 +135,10 @@ def _resolve_state_root() -> Optional[str]:
         return None
 
     if _same_path(git_root, _claude_home()):
-        claude_klabauter_root = _claude_klabauter_root()
-        if claude_klabauter_root is None:
+        agent_klabauter_root = _agent_klabauter_root()
+        if agent_klabauter_root is None:
             return None
-        return str(Path(claude_klabauter_root) / "state")
+        return str(Path(agent_klabauter_root) / "state")
 
     return os.path.join(git_root, "state")
 

@@ -61,7 +61,7 @@ def test_client_requests_only_the_explicitly_selected_mode(tmp_path: Path, monke
     (sessions / "1.test.key").write_text("test-token")
     commands = []
     process = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(), stderr=io.BytesIO(),
-                              pid=123, wait=lambda: 0)
+                              pid=123, wait=lambda: 0, poll=lambda: 0)
     monkeypatch.setattr(client, "SESSIONS", str(sessions))
     monkeypatch.setattr(client, "pick_remote", lambda *args: "macmini")
     monkeypatch.setattr(client.subprocess, "Popen", lambda command, **kwargs: commands.append(command) or process)
@@ -171,7 +171,7 @@ def test_reply_opt_in_keeps_existing_ssh_eof_cleanup(tmp_path: Path, monkeypatch
     monkeypatch.setattr(relay.socket, "socket", lambda *args: Socket())
     monkeypatch.setattr(relay.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout="start"))
     monkeypatch.setattr(relay.sys, "stdin", Input('{"unimatrixReplyInbox":true}\n' + "a" * 32 + "\n"))
-    monkeypatch.setattr(relay, "serve", lambda *args: captured.append(json.loads((sessions / f"{pid}.json").read_text())))
+    monkeypatch.setattr(relay, "serve", lambda *args, **kwargs: captured.append(json.loads((sessions / f"{pid}.json").read_text())))
     relay.inbox("temporary", export_reply=export_reply)
     assert bool(captured[0].get("unimatrixReplyInbox")) is export_reply
     assert list(sessions.iterdir()) == [] and list(sockets.iterdir()) == []

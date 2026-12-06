@@ -256,7 +256,7 @@ class TestWriteSurfaceDeclaration:
         assert isinstance(clause, ShapedClause)
         assert clause.entry_template.kind == "machine-local-key"
         assert clause.entry_template.key == "repos.<derived-key>"
-        # Never a resolved key like "repos.claude_klabauter" — that would be
+        # Never a resolved key like "repos.agent_klabauter" — that would be
         # flattening a runtime-computed surface into a static example.
         assert "<" in clause.entry_template.key and ">" in clause.entry_template.key
 

@@ -1,27 +1,27 @@
-# setup-detect-test-cmd — CLI trampoline over claude-klabauter
+# setup-detect-test-cmd — CLI trampoline over agent-klabauter
 # coordinator_core.install.detect_test_cmd.
 #
 # Repo-setup-time helper: inspects common stack markers (package.json,
 # pyproject.toml/pytest.ini/setup.cfg, Cargo.toml) in a target repo, proposes
 # fast_test_cmd/full_test_cmd values, and upserts them into that repo's
 # coordinator.local.md frontmatter. Full detection rules, exit-code contract,
-# and negative-spec live in the claude-klabauter module's own docstring (this
+# and negative-spec live in the agent-klabauter module's own docstring (this
 # trampoline is a thin argv/exit-code passthrough).
 #
 # Usage:
 #   setup-detect-test-cmd.py --root <repo_root> [--non-interactive [fast] [full]] [--force]
 #   setup-detect-test-cmd.py <repo_root> [--non-interactive [fast] [full]] [--force]
 #
-# Exit codes (parity-critical — matches claude-klabauter's own docstring exactly):
+# Exit codes (parity-critical — matches agent-klabauter's own docstring exactly):
 #   0  — commands written successfully.
 #   1  — ambiguous candidates / declined in interactive mode / write error /
 #        bad CLI usage (repo_root missing/non-existent, unknown flag).
 #   2  — nothing detected, OR keys already present and --force not passed.
 #   3  — coordinator.local.md missing or its frontmatter is malformed.
-#   4  — TRANSPORT FAILURE: the engine root could not be resolved, or the claude-klabauter
+#   4  — TRANSPORT FAILURE: the engine root could not be resolved, or the agent-klabauter
 #        module was not importable. Dedicated code (does NOT reuse 0-3, all
 #        of which are business outcomes per the table above) so a caller can
-#        distinguish "claude-klabauter engine unreachable" from "detection ran and
+#        distinguish "agent-klabauter engine unreachable" from "detection ran and
 #        found nothing" (PORTER-BRIEF-ADDENDUM.md rule A3b). On a cold
 #        machine the engine root may be genuinely unresolvable — this is a known
 #        systemic condition, not a bug in this trampoline; the printed
@@ -44,7 +44,7 @@ from cc_invoke import require_dispatch_engine_on_path  # noqa: E402
 
 
 def _import_main():
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.install.detect_test_cmd import main as _op_main
 
     return _op_main
@@ -54,10 +54,10 @@ def main() -> None:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"setup-detect-test-cmd: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"setup-detect-test-cmd: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         print(
-            "  Remediation: ensure CLAUDE_KLABAUTER_ROOT is set, or that "
-            "repos.claude_klabauter is registered in "
+            "  Remediation: ensure AGENT_KLABAUTER_ROOT is set, or that "
+            "repos.agent_klabauter is registered in "
             "<settings-home>/machine-local/registry(.local).toml.",
             file=sys.stderr,
         )

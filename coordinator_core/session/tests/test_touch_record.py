@@ -685,10 +685,10 @@ def test_name_less_line_is_byte_identical_to_pre_c1_encoder():
 def test_name_round_trips_through_decode_line():
     encoded = encode_line(
         session_id="sid-1", agent_id=None, verb="T", path="a/b.py", timestamp=1.0,
-        name="claude-klabauter-a9",
+        name="agent-klabauter-a9",
     )
     event = decode_line(encoded)
-    assert event.name == "claude-klabauter-a9"
+    assert event.name == "agent-klabauter-a9"
 
 
 def test_absent_name_decodes_as_none():
@@ -699,14 +699,14 @@ def test_absent_name_decodes_as_none():
 
 def test_append_event_stamps_name_when_writer_matches_subject(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        hr, "self_record", lambda: ("sid-1", _registry_record("claude-klabauter-a9"))
+        hr, "self_record", lambda: ("sid-1", _registry_record("agent-klabauter-a9"))
     )
     sink = tmp_path / "touch-record.jsonl"
     append_event(sink, session_id="sid-1", agent_id=None, verb=VERB_TOUCH, path="a/b.py")
 
     lines = touch_record.iter_complete_lines(sink.read_bytes())
     assert len(lines) == 1
-    assert decode_line(lines[0]).name == "claude-klabauter-a9"
+    assert decode_line(lines[0]).name == "agent-klabauter-a9"
 
 
 def test_append_event_leaves_foreign_sid_event_unnamed(tmp_path, monkeypatch):
@@ -715,7 +715,7 @@ def test_append_event_leaves_foreign_sid_event_unnamed(tmp_path, monkeypatch):
     `legacy_touch_corpus_migrate` replays -- must never carry the writer's
     name onto it."""
     monkeypatch.setattr(
-        hr, "self_record", lambda: ("sid-writer", _registry_record("claude-klabauter-a9"))
+        hr, "self_record", lambda: ("sid-writer", _registry_record("agent-klabauter-a9"))
     )
     sink = tmp_path / "touch-record.jsonl"
     append_event(sink, session_id="sid-foreign", agent_id=None, verb=VERB_TOUCH, path="a/b.py")
@@ -767,7 +767,7 @@ def test_append_touch_claims_threads_content_hashes_per_path(tmp_path, monkeypat
     in the map gets its hash, a path absent from it gets `None`, exactly
     like `append_event`'s own `content_hash` passthrough."""
     monkeypatch.setattr(
-        hr, "self_record", lambda: ("sid-1", _registry_record("claude-klabauter-a9"))
+        hr, "self_record", lambda: ("sid-1", _registry_record("agent-klabauter-a9"))
     )
 
     touch_record.append_touch_claims(
@@ -788,7 +788,7 @@ def test_append_touch_claims_with_no_content_hashes_is_unchanged(tmp_path, monke
     """Existing callers passing no `content_hashes` (or `None`) keep the
     prior hashless behavior -- not a signature-breaking change."""
     monkeypatch.setattr(
-        hr, "self_record", lambda: ("sid-1", _registry_record("claude-klabauter-a9"))
+        hr, "self_record", lambda: ("sid-1", _registry_record("agent-klabauter-a9"))
     )
 
     touch_record.append_touch_claims(["a.py"], "sid-1", str(tmp_path))
@@ -800,7 +800,7 @@ def test_append_touch_claims_with_no_content_hashes_is_unchanged(tmp_path, monke
 
 def test_explicit_name_argument_overrides_the_default(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        hr, "self_record", lambda: ("sid-1", _registry_record("claude-klabauter-a9"))
+        hr, "self_record", lambda: ("sid-1", _registry_record("agent-klabauter-a9"))
     )
     sink = tmp_path / "touch-record.jsonl"
     append_event(
@@ -814,7 +814,7 @@ def test_a_maximal_realistic_name_does_not_push_a_realistic_path_over_the_bound(
     # A generous but realistic path/name pairing stays well under
     # MAX_ENCODED_LINE_LEN.
     realistic_path = "coordinator_core/" + ("sub/" * 10) + "a_fairly_long_module_name.py"
-    realistic_name = "claude-klabauter-" + "a" * 32
+    realistic_name = "agent-klabauter-" + "a" * 32
     encoded = encode_line(
         session_id="sid-1", agent_id=None, verb="T", path=realistic_path,
         name=realistic_name,
@@ -835,7 +835,7 @@ def test_per_process_memo_does_not_re_read_the_registry_per_event(tmp_path, monk
 
     def _counting_self_record():
         calls["n"] += 1
-        return ("sid-1", _registry_record("claude-klabauter-a9"))
+        return ("sid-1", _registry_record("agent-klabauter-a9"))
 
     monkeypatch.setattr(hr, "self_record", _counting_self_record)
 
@@ -847,7 +847,7 @@ def test_per_process_memo_does_not_re_read_the_registry_per_event(tmp_path, monk
 
     lines = touch_record.iter_complete_lines(sink.read_bytes())
     assert len(lines) == 5
-    assert all(decode_line(line).name == "claude-klabauter-a9" for line in lines)
+    assert all(decode_line(line).name == "agent-klabauter-a9" for line in lines)
 
 
 def test_memo_re_resolves_when_claude_pid_env_rebinds_mid_process(tmp_path, monkeypatch):
@@ -866,8 +866,8 @@ def test_memo_re_resolves_when_claude_pid_env_rebinds_mid_process(tmp_path, monk
     second request's own name must be stamped, not silently dropped to
     unnamed and not the first request's name."""
     records = {
-        "111": ("sid-first", _registry_record("claude-klabauter-a9")),
-        "222": ("sid-second", _registry_record("claude-klabauter-second")),
+        "111": ("sid-first", _registry_record("agent-klabauter-a9")),
+        "222": ("sid-second", _registry_record("agent-klabauter-second")),
     }
     calls = {"n": 0}
 
@@ -898,9 +898,9 @@ def test_memo_re_resolves_when_claude_pid_env_rebinds_mid_process(tmp_path, monk
 
     lines = touch_record.iter_complete_lines(sink.read_bytes())
     events = [decode_line(line) for line in lines]
-    assert events[0].name == "claude-klabauter-a9"
-    assert events[1].name == "claude-klabauter-a9"
-    assert events[2].name == "claude-klabauter-second"
+    assert events[0].name == "agent-klabauter-a9"
+    assert events[1].name == "agent-klabauter-a9"
+    assert events[2].name == "agent-klabauter-second"
 
     before = degrade_counts().get("writer_name_resolution", 0)
     assert degrade_counts().get("writer_name_resolution", 0) == before
@@ -933,7 +933,7 @@ def test_is_stale_false_when_disk_read_fails(tmp_path):
 
 def test_last_seen_hash_returns_newest_recorded_hash_for_path(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        hr, "self_record", lambda: ("sid-1", _registry_record("claude-klabauter-a9"))
+        hr, "self_record", lambda: ("sid-1", _registry_record("agent-klabauter-a9"))
     )
     touch_record.append_touch_claims(
         ["a.py"], "sid-1", str(tmp_path), content_hashes={"a.py": "hash-1"}
@@ -947,7 +947,7 @@ def test_last_seen_hash_returns_newest_recorded_hash_for_path(tmp_path, monkeypa
 
 def test_last_seen_hash_none_on_unrecorded_path(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        hr, "self_record", lambda: ("sid-1", _registry_record("claude-klabauter-a9"))
+        hr, "self_record", lambda: ("sid-1", _registry_record("agent-klabauter-a9"))
     )
     touch_record.append_touch_claims(["a.py"], "sid-1", str(tmp_path))
 
@@ -959,7 +959,7 @@ def test_last_seen_hash_never_reads_a_peer_sessions_claim(tmp_path, monkeypatch)
     `project_live_claims`'s cross-peer last-verb-wins projection -- a peer's
     own TOUCH for this path must never supply THIS session's baseline."""
     monkeypatch.setattr(
-        hr, "self_record", lambda: ("sid-peer", _registry_record("claude-klabauter-a9"))
+        hr, "self_record", lambda: ("sid-peer", _registry_record("agent-klabauter-a9"))
     )
     touch_record.append_touch_claims(
         ["a.py"], "sid-peer", str(tmp_path), content_hashes={"a.py": "peer-hash"}

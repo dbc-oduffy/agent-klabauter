@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import struct
 import subprocess
 import shutil
@@ -35,6 +36,7 @@ TURN_BOUNDARY_EVENTS = ("task_complete", "turn_complete", "turn_aborted")
 RECORDED_BINARY = "codex-binary.path"
 FACE_PRIME = "Reply with the single word READY. Do not use tools."
 CONTROL_SOCKET = Path("app-server-control") / "app-server-control.sock"
+NATIVE_SLOT_PROMPT_LIMIT = 1000  # codex_tui send_message_to_thread accepts at most 1000 UTF-8 bytes of prompt
 
 
 def socket_path():
@@ -46,6 +48,7 @@ class RpcError(RuntimeError):
     def __init__(self, method, error):
         super().__init__(f"{method}: {error}")
         self.code = error.get("code") if isinstance(error, dict) else None
+        self.message = error.get("message") if isinstance(error, dict) else None
 
 
 class WsClient:
@@ -70,9 +73,10 @@ class WsClient:
 
     @classmethod
     async def connect(cls, sock, host="localhost", path="/") -> "WsClient":
-        if not hasattr(asyncio, "open_unix_connection"):
-            raise OSError("unix sockets are unavailable on this platform")
-        reader, writer = await asyncio.open_unix_connection(sock)
+        if sys.platform == "win32":
+            reader, writer = await _windows_unix_stream(sock)
+        else:
+            reader, writer = await asyncio.open_unix_connection(sock)
         try:
             return await cls._upgrade(reader, writer, host, path)
         except BaseException:
@@ -495,7 +499,170 @@ async def enqueue_native(endpoint, thread_id, text) -> str | None:
             ws.writer.close()
 
 
+def _fleet_sender_label(text) -> str | None:
+    """The `[<sender>]` label a router-delivered fleet envelope carries, else None.
+
+    The router matches the same label shape inline at its codex outbox leg; keep both patterns
+    in sync (this module deliberately does not import the router).
+    """
+    match = re.match(r"(?:\[Unimatrix sender role: [^\]\n]*\]\n)?\[([^\]\n]+)\] ", str(text))
+    return match.group(1) if match else None
+
+
+def _roster_module():
+    """The roster sibling, loaded once per process (settings-home resolution only, no router import)."""
+    global _ROSTER
+    if _ROSTER is None:
+        _ROSTER = _sibling("unimatrix-roster")
+    return _ROSTER
+
+
+_ROSTER = None
+
+
+def _native_sender_thread(text, peers_file=None) -> str | None:
+    """Thread id of the codex peer this box's registry names for a fleet envelope's sender label.
+
+    Only a sender that is itself a codex thread on this box can own the TUI registration the
+    native slot delegates through; every other sender keeps the queued-text route.
+    """
+    label = _fleet_sender_label(text)
+    if not label:
+        return None
+    try:
+        if peers_file is None:
+            peers_file = _roster_module().delivery_settings_home() / "unimatrix" / "peers.json"
+        rows = json.loads(Path(peers_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for row in rows if isinstance(rows, list) else ():
+        if isinstance(row, dict) and row.get("name") == label and row.get("vendor") == "codex":
+            target = row.get("target")
+            try:
+                return target if str(uuid.UUID(str(target))) == str(target) else None
+            except (ValueError, TypeError):
+                return None
+    return None
+
+
+async def _sender_tui_registration(ws, thread_id) -> dict | None:
+    """The thread's connected loopback codex_tui registration on this app-server, else None.
+
+    The native slot delegates through the sender's own TUI registration, so a thread without
+    one has no native slot (measured on 0.172.0: mcpServerStatus/list returns no row and
+    mcpServer/tool/call answers `unknown MCP server 'codex_tui'`).
+    """
+    from urllib.parse import urlsplit
+
+    try:
+        reply = await asyncio.wait_for(
+            ws.call("mcpServerStatus/list", {"threadId": thread_id, "serverName": "codex_tui"}), 2)
+        (row,) = reply["data"] if isinstance(reply, dict) else ()
+        origin = urlsplit(row["httpOrigin"]) if isinstance(row.get("httpOrigin"), str) else None
+    except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError):
+        return None
+    if (origin is not None and origin.scheme == "http" and origin.port is not None
+            and origin.netloc == f"127.0.0.1:{origin.port}"
+            and row.get("name") == "codex_tui" and row.get("runtimeStatus") == "connected"):
+        return row
+    return None
+
+
+async def _send_message_to_thread(ws, sender_thread, thread_id, text, environment_id=None) -> dict:
+    """Delegate `text` into `thread_id` through the sender TUI's send_message_to_thread tool."""
+    params = {"threadId": sender_thread, "server": "codex_tui", "tool": "send_message_to_thread",
+              "arguments": {"threadId": thread_id, "prompt": text}}
+    if environment_id is not None:
+        params["environmentId"] = environment_id
+    result = await asyncio.wait_for(ws.call("mcpServer/tool/call", params), 5)
+    if not isinstance(result, dict) or result.get("isError"):
+        raise RuntimeError("send_message_to_thread receipt reported an error")
+    return result
+
+
+async def attempt_native_slot(sock, thread_id, text) -> str | None:
+    """Deliver through the sender TUI's native send_message_to_thread slot; None when unavailable.
+
+    Applicable only when the envelope names a sender that is itself a codex thread on this
+    app-server with a connected TUI registration, the receiving thread is not TUI-held and the
+    prompt fits the tool's 1000-byte bound. A proven miss returns None for the fallback route.
+    Once the tool request can have been dispatched, an ambiguous receipt stops delivery.
+    """
+    if sys.platform == "win32" or len(str(text).encode("utf-8")) > NATIVE_SLOT_PROMPT_LIMIT:
+        return None
+    sender = _native_sender_thread(text)
+    if not sender or sender == thread_id:
+        return None
+    ws = None
+    try:
+        try:
+            ws = await asyncio.wait_for(WsClient.connect(sock, path="/rpc"), 2)
+            await _initialize_native(ws)
+            registration = await _sender_tui_registration(ws, sender)
+            if registration is None:
+                return None
+        except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError):
+            return None
+        try:
+            result = await _send_message_to_thread(ws, sender, thread_id, text, registration.get("environmentId"))
+            unrecognized = thread_id not in json.dumps(result)
+        except RpcError as exc:
+            if exc.code in (-32601, -32602) or (
+                exc.code == -32603 and exc.message == "unknown MCP server 'codex_tui'"
+            ):
+                return None
+            raise RuntimeError("Native Codex acknowledgement unavailable; delivery is uncertain") from exc
+        except (OSError, EOFError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            raise RuntimeError("Native Codex acknowledgement unavailable; delivery is uncertain") from exc
+        # An accepted delivery whose receipt no longer names the thread is reported, never
+        # re-delivered: falling back to the socket route here would deliver the envelope twice.
+        kind = "receipt, shape unrecognized, not re-delivered" if unrecognized else "receipt"
+        return (f"native send_message_to_thread {kind}: sender thread {sender}, thread {thread_id}, "
+                + json.dumps(result)[:200])
+    finally:
+        if ws is not None:
+            ws.writer.close()
+
+
+async def _windows_unix_stream(path):
+    import ctypes
+    import select
+
+    encoded = os.fsencode(path)
+    if not encoded or len(encoded) >= 108 or b"\0" in encoded:
+        raise ValueError("invalid Windows AF_UNIX path")
+    address = struct.pack("=H", 1) + encoded + b"\0"
+    sock = socket.socket(1, socket.SOCK_STREAM, 0)
+    try:
+        winsock = ctypes.windll.ws2_32
+        sock.setblocking(False)
+        if winsock.connect(ctypes.c_size_t(sock.fileno()), address, len(address)):
+            error = winsock.WSAGetLastError()
+            if error != 10035:
+                raise ctypes.WinError(error)
+            _, writable, failed = await asyncio.to_thread(select.select, [], [sock], [sock], 0.2)
+            if not writable and not failed:
+                raise TimeoutError("Codex daemon connect timed out")
+            error = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+            if error:
+                raise ctypes.WinError(error)
+        return await asyncio.open_connection(sock=sock)
+    except BaseException:
+        sock.close()
+        raise
+
+
 def _unix_peer_pid(ws) -> int:
+    if sys.platform == "win32":
+        import ctypes
+
+        handle = ctypes.c_size_t(ws.writer.get_extra_info("socket").fileno())
+        pid, size = ctypes.c_ulong(), ctypes.c_ulong()
+        winsock = ctypes.windll.ws2_32
+        if winsock.WSAIoctl(handle, 0x58000100, None, 0, ctypes.byref(pid), 4,
+                           ctypes.byref(size), None, None):
+            raise ctypes.WinError(winsock.WSAGetLastError())
+        return pid.value
     return ws.writer.get_extra_info("socket").getsockopt(0, 2)  # Darwin SOL_LOCAL, LOCAL_PEERPID
 
 
@@ -555,6 +722,21 @@ async def daemon_ready_names(endpoint, daemon, candidates, owns_listener) -> set
     return ready
 
 
+_DEAD_SOCKET_SPELLINGS = ("refused", "os error 10061", "os error 2", "connection refused", "no such file")
+
+
+def _dead_control_socket(reason) -> bool:
+    """True when a `codex queue` failure means no app-server holds the control socket (nothing was enqueued).
+
+    The bare spellings (refused, missing socket) count only beside a connect failure, so a missing
+    thread or rollout file never reads as a dead daemon.
+    """
+    low = (reason or "").lower()
+    if reason == "no app-server" or low.startswith("error: failed to connect to remote app server"):
+        return True
+    return "connect" in low and any(spelling in low for spelling in _DEAD_SOCKET_SPELLINGS)
+
+
 async def queue_turn(thread_id, text, timeout=TURN_TIMEOUT, interval=1.0, on_queued=None, on_echoed=None,
                      sock=None) -> str:
     """Queue `text` onto a thread whose TUI holds it (`codex queue`), then read the reply from the rollout.
@@ -578,11 +760,20 @@ async def queue_turn(thread_id, text, timeout=TURN_TIMEOUT, interval=1.0, on_que
         remote = "unix://"
         if sys.platform != "win32" and Path(endpoint).is_absolute() and Path(endpoint) != codex_home() / CONTROL_SOCKET:
             remote += str(endpoint)
-        proc = await asyncio.to_thread(
-            subprocess.run, [codex_binary(), "--remote", remote, "queue", "--thread", thread_id, "--message", text],
-            capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if proc.returncode != 0:
+        codex = codex_binary()
+        argv = [codex, "--remote", remote, "queue", "--thread", thread_id, "--message", text]
+        flags = {"capture_output": True, "text": True, "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+        proc = await asyncio.to_thread(subprocess.run, argv, **flags)
+        reason = (proc.stderr or "").strip()
+        if proc.returncode != 0 and remote == "unix://" and _dead_control_socket(reason):
+            first_reason = reason
+            started = await asyncio.to_thread(subprocess.run, [codex, "app-server", "daemon", "start"], **flags)
+            proc = await asyncio.to_thread(subprocess.run, argv, **flags)
             reason = (proc.stderr or "").strip()
+            if proc.returncode != 0 and _dead_control_socket(reason):
+                raise QueueFailed(f"no live Codex app-server for this box; daemon start {started.returncode}: "
+                                  f"{first_reason}")
+        if proc.returncode != 0:
             message = f"codex queue failed ({proc.returncode}): {reason}"
             if (reason == "no app-server" or reason.lower().startswith("error: failed to connect to remote app server")
                     or reason.lower().startswith("error: unrecognized subcommand")):
@@ -746,20 +937,89 @@ async def queue_or_exec(thread_id, text, timeout, on_queued=None, on_echoed=None
         return await exec_turn(thread_id, text, timeout)
 
 
+def _private_session_socket(thread_id) -> str | None:
+    try:
+        from coordinator_core.codex_status.session_server import read_record
+    except ImportError:
+        from _unimatrix.hook_roots import HookRootsError, hook_engine_root
+
+        try:
+            root = str(hook_engine_root(__file__))
+        except HookRootsError:
+            return None
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from coordinator_core.codex_status.session_server import read_record
+
+    record = read_record(thread_id)
+    return record["sock"] if record else None
+
+
+async def _steer_active_turn(sock, thread_id, text) -> str | None:
+    ws = None
+    try:
+        try:
+            async with asyncio.timeout(0.4):
+                ws = await WsClient.connect(sock, path="/rpc")
+                await _initialize_native(ws)
+                listed = await ws.call("thread/turns/list", {
+                    "threadId": thread_id, "limit": 1, "sortDirection": "desc", "itemsView": "summary",
+                })
+        except (OSError, EOFError, ValueError, RuntimeError, TimeoutError):
+            return None
+        turn_id = next(
+            (turn.get("id") for turn in listed.get("data", []) if turn.get("status") == "inProgress"),
+            None,
+        )
+        if not turn_id:
+            return None
+        try:
+            receipt = await asyncio.wait_for(ws.call("turn/steer", {
+                "threadId": thread_id, "expectedTurnId": turn_id,
+                "input": [{"type": "text", "text": text}],
+            }), 0.4)
+        except (OSError, EOFError, ValueError, RuntimeError) as exc:
+            if isinstance(exc, RpcError) and exc.code in (-32601, -32602):
+                return None
+            raise RuntimeError("Codex steering acknowledgement unavailable; delivery is uncertain") from exc
+        if not isinstance(receipt, dict) or receipt.get("turnId") != turn_id:
+            raise RuntimeError("Codex steering receipt did not identify the active turn; delivery is uncertain")
+        return f"[unimatrix-peer-codex] accepted by active turn {turn_id}; application reply pending"
+    finally:
+        if ws is not None:
+            ws.writer.close()
+
+
 async def codex_turn(sock, thread_id, text, timeout=TURN_TIMEOUT, tui_held=False, on_queued=None,
                      on_echoed=None) -> str:
     """One user turn into the live thread; returns the agent's text.
 
-    A thread a TUI holds (`tui_held`) is always queued with `codex queue` and read from the
-    rollout. Otherwise the turn goes through the app-server socket, falling back to the queue
-    when the socket is absent or unconnectable, and to a headless `codex exec` one-shot
-    (`exec_turn`) when the queue finds no live app-server either.
+    A TUI-held thread with a live private session server accepts local Codex messages into its
+    active turn; idle private sessions and other TUI-held threads use the queue. A thread not held
+    by a TUI can use the native slot when the sender is a Codex thread with a connected
+    TUI registration on this app-server is first offered the native send_message_to_thread
+    slot (`attempt_native_slot`); every miss keeps the socket route below: the turn goes
+    through the app-server socket, falling back to the queue when the socket is absent or
+    unconnectable, and to a headless `codex exec` one-shot (`exec_turn`) when the queue finds
+    no live app-server either.
     `timeout` bounds each wait for the next server message, not the whole turn.
     """
     if tui_held:
+        if sys.platform != "win32" and _native_sender_thread(text):
+            private = _private_session_socket(thread_id)
+            if private:
+                sock = private
+                steered = await _steer_active_turn(sock, thread_id, text)
+                if steered is not None:
+                    if on_queued is not None:
+                        on_queued()
+                    return steered
         return await queue_turn(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed, sock=sock)
     if sys.platform == "win32":
         return await queue_or_exec(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed)
+    native = await attempt_native_slot(sock, thread_id, text)
+    if native is not None:
+        return native
     try:
         ws = await WsClient.connect(sock)
     except OSError:

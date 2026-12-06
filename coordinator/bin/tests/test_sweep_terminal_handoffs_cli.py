@@ -95,7 +95,7 @@ class TestAC3AsyncioImportGraph:
 
     `sweep-terminal-handoffs.py :: main` drives `_common.archive_and_commit`,
     which is still a coroutine and which this plan's own § Out of scope
-    excludes outright as claude-klabauter-15's. So AC-3 named a property
+    excludes outright as agent-klabauter-15's. So AC-3 named a property
     discharged only by de-async-ing a function the plan forbade itself from
     touching, and the CLI necessarily keeps one `asyncio.run(...)` boundary.
 

@@ -51,8 +51,50 @@ def test_fire_wait_nonzero_exit_fails_process_and_names_result_reason():
     assert code({"result": {"refused": None}}, 99, "op.x") == 0
 
 
-def test_zero_exit_code_returns_none():
-    assert line({"result": {"exit_code": 0, "error": "x"}}, "op.x", "") is None
+def test_zero_exit_code_without_error_returns_none():
+    assert line({"result": {"exit_code": 0}}, "op.x", "") is None
+    assert line({"result": {"exit_code": 0, "error": ""}}, "op.x", "") is None
+
+
+def test_top_level_result_error_fails_process_and_names_reason():
+    from coordinator_core.invoke.__main__ import _exit_code_for_response as code
+
+    resp = {"result": {"ok": False, "error": "unknown run: ask-x"}}
+    assert code(resp, 99, "workflow.revise") == 1
+    out = line(resp, "workflow.revise", "")
+    assert "FAILED in-band" in out and "process exit 1" in out
+    assert "(result.error): unknown run: ask-x" in out
+    zero = {"result": {"exit_code": 0, "error": "x"}}
+    assert code(zero, 99, "op.x") == 1
+    assert "(result.error): x" in line(zero, "op.x", "")
+
+
+def test_error_with_nonzero_exit_code_reports_process_exit_one():
+    resp = {"result": {"exit_code": 1, "error": "boom"}}
+    assert "process exit 1" in line(resp, "op.x", "")
+
+
+def test_blank_or_absent_result_error_keeps_exit_zero():
+    from coordinator_core.invoke.__main__ import _exit_code_for_response as code
+
+    for result in ({"error": ""}, {"error": "   "}, {"error": None}, {"error": {}}, {"error": []}, {"ok": True}):
+        assert code({"result": result}, 99, "op.x") == 0
+        assert line({"result": result}, "op.x", "") is None
+
+
+def test_structured_result_error_fails_process():
+    from coordinator_core.invoke.__main__ import _exit_code_for_response as code
+
+    resp = {"result": {"error": {"code": "unknown_run", "run_id": "r1"}}}
+    assert code(resp, 99, "op.x") == 1
+    assert "unknown_run" in line(resp, "op.x", "")
+
+
+def test_envelope_error_exit_codes_are_unchanged():
+    from coordinator_core.invoke.__main__ import _exit_code_for_response as code
+
+    assert code({"error": {"code": 99}}, 99, "op.x") == 2
+    assert code({"error": {"code": 1}}, 99, "op.x") == 1
 
 
 def test_submit_launch_error_preserves_minted_handoff(monkeypatch, tmp_path):
@@ -91,3 +133,43 @@ def test_submit_preserves_mint_and_reports_failed_requested_fire():
     for success in ({"run_id": "r1"}, {"run_id": "r1", "fire": {"fire_id": "f1"}}):
         assert code({"result": success}, 99, "engine_ask.submit") == 0
         assert line({"result": success}, "engine_ask.submit", "") is None
+
+
+def test_fire_status_observed_failed_fire_exits_zero_with_matching_failed_line():
+    from coordinator_core.invoke.__main__ import _exit_code_for_response as code
+
+    resp = {"result": {"fire_id": "f1", "found": True, "state": "exited", "exit_code": 1, "reason": "outcome=failed"}}
+    assert code(resp, 99, "workflow.fire_status") == 0
+    out = line(resp, "workflow.fire_status", "")
+    assert "FAILED in-band: result exit_code=1" in out and "process exit 0" in out
+
+
+def test_fire_status_found_failed_fire_with_result_error_exits_zero_with_agreeing_line():
+    from coordinator_core.invoke.__main__ import _exit_code_for_response as code
+
+    for extra in ({"exit_code": 1}, {}):
+        resp = {"result": {"fire_id": "f1", "found": True, "state": "exited", "error": "boom", **extra}}
+        assert code(resp, 99, "workflow.fire_status") == 0
+        out = line(resp, "workflow.fire_status", "")
+        assert "process exit 0" in out and "process exit 1" not in out and "boom" in out
+    assert code({"result": {"found": True, "error": "boom"}}, 99, "op.x") == 1
+    assert code({"error": {"code": -32603}}, 99, "workflow.fire_status") == 1
+    assert code({"result": {"found": False, "error": "boom"}}, 99, "workflow.fire_status") == 1
+
+
+def test_fire_status_unknown_fire_is_a_lookup_failure_exiting_nonzero():
+    from coordinator_core.invoke.__main__ import _exit_code_for_response as code
+
+    resp = {"result": {"fire_id": "nope", "found": False}}
+    assert code(resp, 99, "workflow.fire_status") == 1
+    out = line(resp, "workflow.fire_status", "")
+    assert "LOOKUP FAILED" in out and "FAILED in-band" not in out
+    assert code(resp, 99, "op.x") == 0 and line(resp, "op.x", "") is None
+
+
+def test_fire_wait_failed_fire_exits_one_with_in_band_line_matching_json():
+    from coordinator_core.invoke.__main__ import _exit_code_for_response as code
+
+    resp = {"result": {"found": True, "state": "exited", "exit_code": 3, "reason": "outcome=failed"}}
+    assert code(resp, 99, "workflow.fire_wait") == 1
+    assert "exit_code=3" in line(resp, "workflow.fire_wait", "")

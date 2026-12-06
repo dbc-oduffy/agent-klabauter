@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """verify-skill-anchor-links.py — dead-anchor gate for `<path>.md § <section>` citations.
 
-Thin DoE-side (contract) trampoline over claude-klabauter's
+Thin DoE-side (contract) trampoline over agent-klabauter's
 coordinator_core.ops.verify_skill_anchor_links. Resolution is PATH-DIRECTED:
 each `<path>.md § <section>` citation is checked against the file that citation
 itself names, never against a union of doctrine files. An OPTIONAL manifest at
@@ -30,7 +30,7 @@ def _import_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

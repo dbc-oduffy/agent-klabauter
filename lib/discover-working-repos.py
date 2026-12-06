@@ -9,16 +9,16 @@
 # sibling caller (`coordinator/scripts/first-run`) invokes this file
 # directly (no interpreter prefix, relies on the +x bit + shebang).
 #
-# discover-working-repos.py — CLI trampoline over claude-klabauter
+# discover-working-repos.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.discover_working_repos.
 #
 # Finish-strangler port (bash->pure-Python clean-slate migration): the bash
 # implementation (three-tier working-repo discovery for /setup Phase 2 Step 4 —
 # Tier A: ~/.claude/projects/ activity record; Tier A.5: machine-local registry
 # repos.* enumeration; Tier B: common dev-folder layouts) has been fully ported
-# to coordinator_core/ops/discover_working_repos.py in the claude-klabauter sibling repo.
-# This file is now a thin DoE-side (contract) trampoline over that claude-klabauter
-# (engine) module, per DR-047 (DoE owns contract/generator, claude-klabauter owns engine).
+# to coordinator_core/ops/discover_working_repos.py in the agent-klabauter sibling repo.
+# This file is now a thin DoE-side (contract) trampoline over that agent-klabauter
+# (engine) module, per DR-047 (DoE owns contract/generator, agent-klabauter owns engine).
 #
 # Contract preserved from the bash oracle: prints discovered repo paths to
 # stdout, one per line; empty stdout means no repos discovered (caller falls
@@ -28,7 +28,7 @@
 #
 # Never-block contract (preserved from the bash oracle): this script ALWAYS
 # exits 0 — there is no failure signal to distinguish via exit code, on either
-# side of the claude-klabauter link. If the claude-klabauter link itself cannot be resolved
+# side of the agent-klabauter link. If the agent-klabauter link itself cannot be resolved
 # (engine root unresolvable, module not importable), this trampoline ALSO
 # exits 0 (loud on stderr) rather than blocking `/setup` — matching the
 # oracle's "advisory, never a gate" posture (transport-failure disposition per
@@ -44,7 +44,7 @@ from cc_invoke import require_dispatch_engine_on_path  # noqa: E402
 
 
 def _import_main():
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.discover_working_repos import main as _op_main
     return _op_main
 
@@ -53,7 +53,7 @@ def main() -> None:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"discover-working-repos.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"discover-working-repos.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         sys.exit(0)
     except ImportError as exc:
         print(

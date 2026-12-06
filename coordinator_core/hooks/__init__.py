@@ -78,6 +78,7 @@ Bookkeeping hook ops (pcore-08, D1) — write .coordinator-local/coordinator-ses
 Bookkeeping hook op (W4b) — writes the PreCompact sentinel + state snapshot to tempdir:
     context_pressure_precompact — compaction sentinel + state file; MUTATING
     idle_compact_advisory       — UserPromptSubmit advisory naming a watcher-injected /compact
+    ue_research_first           — SessionStart/UserPromptSubmit example-game-repo research-first nag; COMPUTE_ONLY
 
 Zero-tool-use detection ops (cross-repo coordinator-content-repo contract, Stage 1 write / Stage 2 read).
 Naming note: the store holds one record per verified tool-use count, not only zero —
@@ -127,7 +128,7 @@ coordinator_core.subagent_sandbox.detect_unfilled_sidecar):
                                        no durable write of its own
 
 Spec backlinks:
-    docs/plans/2026-07-04-pcore-04-advisory-hook-ops-claude-klabauter-engine.md
+    docs/plans/2026-07-04-pcore-04-advisory-hook-ops-agent-klabauter-engine.md
     docs/plans/2026-07-04-pcore-08-async-bookkeeping-hooks-engine-vs-mcp.md
     cross-repo/inbox/2026-07-25-coordinator-content-repo-em-zero-tool-use-detection-engine-op-contract.md
     cross-repo/inbox/2026-07-25-coordinator-content-repo-em-zero-tool-use-detection-verdict-viable.md
@@ -167,6 +168,7 @@ _EAGER_HOOK_MODULES: list[str] = [
     "coordinator_core.hooks.event_dispatch",
     "coordinator_core.hooks.context_pressure_precompact",
     "coordinator_core.hooks.idle_compact_advisory",
+    "coordinator_core.hooks.ue_research_first",
     "coordinator_core.hooks.postusefailure_cross_repo_memo_remediate",
     "coordinator_core.hooks.postuse_subagent_compaction_warning",
     "coordinator_core.hooks.nudge_cross_repo_cwd_boundary",
@@ -284,7 +286,7 @@ def get_poisoned_modules() -> Dict[str, BaseException]:
     return dict(_POISONED_MODULES)
 
 
-def _eager_import_all() -> None:
+def _eager_import_all(deadline: "float | None" = None) -> None:
     """Import every hook module, firing each one's register_op(...) side-effect.
 
     Full-load routine, mirroring coordinator_core.ops._eager_import_all() in
@@ -311,9 +313,13 @@ def _eager_import_all() -> None:
       3. Recorded in _POISONED_MODULES so a later lookup of one of that
          module's ops can raise the real cause.
 
-    Signature pinned for C2 (later wave): zero arguments, returns None.
+    An optional monotonic deadline leaves later imports to targeted dispatch.
     """
+    from time import monotonic
+
     for module_path in _EAGER_HOOK_MODULES:
+        if deadline is not None and monotonic() >= deadline:
+            break
         try:
             importlib.import_module(module_path)
         except Exception as exc:  # noqa: BLE001 — intentional broad catch, see docstring

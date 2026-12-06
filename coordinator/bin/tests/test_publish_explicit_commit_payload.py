@@ -87,13 +87,13 @@ def _blob(root: Path, rev: str, rel: str) -> str:
 
 
 class World:
-    """claude-klabauter (the engine toplevel) routes `coordinator/bin` to `bin/`; default_repo is a foreign toplevel."""
+    """agent-klabauter (the engine toplevel) routes `coordinator/bin` to `bin/`; default_repo is a foreign toplevel."""
 
     def __init__(self, tmp_path: Path, monkeypatch, capsys):
         self.tmp = tmp_path
         self.capsys = capsys
         self.default_repo = tmp_path / "default-repo"
-        self.engine_repo = tmp_path / "claude-klabauter"
+        self.engine_repo = tmp_path / "agent-klabauter"
         self.routed = self.engine_repo / "coordinator"
         self.dest = tmp_path / "dest-repo"
         _init_repo(self.default_repo, self_origin=False)
@@ -108,7 +108,7 @@ class World:
 
         _write(self.routed / "bin" / "tool.py", "tool = 'A'\n")
         _write(self.routed / "bin" / "other.py", "other = 'A'\n")
-        self.sha_a = _commit_all(self.engine_repo, "claude-klabauter: A")
+        self.sha_a = _commit_all(self.engine_repo, "agent-klabauter: A")
 
         _write(self.dest / "README.md", "old\n")
         _write(self.dest / "bin" / "tool.py", "old\n")
@@ -127,7 +127,7 @@ class World:
         monkeypatch.setattr(publish, "_resolve_percolate_root_and_rung", lambda **kw: (tmp, "test-rung"))
         monkeypatch.setattr(publish, "load_targets", lambda setup_dir, target_filter=None, **_: [row])
 
-        class _FakeClaudeKlabauter:
+        class _FakeAgentKlabauter:
             def resolve_target(self, store, name):
                 raise KeyError(name)
 
@@ -137,8 +137,8 @@ class World:
         engine_root = publish._ENGINE_ROOT
         monkeypatch.setattr(publish, "_seed_published_engine_pin", lambda *a, **k: None)
         monkeypatch.setattr(publish, "_export_engine_at_ref", lambda repo_root, ref: engine_root)
-        monkeypatch.setattr(publish, "_import_claude_klabauter_percolate", lambda: _FakeClaudeKlabauter())
-        monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_claude_klabauter, path: {})
+        monkeypatch.setattr(publish, "_import_agent_klabauter_percolate", lambda: _FakeAgentKlabauter())
+        monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_agent_klabauter, path: {})
         monkeypatch.setattr(publish, "locate_percolate_store", lambda setup_dir: tmp / "store.yaml")
         monkeypatch.setattr(publish, "resolve_percolate_identity_path", lambda setup_dir: tmp / "id")
         monkeypatch.setattr(publish, "check_identity_file_present", lambda path, setup_dir: tmp / "id")
@@ -159,7 +159,7 @@ class World:
         _write(self.routed / "bin" / "tool.py", "tool = 'B'\n")
         _write(self.routed / "bin" / "late.py", "late = 'B'\n")
         _write(self.default_root / "README.md", "readme B\n")
-        self.sha_b = _commit_all(self.engine_repo, "claude-klabauter: B")
+        self.sha_b = _commit_all(self.engine_repo, "agent-klabauter: B")
         _write(self.default_repo / "ext" / "ext.txt", "ext B\n")
         self.default_b = _commit_all(self.default_repo, "foreign: B")
         self.moved = True

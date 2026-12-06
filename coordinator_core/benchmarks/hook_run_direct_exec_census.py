@@ -511,7 +511,7 @@ def default_doe_paths() -> tuple[Optional[Path], Optional[Path]]:
         try:
             from claude_machine_local import repos
 
-            root = Path(str(repos.doe_claude))
+            root = Path(str(repos.content_root))
         finally:
             sys.path.pop(0)
     except Exception:  # noqa: BLE001 -- unregistered repo is a typed refusal in run()

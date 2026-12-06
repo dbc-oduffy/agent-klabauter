@@ -19,10 +19,15 @@ _STUB_KW = dict(
 )
 
 
-def _largest(monkeypatch, *, hoist: bool) -> str:
+def _largest(monkeypatch, *, hoist: bool, shorten: bool = True) -> str:
     """The m_plus arm with every leg: over the installed plan-blitz, roadmap-blitz and review assets when
-    they resolve, else over their stubs."""
+    they resolve, else over their stubs. `shorten=False` composes without the rename and minify passes."""
     monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", hoist)
+    monkeypatch.setattr(ask_compose, "_share_body_blocks", lambda script: script)
+    if not shorten:
+        monkeypatch.setattr(ask_compose, "_STAGE_MEMO", {})
+        monkeypatch.setattr(ask_compose._script_rename, "shorten_identifiers", lambda s, _reserved: s)
+        monkeypatch.setattr(ask_compose._script_minify, "minify_code", lambda s, _protected: s)
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
     kw = dict(repo_root="REPO", prompt="do a big thing", sizing_rel=None, run_id="run-1", session_id=None, script_path="x.mjs")
     try:
@@ -40,14 +45,26 @@ def _single_quoted(script: str) -> str:
     return "".join(out) + script[last:]
 
 
+def _literal_texts(script: str) -> list[str]:
+    return [prompt_fragments._single_quoted_content(script, s, e) for s, e in prompt_fragments._scan_literals(script)]
+
+
 def test_hoisting_leaves_every_runtime_prompt_identical(monkeypatch: pytest.MonkeyPatch) -> None:
     plain = _largest(monkeypatch, hoist=False)
-    hoisted = _largest(monkeypatch, hoist=True)
+    hoisted = _largest(monkeypatch, hoist=True, shorten=False)
     assert "const _PF0 = '" in hoisted and "const _PF" not in plain
     # Hoisting also strips code indentation, which is not a run-time string.
     expected = agent_body_dedupe.strip_code_indentation(prompt_fragments.fold_literals(plain))
     resolved = prompt_fragments.resolve_fragment_refs(agent_body_dedupe.resolve_schema_refs(hoisted))
     assert _single_quoted(resolved) == _single_quoted(expected)
+
+
+def test_rename_and_minify_leave_every_literal_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = _largest(monkeypatch, hoist=True, shorten=False)
+    monkeypatch.undo()
+    after = _largest(monkeypatch, hoist=True)
+    assert len(after) < len(before)
+    assert _literal_texts(after) == _literal_texts(before)
 
 
 def test_fragment_consts_precede_their_first_use(monkeypatch: pytest.MonkeyPatch) -> None:

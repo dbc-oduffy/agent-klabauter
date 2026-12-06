@@ -55,7 +55,7 @@ def test_main_is_callable_with_one_argument() -> None:
     """Condition 2, and the one a naive check misses.
 
     `def main():` satisfies "a main exists" and then raises TypeError the first
-    time the door calls `main(argv)`. ~160 claude-klabauter names were once counted as
+    time the door calls `main(argv)`. ~160 agent-klabauter names were once counted as
     warm-serving on exactly that basis. Arity is asserted separately from
     existence so a regression to zero-arity reads as an arity failure here
     rather than as a passing has-a-main check."""

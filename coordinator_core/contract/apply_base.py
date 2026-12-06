@@ -61,10 +61,12 @@ Negative-spec:
       into this module's own parameters (DR-092; see C6/C8's
       authorization to widen, not bolt on).
     - Do NOT reintroduce a per-item `add`/`commit` loop into
-      `scoped_commit` — it takes exactly ONE `artifact_rel_path` and stays
-      O(1) at 2 `.git/index.lock` acquisitions per call BY CONSTRUCTION
-      (one `add`, one `commit`, both `run_with_lock_retry`-wrapped),
-      never scaling with a caller-side item count (AC-7,
+      `scoped_commit` — it takes ONE `artifact_rel_path` plus the optional
+      `extra_paths` of the same run, all named in a single pathspec, and
+      stays O(1) at 2 `.git/index.lock` acquisitions per call BY
+      CONSTRUCTION (one `add`, one `commit`, both
+      `run_with_lock_retry`-wrapped), never scaling with a caller-side
+      item count (AC-7,
       archive/specs/2026-08/2026-08-13-commit-seams-inherit-lock-reap-and-retry.md
       chunk C5 — the burst-source table's `contract/apply_base.py` row is
       already O(1) and has no further reduction available; a caller
@@ -199,7 +201,7 @@ import os
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator, List, Optional
+from typing import Any, Callable, Iterator, List, Optional, Sequence
 
 from coordinator_core.authz.dispatchable import ASSEMBLER_DISPATCHABLE
 from coordinator_core.composition_budget import BudgetBreach, CompositionBudget
@@ -600,7 +602,7 @@ def resolve_explicit_session_id(
     input. Measured 2026-08-30 (abs-path-ok: verbatim captured op output — the
     root IS the evidence): `baton-assemble.exe apply handoff <plan>` refused with
     `sid=a12e2a71… session_root=C:\\coordinator-content-repo verdict=MISMATCH` for a call
-    made by a claude-klabauter session, leaving that session unable to author a
+    made by a agent-klabauter session, leaving that session unable to author a
     handoff by the one sanctioned route
     (`state/bug-backlog/2026-08-30-baton-assemble-apply-resolves-a-foreign-session-identity.yaml`).
     Intermittent only because it names whichever session won the last warm
@@ -614,16 +616,24 @@ def resolve_explicit_session_id(
     refusal, which is the correct outcome: an `apply` that cannot name its own
     session must not mutate lineage under a stranger's.
 
-    Cold is byte-identical to before: nothing binds the warm flag, so the env
-    walk below is reached exactly as it always was, and there `os.environ` IS the
-    caller's own. `session.core.attributable_session_id` is the same policy for
+    Cold reaches the env walk below, where `os.environ` IS the caller's own:
+    the per-consumer `env_read_order` first, then
+    `session.core.NATIVE_SESSION_ENV_PRECEDENCE` (vendor launchers such as Vibe
+    carry only `COORDINATOR_AGENT_SESSION`), canonicalized by
+    `canonical_session_env_value`. Nothing set resolves to `None`.
+    `session.core.attributable_session_id` is the same policy for
     consumers that resolve through `resolve_session_id`; this function cannot
     delegate to it because `env_read_order` is a per-consumer ladder and the
     tier-4 sentinel `resolve_session_id` may reach is refused here by design.
     """
     if session_id:
         return session_id
-    from coordinator_core.session.core import carried_session_id, in_warm_served_request
+    from coordinator_core.session.core import (
+        NATIVE_SESSION_ENV_PRECEDENCE,
+        canonical_session_env_value,
+        carried_session_id,
+        in_warm_served_request,
+    )
 
     if in_warm_served_request():
         return carried_session_id() or None
@@ -631,6 +641,10 @@ def resolve_explicit_session_id(
         val = os.environ.get(env_var, "").strip()
         if val:
             return val
+    for name in NATIVE_SESSION_ENV_PRECEDENCE:
+        val = os.environ.get(name, "").strip()
+        if val:
+            return canonical_session_env_value(name, val)
     return None
 
 
@@ -813,6 +827,7 @@ def execute_directives(
     ] = None,
     composition_budget: "Optional[CompositionBudget]" = None,
     assembler_name: Optional[str] = None,
+    continue_on_error: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """THE directive-execution seam, callable directly with two
     `judgment_points` lists differing only in `recommendation` content to
@@ -947,6 +962,19 @@ def execute_directives(
     EMPTY on a halted run. A caller that gates on that list's emptiness
     instead of `rc == APPLY_EXIT_HALTED_AT_JUDGMENT` will misread an
     all-declining halt as success.
+
+    `continue_on_error` (opt-in, default False = byte-identical to the
+    historical halt-on-first-failure): when True, a non-advisory handler
+    exception is recorded in the report's additive `failures` list
+    (`{"directive_id", "error"}`) and the loop CONTINUES to the remaining
+    directives instead of returning at the first failure. The run does not
+    abort, so `_run_compensators` never fires in this mode — landed work
+    stays landed. At the end, a non-empty `failures` list yields
+    `APPLY_EXIT_PARTIAL_MUTATION` with `failed_directives` alongside the
+    usual `landed`/`results` (and `unresolved_judgment_points`/
+    `declined_judgment_points` when judgment blocks also occurred). Safe
+    only for directive sets whose handlers leave no partial state on
+    failure — consolidate's absorbs abort their merge and keep the branch.
     """
     decisions, malformed_decisions = normalize_decisions(decisions or {})
     if malformed_decisions:
@@ -1042,6 +1070,7 @@ def execute_directives(
     blocked_jp_ids: set[str] = set()
     blocked_directive_ids: set[str] = set()
     advisory_failures: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
     for directive_id, handler, directive in resolved:
         if directive.get("already_satisfied"):
             results.append(DirectiveResult(directive_id, already_satisfied=True, detail=None))
@@ -1088,6 +1117,9 @@ def execute_directives(
         except Exception as exc:  # noqa: BLE001 - captured for the partial-mutation report
             if directive.get("advisory"):
                 advisory_failures.append({"directive_id": directive_id, "error": str(exc)})
+                continue
+            if continue_on_error:
+                failures.append({"directive_id": directive_id, "error": str(exc)})
                 continue
             partial_report: dict[str, Any] = {
                 "error": str(exc),
@@ -1155,6 +1187,23 @@ def execute_directives(
                 )
         if post_budget_breach is not None:
             print(f"[composition-budget] {post_budget_breach}", file=sys.stderr)
+
+    if failures:
+        unresolved, declined = classify_judgment_point_ids(blocked_jp_ids, jp_by_id, decisions)
+        partial_report: dict[str, Any] = {
+            "error": "; ".join(f"{f['directive_id']}: {f['error']}" for f in failures),
+            "failed_directives": [f["directive_id"] for f in failures],
+            "failures": failures,
+            "landed": landed,
+            "results": [r.to_report() for r in results],
+        }
+        if unresolved:
+            partial_report["unresolved_judgment_points"] = unresolved
+        if declined:
+            partial_report["declined_judgment_points"] = declined
+        if advisory_failures:
+            partial_report["advisory_failures"] = advisory_failures
+        return APPLY_EXIT_PARTIAL_MUTATION, partial_report
 
     if blocked_jp_ids:
         unresolved, declined = classify_judgment_point_ids(blocked_jp_ids, jp_by_id, decisions)
@@ -1269,17 +1318,29 @@ def scoped_commit(
     artifact_rel_path: str,
     message: str,
     run_git: Callable[[list[str], Path], Any],
+    *,
+    extra_paths: Sequence[str] = (),
 ) -> Optional[str]:
-    if not artifact_rel_path:
+    """Stages then commits `artifact_rel_path` and `extra_paths` through ONE
+    explicit pathspec on `add` and on `commit`, so a peer's staged or dirty
+    file is never swept in. `extra_paths` are further files the same run wrote;
+    each must already be a tracked-or-addable, non-ignored path. Returns the
+    new SHA, or `None` when nothing in the pathspec changed."""
+    named = [p for p in (artifact_rel_path, *extra_paths) if p]
+    if not named:
         return None
-    resolved = assert_in_repo_root(Path(artifact_rel_path), repo_root)
-    pathspec = ["--", str(resolved)]
+    resolved_paths: list[str] = []
+    for rel in named:
+        resolved = str(assert_in_repo_root(Path(rel), repo_root))
+        if resolved not in resolved_paths:
+            resolved_paths.append(resolved)
+    pathspec = ["--", *resolved_paths]
 
     with _mirror_session_env_for_subprocess():
         add_proc = run_with_lock_retry(lambda: run_git(["add", *pathspec], repo_root))
     if add_proc.returncode != 0:
         raise RuntimeError(
-            f"git add {artifact_rel_path} failed (rc={add_proc.returncode}, "
+            f"git add {', '.join(named)} failed (rc={add_proc.returncode}, "
             f"cwd={repo_root}): {add_proc.stderr.strip() or '<no stderr>'}"
         )
 
@@ -1294,7 +1355,7 @@ def scoped_commit(
         )
     if commit_proc.returncode != 0:
         raise RuntimeError(
-            f"git commit {artifact_rel_path} failed (rc={commit_proc.returncode}, "
+            f"git commit {', '.join(named)} failed (rc={commit_proc.returncode}, "
             f"cwd={repo_root}): {commit_proc.stderr.strip() or '<no stderr>'}"
         )
 
@@ -1305,7 +1366,5 @@ def scoped_commit(
     from coordinator_core.git.commit_trailers import extract_closure_facts_from_text
 
     closes, reverts_sha = extract_closure_facts_from_text(message)
-    record_ledger_entry(
-        repo_root, [artifact_rel_path], landed_sha, closes=closes, reverts_sha=reverts_sha
-    )
+    record_ledger_entry(repo_root, named, landed_sha, closes=closes, reverts_sha=reverts_sha)
     return landed_sha

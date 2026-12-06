@@ -2,7 +2,7 @@
 
 `<run record dir>/engine-identity.jsonl` takes one line per stage launch: `run_id`, `stage_id`,
 `worker_pid` (the spawned child), `engine_pid` (the process that launched it), `engine_root`,
-`engine_head` (the engine checkout's own HEAD), `source_stamp` (the claude-klabauter source sha that head
+`engine_head` (the engine checkout's own HEAD), `source_stamp` (the agent-klabauter source sha that head
 publishes, the `running_sha` `engine.drift` reports) and a UTC `ts`. `run.engine_identity` (COMPUTE_ONLY)
 replies the latest line plus `consistent`: every line agrees on `engine_head` and `source_stamp`.
 

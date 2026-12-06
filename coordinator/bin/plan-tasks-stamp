@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-plan-tasks-stamp — CLI trampoline over claude-klabauter's plan.tasks.mutate 'stamp'
+plan-tasks-stamp — CLI trampoline over agent-klabauter's plan.tasks.mutate 'stamp'
 verb, exposing it on PATH for the first time.
 
 Purpose: plan.tasks.mutate's stamp verb (coordinator_core/ops/
@@ -74,7 +74,7 @@ if _LIB_DIR not in sys.path:
 import cc_invoke  # noqa: E402
 
 # The engine root must be on sys.path before any coordinator_core import —
-# this file is also published into the claude-klabauter mirror, where
+# this file is also published into the agent-klabauter mirror, where
 # coordinator_core is NOT pip-installed and the interpreter's sys.path[0]
 # is this bin/ directory, not the checkout root. Same bootstrap as
 # coordinator/bin/plan-tasks-resolve and coordinator/bin/coordinator-
@@ -201,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError(
             "plan-tasks-stamp: coordinator_core.invoke seam absent — no legacy "
             "path exists for plan.tasks.mutate. Verify COORDINATOR_ENGINE_ROOT "
-            "and the claude-klabauter coordinator_core install."
+            "and the agent-klabauter coordinator_core install."
         )
 
     try:

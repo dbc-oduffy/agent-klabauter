@@ -10,7 +10,7 @@ Five invariants under test:
       receiver transition).
   (b) Drift/sync gate stays green against the generated shapes — the emitted
       files' query types are recognised by the natively-derived registry map.
-  (c) Regression at claude-klabauter's own auto-load dir: match_schema with a memo
+  (c) Regression at agent-klabauter's own auto-load dir: match_schema with a memo
       `kind` present does NOT resolve to a shape-validating memo schema at
       `frontmatter/schemas/` — this dir is structurally unreachable by the
       emitted files (see test_refuses_to_write_into_auto_load_dir), so this
@@ -43,7 +43,7 @@ from coordinator_core.frontmatter.schema_validate import (
 )
 from coordinator_core.ops import verify_schema_registry_sync as vsrs
 
-_CLAUDE_KLABAUTER_SCHEMAS_DIR = Path(__file__).resolve().parent.parent / "frontmatter" / "schemas"
+_AGENT_KLABAUTER_SCHEMAS_DIR = Path(__file__).resolve().parent.parent / "frontmatter" / "schemas"
 
 
 class TestEmitSchemas:
@@ -86,12 +86,12 @@ class TestEmitSchemas:
         """CRITICAL invariant: emitting into the load_schemas() auto-load dir
         would arm _byKind full-shape validation against foreign memos."""
         with pytest.raises(RuntimeError, match="auto-load"):
-            emit_schemas(out_dir=_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+            emit_schemas(out_dir=_AGENT_KLABAUTER_SCHEMAS_DIR)
 
     def test_generated_files_not_present_in_auto_load_dir(self) -> None:
         """The real (non-tmp) frontmatter/schemas dir must never carry either
         generated memo schema on disk — this is what closes the glob path."""
-        names = {p.name for p in _CLAUDE_KLABAUTER_SCHEMAS_DIR.glob("*.schema.json")}
+        names = {p.name for p in _AGENT_KLABAUTER_SCHEMAS_DIR.glob("*.schema.json")}
         assert "cross-repo-memo.schema.json" not in names
         assert "archived-memo.schema.json" not in names
 
@@ -108,7 +108,7 @@ class TestLenientReceiverInvariantPreserved:
             # cross-repo-memo.schema.json, but cross-field validation never
             # checks base-required fields.
             "from": "some-foreign-repo",
-            "to": "claude-klabauter",
+            "to": "agent-klabauter",
             "created": "2026-07-24",
             "status": "open",
             "delivery_mode": "receiver-repo",
@@ -143,14 +143,14 @@ class TestDriftSyncGateStaysGreen:
 
 
 class TestMatchSchemaRegressionBothPaths:
-    """(c) match_schema(path, {"kind": "proposal"}, load_schemas(claude_klabauter_dir))
+    """(c) match_schema(path, {"kind": "proposal"}, load_schemas(agent_klabauter_dir))
     must NOT resolve to a shape-validating memo schema — closes both the
     glob path (generated files absent from the auto-load dir) and the
     kind-first path (no _byKind registration for any memo kind)."""
 
     @pytest.mark.parametrize("kind_value", ["ask", "consult", "fyi", "proposal"])
     def test_kind_first_path_does_not_resolve_memo_schema(self, kind_value: str) -> None:
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         result = match_schema(
             "cross-repo/inbox/2026-07-24-foreign-repo-topic.md",
             {"kind": kind_value},
@@ -160,7 +160,7 @@ class TestMatchSchemaRegressionBothPaths:
             assert result["schemaName"] not in ("cross-repo-memo", "archived-memo")
 
     def test_glob_path_does_not_resolve_memo_schema(self) -> None:
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         result = match_schema(
             "cross-repo/inbox/2026-07-24-foreign-repo-topic.md",
             None,
@@ -170,7 +170,7 @@ class TestMatchSchemaRegressionBothPaths:
             assert result["schemaName"] not in ("cross-repo-memo", "archived-memo")
 
     def test_archived_glob_path_does_not_resolve_memo_schema(self) -> None:
-        schemas = load_schemas(_CLAUDE_KLABAUTER_SCHEMAS_DIR)
+        schemas = load_schemas(_AGENT_KLABAUTER_SCHEMAS_DIR)
         result = match_schema(
             "cross-repo/archive/2026-07-24-foreign-repo-topic.md",
             {"kind": "fyi"},
@@ -182,7 +182,7 @@ class TestMatchSchemaRegressionBothPaths:
 
 class TestByKindNeverArmedAtRealDeliveryShape:
     """(d) Review: code-reviewer — Finding 1/2 (P1/P2). The prior
-    TestMatchSchemaRegressionBothPaths class only loads _CLAUDE_KLABAUTER_SCHEMAS_DIR,
+    TestMatchSchemaRegressionBothPaths class only loads _AGENT_KLABAUTER_SCHEMAS_DIR,
     a directory `emit_schemas()` structurally refuses to write into (see
     test_refuses_to_write_into_auto_load_dir) — so it can never catch a
     `_byKind`-arming field on either emitted schema. This class instead
@@ -212,7 +212,7 @@ class TestByKindNeverArmedAtRealDeliveryShape:
 
 class TestToRepoFieldPresentAndOptional:
     """coordinator-content-repo parity (2026-07-27): `to_repo` was a DoE-local vendored
-    extension on both schemas that claude-klabauter's generation permanently
+    extension on both schemas that agent-klabauter's generation permanently
     re-drifted every regen. The field now comes home to the emitter, byte-
     identical to DoE's carried copy, on both entities — and stays optional
     (historical memos and archived memos predate it and must keep

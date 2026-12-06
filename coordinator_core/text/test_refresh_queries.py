@@ -419,7 +419,7 @@ def test_marker_free_cache_skips_unchanged_files_but_sees_an_added_callout(tmp_p
     doc = _write(tmp_path / "doc.md", "# Doc\n\nno callout here\n")
 
     assert main(["--root", str(tmp_path), "--check"]) == 0
-    cache = tmp_path / ".git" / "claude-klabauter-refresh-queries-marker-free.json"
+    cache = tmp_path / ".git" / "agent-klabauter-refresh-queries-marker-free.json"
     assert "doc.md" in cache.read_text(encoding="utf-8")
     capsys.readouterr()
 

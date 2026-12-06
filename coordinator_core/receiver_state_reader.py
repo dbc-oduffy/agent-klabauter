@@ -1,14 +1,14 @@
-"""Read a peer session's receiver-state verdict, as written by claude-klabauter's sensor.
+"""Read a peer session's receiver-state verdict, as written by agent-klabauter's sensor.
 
 PURPOSE. This is the DoE-side reader for `receiver-state.json` (roadmap `gem-01`,
 baton `gem-11` AC5, executable spec `archive/handoffs/2026-08/2026-08-14_120000_roadmap-gem-03.md`).
-It answers exactly one question for exactly one peer: **what did claude-klabauter's own
+It answers exactly one question for exactly one peer: **what did agent-klabauter's own
 verdict ladder last say about that session?** It is Arm A of the carrier choice
 made in `gem-11` -- see `docs/decisions/DR-group-em-read-pass-carrier.md` for
 the full ladder vocabulary, the arm-choice measurement, and why Arm A won.
 
 THE CARRIER -- `.coordinator-local/coordinator-sessions/<session_id>/receiver-state.json`,
-written by claude-klabauter's `coordinator_core.session.receiver_state` module
+written by agent-klabauter's `coordinator_core.session.receiver_state` module
 (`write_receiver_state`). See the DR above for the vocabulary and the
 measurement backing this choice.
 
@@ -16,7 +16,7 @@ Distinct surface from `coordinator_core.session.receiver_state.read_receiver_sta
 (`coordinator_core/group_em/read_pass.py`'s own reader leg): that module's port
 deliberately chose NOT to import this one (its own docstring: "the reader leg
 no longer imports `coordinator.lib.receiver_state_reader` ... it calls
-Claude-klabauter's own `read_receiver_state(sid, cwd)` instead"), because the two return
+Agent-klabauter's own `read_receiver_state(sid, cwd)` instead"), because the two return
 shapes differ (this module's explicit `"UNAVAILABLE"` verdict vs. that one's
 `None`). This module lands as its own published surface for DoE-side callers
 (group-em-enter.py, receiver-state-sensor.py, the group-em skills) that still

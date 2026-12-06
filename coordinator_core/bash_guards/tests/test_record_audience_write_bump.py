@@ -77,7 +77,7 @@ def test_class_write_deny_holds_the_floor_at_every_level(monkeypatch):
     payload = {"tool_name": "Bash", "tool_input": {"command": "echo x > CLAUDE.md"}, "cwd": ""}
     monkeypatch.setattr(doctrine, "feature_enabled", lambda name: True)
     monkeypatch.setattr(doctrine, "_is_onboarding_write", lambda *a, **k: False)
-    monkeypatch.setattr(doctrine, "sentinel_present", lambda cwd: False)
+    monkeypatch.setattr(doctrine, "sentinel_present", lambda *a, **k: False)
 
     for level in ("strict", "warn", "off"):
         _set_level(monkeypatch, level)

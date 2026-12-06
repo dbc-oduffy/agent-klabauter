@@ -18,7 +18,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -163,21 +162,51 @@ def fire_progress_epoch(repo_root: Path, run_id: str) -> Optional[float]:
         return None
 
 
-_RUN_ID_RE = re.compile(r"(?:warp|ask)-[A-Za-z0-9._-]*?\d{8}T\d{6}-[0-9a-f]{6}")
+MAX_JOURNALS_SCANNED = 32
+_JOURNAL_HEAD_BYTES = 64 * 1024
 
 
-def _names_other_run(journal_text: str, run_id: str) -> bool:
-    """True when the journal names run ids and none is `run_id`: another run's workflow. A journal that
-    names no run id stays attributable to every run of its session."""
-    return run_id not in journal_text and _RUN_ID_RE.search(journal_text) is not None
+def _journal_owners(text: str) -> set[str]:
+    """Run ids a journal's events own: the parsed `result.run_id` of each event. Text that merely mentions an id
+    owns nothing."""
+    owners: set[str] = set()
+    for raw in text.split("\n"):
+        if '"run_id"' not in raw:
+            continue
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        result = event.get("result") if isinstance(event, dict) else None
+        owner = result.get("run_id") if isinstance(result, dict) else None
+        if isinstance(owner, str) and owner:
+            owners.add(owner)
+    return owners
 
 
-def agent_in_flight(session_id: Optional[str], cutoff: float, run_id: Optional[str] = None) -> bool:
+def _head_text(path: str, limit: int) -> str:
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(limit).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def agent_in_flight(
+    session_id: Optional[str],
+    cutoff: float,
+    run_id: Optional[str] = None,
+    family: object = None,
+    since: Optional[float] = None,
+) -> bool:
     """True when the session's workflow dirs show progress at or after `cutoff`: a journal written then,
     or an unsettled agent whose transcript was. Such a run is `workflow_watch.stall`'s case.
 
-    Invariant: a session drives many runs, so with `run_id` a journal that names only other runs is not
-    this run's progress; without it every journal of the session counts."""
+    Invariant: a session drives many runs. With `run_id`, a journal counts only when it is owned by `run_id`
+    or a member of `family` (an iterable of run ids, or a callable returning one, resolved at most once);
+    a journal owned only by other runs does not, and a journal owning no run id yet counts unless it was last
+    written before `since`. Ownership is filtered before `MAX_JOURNALS_PER_RUN`, so fresher peer journals
+    cannot hide the run's own. Without `run_id` every journal of the session counts."""
     if not session_id:
         return False
     from coordinator_core.usage import run_locate
@@ -191,14 +220,32 @@ def agent_in_flight(session_id: Optional[str], cutoff: float, run_id: Optional[s
         wfs = [Path(e.path) for e in os.scandir(wf_root) if e.name.startswith("wf_") and e.is_dir()]
     except OSError:
         return False
-    stamped = [(stall._mtime(str(wf / "journal.jsonl")), wf) for wf in wfs]
-    stamped = [(m, wf) for m, wf in stamped if m is not None]
-    stamped.sort(key=lambda pair: pair[0], reverse=True)
-    for journal_mtime, wf in stamped[:MAX_JOURNALS_PER_RUN]:
+    stamped = []
+    for wf in wfs:
+        try:
+            st = os.stat(wf / "journal.jsonl")
+        except OSError:
+            continue
+        stamped.append((st.st_mtime, st.st_size, wf))
+    stamped.sort(key=lambda row: row[0], reverse=True)
+    members: Optional[set[str]] = None
+    counted = 0
+    for journal_mtime, size, wf in stamped[:MAX_JOURNALS_SCANNED]:
         journal = str(wf / "journal.jsonl")
         text = stall._tail_text(journal, stall.JOURNAL_TAIL_BYTES)
-        if run_id and _names_other_run(text, run_id):
-            continue
+        if run_id:
+            scanned = text if size <= stall.JOURNAL_TAIL_BYTES else _head_text(journal, _JOURNAL_HEAD_BYTES) + "\n" + text
+            owners = _journal_owners(scanned)
+            if owners:
+                if members is None:
+                    members = _family_members(run_id, family)
+                if owners.isdisjoint(members):
+                    continue
+            elif since is not None and journal_mtime < since:
+                continue
+        if counted >= MAX_JOURNALS_PER_RUN:
+            break
+        counted += 1
         if journal_mtime >= cutoff:
             return True
         for agent_id, _label in stall._unsettled(text):
@@ -207,6 +254,31 @@ def agent_in_flight(session_id: Optional[str], cutoff: float, run_id: Optional[s
             if progress is not None and progress >= cutoff:
                 return True
     return False
+
+
+def _family_members(run_id: str, family: object) -> set[str]:
+    """`run_id` plus `family`, resolving a callable; an unresolvable family leaves only `run_id`."""
+    members = {run_id}
+    try:
+        found = family() if callable(family) else family
+        members.update(x for x in (found or ()) if isinstance(x, str))
+    except Exception:  # noqa: BLE001 -- a missing family means the run's own id alone owns its journals
+        _log.warning("run family of %s unresolved", run_id, exc_info=True)
+    return members
+
+
+def liveness_kwargs(repo_root: Path, run_id: str, stage: Optional[dict], now: float) -> dict:
+    """`agent_in_flight` keywords attributing progress to `run_id`: its id, its family (resolved on first need)
+    and its Workflow start (`plan_started_at`), which a journal owning no run id must not predate."""
+    from coordinator_core.ops import warp_run_deliverable as wrd
+    from coordinator_core.ops.dispatch_emit.ask_contract import PLAN_STARTED_FIELD
+
+    started = wrd._stamp_epoch((stage or {}).get(PLAN_STARTED_FIELD))
+    return {
+        "run_id": run_id,
+        "family": lambda: wrd.run_family(Path(repo_root), run_id, now),
+        "since": started,
+    }
 
 
 def _candidate_sessions(repo_root: Path, run_id: str, stage_session: Optional[str]) -> list[Optional[str]]:
@@ -283,6 +355,87 @@ def _is_halted(rdir: Path) -> bool:
     )
 
 
+def _birth(path: Path) -> Optional[float]:
+    """Creation time of `path`; None where the platform records none (no birthtime and not Windows)."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    born = getattr(st, "st_birthtime", None)
+    if born is None and os.name == "nt":
+        born = st.st_ctime
+    return born
+
+
+def checkout_epoch(repo_root: Path) -> Optional[float]:
+    """When this checkout's `.git` was created; a run whose activity predates it belongs to a prior clone."""
+    return _birth(Path(repo_root) / ".git")
+
+
+def session_epoch(stage: dict) -> Optional[float]:
+    """Start of the run's latest recorded driving session: the creation of its transcript (else its session
+    dir). None when the session is unrecorded, unlocatable or the platform records no creation time."""
+    sessions = _recorded_sessions(stage)
+    if not sessions:
+        return None
+    try:
+        from coordinator_core.usage import run_locate
+
+        sdir = run_locate.session_dir_for(sessions[-1])
+    except Exception:  # noqa: BLE001 -- an unlocatable session leaves the checkout epoch alone
+        return None
+    if sdir is None:
+        return None
+    transcript = sdir.with_name(sdir.name + ".jsonl")
+    born = _birth(transcript)
+    return born if born is not None else _birth(sdir)
+
+
+def predates_epochs(repo_root: Path, stage: dict, activity: float) -> bool:
+    """True when `activity` (a run artifact's mtime) is older than the checkout or the run's driving session."""
+    for epoch in (checkout_epoch(repo_root), session_epoch(stage)):
+        if epoch is not None and activity < epoch:
+            return True
+    return False
+
+
+def _index_path(repo_root: Path) -> Optional[Path]:
+    git = Path(repo_root) / ".git"
+    if git.is_file():
+        try:
+            text = git.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        for line in text.splitlines():
+            if line.startswith("gitdir:"):
+                return (git.parent / line[len("gitdir:"):].strip()) / "index"
+        return None
+    return git / "index"
+
+
+def record_dir_tracked(repo_root: Path, rdir: Path) -> bool:
+    """True when git tracks any file under `rdir`, read from the index with no git spawn: one mmap and a
+    substring search for `<repo-relative dir>/`. Invariant: an index that cannot be read, or that is
+    prefix-compressed (v4), counts as tracked (nothing is written on doubt); a repo with no index tracks
+    nothing."""
+    import mmap
+
+    index = _index_path(repo_root)
+    if index is None or not index.exists():
+        return False
+    try:
+        needle = (Path(rdir).resolve().relative_to(Path(repo_root).resolve()).as_posix() + "/").encode("utf-8")
+        with open(index, "rb") as handle:
+            if os.fstat(handle.fileno()).st_size < 12:
+                return False
+            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as view:
+                if view[0:4] != b"DIRC" or int.from_bytes(view[4:8], "big") >= 4:
+                    return True
+                return view.find(needle) != -1
+    except (OSError, ValueError):
+        return True
+
+
 def scan(
     repo_root: Path,
     now: float,
@@ -290,7 +443,8 @@ def scan(
     in_flight: Optional[Callable[[Optional[str], float], bool]] = None,
 ) -> list[StalledStaged]:
     """Staged, unhalted runs of `repo_root` idle between the bound and the horizon with no agent in flight
-    and no attached or freshly written fire."""
+    and no attached or freshly written fire. A run older than the checkout or its driving session, or whose
+    record dir holds a git-tracked file, is never returned: halting it would write a stale or tracked record."""
     index = live_run_index.read(repo_root, INDEX_DEADLINE_MS)
     if index is MISSING or index is STALLED:
         return []
@@ -309,15 +463,20 @@ def scan(
         newest = _newest_mtime(rdir)
         if newest is None or newest >= cutoff or now - newest > STAGED_STALL_HORIZON_SECS:
             continue
+        if predates_epochs(repo_root, stage, newest):
+            continue
         session_id = stage.get("session_id") if isinstance(stage.get("session_id"), str) else None
         fire_seen = fire_progress_epoch(repo_root, run_id)
         if fire_seen is not None and fire_seen >= cutoff:
             continue
-        probe = in_flight or (lambda sid, at, _run=run_id: agent_in_flight(sid, at, run_id=_run))
+        attribution = liveness_kwargs(repo_root, run_id, stage, now)
+        probe = in_flight or (lambda sid, at, _kw=attribution: agent_in_flight(sid, at, **_kw))
         sessions = dict.fromkeys([*_candidate_sessions(repo_root, run_id, session_id), *_recorded_sessions(stage)])
         if any(probe(sid, cutoff) for sid in sessions):
             continue
         if fire_in_flight(repo_root, run_id, cutoff):
+            continue
+        if record_dir_tracked(repo_root, rdir):
             continue
         found.append(StalledStaged(run_id, now - newest, session_id))
     return found
@@ -359,6 +518,7 @@ def halt_stalled(
                 halted=HALT_STAGED_STALL,
                 sizing_rel=halted_run.bound_sizing_rel(repo_root, stalled.run_id),
                 reason=reason,
+                marker_only=True,
             )
         except (OSError, ValueError) as exc:
             _log.warning("staged-stall halt of %s failed: %s", stalled.run_id, exc)
@@ -410,6 +570,10 @@ def clear_recovered(
             continue
         seen = fire_progress_epoch(repo_root, run_id)
         if seen is None or seen <= marker_at:
+            continue
+        if predates_epochs(repo_root, read_run_stage(repo_root, run_id) or {}, marker_at) or record_dir_tracked(
+            repo_root, rdir
+        ):
             continue
         evidence = {"fire_progress_at": seen, "halted_at": marker_at, "cleared_at": now}
         if not halted_run.mark_stall_cleared(rdir, evidence):

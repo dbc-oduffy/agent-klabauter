@@ -17,7 +17,7 @@ Rules (one verdict per row; precedence discard > dedupe > retag):
 - wiki-append: the row's `target_wiki` names an existing .md file inside the repo that an
   `_index.md` in its directory or an ancestor links; the body is appended there and the row
   archived. Any other target is left for the agent.
-- retag: scope local/claude-klabauter/project -> project, fleet -> universal; scope universal carrying
+- retag: scope local/agent-klabauter/project -> project, fleet -> universal; scope universal carrying
   a tag in LOCAL_DOMAIN_TAGS -> project; any other value outside the schema enum is left for
   the agent.
 """
@@ -48,7 +48,7 @@ MEMORY_STUB_TAGS = frozenset({"rerouted-from-memory", "evicted-from-memory"})
 MEMORY_STUB_TITLE = "memory"
 SCOPE_ENUM = frozenset({"universal", "project", "wiki-only"})
 LOCAL_DOMAIN_TAGS = frozenset({"ue", "game-dev", "web-dev", "data-science"})
-SCOPE_RETAG = {"local": "project", "claude-klabauter": "project", "project": "project", "fleet": "universal"}
+SCOPE_RETAG = {"local": "project", "agent-klabauter": "project", "project": "project", "fleet": "universal"}
 
 # Top-level keys that carry metadata, not lesson content: a row whose only populated
 # fields are these (plus an empty/short body) says nothing.

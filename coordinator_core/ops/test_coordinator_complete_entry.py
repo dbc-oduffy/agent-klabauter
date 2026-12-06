@@ -199,6 +199,7 @@ class TestWritePath:
         # exercises the fully-null LoE block.
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
         rc, out, err = _run(["--sid", "session-abcdef", "--disposition", "single-session"], cwd=repo)
@@ -425,6 +426,7 @@ class TestIdempotentPreservingRewrite:
     def _write_first_pass(self, repo, monkeypatch):
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         rc, out, _ = _run(["--sid", "session-abcdef", "--disposition", "single-session"], cwd=repo)
         assert rc == 0
@@ -1351,6 +1353,7 @@ class TestNativeSingleSessionLoe:
         repo = _make_repo(tmp_path)
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         import os
 
@@ -1453,7 +1456,7 @@ class TestNativeSingleSessionLoe:
 
 # ---------------------------------------------------------------------------
 # Byte-parity against the DoE oracle trampoline (best-effort — skipped when
-# the oracle script isn't reachable from this checkout, e.g. a claude-klabauter-only CI
+# the oracle script isn't reachable from this checkout, e.g. a agent-klabauter-only CI
 # runner with no coordinator-content-repo sibling clone).
 #
 # 2026-07-22: repointed from coordinator-complete-entry.sh (retired by DoE's

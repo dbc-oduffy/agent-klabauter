@@ -27,7 +27,7 @@ _MODULE_PATH = (
     pathlib.Path(__file__).resolve().parents[3]
     / "dist"
     / "mirror-native"
-    / "claude-klabauter"
+    / "agent-klabauter"
     / ".github"
     / "scripts"
     / "check-persona-names.py"
@@ -82,7 +82,7 @@ def test_underscore_and_hyphen_still_separate():
 
 def test_permitted_span_behaviour_unchanged_by_the_new_boundary():
     module = _load_module()
-    text = "See dbc-oduffy/project-" + "claude-klabauter for details."
+    text = "See dbc-oduffy/project-" + "agent-klabauter for details."
     spans = module.permitted_spans(text, "some/file.py")
     assert len(spans) == 1 and text[spans[0][0]:spans[0][1]] == "dbc-example-operator"
 

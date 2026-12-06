@@ -131,7 +131,7 @@ _CANDIDATE_STATES = frozenset({"ready_to_fire", "awaiting_gate"})
 _INERT_ON_A_BATON = frozenset({"external_gate", "pm_approved"})
 
 #: Lines read from the head of each record before the frontmatter block is
-#: declared unterminated. A cap, not a budget: claude-klabauter's widest live handoff
+#: declared unterminated. A cap, not a budget: agent-klabauter's widest live handoff
 #: frontmatter is a small fraction of this, and a record that blows it is
 #: malformed rather than large.
 _FRONTMATTER_MAX_LINES = 400
@@ -1029,7 +1029,7 @@ def scan_batons(
 
     The archive is resolved LAZILY and only for ids the live scan left
     unresolved. This is a cost decision with a correctness consequence, so both
-    halves are stated: claude-klabauter's archive holds ~3x more handoffs than its live
+    halves are stated: agent-klabauter's archive holds ~3x more handoffs than its live
     tree, and parsing all of them cost more than the whole rest of this module
     put together, for an answer that on a healthy tree is "nothing was missing".
     The correctness half is that the archive is still scanned in FULL whenever

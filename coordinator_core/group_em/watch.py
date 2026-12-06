@@ -51,8 +51,8 @@ exit emitted nothing here, deferred to `baseline.diff_and_persist`'s
 only: the once-per-`/group-em` entry op, never the standing watch's tick
 path. So on the surface that ticks, a session's disappearance was detected
 by exactly one mechanism: failing to send to it. Measured twice on
-2026-09-01 in this repo -- `claude-klabauter-c7` was listed by `ListAgents`
-and refused a `SendMessage` seconds later, and `claude-klabauter-3e` vanished
+2026-09-01 in this repo -- `agent-klabauter-c7` was listed by `ListAgents`
+and refused a `SendMessage` seconds later, and `agent-klabauter-3e` vanished
 mid-workstream with nothing announced -- both costing a peer a lost message
 rather than a roster row. A crown's roster silently retains peers that no
 longer exist, and the honest failure only arrives for whoever happens to be
@@ -105,9 +105,14 @@ THE WATCH MUST NOT RE-FLAG AN ANSWERED PEER. Before emitting, this module
 checks `send_pass`'s own per-peer offer cooldown (`read_send_log` +
 `_cooldown_remaining`, the SAME clock `build_send_digest` arms on every
 offer) and stays silent while it is armed -- not a second mechanism, not an
-operator-maintained mute list (which would drift the moment a peer's
-situation changed): a peer answered on either path is answered on both, and
-the cooldown expires on its own.
+operator-maintained mute list for answered peers (which would drift the moment
+a peer's situation changed): a peer answered on either path is answered on both,
+and the cooldown expires on its own. The one exception is known NOISE lines
+(a box powered off on purpose, a recurring transport row): `watch_ignore`
+holds operator-added entries, each with a reason and a mandatory expiry
+(capped at seven days), that only `--until-event` consults before a line ends
+its wait. An entry lapses on its own, so it cannot drift into a standing mute
+list; `--once` and the held loop emit unfiltered.
 
 CONCURRENT `--once` WAKES ARE NOT LOCKED. `load_prev_parked`/`save_prev_parked`
 are two separate unlocked I/O ops; `watch_heartbeat.write_atomic`'s
@@ -123,6 +128,11 @@ this is a duplicate notification, never a wrong `poll_once` decision. No
 lockfile is added here; the dedup burden is named explicitly as the
 Group-EM's send-cooldown's job, not this module's writer's.
 (Review: coordinator:code-reviewer.a04f2c7f6c502b313, P2.)
+
+SATURATION: every poll form (`--once`, `--until-event`, the held loop) judges this box and every
+fleet-snapshot box through `_saturation_tick` and emits one `SATURATION box=...` line, naming the
+heaviest processes with session@repo, when a box's busy streak reaches `box.saturation_ticks`. The
+tick makes no ssh call and the G-EM decides any kill.
 
 THE PARKED LINE STATES WHAT WAS OBSERVED AND ASKS -- IT NEVER ASSERTS. A
 verdict here can never buy certainty (a peer that ended its turn awaiting its
@@ -222,7 +232,9 @@ from coordinator_core import memo_corpus
 from coordinator_core.group_em import read_pass
 from coordinator_core.group_em import repo_root_arg
 from coordinator_core.group_em import send_pass
+from coordinator_core.group_em import session_registry
 from coordinator_core.group_em import watch_heartbeat
+from coordinator_core.group_em import watch_ignore
 from coordinator_core.group_em import watch_spool
 from coordinator_core.session.receiver_state import read_receiver_state
 
@@ -414,7 +426,7 @@ _GONE_STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 #: How long a "GONE already reported" tombstone outlives its session's last
 #: departure in the carried peer notes; bounds the persisted record's growth.
-_GONE_TOMBSTONE_TTL_SECONDS = 7 * 24 * 3600
+_GONE_TOMBSTONE_TTL_SECONDS = remote_roster.ENDED_TTL_S
 
 
 def _roster_kwargs(box_wide: bool) -> dict[str, bool]:
@@ -470,6 +482,75 @@ def kick_remote_refresh(directory: Any = None) -> Optional[threading.Thread]:
     return _refresh_thread
 
 
+_NETWORK_HOLDER_MIN_GAP_S = 30.0
+_NETWORK_HOLDER_FRESH_S = 120.0
+_network_holder_thread: Optional[threading.Thread] = None
+_network_holder_last_kick: Optional[float] = None
+_network_holder_seen: Optional[tuple] = None
+
+
+def _reset_network_holder() -> None:
+    global _network_holder_thread, _network_holder_last_kick, _network_holder_seen
+    _network_holder_thread = None
+    _network_holder_last_kick = None
+    _network_holder_seen = None
+
+
+def kick_network_holder(repo_root: str, now: Optional[float] = None) -> Optional[threading.Thread]:
+    """Resolve the network Group EM through `nomination.who_fleet` on a daemon thread; never on the tick.
+
+    One resolution at a time, and none within `_NETWORK_HOLDER_MIN_GAP_S` of the last start, so the
+    ssh fan-out stays inside box_transport's per-box rate window. Never raises.
+    """
+    global _network_holder_thread, _network_holder_last_kick, _network_holder_seen
+    if _network_holder_thread is not None and _network_holder_thread.is_alive():
+        return _network_holder_thread
+    stamp = time.monotonic() if now is None else now
+    if _network_holder_last_kick is not None and stamp - _network_holder_last_kick < _NETWORK_HOLDER_MIN_GAP_S:
+        return None
+    _network_holder_last_kick = stamp
+
+    def _run() -> None:
+        global _network_holder_seen
+        try:
+            from coordinator_core.group_em import nomination
+
+            row = nomination.who_fleet(repo_root)
+            _network_holder_seen = (row, time.monotonic() if now is None else stamp)
+        except Exception:
+            pass
+
+    _network_holder_thread = threading.Thread(target=_run, name="network-holder-resolve", daemon=True)
+    _network_holder_thread.start()
+    return _network_holder_thread
+
+
+def take_network_holder(now: Optional[float] = None) -> Optional[dict]:
+    """The last resolved network holder row when it is under `_NETWORK_HOLDER_FRESH_S` old, else None."""
+    seen = _network_holder_seen
+    if seen is None or not isinstance(seen[0], dict):
+        return None
+    at = time.monotonic() if now is None else now
+    return seen[0] if at - seen[1] <= _NETWORK_HOLDER_FRESH_S else None
+
+
+def _local_box_id() -> Optional[str]:
+    try:
+        return box_registry.local_box_id()
+    except Exception:
+        return None
+
+
+def _stand_down_own_holder(repo_root: str, group_em_session_id: str) -> None:
+    """Remove this watch's own holder session's nomination; another session's record is refused by `stand_down`."""
+    try:
+        from coordinator_core.group_em import nomination
+
+        nomination.stand_down(repo_root, group_em_session_id)
+    except Exception:
+        pass
+
+
 _admission_drain_thread: Optional[threading.Thread] = None
 
 
@@ -521,11 +602,13 @@ def _current_agents(
     group_em_session_id: Optional[str] = None,
     box_wide: bool = False,
     snapshot: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    sessions: Optional[list[dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     """This tick's repo-filtered (or, `box_wide`, whole-box) peer set, with the watch's own side excluded.
 
     `snapshot` is the tick's one `read_pass.read_remote_snapshot()`: remote boxes' rows
     are merged from it so the rows and the reachability the GONE guard reads agree.
+    `sessions` is the tick's one `read_pass.box_wide_sessions()`; the local roster is not rebuilt.
 
     Sourced from `read_pass.fetch_live_agents` (-> `peer_roster.build_roster`,
     already case-folded `cwd` containment -- see that module's `_normalize_path`)
@@ -553,7 +636,8 @@ def _current_agents(
     exclude = [caller_session_id]
     if group_em_session_id is not None and group_em_session_id != caller_session_id:
         exclude.append(group_em_session_id)
-    return read_pass.live_peers(repo_root, exclude, box_wide, snapshot=snapshot)
+    extra = {} if sessions is None else {"sessions": sessions}
+    return read_pass.live_peers(repo_root, exclude, box_wide, snapshot=snapshot, **extra)
 
 
 def _watch_key(peer: Mapping[str, Any], local_id: str) -> Optional[str]:
@@ -569,7 +653,9 @@ def _watch_key(peer: Mapping[str, Any], local_id: str) -> Optional[str]:
     if not box_id or box_id == local_id:
         return session_id
     key = peer.get("peerKey")
-    return key if isinstance(key, str) and key else remote_identity.peer_key(box_id, session_id)
+    key = key if isinstance(key, str) and key else remote_identity.peer_key(box_id, session_id)
+    parsed_box, parsed_session = remote_identity.parse_key(key, local_id)
+    return parsed_session if parsed_box == local_id else key
 
 
 def _canonical_keys(prior: Optional[Mapping[str, Any]], local_id: str) -> dict[str, Any]:
@@ -585,12 +671,12 @@ def _canonical_keys(prior: Optional[Mapping[str, Any]], local_id: str) -> dict[s
 _TRANSIENT_CODEX_PREFIX = "peer-codex-"
 
 
-#: Engine-worker address `<repo>-<codex|agy|grok>-<box>-<n>` (the shape `session.external_registry` mints).
-_ENGINE_WORKER_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]*-(?:codex|agy|grok)-[a-z0-9][a-z0-9-]*-[1-9][0-9]*")
+#: Engine-worker address `<repo>-<codex|agy|grok|mistral|muse>-<box>-<n>` (the shape `session.external_registry` mints).
+_ENGINE_WORKER_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]*-(?:codex|agy|grok|mistral|muse)-[a-z0-9][a-z0-9-]*-[1-9][0-9]*")
 
 
 def _is_transient_worker_peer(key: str, local_id: str) -> bool:
-    """True for a short-lived engine worker (router Codex peer or minted codex/agy/grok address): its departure is not a GONE event.
+    """True for a short-lived engine worker (router Codex peer or minted codex/agy/grok/mistral/muse address): its departure is not a GONE event.
 
     The roster row the watch reads carries no vendor field, so the marker is the id shape.
     """
@@ -598,8 +684,73 @@ def _is_transient_worker_peer(key: str, local_id: str) -> bool:
     return session_id.startswith(_TRANSIENT_CODEX_PREFIX) or _ENGINE_WORKER_ADDRESS.fullmatch(session_id) is not None
 
 
+#: Roster-row fields that mark a worker; carried in the prior note so a later departure can be read as a worker's.
+_WORKER_MARKER_FIELDS = ("role", "parentSessionId", "headless")
+
+
+def _is_local_worker_key(key: str, local_id: str, prior: Mapping[str, Any]) -> bool:
+    """True for a key whose departure is a worker's, not a peer EM's.
+
+    A prior note carrying ``headless`` (a remote box's own transcript evidence), a local
+    transcript recording a non-interactive entrypoint, or a local worker role or parent marker
+    is positive evidence; an unmarked remote key keeps the `ended` path and an unmarked key
+    with no transcript stays a peer.
+    """
+    box, session_id = remote_identity.parse_key(key, local_id)
+    if prior.get("headless") is True:
+        return True
+    if box != local_id:
+        return False
+    if prior.get("role") in remote_roster.NON_SESSION_ROLES or prior.get("parentSessionId"):
+        return True
+    return read_pass.is_headless_worker_peer(session_id)
+
+
 def _box_of(key: str, local_id: str) -> str:
     return remote_identity.parse_key(key, local_id)[0]
+
+
+def _is_transport_key(key: str, local_id: str, note: Optional[Mapping[str, Any]] = None) -> bool:
+    """True for a key `remote_roster.is_transport_face` refuses, read from the key's id and its prior note's name and transport flag; never a session."""
+    face = {"sessionId": remote_identity.parse_key(key, local_id)[1]}
+    if isinstance(note, Mapping):
+        face.update({field: note.get(field) for field in ("name", "transport")})
+    return remote_roster.is_transport_face(face)
+
+
+def _pid_proven_dead(session_id: str) -> bool:
+    """True only when a registry row names this session and its pid is not running; no row is doubt, not death."""
+    try:
+        row = session_registry.find_registry_row(session_id)
+    except Exception:  # noqa: BLE001
+        return False
+    return row is not None and not session_registry.pid_alive(row.pid)
+
+
+def _local_read_loss(
+    prev: Mapping[str, Any],
+    cur: Mapping[str, Any],
+    local_id: str,
+    prev_names: Optional[Mapping[str, Any]] = None,
+    exempt: Iterable[str] = (),
+) -> tuple[frozenset, frozenset]:
+    """`(carry, dead)`: prior local keys to hold, and those a dead registry pid proves ended, when none is in `cur`.
+
+    invariant: two or more prior local keys all absent in one tick is a blind read, never a fleet ending together.
+    """
+    local = [
+        key
+        for key in prev
+        if _box_of(key, local_id) == local_id
+        and key not in exempt
+        and not _is_transient_worker_peer(key, local_id)
+        and not ((prev_names or {}).get(key) or {}).get("gone_reported")
+    ]
+    if not local or any(key in cur for key in local):
+        return frozenset(), frozenset()
+    dead = frozenset(key for key in local if _pid_proven_dead(remote_identity.parse_key(key, local_id)[1]))
+    carry = frozenset(local) - dead if len(local) >= 2 else frozenset()
+    return carry, dead
 
 
 def _held_boxes(
@@ -1039,7 +1190,7 @@ def _parked_line(
     resolving as the name is to be stale. `verify before sending` is the
     honest qualifier; `re-resolve from this id` is not
     (`coordinator-content-repo docs/wiki/session-facade.md`, amended 2b6df17e6c, via
-    claude-klabauter-a9).
+    agent-klabauter-a9).
     """
     reason = verdict.get("reason")
     if remote:
@@ -1107,6 +1258,8 @@ def _displacement_line(record: dict, now: datetime) -> str:
         who = f"{holder_name} [{holder_session_id}]"
     else:
         who = str(holder_session_id or holder_name or "an unknown holder")
+    if record.get("box_id"):
+        who += f" on box {record['box_id']}"
     return (
         f"DISPLACED now_held_by={who} as_of={watch_heartbeat.iso_instant(now.timestamp())} "
         "(this watch's record now names a different holder -- a successor entered and "
@@ -1157,6 +1310,10 @@ def _gone_line(
         f"(absent from {watched_repo}'s roster this tick -- ended, or moved out of the repo; "
         f"drop it from the roster, do not send)"
     )
+
+
+class WatchCallerUnresolvedError(RuntimeError):
+    """Raised when no caller session id was passed and none resolves from the harness or session registry."""
 
 
 class WatchAlreadyHeldError(RuntimeError):
@@ -1218,8 +1375,12 @@ def poll_once(
     prev_names: Optional[dict[str, dict[str, Any]]] = None,
     prev_inbox_open: Optional[int] = None,
     box_wide: bool = False,
+    sessions: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[dict[str, bool], list[dict[str, Any]], dict[str, dict[str, Any]], int]:
     """One poll: classify, diff against `prev_parked`, emit PARKED and GONE lines.
+
+    `sessions` is the caller's already-built `read_pass.box_wide_sessions()`: the local roster
+    is read from it, never rebuilt.
 
     Returns `(parked_map, declinations, peer_notes, inbox_open)`: this tick's
     `{session_id: parked_bool}` -- the caller's new `prev_parked` -- this
@@ -1277,10 +1438,21 @@ def poll_once(
     snapshot = read_pass.read_remote_snapshot()
     prev_parked = _canonical_keys(prev_parked, local_id)
     prev_names = _canonical_keys(prev_names, local_id) if prev_names is not None else None
+    prev_parked = {
+        k: v for k, v in prev_parked.items() if not _is_transport_key(k, local_id, (prev_names or {}).get(k))
+    }
+    if prev_names is not None:
+        prev_names = {k: v for k, v in prev_names.items() if not _is_transport_key(k, local_id, v)}
     held = _held_boxes(prev_parked, snapshot, local_id)
+    ended = read_pass.ended_keys(snapshot)
 
     agents = _current_agents(
-        repo_root, caller_session_id, group_em_session_id, box_wide=box_wide, snapshot=snapshot
+        repo_root,
+        caller_session_id,
+        group_em_session_id,
+        box_wide=box_wide,
+        snapshot=snapshot,
+        **({} if sessions is None else {"sessions": sessions}),
     )
     agents_by_id = {}
     for a in agents:
@@ -1290,16 +1462,30 @@ def poll_once(
     verdicts = _classify_all(repo_root, agents, now=now, box_wide=box_wide, local_id=local_id)
     cur_parked = {sid: bool(v.get("candidate")) for sid, v in verdicts.items()}
     peer_notes = {
-        sid: {"name": agents_by_id.get(sid, {}).get("name"), "last_seen": now_epoch}
+        sid: {
+            "name": agents_by_id.get(sid, {}).get("name"),
+            "last_seen": now_epoch,
+            **{f: agents_by_id[sid][f] for f in _WORKER_MARKER_FIELDS if agents_by_id.get(sid, {}).get(f)},
+        }
         for sid in cur_parked
     }
     # A box whose snapshot could not be read this tick says nothing about its sessions:
     # carry each at its prior value so the differ sees no departure and the next
     # tick diffs against the last good read of that box.
+    blind_carry, proven_dead = _local_read_loss(
+        prev_parked, cur_parked, local_id, prev_names, (caller_session_id, group_em_session_id)
+    )
     for key, parked_before in prev_parked.items():
-        if key not in cur_parked and _box_of(key, local_id) in held:
-            cur_parked[key] = parked_before
+        if key not in cur_parked and (_box_of(key, local_id) in held or key in blind_carry):
             carried = (prev_names or {}).get(key)
+            if key in blind_carry:
+                since = (carried or {}).get("carry_since")
+                if not isinstance(since, (int, float)):
+                    since = now_epoch
+                if now_epoch - since >= _GONE_TOMBSTONE_TTL_SECONDS:
+                    continue
+                carried = {**(carried or {}), "carry_since": since}
+            cur_parked[key] = parked_before
             if carried is not None:
                 peer_notes[key] = dict(carried)
     # A re-park on an unchanged waiting_on+next is a handled park, not news. The
@@ -1326,15 +1512,27 @@ def poll_once(
         if box_wide
         else os.path.basename(os.path.abspath(str(repo_root))) or str(repo_root)
     )
+    live_names = {a.get("name") for a in agents_by_id.values() if a.get("name")}
     for session_id in gone(prev_parked, cur_parked, held, local_id):
         if session_id in (caller_session_id, group_em_session_id):
             continue
         if _is_transient_worker_peer(session_id, local_id):
             continue
         prior = (prev_names or {}).get(session_id) or {}
+        if _is_local_worker_key(session_id, local_id, prior):
+            continue
         if prior.get("gone_reported"):
             continue
-        if not prior.get("absent_ticks"):
+        if _box_of(session_id, local_id) != local_id:
+            if session_id not in ended:
+                first_absent = prior.get("first_absent_at")
+                if not isinstance(first_absent, (int, float)):
+                    first_absent = now_epoch
+                if now_epoch - first_absent < _GONE_TOMBSTONE_TTL_SECONDS:
+                    cur_parked[session_id] = prev_parked[session_id]
+                    peer_notes[session_id] = {**prior, "first_absent_at": first_absent}
+                continue
+        elif not prior.get("absent_ticks") and session_id not in proven_dead:
             # First absent tick: carry the session so a one-tick blip is silent;
             # GONE fires only when it is absent on the next tick too.
             cur_parked[session_id] = prev_parked[session_id]
@@ -1347,7 +1545,7 @@ def poll_once(
                 session_id,
                 watched_repo,
                 now,
-                name=prior.get("name"),
+                name=None if prior.get("name") in live_names else prior.get("name"),
                 last_seen_epoch=last_seen if isinstance(last_seen, (int, float)) else None,
             )
         )
@@ -1462,7 +1660,7 @@ def save_prev_parked(
     memory: Optional[dict[str, Any]] = None,
     links: Optional[dict[str, str]] = None,
     orphans: Optional[dict[str, bool]] = None,
-    balance: Optional[dict[str, float]] = None,
+    balance: Optional[dict[str, Any]] = None,
 ) -> bool:
     payload: dict[str, Any] = {"parked": dict(parked)}
     if balance is not None:
@@ -1489,16 +1687,18 @@ def _resolve_caller_and_gem_ids(
     unset Group-EM id defaults to the caller's own -- see each entry point's
     own docstring for why the two are a separate question at all.
 
-    BOTH LEGS ANSWER A STRING, including the case the environment cannot.
-    `read_pass.caller_session_id()` returns `Optional[str]` -- it reads an env
-    var that a process launched outside the harness simply does not carry --
-    and both callers hand the result to `poll_once`, which is typed for a
-    string and uses it as a roster exclusion key. An unresolved id excludes
-    nobody, which is the honest degrade; `None` leaking into that key is not,
-    and every downstream reader would have to re-ask the same question.
+    An unset caller id that resolves nowhere raises `WatchCallerUnresolvedError`:
+    the heartbeat stamp refuses an empty writer id, so an empty string would
+    only defer the refusal to a bare, unnamed error. An explicitly passed id,
+    empty included, is taken as given.
     """
     if caller_session_id is None:
-        caller_session_id = read_pass.caller_session_id() or ""
+        caller_session_id = read_pass.caller_session_id()
+        if not caller_session_id:
+            raise WatchCallerUnresolvedError(
+                "group-em-watch: no caller session id resolvable (harness session id and the "
+                "session registry both empty); pass --caller-session-id"
+            )
     if group_em_session_id is None:
         group_em_session_id = caller_session_id
     return caller_session_id, group_em_session_id
@@ -1554,29 +1754,113 @@ def _prune_spool(repo_root: str) -> None:
         pass
 
 
-def _load_alarm_tick(
-    repo_root: str, emit: Callable[[str], None]
-) -> Optional[dict[str, Any]]:
-    """Advance the persisted over-core streak; emit one alarm line on fire.
+_SATURATION_SAMPLE_S = 120.0
 
-    Returns the state to persist, or None (nothing to write) on any failure.
-    Never raises: a load probe must not fail a wake. Load is box-wide while
-    state is per repo_root, so each watcher alarms independently.
-    """
+
+def _saturation_gap_s(tick_interval_seconds: float) -> float:
+    """Longest gap between counted samples that still continues a streak: the sample TTL, or two ticks."""
+    from coordinator_core.group_em.capacity_record import TTL_S
+
+    return max(TTL_S, 2.0 * float(tick_interval_seconds))
+
+
+def _saturation_local_row(prev_cpu: Any, home: Any, now: float) -> tuple[dict, dict]:
+    """``(row, cpu_state)``: this box's saturation row in `saturated_boxes`' shape, spawn-free."""
+    from coordinator_core.group_em import fleet_live, gpu_sample
+
+    busy, cpu_state = box_load.cpu_busy_pct(prev_cpu)
+    row = {
+        "box_id": box_registry.local_box_id(home),
+        "alias": fleet_live.box_alias(None),
+        "stale": False,
+        "local": True,
+        "sampled_at": now,
+        "os": gpu_sample.host_system(),
+        "cpu_pct": busy,
+        "load5": box_load.read_load5(),
+        "cores": box_load.core_count(),
+    }
+    return row, cpu_state
+
+
+def _saturation_local_top(row: dict) -> list:
+    if row.get("os") == "Windows":
+        from coordinator_core.group_em import capacity_probe
+
+        return capacity_probe._top_cpu()
+    return box_load.top_attributed()
+
+
+def _saturation_tick(
+    prev: Any,
+    emit: Callable[[str], None],
+    now: Optional[float] = None,
+    max_gap_s: Optional[float] = None,
+) -> Optional[dict[str, Any]]:
+    """Judge every box's CPU saturation and emit one `SATURATION` line per box whose streak just completed.
+
+    Rows are this box's own sample plus `capacity_record.saturated_boxes` (the fleet snapshot the watch
+    keeps warm), so a remote box needs no watch of its own. Returns `{"boxes", "cpu"}` to persist, and
+    `prev` unchanged on any failure. Spawns nothing; the local top processes are read only on fire
+    (one `ps` on POSIX). Never raises: a load probe must not fail a wake."""
     try:
-        prev = _load_prev_record(repo_root).get("load")
-        load5 = box_load.read_load5()
-        cores = box_load.core_count()
-        state, fire = box_load.next_state(prev, load5, cores)
-        if fire and load5 is not None:
+        from coordinator_core._settings_home import settings_home
+        from coordinator_core.group_em import capacity_record, cpu_saturation, fleet_live
+
+        clock = time.time() if now is None else now
+        home = settings_home()
+        old = prev if isinstance(prev, dict) else {}
+        local, cpu_state = _saturation_local_row(old.get("cpu"), home, clock)
+        local_names = {
+            box_registry.fold_box_id(n) for n in (local["box_id"], local["alias"]) if isinstance(n, str) and n
+        }
+        rows = [local] + [
+            r
+            for r in capacity_record.saturated_boxes(home, local["box_id"], clock)
+            if not {box_registry.fold_box_id(str(r.get("box_id") or "")), box_registry.fold_box_id(str(r.get("alias") or ""))}
+            & local_names
+        ]
+        limits = cpu_saturation.thresholds()
+        boxes, fired = cpu_saturation.advance_boxes(
+            old.get("boxes"),
+            rows,
+            limits["busy_pct"],
+            limits["ticks"],
+            capacity_record.TTL_S if max_gap_s is None else max_gap_s,
+        )
+        for row in fired:
+            top = _saturation_local_top(row) if row.get("box_id") == local["box_id"] else row.get("top_cpu")
             emit(
-                box_load.alarm_line(
-                    load5, cores, state["count"], box_load.top_attributed()
+                cpu_saturation.saturation_line(
+                    str(row.get("alias") or row.get("box_id")),
+                    row.get("busy"),
+                    limits["ticks"],
+                    top,
+                    row.get("load5"),
+                    row.get("cores"),
                 )
             )
-        return state
+        return {"boxes": boxes, "cpu": cpu_state}
     except Exception:
-        return None
+        return prev if isinstance(prev, dict) else None
+
+
+def _saturation_between_ticks(repo_root: str, tick_interval_seconds: float) -> list[str]:
+    """One mid-wait saturation sample for `until_event`: refresh the fleet snapshot off-thread, judge,
+    write back only the record's `load` key. Returns the lines fired; never raises."""
+    try:
+        kick_fleet_refresh()
+        buffer = io.StringIO()
+        record = _load_prev_record(repo_root)
+        state = _saturation_tick(
+            record.get("load"), _emit_for(buffer), None, _saturation_gap_s(tick_interval_seconds)
+        )
+        if state is not None:
+            record["load"] = state
+            watch_heartbeat.write_atomic(parked_state_path(repo_root), record)
+        return [line for line in buffer.getvalue().splitlines() if line.strip()]
+    except Exception:
+        return []
 
 
 def _read_memory():
@@ -1949,6 +2233,8 @@ def _balance_rows(now: float) -> tuple[list, dict[str, list], dict[str, list], d
             }
             if isinstance(rec.get("gpus"), list):
                 fresh["gpus"] = rec["gpus"]
+            if isinstance(rec.get("jobs"), list):
+                fresh["jobs"] = rec["jobs"]
             merged = {**(base or {"box": local, "alias": local}), **{k: v for k, v in fresh.items() if v is not None}}
             if merged.get("cores") is None:
                 merged["cores"] = rec.get("cores_logical")
@@ -1963,38 +2249,96 @@ def _balance_rows(now: float) -> tuple[list, dict[str, list], dict[str, list], d
     return rows, ({local: waits} if waits else {}), grants, aliases
 
 
+_IDLE_BOX_LADDER_S = (15 * 60, 30 * 60, 60 * 60, 120 * 60, 240 * 60, 480 * 60)
+
+
+def _idle_box_rung(idle_s: float) -> int:
+    """Count of `_IDLE_BOX_LADDER_S` thresholds `idle_s` has crossed (0 below the first)."""
+    return sum(1 for t in _IDLE_BOX_LADDER_S if idle_s >= t)
+
+
+def _balance_record(value: Any) -> tuple[dict[str, float], dict[str, dict[str, Any]]]:
+    """``(dwell, emitted)`` from a persisted balance record; a flat old-shape ``{box: since}`` is all dwell."""
+    if not isinstance(value, dict):
+        return {}, {}
+    raw_dwell = value["dwell"] if isinstance(value.get("dwell"), dict) else value
+    raw_emitted = value.get("emitted") if isinstance(value.get("dwell"), dict) else None
+    dwell = {
+        str(k): float(v) for k, v in raw_dwell.items() if isinstance(v, (int, float)) and not isinstance(v, bool)
+    }
+    emitted: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_emitted, dict):
+        for box, mark in raw_emitted.items():
+            rung = mark.get("rung") if isinstance(mark, dict) else None
+            busy = mark.get("busy") if isinstance(mark, dict) else None
+            if isinstance(rung, int) and not isinstance(rung, bool) and isinstance(busy, list):
+                emitted[str(box)] = {"rung": rung, "busy": sorted(str(b) for b in busy)}
+    return dwell, emitted
+
+
+def _balance_seen(value: Any) -> Optional[dict[str, float]]:
+    """``{box: last observed idle epoch}`` from a persisted balance record; None for an old-shape record
+    that carries none (no gap check then)."""
+    raw = value.get("seen") if isinstance(value, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    return {str(k): float(v) for k, v in raw.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+
+
 def _balance_tick(
     repo_root: str,
     emit: Callable[[str], None],
-    prior_dwell: Any,
+    prior_balance: Any,
     now: Optional[float] = None,
-) -> dict[str, float]:
-    """Emit `IDLE-BOX` for a box idle 15+ minutes while another box has work; return the dwell to persist.
+) -> dict[str, Any]:
+    """Emit `IDLE-BOX` once per idle episode; return the balance record ``{dwell, emitted}`` to persist.
 
-    Advisory, never a refusal path. Reads the persisted fleet snapshot and this box's ledgers, spawns
-    nothing. Any failure returns `prior_dwell` unchanged; never raises into the tick.
+    A box idle 15+ minutes while another box has work is announced once, and again only when its idle
+    time crosses the next `_IDLE_BOX_LADDER_S` rung or its busy-box set changes. A box that stops idling
+    drops its marker, so its next episode announces afresh. Advisory, never a refusal path; spawns
+    nothing. Any failure returns the prior record unchanged; never raises into the tick.
     """
-    prior = (
-        {str(k): float(v) for k, v in prior_dwell.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
-        if isinstance(prior_dwell, dict)
-        else {}
-    )
+    try:
+        prior_dwell, prior_emitted = _balance_record(prior_balance)
+    except Exception:
+        prior_dwell, prior_emitted = {}, {}
+    prior_seen = _balance_seen(prior_balance) if isinstance(prior_balance, dict) else None
+    fallback = {"dwell": prior_dwell, "emitted": prior_emitted, **({"seen": prior_seen} if prior_seen else {})}
     try:
         from coordinator_core.group_em import fleet_balance
 
         clock = time.time() if now is None else now
         rows, waits, grants, aliases = _balance_rows(clock)
-        alerts, dwell = fleet_balance.scan(rows, waits, grants, prior, clock)
+        alerts, dwell, unmeasured, seen = fleet_balance.scan_measured(
+            rows, waits, grants, prior_dwell, clock, seen=prior_seen if prior_seen is not None else {}
+        )
+        emitted = {box: mark for box, mark in prior_emitted.items() if box in dwell}
+        for box in unmeasured:
+            emitted.pop(box, None)
+            emit(
+                f"UNMEASURED {aliases.get(box, box)} idle state -- no fresh sample or a tick gap;"
+                " no IDLE-BOX verdict"
+            )
         for alert in alerts:
-            work = ",".join(aliases.get(b, b) for b in alert["busy_boxes"])
-            name = aliases.get(alert["idle_box"], alert["idle_box"])
+            box = alert["idle_box"]
+            name = aliases.get(box, box)
+            names = [aliases.get(b, b) for b in alert["busy_boxes"]]
+            names = [n for n in names if n.lower() != name.lower()]
+            if not names:
+                continue
+            mark = {"rung": _idle_box_rung(alert["idle_s"]), "busy": sorted(str(b) for b in alert["busy_boxes"])}
+            prior_mark = emitted.get(box)
+            if prior_mark is not None and mark["rung"] <= prior_mark["rung"] and mark["busy"] == prior_mark["busy"]:
+                continue
+            emitted[box] = mark
+            work = ",".join(names)
             emit(
                 f"IDLE-BOX {name} idle {int(alert['idle_s'] // 60)}m while work on {work}"
                 " -- route via groupem.fleet_book"
             )
-        return dwell
+        return {"dwell": dwell, "emitted": emitted, **({"seen": seen} if seen else {})}
     except Exception:
-        return prior
+        return fallback
 
 
 def tick_once(
@@ -2048,6 +2392,8 @@ def tick_once(
     tick_now = now if now is not None else datetime.now(timezone.utc)
 
     try:
+        sessions = read_pass.box_wide_sessions()
+        remote_roster.publish_due(sessions=sessions)
         # `prev_inbox_open=None`: a single-tick wake carries no memory
         # across wakes (same posture as `prev_parked` in the module
         # docstring's CONCURRENT WAKES note) and there is no on-disk carry
@@ -2063,6 +2409,7 @@ def tick_once(
             group_em_session_id=group_em_session_id,
             prev_names=load_prev_peers(repo_root),
             box_wide=box_wide,
+            sessions=sessions,
         )
     except Exception:
         try:
@@ -2086,7 +2433,12 @@ def tick_once(
     # `save_prev_parked`/`stamp` bottom out in, is contractually non-raising
     # today; see `test_gone_emits_even_when_persistence_raises` below, which
     # pins that emission does not depend on persistence succeeding).
-    load_state = _load_alarm_tick(repo_root, emit)
+    load_state = _saturation_tick(
+        _load_prev_record(repo_root).get("load"),
+        emit,
+        tick_now.timestamp(),
+        _saturation_gap_s(tick_interval_seconds),
+    )
     try:
         census = _process_census()
     except Exception:
@@ -2145,7 +2497,7 @@ def until_event(
     collected line in one batch and exits -- one relaunch turn for a burst, no
     line dropped.
 
-    Every line `tick_once` can emit (PARKED, WAITING, GONE, POLL-ERROR) is
+    Every line `tick_once` can emit (PARKED, WAITING, GONE, SATURATION, POLL-ERROR) is
     actionable, so "emitted anything" is the exit condition. State is loaded and
     saved per tick exactly as `--once` does, so a restart re-emits nothing, and
     the heartbeat is stamped "cron" with this cadence as its deadline. A
@@ -2172,7 +2524,9 @@ def until_event(
             tick_interval_seconds=tick_interval_seconds,
             box_wide=box_wide,
         )
-        collected.extend(line for line in buffer.getvalue().splitlines() if line.strip())
+        collected.extend(
+            watch_ignore.filter_lines(line for line in buffer.getvalue().splitlines() if line.strip())
+        )
         iterations += 1
         if collected and (batch_seconds <= 0 or waited >= batch_seconds):
             break
@@ -2183,9 +2537,22 @@ def until_event(
             if collected
             else tick_interval_seconds
         )
-        sleep_fn(step)
-        if collected:
-            waited += step
+        remaining, done = step, False
+        while remaining > 0:
+            chunk = min(_SATURATION_SAMPLE_S, remaining)
+            sleep_fn(chunk)
+            remaining -= chunk
+            if collected:
+                waited += chunk
+            if remaining > 0:
+                collected.extend(
+                    watch_ignore.filter_lines(_saturation_between_ticks(repo_root, tick_interval_seconds))
+                )
+                if collected and (batch_seconds <= 0 or waited >= batch_seconds):
+                    done = True
+                    break
+        if done:
+            break
     emit = _emit_for(out)
     for line in collected:
         emit(line)
@@ -2269,7 +2636,11 @@ def main(
     # never has to re-derive the caller-inclusion rule to explain an
     # apparent off-by-one between them.
     excluding_caller = read_pass.enumerate_repo_peers(
-        [a for a in agents if not read_pass.is_eval_sandbox_peer(a)],
+        [
+            a
+            for a in agents
+            if not read_pass.is_eval_sandbox_peer(a) and not read_pass.is_headless_worker_peer(a)
+        ],
         caller_session_id,
     )
     if group_em_session_id is not None and group_em_session_id != caller_session_id:
@@ -2312,7 +2683,9 @@ def main(
     prev_names: dict[str, dict[str, Any]] = {}
     prev_inbox_open: Optional[int] = None
     prev_links: Optional[dict[str, str]] = None
+    prev_load: Optional[dict[str, Any]] = None
     iterations = 0
+    _reset_network_holder()
     while max_iterations is None or iterations < max_iterations:
         declinations: list = []
         tick_now = datetime.now(timezone.utc)
@@ -2332,6 +2705,7 @@ def main(
                 box_wide=box_wide,
             )
             prev_links = link_tick(prev_links, emit)
+            prev_load = _saturation_tick(prev_load, emit, None, _saturation_gap_s(interval))
             stamped = watch_heartbeat.stamp(
                 repo_root,
                 holder_session_id=group_em_session_id or "",
@@ -2363,6 +2737,21 @@ def main(
                 if displaced_by is not None:
                     emit(_displacement_line(displaced_by, tick_now))
                     return
+            if group_em_session_id:
+                kick_network_holder(repo_root)
+                held = take_network_holder()
+                if held is not None:
+                    displaced_by = watch_heartbeat.displacement_record(
+                        repo_root,
+                        group_em_session_id,
+                        caller_session_id,
+                        network_holder=held,
+                        local_box_id=_local_box_id(),
+                    )
+                    if displaced_by is not None:
+                        _stand_down_own_holder(repo_root, group_em_session_id)
+                        emit(_displacement_line(displaced_by, tick_now))
+                        return
             _prune_spool(repo_root)
             prev_parked = cur_parked
             prev_names = peer_notes
@@ -2482,9 +2871,13 @@ def remote_box_rows(directory=None) -> list:
         if box_id in (box_registry.LOCAL_BOX_ID, local):
             continue
         if home is not None and _resolved(box.get("root")) == home:
-            # A row rooted at this box's own home is this box under its hostname, or a misregistration:
-            # reading its heartbeat would report a far box through this box's files.
-            if str(box_id).lower() != host:
+            # trap: reading a row rooted here would report a far box through this box's own heartbeat.
+            if box_registry.same_box(box_id, host):
+                continue
+            if isinstance(box.get("transport"), dict):
+                rows.append({"box_id": box_id, "session_id": None, "run": None, "live": False,
+                             "reachable": False, "via_transport": box["transport"].get("kind")})
+            else:
                 rows.append({"box_id": box_id, "session_id": None, "run": None, "live": False,
                              "reachable": False, "misregistered": True})
             continue
@@ -2583,6 +2976,12 @@ def box_line(census: Optional[dict]) -> str:
         if rows[0].get("misregistered"):
             line += f"\n  box {box_id}: MISREGISTERED (registry root is this box's settings home)"
             continue
+        if rows[0].get("via_transport"):
+            line += (
+                f"\n  box {box_id}: registered via {rows[0]['via_transport']} transport "
+                "(heartbeat not readable from this box)"
+            )
+            continue
         if not rows[0].get("reachable", True):
             line += f"\n  box {box_id}: unreachable"
             continue
@@ -2591,6 +2990,33 @@ def box_line(census: Optional[dict]) -> str:
         detail = "; ".join(f"{r.get('session_id')} {r.get('run')}" for r in runs) or "no open runs"
         line += f"\n  box {box_id}: {state}, {len(runs)} open run(s): {detail}"
     return line
+
+
+def _ignore_cli(args: Any) -> int:
+    """Manage the `--until-event` ignore record: add, then clear, then list; exit 0, 2 on a bad entry."""
+    try:
+        for kind, values in (
+            (watch_ignore.KIND_PATTERN, args.ignore_pattern),
+            (watch_ignore.KIND_BOX, args.ignore_box),
+        ):
+            for value in values:
+                watch_ignore.add_ignore(
+                    kind, value, args.ignore_reason, ttl_s=args.ignore_ttl_seconds
+                )
+    except ValueError as exc:
+        print(f"group-em-watch: {exc}", file=sys.stderr)
+        return 2
+    if args.ignore_clear is not None:
+        removed = watch_ignore.clear_ignores(args.ignore_clear or None)
+        print(f"cleared {removed} ignore entr{'y' if removed == 1 else 'ies'}")
+    if args.ignore_list or args.ignore_pattern or args.ignore_box:
+        entries = watch_ignore.read_ignores()
+        if not entries:
+            print("no live ignore entries")
+        for e in entries:
+            left = int(e.expires_at - time.time())
+            print(f"{e.kind} {e.value!r} expires in {left}s: {e.reason}")
+    return 0
 
 
 def _cli(argv: "list[str] | None" = None) -> int:
@@ -2696,7 +3122,8 @@ def _cli(argv: "list[str] | None" = None) -> int:
         action="store_true",
         help="Poll every --tick-interval-seconds like --once (state loaded and saved per tick, "
              "tick_source=cron) and exit 0 right after the first tick that emits a PARKED, "
-             "WAITING, GONE or POLL-ERROR line. Run it as a background command; it wakes the "
+             "WAITING, GONE, SATURATION or POLL-ERROR line. A wait over 120s is sampled for "
+             "SATURATION every 120s. Run it as a background command; it wakes the "
              "caller once on exit.",
     )
     parser.add_argument(
@@ -2722,7 +3149,52 @@ def _cli(argv: "list[str] | None" = None) -> int:
         help="Stop after N poll iterations instead of running until the session ends. "
              "For probes and tests; omit for a real arm.",
     )
+    parser.add_argument(
+        "--ignore-pattern",
+        action="append",
+        default=[],
+        metavar="REGEX",
+        help="Add an ignore entry: --until-event drops any line matching this case-insensitive "
+             "regex before it counts as an event. Pair with --ignore-reason; expires after "
+             "--ignore-ttl-seconds. Manages the record and exits; watches nothing.",
+    )
+    parser.add_argument(
+        "--ignore-box",
+        action="append",
+        default=[],
+        metavar="BOX",
+        help="Add an ignore entry: --until-event drops any line naming this box (whole token, "
+             "case-insensitive), e.g. one powered off on purpose. Same reason/expiry flags.",
+    )
+    parser.add_argument(
+        "--ignore-reason",
+        default="",
+        help="With --ignore-pattern/--ignore-box: why the line is noise.",
+    )
+    parser.add_argument(
+        "--ignore-ttl-seconds",
+        type=float,
+        default=watch_ignore.DEFAULT_IGNORE_TTL_S,
+        help="With --ignore-pattern/--ignore-box: lifetime of the entry (default 8h, capped at 7d).",
+    )
+    parser.add_argument(
+        "--ignore-list",
+        action="store_true",
+        help="List the live ignore entries and exit.",
+    )
+    parser.add_argument(
+        "--ignore-clear",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="VALUE",
+        help="Remove the ignore entry with this pattern or box name, or every entry when no "
+             "value is given, and exit.",
+    )
     args = parser.parse_args(argv)
+
+    if args.ignore_pattern or args.ignore_box or args.ignore_list or args.ignore_clear is not None:
+        return _ignore_cli(args)
 
     try:
         args.repo_root = repo_root_arg.resolve_repo_root_arg(args.repo_root)
@@ -2762,6 +3234,13 @@ def _cli(argv: "list[str] | None" = None) -> int:
             return 0
         return 1 if liveness["verdict"] == watch_heartbeat.VERDICT_STALE else 2
 
+    if args.caller_session_id is None:
+        try:
+            _resolve_caller_and_gem_ids(None, None)
+        except WatchCallerUnresolvedError as exc:
+            print(exc, file=sys.stderr)
+            return 2
+
     if args.until_event:
         try:
             return until_event(
@@ -2777,6 +3256,14 @@ def _cli(argv: "list[str] | None" = None) -> int:
             return 0
 
     if args.once:
+        try:
+            from coordinator_core.group_em import fleet_live
+
+            refresh = kick_fleet_refresh()
+            if refresh is not None:
+                refresh.join(fleet_live.DEFAULT_TIMEOUT_S * 1.2)
+        except Exception:
+            pass
         return tick_once(
             args.repo_root,
             caller_session_id=args.caller_session_id,

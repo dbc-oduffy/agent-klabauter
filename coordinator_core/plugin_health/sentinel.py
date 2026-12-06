@@ -19,7 +19,7 @@ on every single invocation. P-9/P-11/P-13/P-18 formerly shelled out to their own
 DoE-owned `.sh` sibling scripts (verify-ue-overrides.sh, verify-templates-setup-
 sync.sh, probe-onboarding-currency.sh, check-install-singularity.sh); DoE's W4a
 rename (b5a4192c) turned each of those into a thin polyglot trampoline over an
-already-native claude-klabauter module, so these 4 probes now call that module's `main()`
+already-native agent-klabauter module, so these 4 probes now call that module's `main()`
 directly in-process (via `_call_native_main`) — no bash spawn, no subprocess at
 all. These 4 probes formerly gated on an on-disk sibling-script presence check
 (`_sibling_present`, retired) before making that in-process call — a leftover
@@ -40,8 +40,8 @@ DoE bash file's own SSOT header still documents as a PARALLEL Python-native
 implementation, not a trampoline over the bash — see that module's docstring).
 `_run_prereq_probe_function` now dispatches `func_name` to the corresponding
 `prereq_probe` module-level callable in-process; no bash spawn remains for
-P-15/P-17. Claude-klabauter does not delete or otherwise touch DoE's or
-Example-retrieval-repo-ue-addon's vendored bash copy — only claude-klabauter's own bridge is retired.
+P-15/P-17. Agent-klabauter does not delete or otherwise touch DoE's or
+Example-retrieval-repo-ue-addon's vendored bash copy — only agent-klabauter's own bridge is retired.
 
 P-5/P-6/P-6s (coordinator_whoami import + envelope probes) and the
 `coordinator_whoami.machine` registry-read are RETIRED — `coordinator_whoami` itself
@@ -124,7 +124,7 @@ from coordinator_core.win_portability import is_executable
 
 # Generator-provenance declaration (coordinator_core/ops/generator_census). This sentinel writes
 # only `~/.claude/plugins/coordinator-claude/data/doctor-last-run.json` (settings-home
-# / operator home directory) -- never a path inside claude-klabauter's own tracked tree.
+# / operator home directory) -- never a path inside agent-klabauter's own tracked tree.
 GENERATES = []
 
 _PROG = "coordinator-doctor-sentinel.sh"
@@ -160,8 +160,8 @@ _USAGE = f"Usage: {_PROG} [--triage|--full|--cluster NAME|--probe ID|--symptom T
 
 _MCP_SERVING_PLUGINS = {
     "project-rag": "project-rag",
-    "example-game-repo-control": "example-game-repo-control",
-    "example-game-repo": "example-game-repo-control",
+    "holodeck-control": "holodeck-control",
+    "example-game-repo": "holodeck-control",
     "notebooklm": "notebooklm",
 }
 
@@ -214,24 +214,24 @@ def _doe_coordinator_root() -> Optional[Path]:
     return normalize_native_path(root) / "coordinator"
 
 
-def _claude_klabauter_bin_root() -> Path:
+def _agent_klabauter_bin_root() -> Path:
     """This module's own repo root's `coordinator/bin/` — where
     `doctor-probes.toml` actually lives as of the b644d5a9 executable-surface
-    migration (2026-07-22, coordinator-content-repo -> claude-klabauter).
+    migration (2026-07-22, coordinator-content-repo -> agent-klabauter).
 
-    sentinel.py already runs from INSIDE the resolved claude-klabauter root (no DoE-side
+    sentinel.py already runs from INSIDE the resolved agent-klabauter root (no DoE-side
     trampoline required to reach this import), so — mirroring
-    `coordinator_core.ops.check_claude_klabauter_doctor_sentinel._claude_klabauter_root` and
+    `coordinator_core.ops.check_agent_klabauter_doctor_sentinel._agent_klabauter_root` and
     `coordinator_core.ops.render_template_tree`'s co-located-sibling
     resolution for the same migration — the manifest's home is simply this
     file's own repo root, three parents up
-    (plugin_health/ -> coordinator_core/ -> <claude_klabauter_root>), no subprocess, no
+    (plugin_health/ -> coordinator_core/ -> <agent_klabauter_root>), no subprocess, no
     machine-local registry lookup. This is NOT a cross-repo `__file__`-walk:
     sentinel.py and the manifest are co-located in the SAME repo post-migration.
 
     Negative-spec: does NOT consult `coordinator_core.content_root.read_content_root`
     or `coordinator_core.engine_root.coordinator_engine_root()` for this
-    default — the manifest is claude-klabauter-native data now, so resolving it through
+    default — the manifest is agent-klabauter-native data now, so resolving it through
     a sibling-repo pointer (the machine-local `repos.content_root`)
     would still be wrong-repo-shaped even where it happens to resolve; the
     fix is to stop treating manifest location as a content-root question at all.
@@ -248,8 +248,8 @@ def _default_manifest_path(bin_dir_sibling: Optional[Path]) -> Path:
          folded into `bin_dir_sibling` by `_doe_coordinator_root()` (its own
          rung 1); honored here exactly as it was before this fix, so existing
          test-isolation usage is unaffected.
-      2. Default: claude-klabauter's own `coordinator/bin/doctor-probes.toml`
-         (`_claude_klabauter_bin_root()`) — NOT the content-root ladder
+      2. Default: agent-klabauter's own `coordinator/bin/doctor-probes.toml`
+         (`_agent_klabauter_bin_root()`) — NOT the content-root ladder
          (`read_content_root()` / machine-local `repos.content_root`),
          which is what `bin_dir_sibling` resolves to for
          every OTHER caller of `_doe_coordinator_root()` (P-9/P-11/P-12/P-13's
@@ -259,14 +259,14 @@ def _default_manifest_path(bin_dir_sibling: Optional[Path]) -> Path:
     was `bin_dir_sibling / "doctor-probes.toml"` — i.e. the coordinator-content-repo clone's
     `coordinator/bin/`. That directory stopped housing the manifest after the
     b644d5a9 migration moved the executable surface (including
-    doctor-probes.toml) into claude-klabauter; every triage/full run with no
+    doctor-probes.toml) into agent-klabauter; every triage/full run with no
     `DOCTOR_PROBES_MANIFEST` override and no `COORDINATOR_BIN_ROOT` override
     hard-failed at the selector with "manifest not found", before a single
     probe fired.
     """
     if bin_dir_sibling is not None and os.environ.get("COORDINATOR_BIN_ROOT"):
         return bin_dir_sibling / "doctor-probes.toml"
-    return _claude_klabauter_bin_root() / "doctor-probes.toml"
+    return _agent_klabauter_bin_root() / "doctor-probes.toml"
 
 
 # Manifest ids with no probe body in this module. Until 2026-08-15 these were
@@ -889,11 +889,10 @@ def probe_p11(plugins_root: Path, coordinator_root: Optional[Path] = None) -> Li
                 "coordinator_percolate_runtime_root()), a MISMATCH there does not reach the "
                 "resolved truth on a machine with a DoE clone — real, but not urgent. "
                 "LIVE_MISSING on that leg can also just mean a pre-manifest install: this "
-                "tracked set adds files an older install never wrote "
-                "(percolate-store.yaml, publish-native-allowlist.txt, two .gitkeep files), "
+                "tracked set adds files an older install never wrote, "
                 "and re-running /coordinator:install clears LIVE_MISSING there — it does not "
                 "clear a MISMATCH. SOURCE_MISMATCH and CONTRACT_REFUSE are a different class: "
-                "source-leg or claude-klabauter's own dispatch-contract drift is what broke a publish "
+                "source-leg or agent-klabauter's own dispatch-contract drift is what broke a publish "
                 "before, so treat those as urgent — the 'not urgent' framing above is for the "
                 "template<->live leg only, never for these. "
                 "RE-RUNNING THE INSTALLER WILL NOT CLEAR THIS MISMATCH, and "
@@ -917,7 +916,7 @@ def probe_p11(plugins_root: Path, coordinator_root: Optional[Path] = None) -> Li
 
 
 def probe_p12(sibling_bin_dir: Optional[Path], claude_home: Path) -> List[ProbeNote]:
-    """RETIRED (docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-doe-thread.md
+    """RETIRED (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-doe-thread.md
     chunk C2, item 27). The Claude home carries no project canonical
     structure and never authored one (DR-072's NO-PLACEMENT-CLAIM axis,
     disposition sweep-never-relocate) -- so an incomplete canonical
@@ -970,8 +969,8 @@ def _doe_payload_root(
     2. The content-root ladder (`read_content_root()`), when THAT carries it.
        This is the rung the CLI path needs and did not have: `coordinator_root`
        arrives from `_doe_coordinator_root()`, whose first rung is
-       COORDINATOR_BIN_ROOT — which the CLI entry sets to CLAUDE-KLABAUTER's bin. So the
-       CLI hands these probes `<claude-klabauter>/coordinator`, which carries neither
+       COORDINATOR_BIN_ROOT — which the CLI entry sets to AGENT-KLABAUTER's bin. So the
+       CLI hands these probes `<agent-klabauter>/coordinator`, which carries neither
        marker: `coordinator-schema-version` stayed in DoE when the probe
        migrated here (see coordinator/bin/probe-onboarding-currency.py's
        plugin-root note), and `templates/setup` is DoE-owned outright.
@@ -1371,14 +1370,14 @@ def probe_p16(ml_dir: Path) -> List[ProbeNote]:
     return []
 
 
-def probe_p22(claude_klabauter_root: Path) -> List[ProbeNote]:
+def probe_p22(agent_klabauter_root: Path) -> List[ProbeNote]:
     """Verify the DoE-tracked `setup/publish-targets.portable` has not
     diverged from the live-install copy (via
     `verify-publish-targets-portable-sync.py`, in-process).
 
     That checker is a `coordinator/bin/` CLI rather than a
     `coordinator_core.ops` module, so unlike P-9/P-11 it cannot simply be
-    imported by name — it is loaded from its path under `claude_klabauter_root` and
+    imported by name — it is loaded from its path under `agent_klabauter_root` and
     its `main()` called through `_call_native_main`, keeping the no-spawn
     contract the rest of this suite holds. `coordinator/bin` goes onto
     `sys.path` because the CLI bootstraps its own `lib/` sibling from there.
@@ -1404,7 +1403,7 @@ def probe_p22(claude_klabauter_root: Path) -> List[ProbeNote]:
     WITHOUT its checker is a real gap in an authoring tree, and stays
     inconclusive. Two `is_file` calls, no spawn.
     """
-    bin_dir = claude_klabauter_root / "coordinator" / "bin"
+    bin_dir = agent_klabauter_root / "coordinator" / "bin"
     script = bin_dir / "verify-publish-targets-portable-sync.py"
     if not script.is_file():
         if not (bin_dir / "publish.py").is_file():
@@ -1614,9 +1613,9 @@ def _resolve_wrapper_home() -> Path:
     return Path(require_home("plugin_health.sentinel.probe_p23"))
 
 
-def probe_p23(claude_klabauter_root: Path, wrapper_home: Path, sh_bin: Path) -> List[ProbeNote]:
+def probe_p23(agent_klabauter_root: Path, wrapper_home: Path, sh_bin: Path) -> List[ProbeNote]:
     """Verify the installed claude-author wrapper (`~/.local/bin/claude-author`) has
-    not drifted from its repo source, `<claude_klabauter_root>/coordinator/bin/claude-author.py`.
+    not drifted from its repo source, `<agent_klabauter_root>/coordinator/bin/claude-author.py`.
 
     Mirrors `_install_claude_author_wrapper`'s (coordinator_core/install/maximalist.py)
     own POSIX/Windows split. POSIX installs `wrapper_dst` as a SYMLINK onto
@@ -1631,15 +1630,15 @@ def probe_p23(claude_klabauter_root: Path, wrapper_home: Path, sh_bin: Path) -> 
     direct byte comparison against `wrapper_src` (cheap: two file reads, no
     subprocess spawn).
 
-    `claude_klabauter_root` is resolved by the caller from this module's own on-disk
+    `agent_klabauter_root` is resolved by the caller from this module's own on-disk
     location (`Path(__file__).resolve().parents[2]`) rather than through the
     `coordinator_engine_root()` machine-local ladder — this probe already
-    runs from inside a live claude-klabauter checkout, so a self-relative resolution is
-    both cheap (no subprocess) and immune to a stale/unset `repos.claude_klabauter`
+    runs from inside a live agent-klabauter checkout, so a self-relative resolution is
+    both cheap (no subprocess) and immune to a stale/unset `repos.agent_klabauter`
     registry entry that would otherwise misreport an unrelated resolver gap as
     wrapper drift.
     """
-    wrapper_src = claude_author_wrapper_source(claude_klabauter_root)
+    wrapper_src = claude_author_wrapper_source(agent_klabauter_root)
     wrapper_dst = wrapper_home / ".local" / "bin" / "claude-author"
     # `wrapper_home` MUST reach here via the
     # installer's own require_home() ladder (see _resolve_wrapper_home
@@ -1809,13 +1808,13 @@ def _resolve_claude_home(claude_home_env: Optional[str]) -> Path:
     return Path(claude_home_env or str(Path.home())) / ".claude"
 
 
-def _this_claude_klabauter_root() -> Path:
-    """Self-relative claude-klabauter-live-root resolution for probe_p23 — this module lives
-    at `<claude_klabauter_root>/coordinator_core/plugin_health/sentinel.py`, so a
-    running instance of this probe suite already IS inside the claude-klabauter
+def _this_agent_klabauter_root() -> Path:
+    """Self-relative agent-klabauter-live-root resolution for probe_p23 — this module lives
+    at `<agent_klabauter_root>/coordinator_core/plugin_health/sentinel.py`, so a
+    running instance of this probe suite already IS inside the agent-klabauter
     checkout whose wrapper source it needs to read. Deliberately NOT
     `coordinator_core.engine_root.coordinator_engine_root()`: that ladder's
-    Rung 2 shells out to `machine-local get repos.claude_klabauter` (a
+    Rung 2 shells out to `machine-local get repos.agent_klabauter` (a
     subprocess spawn this `weight = "cheap"` probe must not incur) and can
     fail on a machine where that registry key drifted — a resolver gap
     unrelated to wrapper drift that this probe has no business surfacing as
@@ -1951,11 +1950,11 @@ def _run(mode: str, arg: str) -> Tuple[List[str], List[str], int]:
     _run_probe("P-19", lambda: probe_p19(lib_dir_sibling, coordinator_root))
     _run_probe("P-20", lambda: probe_p20())
     _run_probe("P-21", lambda: probe_p21())
-    _run_probe("P-22", lambda: probe_p22(_this_claude_klabauter_root()))
+    _run_probe("P-22", lambda: probe_p22(_this_agent_klabauter_root()))
     _run_probe(
         "P-23",
         lambda: probe_p23(
-            _this_claude_klabauter_root(),
+            _this_agent_klabauter_root(),
             _resolve_wrapper_home(),
             sh_bin,
         ),

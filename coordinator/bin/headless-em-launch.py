@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Launch codex, agy, grok, claude or mistral as a headless EM carrying a launcher-written fire grant.
+"""Launch codex, agy, grok, claude, mistral or muse as a headless EM carrying a launcher-written fire grant.
 
-Usage: headless-em-launch.py <codex|agy|grok|claude|mistral> [--session-id ID] [--prepare-only] [--native-executable PATH]
+Usage: headless-em-launch.py <codex|agy|grok|claude|mistral|muse> [--session-id ID] [--prepare-only] [--native-executable PATH]
        [--name NAME] [--resume ID] [--cwd DIR] [-- cli args...]
        headless-em-launch.py codex --cwd DIR --issued-submit HOST_PARAMS -- exec --json ...
        headless-em-launch.py --exit-check --session-id ID [--cwd DIR]
@@ -51,6 +51,7 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
+from typing import Optional
 
 HERE = Path(__file__).resolve().parent
 _REPO_ROOT = HERE.parents[1]
@@ -59,7 +60,7 @@ REFUSED = 2
 EXIT_OPEN_RUNS = 3
 SESSION_ENV = "COORDINATOR_SESSION_ID"
 PROVIDER_ENV = "COORDINATOR_AGENT_PROVIDER"
-FAMILIES = ("codex", "agy", "grok", "claude", "mistral")
+FAMILIES = ("codex", "agy", "grok", "claude", "mistral", "muse")
 BG_TIMEOUT_S = 60
 _BG_UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
 _BG_ID = re.compile(r"\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{6,12})\b")
@@ -131,10 +132,10 @@ def _grok_launch_args(extra, environ, platform) -> list[str]:
     for rule in rules:
         if rule not in extra:
             head += ["--allow", rule]
-    from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, model_for_role
+    from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, LAUNCH_TIERS, resolve
 
     if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
-        head += ["--model", model_for_role("grok", "em")]
+        head += ["--model", resolve("grok", LAUNCH_TIERS["em"])[1]]
     if not any(a in ("--reasoning-effort", "--effort") or a.startswith("--reasoning-effort=")
                or a.startswith("--effort=") for a in extra):
         head += ["--reasoning-effort", GROK_EM_EFFORT]
@@ -191,29 +192,87 @@ def _attach_grok_xs_card(extra) -> list[str]:
     return out
 
 
-def _mistral_launch_args(extra: list[str], environ) -> list[str]:
+def _engine_root_for_catalogue() -> Optional[Path]:
+    """The engine root carrying `coordinator_core/agent_pipe/model_tiers.py`.
+
+    trap: an installed launcher (e.g. under `<settings-home>/unimatrix/coordinator/bin/`)
+    has a `parents[2]` that is NOT a repo root, so the source-layout walk finds no
+    catalogue and the model/thinking flags were silently omitted. The klabauter
+    resolver ladder (bin-local `_resolve_agent_klabauter.py`, same dir as this file)
+    resolves the engine root from any install location; the source-layout walk stays
+    as the fallback for a source-tree launch.
+    """
+    resolver_path = Path(__file__).resolve().parent / "_resolve_agent_klabauter.py"
+    if resolver_path.is_file():
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("_em_launch_resolve_klabauter", resolver_path)
+        if spec is not None and spec.loader is not None:
+            mod = importlib.util.module_from_spec(spec)
+            try:
+                spec.loader.exec_module(mod)
+                root, _cls = mod.resolve_agent_klabauter_root_with_class()
+                if root and (Path(root) / "coordinator_core" / "agent_pipe" / "model_tiers.py").is_file():
+                    return Path(root)
+            except Exception:
+                pass
+    root = Path(__file__).resolve().parents[2]
+    if (root / "coordinator_core" / "agent_pipe" / "model_tiers.py").is_file():
+        return root
+    return None
+
+
+def _mistral_launch_args(extra: list[str], child_env: dict[str, str]) -> list[str]:
     """`--model <em model> --thinking <em effort>` unless the caller already set them.
 
     Mirrors coordinator/bin/vibe-coordinator.py `_plan_flags`: EM-role model and thinking
-    level from `coordinator_core.agent_pipe.model_tiers`; a copy of this file launched outside
-    the repo keeps the CLI default rather than inventing an id. Mistral's headless binary is
-    `vibe`; the spawn here is direct like codex/agy/grok, not via the interactive shim.
+    level from `coordinator_core.agent_pipe.model_tiers` (PM ruling 2026-12-02: em effort
+    is high); a copy of this file launched outside the repo keeps the CLI default rather
+    than inventing an id. The model is the table pin (deterministic headless spawn); the
+    interactive shim alone auto-upgrades through the vibe catalog. Mistral's headless
+    binary is `vibe`. Apply the resolved EM tier's depth settings to its child environment.
     """
     import sys as _sys
 
-    root = Path(__file__).resolve().parents[2]
-    catalogue = root / "coordinator_core" / "agent_pipe" / "model_tiers.py"
-    if catalogue.is_file() and str(root) not in _sys.path:
+    root = _engine_root_for_catalogue()
+    if root is not None and str(root) not in _sys.path:
         _sys.path.insert(0, str(root))
     try:
-        from coordinator_core.agent_pipe.model_tiers import MISTRAL_EM_EFFORT, model_for_role
+        from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, effort_for_role, resolve
     except Exception:
         return []
+    from coordinator_core.agent_pipe.start_context import depth_reduction_env, profile_for
+
+    tier, model = resolve("mistral", LAUNCH_TIERS["em"])
+    child_env.update(depth_reduction_env("mistral", profile_for(None), tier))
     flags: list[str] = []
     if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
-        flags += ["--model", model_for_role("mistral", "em")]
+        flags += ["--model", model]
     if not any(a == "--thinking" or a.startswith("--thinking=") for a in extra):
-        flags += ["--thinking", MISTRAL_EM_EFFORT]
+        flags += ["--thinking", effort_for_role("mistral", "em")]
+    return flags
+
+
+def _muse_launch_args(extra: list[str], environ) -> list[str]:
+    """`exec --contributor-mode off --model <em model> --reasoning-effort <em effort>`; caller flags win."""
+    import sys as _sys
+
+    root = _engine_root_for_catalogue()
+    if root is not None and str(root) not in _sys.path:
+        _sys.path.insert(0, str(root))
+    try:
+        from coordinator_core.agent_pipe.model_tiers import LAUNCH_TIERS, MUSE_EM_EFFORT, resolve
+    except Exception:
+        MUSE_EM_EFFORT = LAUNCH_TIERS = resolve = None
+    flags: list[str] = ["exec"]
+    if not any(a == "--contributor-mode" or a.startswith("--contributor-mode=") for a in extra):
+        flags += ["--contributor-mode", "off"]
+    if resolve is None:
+        return flags
+    if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
+        flags += ["--model", resolve("muse", LAUNCH_TIERS["em"])[1]]
+    if not any(a == "--reasoning-effort" or a.startswith("--reasoning-effort=") for a in extra):
+        flags += ["--reasoning-effort", MUSE_EM_EFFORT]
     return flags
 
 
@@ -330,13 +389,18 @@ def _diagnostic_install(environ, *, host_submit=False):
         client = (generation / "coordinator-invoke").lstat()
         if client.st_uid != os.getuid() or client.st_mode & 0o022 or not stat.S_ISREG(client.st_mode):
             raise PermissionError("unsafe installed submit client")
+        host = generation / "codex-code-mode-host"
+        info = host.lstat()
+        if (info.st_uid != os.getuid() or info.st_mode & 0o022
+                or not stat.S_ISREG(info.st_mode) or not os.access(host, os.X_OK)):
+            raise PermissionError(f"unsafe or non-executable Code Mode host: {host}")
     directory = Path((generation / "socket-directory").read_text())
     if not directory.is_absolute():
         raise ValueError("diagnostic socket directory must be absolute")
     return generation / "codex", directory
 
 
-def _spawn_codex_events(cmd, env, *, allocation=None):
+def _spawn_codex_events(cmd, env, *, allocation=None, issued_deadline=None):
     """Forward the native JSON event stream immediately and retain the first failed submit or fire."""
     install = _diagnostic_install(env, host_submit=True) if allocation else (
         _diagnostic_install(env) if sys.platform == "darwin" else None)
@@ -350,7 +414,8 @@ def _spawn_codex_events(cmd, env, *, allocation=None):
         def serve(conn, peer, parent):
             serve_submit_connection(conn, command_process=peer, native_process=parent,
                                     caller_env=identity.copy(), allocation=allocation)
-        child_context = diagnostic_spawn(install[1], cmd, env, serve_submit=serve)
+        child_context = diagnostic_spawn(install[1], cmd, env, serve_submit=serve,
+                                         before_spawn=issued_deadline.remaining_ns if issued_deadline else None)
     elif install and Path(cmd[0]).resolve() == install[0]:
         from coordinator_core.warm.restricted_endpoint import diagnostic_spawn
         child_context = diagnostic_spawn(install[1], cmd, env)
@@ -425,7 +490,21 @@ def _run_agy_guarded(cmd, env, spawn_captured):
     return code, []
 
 
-def exit_check(session_id, cwd=None, *, open_runs=None):
+def _exit_check_failure_text(session_id, exc) -> str:
+    """One-line `engine_failure.message` for an exit check that could not run; plain words when the helper is unimportable."""
+    effect = f"The exit check failed for session {session_id}; the session is held open."
+    try:
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from engine_failure import is_engine_failure, message
+
+        if not is_engine_failure(exc):
+            return f"headless-em-launch: exit check failed for session {session_id}: {exc}"
+        return " ".join(message("headless-em-launch", exc, effect=effect).split())
+    except ImportError:
+        return f"headless-em-launch: exit check failed for session {session_id}; the coordinator engine is unavailable."
+
+
+def exit_check(session_id, cwd=None, *, open_runs=None) -> int:
     """0 when every run this session fired is landed or halted, else EXIT_OPEN_RUNS.
 
     Prints one stderr line per open run. A check that cannot run is not a clean exit: it prints one
@@ -438,7 +517,7 @@ def exit_check(session_id, cwd=None, *, open_runs=None):
         start = cwd or os.getcwd()
         runs = open_runs(Path(show_toplevel(start) or start), session_id)
     except (RuntimeError, OSError, ImportError) as exc:
-        print(f"headless-em-launch: exit check failed for session {session_id}: {exc}", file=sys.stderr)
+        print(_exit_check_failure_text(session_id, exc), file=sys.stderr)
         return EXIT_OPEN_RUNS
     for run in runs:
         print(f"headless-em-launch: run {run['run_id']} is {run['stage']}; wait: coordinator-invoke "
@@ -480,7 +559,7 @@ def _codex_workdir(extra: list[str], cwd: str | None) -> str:
 def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, environ=None,
            prepare_only=False, platform=None, native_executable=None, mint=uuid.uuid4,
            name=None, resume=None, cwd=None, runner=subprocess.run, open_runs=None,
-           spawn_captured=_spawn_captured, issued_submit=None) -> int:
+           spawn_captured=_spawn_captured, issued_submit=None, issued_deadline_fd=None) -> int:
     """Write the grant and run the CLI with the token env; returns an exit code.
 
     claude is not supervised: `claude --bg [-n NAME | --resume ID]` runs captured in `cwd` on both OSes and
@@ -507,16 +586,46 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
               "use --prepare-only and start the CLI from it", file=sys.stderr)
         return REFUSED
     allocation = None
+    bound = None
+    if issued_deadline_fd is not None and issued_submit is None:
+        print("headless-em-launch: refused: issued-deadline-requires-issued-submit", file=sys.stderr)
+        return REFUSED
     if issued_submit is not None:
         if (family != "codex" or platform != "darwin" or prepare_only or native_executable
                 or not cwd or extra[:1] != ["exec"] or "--json" not in extra):
             print("issued submit requires supervised Darwin codex exec --json and --cwd", file=sys.stderr)
             return REFUSED
-        install = _diagnostic_install(environ, host_submit=True)
+        try:
+            install = _diagnostic_install(environ, host_submit=True)
+        except (OSError, ValueError) as exc:
+            print(f"headless-em-launch: invalid issued-submit generation: {exc}; "
+                  "rebuild it with build_darwin_diagnostic_codex.py --host-submit", file=sys.stderr)
+            return REFUSED
         if not install:
             print("native-host-submit-v1 is not installed", file=sys.stderr)
             return REFUSED
         native_executable = str(install[0])
+        from coordinator_core.ops.workflow_fire.issued_deadline import (
+            DeadlineRefused, approval_from_fd, request_digest, snapshot_at,
+        )
+        if not os.path.samefile(_codex_workdir(extra, cwd), cwd):
+            raise ValueError("issued submit workspace differs from the native launch workspace")
+        issue = Path(issued_submit)
+        info = issue.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
+                or issue.parent.resolve().is_relative_to(Path(cwd).resolve())):
+            raise PermissionError("issued submit requires a private host allocation")
+        authorized_params = json.loads(issue.read_bytes())
+        try:
+            approved = approval_from_fd(issued_deadline_fd) if issued_deadline_fd is not None else None
+            directory_fd = os.open(issue.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                bound = snapshot_at(directory_fd, approved=approved, request_sha256=request_digest(authorized_params))
+            finally:
+                os.close(directory_fd)
+        except DeadlineRefused as exc:
+            print(f"headless-em-launch: refused: {exc}", file=sys.stderr)
+            return REFUSED
     cli = native_executable
     if not cli and family == "codex" and platform == "darwin" and extra[:1] == ["exec"] and "--json" in extra:
         install = _diagnostic_install(environ)
@@ -560,21 +669,15 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
         return REFUSED
     if issued_submit is not None:
         from coordinator_core.ops.workflow_fire.host_submit import HostSubmit
-        if not os.path.samefile(_codex_workdir(extra, cwd), cwd):
-            raise ValueError("issued submit workspace differs from the native launch workspace")
-        issue = Path(issued_submit)
-        info = issue.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
-                or issue.parent.resolve().is_relative_to(Path(cwd).resolve())):
-            raise PermissionError("issued submit requires a private host allocation")
-        allocation = HostSubmit(authorized_params=json.loads(issue.read_bytes()), workspace=cwd,
-                                receipt_directory=issue.parent, launcher_session_id=sid)
+        allocation = HostSubmit(authorized_params=authorized_params, workspace=cwd,
+                                receipt_directory=issue.parent, launcher_session_id=sid, issued_deadline=bound)
         config = {"COORDINATOR_HOST_SUBMIT_SOCKET": str(install[1] / "submit.sock"),
                   "PATH": str(install[0].parent) + os.pathsep + environ.get("PATH", os.defpath)}
         flags = []
         for key, value in config.items():
             flags.extend(["-c", f"shell_environment_policy.set.{key}={json.dumps(value)}"])
         extra = [extra[0], *flags, *extra[1:]]
+    child = {SESSION_ENV: sid, HEADLESS_EM_TOKEN_ENV: token, PROVIDER_ENV: family}
     if family == "codex":
         cmd = [cli, *_codex_writable_dirs(extra, cwd)]
     elif family == "grok":
@@ -589,10 +692,11 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
     elif family == "claude":
         cmd = [cli, "--bg", *(["--resume", resume] if resume else ["-n", name] if name else []), *extra]
     elif family == "mistral":
-        cmd = [cli, *_mistral_launch_args(extra, environ), *extra]
+        cmd = [cli, *_mistral_launch_args(extra, child), *extra]
+    elif family == "muse":
+        cmd = [cli, *_muse_launch_args(extra, environ), *extra]
     else:
         cmd = [cli, *extra]
-    child = {SESSION_ENV: sid, HEADLESS_EM_TOKEN_ENV: token, PROVIDER_ENV: family}
     if family == "codex":
         # A restricted child can read the physical engine but lack traversal of its launcher-side alias.
         for key in ("COORDINATOR_ENGINE_ROOT", "COORDINATOR_DOOR_ENGINE_ROOT"):
@@ -624,7 +728,11 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
             print(json.dumps({"refused": "agy_grant_tamper", "paths": tampered}), file=sys.stderr)
             return REFUSED
     elif allocation is not None:
-        code = _spawn_codex_events(cmd, {**environ, **child}, allocation=allocation)
+        try:
+            code = _spawn_codex_events(cmd, {**environ, **child}, allocation=allocation, issued_deadline=bound)
+        except DeadlineRefused as exc:
+            print(f"headless-em-launch: refused: {exc}", file=sys.stderr)
+            return REFUSED
     elif family == "codex" and extra and extra[0] in _CODEX_SUBCOMMANDS and "--json" in extra and spawn is _spawn:
         code = _spawn(cmd, {**environ, **child}, codex_events=True)
     else:
@@ -781,6 +889,7 @@ def main(argv=None, **kw):
     ap.add_argument("--session-id")
     ap.add_argument("--prepare-only", action="store_true")
     ap.add_argument("--issued-submit", type=Path, help="host-owned canonical params for one default-fire submit")
+    ap.add_argument("--issued-deadline-fd", type=int)
     ap.add_argument("--native-executable")
     ap.add_argument("--name")
     ap.add_argument("--resume")
@@ -788,7 +897,7 @@ def main(argv=None, **kw):
     ns = ap.parse_args(args)
     return launch(ns.family, extra, session_id=ns.session_id, prepare_only=ns.prepare_only,
                   native_executable=ns.native_executable, name=ns.name, resume=ns.resume,
-                  cwd=ns.cwd, issued_submit=ns.issued_submit, **kw)
+                  cwd=ns.cwd, issued_submit=ns.issued_submit, issued_deadline_fd=ns.issued_deadline_fd, **kw)
 
 
 if __name__ == "__main__":

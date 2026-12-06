@@ -39,7 +39,7 @@ def test_a_subdirectory_row_finds_the_destination_repos_cache(tmp_path):
     assert cache is not None and digest == "identity:P"
     cache.put(cache.key("a.py", b"x", digest), {"ok": True})
     cache.flush()
-    assert (repo / ".git" / "claude-klabauter-gate-result").is_dir()
+    assert (repo / ".git" / "agent-klabauter-gate-result").is_dir()
 
 
 def test_no_destination_repo_runs_uncached(tmp_path):
@@ -77,6 +77,140 @@ def test_the_gate_heartbeat_refreshes_the_rounds_progress_file(tmp_path, monkeyp
     now[0] = 6.0
     tick(7, 10)
     assert json.loads(progress.read_text(encoding="utf-8"))["done"] == 7
+
+
+def _stamped_target(tmp_path, monkeypatch):
+    repo = tmp_path / "mirror"
+    (repo / ".git").mkdir(parents=True, exist_ok=True)
+    state = tmp_path / "state"
+    monkeypatch.setattr(publish, "_gate_state_dir", lambda _git_dir: state)
+    return types.SimpleNamespace(name="row", dest_dir=repo / "sub"), state
+
+
+def test_gate_scope_returns_the_changed_set_only_under_a_matching_stamp(tmp_path, monkeypatch):
+    target, state = _stamped_target(tmp_path, monkeypatch)
+    changed = {"a.py", "b.py"}
+
+    assert publish._gate_scope(target, changed, "g", "rules", "ident") is None
+    publish._gate_stamp_write(target, "g", "rules", "ident")
+    assert (state / "g.stamp").is_file()
+    assert publish._gate_scope(target, changed, "g", "rules", "ident") == changed
+    assert publish._gate_scope(target, changed, "g", "rules2", "ident") is None
+    assert publish._gate_scope(target, changed, "g", "rules", "ident2") is None
+    assert publish._gate_scope(target, None, "g", "rules", "ident") is None
+    assert publish._gate_scope(target, set(), "g", "rules", "ident") == set()
+    assert publish._gate_scope(target, changed, "other", "rules", "ident") is None
+
+
+def test_gate_scope_is_full_without_a_destination_repo(tmp_path):
+    target = types.SimpleNamespace(name="row", dest_dir=tmp_path / "loose" / "dir")
+    publish._gate_stamp_write(target, "g", "rules")
+    assert publish._gate_scope(target, {"a.py"}, "g", "rules") is None
+
+
+def test_clearing_a_rows_stamps_makes_its_next_scope_full(tmp_path, monkeypatch):
+    target, _state = _stamped_target(tmp_path, monkeypatch)
+    for gate_id in publish._gate_ids_for_row(target):
+        publish._gate_stamp_write(target, gate_id, "r")
+        assert publish._gate_scope(target, {"a"}, gate_id, "r") == {"a"}
+    publish._gate_stamps_clear(target, publish._gate_ids_for_row(target))
+    for gate_id in publish._gate_ids_for_row(target):
+        assert publish._gate_scope(target, {"a"}, gate_id, "r") is None
+
+
+def test_dest_rels_map_back_to_source_rels_through_the_rename_manifest():
+    manifest = [
+        {"old_path": "old.txt", "new_path": "new.txt", "kind": "file"},
+        {"old_path": "olddir", "new_path": "newdir", "kind": "directory"},
+    ]
+    assert publish._source_rel_for_dest_rel("new.txt", manifest) == "old.txt"
+    assert publish._source_rel_for_dest_rel("newdir/x/y.py", manifest) == "olddir/x/y.py"
+    assert publish._source_rel_for_dest_rel("newdirx/y.py", manifest) == "newdirx/y.py"
+    assert publish._source_rel_for_dest_rel("plain.py", None) == "plain.py"
+
+
+def test_the_transform_identity_stamped_by_a_gate_does_not_follow_a_set_repr_order():
+    import dataclasses
+    import hashlib
+    import itertools
+
+    @dataclasses.dataclass
+    class Params:
+        hooks: object
+        table: dict
+
+    ticks = itertools.count()
+
+    class Unordered(frozenset):
+        def __repr__(self):
+            return f"Unordered#{next(ticks)}"
+
+    engine = types.SimpleNamespace(_transform_identity=lambda p: hashlib.sha256(repr(p).encode()).hexdigest())
+    first = publish._stable_transform_identity(engine, Params(Unordered({"a", "b"}), {"k": {"y", "x"}}))
+    again = publish._stable_transform_identity(engine, Params(Unordered({"b", "a"}), {"k": {"x", "y"}}))
+    assert first == again
+    changed = publish._stable_transform_identity(engine, Params(Unordered({"a", "c"}), {"k": {"x", "y"}}))
+    assert changed != first
+
+
+def _live_gate_run(tmp_path, monkeypatch, changed, hits, as_kwarg=False):
+    import subprocess
+
+    from coordinator_core.percolate import engine, live_identifiers
+
+    src = tmp_path / "src"
+    src.mkdir(exist_ok=True)
+    for name in ("a.py", "b.py"):
+        (src / name).write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(src), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(src), "add", "-A"], check=True)
+    target, state = _stamped_target(tmp_path, monkeypatch)
+    target.source_dir, target.allowlist = src, ""
+    scanned: "list[list[str]]" = []
+
+    def scrubbed(_dir, _transform, cache=None, params_digest="", files=None, progress=None):
+        scanned.append([rel for rel, _ in files])
+        return hits
+
+    monkeypatch.setattr(live_identifiers, "scrubbed_in_tree", scrubbed)
+    monkeypatch.setattr(engine, "_resolve_transform_params", lambda section: "P")
+    monkeypatch.setattr(engine, "_transform_identity", lambda params: "ident")
+    ctx = types.SimpleNamespace(engine_agent_klabauter=object())
+    if as_kwarg:
+        ok = publish.dispatch_end_of_run_live_identifier_gate(ctx, [(target, {})], changed=changed)
+    else:
+        ok = publish.dispatch_end_of_run_live_identifier_gate(
+            ctx, [(target, {})], row_scopes={"row": (changed, None)}
+        )
+    return ok, scanned, state
+
+
+def test_the_live_identifier_gate_takes_the_round_changed_set_as_a_kwarg(tmp_path, monkeypatch, capsys):
+    ok, scanned, _ = _live_gate_run(tmp_path, monkeypatch, {"b.py"}, [], as_kwarg=True)
+    assert ok and scanned == [["a.py", "b.py"]]
+    assert "live-identifier: mode=full" in capsys.readouterr().out
+
+    ok, scanned, _ = _live_gate_run(tmp_path, monkeypatch, {"b.py"}, [], as_kwarg=True)
+    assert ok and scanned == [["b.py"]]
+    assert "live-identifier: mode=paths files=1" in capsys.readouterr().out
+
+
+def test_the_live_identifier_gate_scans_the_changed_paths_once_a_clean_full_pass_stamped(tmp_path, monkeypatch):
+    ok, scanned, state = _live_gate_run(tmp_path, monkeypatch, None, [])
+    assert ok and scanned == [["a.py", "b.py"]]
+    assert (state / "live-identifier-row.stamp").is_file()
+
+    ok, scanned, _ = _live_gate_run(tmp_path, monkeypatch, {"b.py"}, [])
+    assert ok and scanned == [["b.py"]]
+
+
+def test_the_live_identifier_gate_writes_no_stamp_on_a_failure_and_stays_full(tmp_path, monkeypatch):
+    ok, scanned, state = _live_gate_run(tmp_path, monkeypatch, None, [("a.py", "KEY", "RENAMED")])
+    assert not ok and scanned == [["a.py", "b.py"]]
+    assert not (state / "live-identifier-row.stamp").exists()
+
+    ok, scanned, _ = _live_gate_run(tmp_path, monkeypatch, {"b.py"}, [])
+    assert ok and scanned == [["a.py", "b.py"]]
 
 
 def test_the_gate_file_list_comes_from_the_index_not_a_walk(tmp_path):

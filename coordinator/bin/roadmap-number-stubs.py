@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 #
-# roadmap-number-stubs — CLI trampoline over claude-klabauter
+# roadmap-number-stubs — CLI trampoline over agent-klabauter
 # coordinator_core.roadmap.number_stubs.
 #
 # Authoring-helper CLI for roadmap stub topological linearization — default mode
@@ -28,7 +28,7 @@ from __future__ import annotations
 # Exits 0 on success; 1 on a dependency cycle (default mode) or dependency-order
 # violations (--check mode); 2 on a CLI usage error; 3 on an engine-root
 # resolution/import failure (transport failure — distinct from both business
-# codes above so a caller cannot misclassify a claude-klabauter-link outage as "no
+# codes above so a caller cannot misclassify a agent-klabauter-link outage as "no
 # violations found" (0) or "usage error" (2)).
 #
 # Spec backlink: docs/plans/2026-06-28-roadmap-stub-numbering-dependency-order.md § C2
@@ -43,7 +43,7 @@ def _import_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.roadmap.number_stubs import main as _op_main
 
     return _op_main
@@ -53,7 +53,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"roadmap-number-stubs: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"roadmap-number-stubs: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 3
     except ImportError as exc:
         print(

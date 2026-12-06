@@ -17,7 +17,7 @@ Coverage:
   (h) optional_fields    — status_reason and description are absent or string (never crash)
   (i) catch_all_present  — the catch-all burn-down bucket is present and has target_date: null
 
-Spec backlink: pln-claude-klabauter-served-initiative-roadm-8e0492 § C1
+Spec backlink: pln-agent-klabauter-served-initiative-roadm-8e0492 § C1
 """
 
 from __future__ import annotations
@@ -141,7 +141,7 @@ def test_gate_b_constraint_status_active(initiative_file: tuple[Path, dict]) -> 
     """(e) Gate-B constraint: ALL currently seeded files must use status: active.
 
     Non-active statuses (paused, shipped, abandoned) are reserved until the DoE
-    InitiativeStatus source widen vendors in claude-klabauter (Gate B).  Setting a non-active
+    InitiativeStatus source widen vendors in agent-klabauter (Gate B).  Setting a non-active
     status before Gate B produces cockpit records the vendored Zod validator rejects.
     See SCHEMA.md § Gate B constraint.
     """

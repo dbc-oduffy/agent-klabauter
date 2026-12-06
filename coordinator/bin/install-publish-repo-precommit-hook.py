@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-install-publish-repo-precommit-hook.py — CLI trampoline over claude-klabauter
+install-publish-repo-precommit-hook.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.install_publish_repo_precommit_hook.
 
 Installs the OSS publish-repo pre-commit exec-bit drift gate + illegal-path
@@ -43,7 +43,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main
@@ -54,7 +54,7 @@ def main(argv: "list[str] | None" = None) -> int:
         run_op_main = _import_runner()
     except RuntimeError as exc:
         print(
-            f"install-publish-repo-precommit-hook.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"install-publish-repo-precommit-hook.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
         return 0

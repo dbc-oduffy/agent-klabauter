@@ -45,7 +45,7 @@ def _write_frontmatter(path, **fields) -> None:
 
 
 def _load_ops():
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.read_frontmatter_field import read_frontmatter_field
 
     return read_frontmatter_field

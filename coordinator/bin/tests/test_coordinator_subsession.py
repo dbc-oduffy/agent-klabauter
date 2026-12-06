@@ -38,12 +38,12 @@ class _FakeEngineRootOK:
     def __init__(self, root: Path) -> None:
         self._root = root
 
-    def resolve_claude_klabauter_root(self):
+    def resolve_agent_klabauter_root(self):
         return str(self._root)
 
 
 class _FakeEngineRootMissing:
-    def resolve_claude_klabauter_root(self):
+    def resolve_agent_klabauter_root(self):
         return None
 
 
@@ -538,7 +538,7 @@ def test_engine_root_resolves_from_mirror_shaped_tree_without_hooks_engine_root(
     spec.loader.exec_module(mirror)
 
     resolved = mirror._load_engine_root()
-    assert resolved.resolve_claude_klabauter_root() == str(engine)
+    assert resolved.resolve_agent_klabauter_root() == str(engine)
     assert resolved.resolve_engine_bin_script("mise-prep-gate.py") == str(
         engine / "coordinator" / "bin" / "mise-prep-gate.py"
     )

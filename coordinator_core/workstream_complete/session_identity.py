@@ -33,7 +33,7 @@ coordinator_core import. Meant to be imported PLAIN by
 `coordinator/bin/wsc-session-disposition.py` -- a bin script importing a
 stdlib-only engine leaf module has no side effect and is a different
 mechanism from the reverted `_load_session_disposition_module()`
-delegation (that direction was bin `_resolve_claude_klabauter_bin()` ->
+delegation (that direction was bin `_resolve_agent_klabauter_bin()` ->
 `resolve_operator_config`; this is the opposite direction and carries none
 of that side effect). See this module's own callers for the "fourth
 sanctioned coordinator_core import" convention this extends.

@@ -1,6 +1,6 @@
 """Pins the EM engine-ask section of the rendered peer-doctrine block, and DoE's mirror of the template.
 
-Claude-klabauter's template, beside unimatrix-install, is the only edit point. DoE keeps a byte-identical
+Agent-klabauter's template, beside unimatrix-install, is the only edit point. DoE keeps a byte-identical
 mirror because its mirrored installer renders from the copy beside itself (G-EM ruling 2026-11-16).
 """
 import importlib.util
@@ -58,7 +58,7 @@ def test_em_section_is_bounded_by_markers(block):
 def _doe_template():
     from coordinator_core.machine_resolver import registry_get
 
-    root = registry_get("repos.doe_claude")
+    root = registry_get("repos.content_root")
     path = Path(root) / "coordinator" / "templates" / "unimatrix" / "peer-doctrine.md" if root else None
     if path is None or not path.is_file():
         pytest.skip("no coordinator-content-repo checkout registered on this box")
@@ -68,5 +68,5 @@ def _doe_template():
 def test_doe_mirror_of_the_template_is_byte_identical():
     doe = _doe_template()
     assert doe.read_bytes() == ui.PEER_DOCTRINE_TEMPLATE.read_bytes(), (
-        f"{doe} differs from claude-klabauter's {ui.PEER_DOCTRINE_TEMPLATE}: port it, or memo claude-klabauter"
+        f"{doe} differs from agent-klabauter's {ui.PEER_DOCTRINE_TEMPLATE}: port it, or memo agent-klabauter"
     )

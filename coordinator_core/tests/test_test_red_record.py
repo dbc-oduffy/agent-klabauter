@@ -2,9 +2,9 @@
 test-red emitter (coordinator_core/ops/test_red_record.py).
 
 Spec backlink: cross-repo commitment
-    coordinator-content-repo state/cross-repo-commitments/2026-07-25-claude-klabauter-to-answer-the-test-red-record-con-bff3653a45f8.yaml
+    coordinator-content-repo state/cross-repo-commitments/2026-07-25-agent-klabauter-to-answer-the-test-red-record-con-bff3653a45f8.yaml
 Frozen contract:
-    claude-klabauter cross-repo/archive/2026-07-25-coordinator-content-repo-em-test-red-record-contract-consult.md
+    agent-klabauter cross-repo/archive/2026-07-25-coordinator-content-repo-em-test-red-record-contract-consult.md
     § "## EM Response"
 
 Every assertion here targets a field/shape/behaviour actually parsed by the
@@ -52,7 +52,7 @@ def _make_git_repo(root):
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "test-red-record-test@claude-klabauter.test")
+    _git("config", "user.email", "test-red-record-test@agent-klabauter.test")
     _git("config", "user.name", "Test Red Record Test")
     _git("config", "commit.gpgsign", "false")
     keeper = root / ".gitkeep"

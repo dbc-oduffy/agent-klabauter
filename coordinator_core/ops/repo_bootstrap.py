@@ -6,7 +6,7 @@ machine and into the machine-local `repos.*` registry in a single call:
 check (registry + on-disk) -> clone (delegates to
 `coordinator_core.install.clone_sibling_repo.clone_idempotent`) -> register
 (machine-local `set`) -> confirm (machine-local `get` read-back). Port of the
-fence at `templates/handoffs/install-claude-klabauter.md:86` (clone claude-klabauter to a
+fence at `templates/handoffs/install-agent-klabauter.md:86` (clone agent-klabauter to a
 sibling path and register it via machine-local set, guarded by a prior
 machine-local get check so an already-registered/on-disk repo is skipped).
 

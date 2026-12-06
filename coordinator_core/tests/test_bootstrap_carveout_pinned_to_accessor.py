@@ -133,7 +133,7 @@ def test_carve_out_precedence_matches_accessor(monkeypatch):
 
     Equal constant VALUES are not sufficient -- a carve-out that read the two names in the
     opposite order would satisfy the pin above while behaving the wrong way round, and the
-    accessor's own docstring calls this precedence load-bearing: a stale CLAUDE_KLABAUTER_ROOT
+    accessor's own docstring calls this precedence load-bearing: a stale AGENT_KLABAUTER_ROOT
     inherited from an ancestor process must never override a fresh COORDINATOR_ENGINE_ROOT
     set by the immediate parent.
     """
@@ -216,7 +216,7 @@ def test_carveout_precedence_pins_the_new_name_only():
     assert _RETIRED_CONST not in env_reads, (
         "cc_invoke still falls back to the retired name; C14 removed that rung"
     )
-    assert "_ENGINE_ROOT_OLD_VAR: claude_klabauter_root" not in src, (
+    assert "_ENGINE_ROOT_OLD_VAR: agent_klabauter_root" not in src, (
         "cc_invoke still exports the retired name into child environments"
     )
 

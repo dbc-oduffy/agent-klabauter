@@ -53,8 +53,8 @@ Negative-spec:
 Spec backlink: pln-rebuild-the-wsc-commit-ceremon-f7c2a0 § C7
 Behavior reference (read for behavior, not structure, per the plan's Anti-scope):
     DoE:coordinator/bin/coordinator-doc-new.py:1509 (_scaffold_completion)
-    claude-klabauter coordinator_core/ops/ceremony/wsc_commit.py:944 (_tail_scaffold_completion_entry)
-    claude-klabauter coordinator_core/ops/ceremony/wsc_commit.py:1372 (_fill_completion_entry_residues)
+    agent-klabauter coordinator_core/ops/ceremony/wsc_commit.py:944 (_tail_scaffold_completion_entry)
+    agent-klabauter coordinator_core/ops/ceremony/wsc_commit.py:1372 (_fill_completion_entry_residues)
 """
 
 from __future__ import annotations

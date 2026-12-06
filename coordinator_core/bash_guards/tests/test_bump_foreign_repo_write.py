@@ -2411,7 +2411,7 @@ def test_demoted_verdict_is_advisory_allow_at_every_guard_level(repos, monkeypat
 def test_demoted_cross_repo_verdict_text_is_fact_plus_route(tmp_path):
     from coordinator_core.bash_guards import _write_bump_message as msg
 
-    reason = msg.render_em_message("coordinator-content-repo", "claude-klabauter", tmp_path, "sess")
+    reason = msg.render_em_message("DoE-claude", "agent-klabauter", tmp_path, "sess")
     assert "cross-repo-memo" in reason and "SendMessage" in reason
     assert "refused" not in reason and "guard level" not in reason and "BLOCKED" not in reason
 

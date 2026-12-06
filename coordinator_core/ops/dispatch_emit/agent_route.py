@@ -16,14 +16,19 @@ import fnmatch
 import json
 import os
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from functools import wraps
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit.spine_read import UNDECLARED
-from coordinator_core.ue_project_detection import LOCAL_MD_RELPATHS
+
+if TYPE_CHECKING:
+    from coordinator_core.hooks.block_unenumerated_agent_type import AgentDefinitionLookup
 
 ROUTE_TABLE_RELPATH = ".claude/route-table.json"
+_ROUTING_RELPATHS = (".claude/coordinator.local.md", "coordinator.local.md")
 
 _ON_MISMATCH = ("refuse", "redirect")
 _LEVELS = ("warn", "strict")
@@ -363,17 +368,33 @@ def covers(tool_range: Optional[Sequence[str]], required: Sequence[str]) -> bool
 
 
 class _Definitions:
-    """The agent-definition scan, taken at most once and only when a lookup needs it."""
+    """Share agent-definition lookups across the stages of one compose."""
 
     def __init__(self) -> None:
-        self._defs: Optional[dict[str, dict]] = None
+        self._defs: Optional[AgentDefinitionLookup] = None
 
     def get(self, agent_type: str) -> Optional[dict]:
-        if self._defs is None:
-            from coordinator_core.hooks.block_unenumerated_agent_type import scan_agent_definitions
+        snapshot = _COMPOSE_DEFINITIONS.get() or self
+        if snapshot._defs is None:
+            from coordinator_core.hooks.block_unenumerated_agent_type import AgentDefinitionLookup
 
-            self._defs = scan_agent_definitions()
-        return self._defs.get(agent_type)
+            snapshot._defs = AgentDefinitionLookup()
+        return snapshot._defs.get(agent_type)
+
+
+_COMPOSE_DEFINITIONS: ContextVar[Optional[_Definitions]] = ContextVar("compose_agent_definitions", default=None)
+
+
+def with_compose_definitions(compose: Callable[..., str]) -> Callable[..., str]:
+    @wraps(compose)
+    def call(*args: Any, **kwargs: Any) -> str:
+        token = _COMPOSE_DEFINITIONS.set(_Definitions())
+        try:
+            return compose(*args, **kwargs)
+        finally:
+            _COMPOSE_DEFINITIONS.reset(token)
+
+    return call
 
 
 def _parse_tools(raw: Any) -> Optional[tuple[str, ...]]:
@@ -428,17 +449,23 @@ def _executor_type() -> str:
     return emit._EXECUTOR_AGENT_TYPE
 
 
+def _em_family_model_name(agent_type: str) -> str:
+    """The model the invoking EM's family resolves `agent_type` to, for advice text; claude when no EM resolves."""
+    from coordinator_core.ops.dispatch_emit.em_family import em_family, family_model
+
+    return family_model(em_family(None) or "claude", agent_type)
+
+
 def _model_of(
     agent_type: str, defs: _Definitions, override: Optional[str] = None
 ) -> str:
     from coordinator_core.hooks.block_unenumerated_agent_type import declared_model_pin
     from coordinator_core.ops.dispatch_emit import emit
 
-    pinned = emit._AGENT_MODELS.get(agent_type)
-    if pinned:
-        return pinned
+    if agent_type in emit._AGENT_MODELS:
+        return emit.resolve_agent_model(agent_type)
     if override:
-        return override
+        return emit.resolve_agent_model(agent_type, override)
     fm = defs.get(agent_type)
     if fm is None:
         plugin = agent_type.partition(":")[0]
@@ -448,10 +475,10 @@ def _model_of(
     model = declared_model_pin(fm)
     if not model:
         raise RouteAdmissionError(
-            f"routed agent {agent_type} has no model pin; add model: to its definition "
-            "or agent_model to the row"
+            f"routed agent {agent_type} has no model pin; add model: {_em_family_model_name(agent_type)} "
+            "to its definition or agent_model to the row"
         )
-    return model
+    return emit.resolve_agent_model(agent_type, model)
 
 
 def _row_writes(row: Any) -> list[str]:
@@ -800,7 +827,7 @@ def read_review_routing(
     repo_root: "str | os.PathLike[str]", writes: Sequence[str] = ()
 ) -> Optional[str]:
     """`review_routing` from the frontmatter of `<repo>/.claude/coordinator.local.md`, else of
-    `<repo>/coordinator.local.md` (`LOCAL_MD_RELPATHS`); the first file carrying a non-blank key wins.
+    `<repo>/coordinator.local.md` (`_ROUTING_RELPATHS`); the first file carrying a non-blank key wins.
 
     Scalar form: a `plugin:agent` string, returned whatever `writes` is. List form: entries
     `{paths: [glob], reviewer: plugin:agent}`; returns the reviewer of the first entry whose glob
@@ -809,7 +836,7 @@ def read_review_routing(
     Raises `RouteTableError` for a malformed value.
     """
     norm = [_posix(w) for w in writes]
-    for rel in LOCAL_MD_RELPATHS:
+    for rel in _ROUTING_RELPATHS:
         path = Path(repo_root) / rel
         value = _routing_value(path)
         if value is None:

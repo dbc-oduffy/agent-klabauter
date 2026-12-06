@@ -6,7 +6,7 @@ in the DoE clone is the reference emission consumers validate their ingest again
 It has had NO generator in either repo since ``454bc0ab`` (2026-07-08, when
 ``gen-emission-conformance.sh`` was deleted), so it has drifted to
 ``contract_version 2.7.0`` while the contract moved on, and it now fails its own
-schema. DoE re-homed generation to claude-klabauter on 2026-08-23; this is that generator.
+schema. DoE re-homed generation to agent-klabauter on 2026-08-23; this is that generator.
 
 MIGRATES, does not synthesize from scratch. The fixture's value is that it carries
 REAL, representative records; regenerating it as minimal stub objects would leave a
@@ -18,7 +18,7 @@ new fields are ever invented.
 NEGATIVE SPEC — ``min_supported_contract_version`` is DoE-OWNED AND HAND-MAINTAINED.
 This generator MUST preserve the value read from the committed fixture and MUST
 NEVER derive it. A generator emitting ``min_supported_contract_version ==
-contract_version`` would trip claude-klabauter's own ``doe_drift`` version-band gate on every
+contract_version`` would trip agent-klabauter's own ``doe_drift`` version-band gate on every
 still-current consumer pin -- the precise failure DoE's CD-2 re-vendor-window
 discipline exists to prevent. Constraint carried verbatim from the owner
 (coordinator-content-repo-em, 2026-08-23). If the committed fixture is absent there is no value to
@@ -28,7 +28,7 @@ The target contract version is whatever the SCHEMA BUNDLE says, never
 ``CONTRACT_VERSION`` from this package. That is deliberate: it makes the version an
 input rather than a hardcode, so the generator can be proven against an ordinary
 patch release before a major depends on it, and so pointing it at DoE's schema dir
-regenerates for THEIR pin rather than claude-klabauter's working head.
+regenerates for THEIR pin rather than agent-klabauter's working head.
 
 Byte conventions are a DIFF-HYGIENE target, not a correctness one -- nothing in the
 consumption path demands byte-exactness (``test_emit_parity`` compares parsed
@@ -249,15 +249,15 @@ def resolve_doe_clone(explicit: Optional[str] = None) -> Path:
     """Resolve the DoE clone the fixture lives in.
 
     Mirrors ``doe_drift``'s resolution rather than inventing a second one: an
-    explicit path wins, then ``REPO_DOE_CLAUDE``, then a sibling directory beside
+    explicit path wins, then ``REPO_CONTENT_ROOT``, then a sibling directory beside
     this repo.
     """
     if explicit:
         return Path(explicit).resolve()
-    env = os.environ.get("REPO_DOE_CLAUDE")
+    env = os.environ.get("REPO_CONTENT_ROOT")
     if env:
         return Path(env).resolve()
-    sibling = Path(__file__).resolve().parents[3].parent / "coordinator-content-repo"
+    sibling = Path(__file__).resolve().parents[3].parent / "DoE-claude"
     return sibling.resolve()
 
 
@@ -377,7 +377,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--schema-dir",
         default=None,
-        help="Schema directory to target. Defaults to claude-klabauter's vendored bundle; "
+        help="Schema directory to target. Defaults to agent-klabauter's vendored bundle; "
         "point it at DoE's schema/ to regenerate for their pin.",
     )
     parser.add_argument(

@@ -7,7 +7,7 @@ state/handoffs/2026-08-07-percolate-performance-delta-sweep.md with a real
 count instead of a reading of the row list.
 
 Reuses `coordinator/bin/publish.py`'s own row-resolution and target-parsing
-code (`load_targets`, `parse_target_row`, `_import_claude_klabauter_percolate`,
+code (`load_targets`, `parse_target_row`, `_import_agent_klabauter_percolate`,
 `locate_percolate_store`, `assert_percolate_store_ready`, `_dest_repo_root`)
 via `importlib` — this probe does not re-implement row parsing or
 `target_root` resolution, so it cannot drift from the real publish path (§
@@ -35,7 +35,7 @@ _PUBLISH_PY = _REPO_ROOT / "coordinator" / "bin" / "publish.py"
 
 def _import_publish_module():
     """Import `coordinator/bin/publish.py` in-process, same idiom that module
-    itself uses to import `cc_invoke.py` (`_import_claude_klabauter_percolate`) — a
+    itself uses to import `cc_invoke.py` (`_import_agent_klabauter_percolate`) — a
     file-path import via `importlib.util`, since `coordinator/bin` is not a
     package."""
     spec = importlib.util.spec_from_file_location("_percolate_sweep_scope_probe_publish", _PUBLISH_PY)
@@ -72,21 +72,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         requested = {n.strip() for n in args.target.split(",") if n.strip()}
         targets = [t for t in targets if t.name in requested]
     else:
-        targets = [t for t in targets if t.name.startswith("claude-klabauter")]
+        targets = [t for t in targets if t.name.startswith("agent-klabauter")]
 
     if not targets:
         print("percolate-sweep-scope-probe: no matching targets resolved.", file=sys.stderr)
         return 1
 
     try:
-        claude_klabauter_pct = publish._import_claude_klabauter_percolate()
+        agent_klabauter_pct = publish._import_agent_klabauter_percolate()
     except publish.EngineUnavailableError as exc:
         print(f"percolate-sweep-scope-probe: FATAL — percolate engine unavailable: {exc}", file=sys.stderr)
         return 1
 
     percolate_store_path = publish.locate_percolate_store(setup_dir)
     try:
-        store = publish.assert_percolate_store_ready(claude_klabauter_pct, percolate_store_path)
+        store = publish.assert_percolate_store_ready(agent_klabauter_pct, percolate_store_path)
     except Exception as exc:  # noqa: BLE001 - fail-closed, mirrors publish.py's own main()
         print(f"percolate-sweep-scope-probe: FATAL — percolate store not ready: {exc}", file=sys.stderr)
         return 1
@@ -105,9 +105,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     per_row_files: "dict[str, set[Path]]" = {}
     per_row_counts: "dict[str, int]" = {}
     for target in targets:
-        section = claude_klabauter_pct.resolve_target(store, target.name)
+        section = agent_klabauter_pct.resolve_target(store, target.name)
         file_surface_params = section.get("file_surface") or {}
-        visited = set(claude_klabauter_pct.iter_surface_files(target.dest_dir, **file_surface_params))
+        visited = set(agent_klabauter_pct.iter_surface_files(target.dest_dir, **file_surface_params))
         per_row_files[target.name] = visited
         per_row_counts[target.name] = len(visited)
 

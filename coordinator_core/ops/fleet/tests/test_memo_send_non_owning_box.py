@@ -28,8 +28,8 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
 def _init_repo(root: Path) -> Path:
     root.mkdir()
     _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "test@claude-klabauter.test")
-    _git(root, "config", "user.name", "ClaudeKlabauterTest")
+    _git(root, "config", "user.email", "test@agent-klabauter.test")
+    _git(root, "config", "user.name", "AgentKlabauterTest")
     _git(root, "config", "commit.gpgsign", "false")
     return root
 
@@ -79,7 +79,7 @@ def _write_draft(sender_repo: Path, topic: str, *, to: str = "example-retrieval-
     draft_path.write_text(
         "---\n"
         'title: "A test memo"\n'
-        'from: "claude-klabauter-engine"\n'
+        'from: "agent-klabauter-engine"\n'
         f'to: "{to}"\n'
         f"{cc_line}"
         "created: 2026-08-25\n"

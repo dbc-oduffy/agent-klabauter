@@ -54,8 +54,8 @@ def test_unresolvable_engine_root_exits_with_the_named_remedy(tmp_path):
     proc = _run(tmp_path, str(tmp_path / "no-engine-here"))
     assert proc.returncode != 0
     assert "ModuleNotFoundError" not in proc.stderr
-    assert "machine-local set repos.claude_klabauter" in proc.stderr
+    assert "machine-local set repos.agent_klabauter" in proc.stderr
 
 
-def test_the_bootstrap_never_names_the_claude_klabauter_registry_key():
-    assert "repos.claude_klabauter" not in engine_module_command("m", ".", "", portable=True, shell="bash")
+def test_the_bootstrap_never_names_the_agent_klabauter_registry_key():
+    assert "repos.agent_klabauter" not in engine_module_command("m", ".", "", portable=True, shell="bash")

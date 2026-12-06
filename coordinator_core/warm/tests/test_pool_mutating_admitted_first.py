@@ -161,7 +161,7 @@ def test_a_request_held_at_the_deadline_is_never_submitted(tmp_path: Path, monke
 
     out = ctx._pool_dispatch(_msg(_HEAVY_READ_OP))
     assert len(pool.submitted) == 0
-    assert out["error"]["code"] == server.INTERNAL_ERROR
+    assert out["error"]["code"] == server.POOL_NOT_STARTED_ERROR
     gate.release()
 
 

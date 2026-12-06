@@ -22,7 +22,7 @@ def _import_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main
@@ -46,7 +46,7 @@ def main(argv: "list[str] | None" = None) -> int:
         run_op_main = _import_run_op_main()
     except RuntimeError as exc:
         print(
-            f"check-no-monolith-completion-append.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"check-no-monolith-completion-append.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
         return 2

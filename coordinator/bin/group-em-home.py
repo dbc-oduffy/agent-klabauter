@@ -5,7 +5,7 @@ Verbs: `path`, `ensure`, `holder`, `migrate`, `sync [--push]`, `prune`; `--json`
 refused home (prints the conflicting checkout), exit 4 when `migrate` cannot move the legacy home,
 exit 5 on `sync: conflict` (paths on stderr), exit 6 when the content-root and plugin templates have
 diverged (neither hash in the other's manifest; nothing written). No remote is exit 0 with a warning. Authored in
-Claude-klabauter; DoE consumes it.
+Agent-klabauter; DoE consumes it.
 """
 import argparse
 import json
@@ -156,7 +156,7 @@ def main(argv=None) -> int:
     ap.add_argument(
         "--refresh",
         action="store_true",
-        help=f"ensure: rewrite CLAUDE.md from the template; a copy matching no known template version is saved under .coordinator-local/diverged-home-CLAUDE first (reported replaced-diverged); migrate: the same, only when a "
+        help=f"ensure: rewrite AGENTS.md from the template; a copy matching no known template version is saved under .coordinator-local/diverged-home-CLAUDE first (reported replaced-diverged); migrate: the same, only when a "
         f"{_gem_home.LEGACY_DIRNAME} home moved",
     )
     args = ap.parse_args(argv)
@@ -180,10 +180,10 @@ def main(argv=None) -> int:
         print(exc.checkout)
         return 3
     except _gem_home.TemplateDiverged as exc:
-        print(f"group-em-home: refused: {exc}; CLAUDE.md left untouched", file=sys.stderr)
+        print(f"group-em-home: refused: {exc}; AGENTS.md left untouched", file=sys.stderr)
         return _TEMPLATE_DIVERGED_EXIT
     if seed == "no-template":
-        print("group-em-home: no CLAUDE.md seed template resolved; set CLAUDE_PLUGIN_ROOT or "
+        print("group-em-home: no AGENTS.md seed template resolved; set CLAUDE_PLUGIN_ROOT or "
               "machine-local repos.content_root", file=sys.stderr)
     if args.verb == "ensure":
         return _ensure_tail(_gem_home, report, args)

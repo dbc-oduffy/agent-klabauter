@@ -1,6 +1,6 @@
 """coordinator/bin/tests/test_coordinator_invoke_trampoline_exit_codes.py
 
-Claude-klabauter#31: a caller checking "is an engine reachable at all" needs a
+Agent-klabauter#31: a caller checking "is an engine reachable at all" needs a
 fast, cheap, distinguishable answer — this pins `coordinator-invoke.py`'s own
 exit-code contract for the case the resolver bottoms out.
 
@@ -78,12 +78,12 @@ def test_unrelated_exception_from_import_main_is_not_silently_coerced(monkeypatc
 
 
 def test_ping_is_the_cheapest_reachability_probe_and_needs_no_new_flag():
-    """claude-klabauter#31 Q2: `ping` (coordinator_core.ops.ping) is already the
+    """agent-klabauter#31 Q2: `ping` (coordinator_core.ops.ping) is already the
     cheapest registered op, and this trampoline resolves the engine root on
     EVERY invocation before any op-specific code runs — so `coordinator-invoke
     ping '{}'`'s exit code already answers "is an engine reachable at all"
     with no new flag, no new file, and no provisioning side effect (project-
-    claude-klabauter#31 Q1, PM-ruled: provisioning stays scripts/cloud_setup.py's job).
+    agent-klabauter#31 Q1, PM-ruled: provisioning stays scripts/cloud_setup.py's job).
     """
     module = _load_module()
     import inspect

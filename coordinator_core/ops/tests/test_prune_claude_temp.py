@@ -205,7 +205,7 @@ def test_top_level_pass_drains_test_leftover_shapes(temp) -> None:
     old = [
         _aged_dir(temp / n, 10)
         for n in ("altlive-repo-x1", "sgc-cold-e2e-x1", "fmhook-test-x1", "land_pull_test_x1",
-                  "claude-klabauter-throwaway-tree-x1", "c3-census-fixture-x1")
+                  "agent-klabauter-throwaway-tree-x1", "c3-census-fixture-x1")
     ]
     old_file = _file(temp / "runtime-tripwire-em-dispatch-default-cursor-sid", 10)
     fresh = _aged_dir(temp / "altlive-repo-fresh", 1)

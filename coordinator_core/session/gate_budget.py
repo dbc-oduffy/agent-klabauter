@@ -10,7 +10,7 @@ Spec: docs/plans/2026-09-07-fix-the-validate-gate-recursive-tier-invocation.md
 What this emits, and nothing else: one stderr line carrying the door's own
 process time (`self_process_ms`) and the spawned suite's aggregate process
 time (`suite_process_ms`), plus, when `self_process_ms` exceeds the 500ms
-brightline (docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md),
+brightline (docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md),
 one op-latency `fact_span` row (`validate_gate.self_process`) -- the breach
 never reaches stderr. Process
 time only -- never wall clock, and there is no fallback to one; an unreadable
@@ -27,7 +27,7 @@ run has already finished. The two are not the same mechanism and are not
 substitutes for each other.
 
 Negative spec: no suite-process-time ceiling and no breach line for it. The
-suite is not a claude-klabauter op and DR-344's 500ms bar does not apply to it; the
+suite is not a agent-klabauter op and DR-344's 500ms bar does not apply to it; the
 only honest ceiling value is a PM-side quiet-box measurement, and no agent
 in this repo runs the tier to produce one. That config key and its breach
 line land together, in the change that sets the key from that measurement --
@@ -129,7 +129,7 @@ def format_breach_line(self_ms: Optional[int]) -> Optional[str]:
     return (
         f"[validate-gate] DR-344 BREACH: self_process_ms={self_ms} exceeds the "
         f"{DR344_BAR_MS}ms process-time brightline "
-        "(docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md)"
+        "(docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md)"
     )
 
 

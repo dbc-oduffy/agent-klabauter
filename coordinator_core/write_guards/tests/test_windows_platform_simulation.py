@@ -125,7 +125,7 @@ def test_settings_guard_denies_windows_drive_letter_backslash_form(monkeypatch):
     )
     assert result is not None
     reason = result["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "Users" in reason and "me" in reason and "coordinator-content-repo" in reason
+    assert "Users" in reason and "me" in reason and "DoE-claude" in reason
 
 
 def test_settings_guard_denies_posix_home_path_when_simulated_windows(monkeypatch):
@@ -286,7 +286,7 @@ def test_doctrine_guard_denies_on_windows_shaped_home_claude_md(_windows_os_path
     assert result is not None
     out = result["hookSpecificOutput"]
     assert out["permissionDecision"] == "deny"
-    assert "CLAUDE.md and rules files" in out["permissionDecisionReason"]
+    assert "CLAUDE.md, AGENTS.md and rules files" in out["permissionDecisionReason"]
 
 
 def test_doctrine_guard_allows_unrelated_windows_shaped_path(_windows_os_path, monkeypatch):

@@ -94,9 +94,10 @@ _EXEMPT: Dict[Tuple[str, str], str] = {
     ),
     ("coordinator_core.git.run", "run_git_stream"): (
         "Same `Popen` constraint as `run_git`: no `timeout=` constructor "
-        "parameter. The bound is a `threading.Timer` watchdog armed at "
-        "`_wall_bound(timeout, remote)` that kills the child. Not reachable "
-        "from dispatch (its sole caller is testing.baseline_export)."
+        "parameter. Only a numeric `timeout` arms the `threading.Timer` "
+        "watchdog at `_wall_bound(timeout, remote)` that kills the child. "
+        "Callers: testing.baseline_export, objective_calibrate and "
+        "git_maintenance."
     ),
 }
 

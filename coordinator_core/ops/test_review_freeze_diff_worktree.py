@@ -72,6 +72,16 @@ def _index_bytes(repo: Path) -> bytes:
 # ---------------------------------------------------------------------------
 
 
+def test_freezes_utf8_diff_independent_of_windows_code_page(tmp_path):
+    _init_repo(tmp_path)
+    base = _commit(tmp_path, "quote.txt", "original\n", "base")
+    change = "typographic quote \u201d\n".encode("utf-8")
+    (tmp_path / "quote.txt").write_bytes(change)
+    result = freeze_diff(tmp_path, base, "utf8-diff", ["quote.txt"], worktree=True)
+    assert result["error"] is None
+    assert b"+" + change in (_diffs_dir(tmp_path) / "utf8-diff.diff").read_bytes()
+
+
 def test_worktree_freeze_covers_modified_tracked_and_new_untracked_paths(
     tmp_path: Path,
 ) -> None:

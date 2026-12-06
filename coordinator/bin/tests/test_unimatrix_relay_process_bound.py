@@ -201,16 +201,16 @@ def _inbox(tmp_path, monkeypatch):
     return mod, sessions
 
 
-def _near_session(sessions, pid, name, endpoint):
+def _near_session(mod, sessions, pid, name, endpoint):
     (sessions / f"{pid}.json").write_text(json.dumps({"pid": pid, "name": name, "messagingSocketPath": endpoint}))
-    (sessions / f"{pid}.abc.key").write_text("keybody\n")
+    (sessions / mod._roster().key_name(pid, endpoint)).write_text("keybody\n")
 
 
 def test_the_mux_feed_sends_add_and_drop_frames_as_the_names_file_changes(tmp_path, monkeypatch):
     import io
     mod, sessions = _inbox(tmp_path, monkeypatch)
-    _near_session(sessions, 100, "a", "/tmp/a.sock")
-    _near_session(sessions, 101, "b", "/tmp/b.sock")
+    _near_session(mod, sessions, 100, "a", "/tmp/a.sock")
+    _near_session(mod, sessions, 101, "b", "/tmp/b.sock")
     names, out = tmp_path / "names.json", io.BytesIO()
     out.flush = lambda: None
     feed = mod.MuxFeed(out, str(names), alive=lambda pid, stamp: True)
@@ -227,7 +227,7 @@ def test_the_mux_feed_sends_add_and_drop_frames_as_the_names_file_changes(tmp_pa
 def test_a_name_the_far_box_refuses_is_parked_not_redialed_every_poll(tmp_path, monkeypatch):
     import io
     mod, sessions = _inbox(tmp_path, monkeypatch)
-    _near_session(sessions, 100, "a", "/tmp/a.sock")
+    _near_session(mod, sessions, 100, "a", "/tmp/a.sock")
     names, out, clock = tmp_path / "names.json", io.BytesIO(), [0.0]
     out.flush = lambda: None
     feed = mod.MuxFeed(out, str(names), clock=lambda: clock[0])
@@ -260,7 +260,7 @@ def test_the_mux_client_exits_with_the_unsupported_code_when_the_far_relay_print
 def test_a_wrapped_far_frame_is_delivered_to_the_endpoint_of_its_name(tmp_path, monkeypatch):
     import io
     mod, sessions = _inbox(tmp_path, monkeypatch)
-    _near_session(sessions, 100, "a", "/tmp/a.sock")
+    _near_session(mod, sessions, 100, "a", "/tmp/a.sock")
     names = tmp_path / "n.json"
     names.write_text(json.dumps({"a": {"pid": 100, "endpoint": "/tmp/a.sock"}}))
     wrapped = json.dumps({"name": "a", "frame": {"from": "uds:/far/x", "message": "hi"}}).encode() + b"\n"

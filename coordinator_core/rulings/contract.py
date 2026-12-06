@@ -185,14 +185,31 @@ class SearchReply(TypedDict):
     matches: list[SearchMatch]
 
 
+class GateLocation(TypedDict):
+    """Where a refuse came from: `kind` is unnamed | deferred | contradicted, `phrase` the matched
+    phrase or citation, `line` its 1-based line in the gated text (frontmatter included), `text` that
+    line. `ruling` and `reason` are present on a deferred or contradicted entry."""
+
+    kind: str
+    phrase: str
+    line: int
+    text: str
+    ruling: NotRequired[str]
+    reason: NotRequired[str]
+
+
 class GateReply(TypedDict):
-    """rulings.gate reply. `route` is GATE_ROUTE on refuse, absent on pass."""
+    """rulings.gate reply. `route` is GATE_ROUTE on refuse, absent on pass. `pm_verbatims` maps each
+    deferred or contradicted ruling id to its `Ruling.text` on refuse. `locations` lists one
+    GateLocation per unnamed phrase and per deferred or contradicted ruling."""
 
     verdict: str
     deferred: list[str]
     contradicted: list[str]
     unnamed_deferrals: list[str]
+    locations: NotRequired[list[GateLocation]]
     reasons: NotRequired[dict[str, list[str]]]
+    pm_verbatims: NotRequired[dict[str, str]]
     route: NotRequired[str]
     message: str
 

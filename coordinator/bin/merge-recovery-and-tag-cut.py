@@ -125,7 +125,7 @@ from typing import Optional
 
 def _require_engine_on_path() -> None:
     """The engine root must be on sys.path before a `coordinator_core` import:
-    this file is also published into the claude-klabauter mirror, where
+    this file is also published into the agent-klabauter mirror, where
     coordinator_core is NOT pip-installed and the interpreter's sys.path[0] is
     this bin/ directory, not the checkout root. Same bootstrap as
     coordinator/bin/coordinator-lesson-add (9b979ee5f)."""
@@ -157,11 +157,16 @@ def _run(
     cwd: Optional[Path] = None,
     env: Optional[dict] = None,
     check: bool = True,
+    remote: bool = False,
 ) -> subprocess.CompletedProcess:
+    _require_engine_on_path()
+    from coordinator_core.ambient_tool_path import child_env, resolve_argv
+
+    child = child_env(env, remote=remote)
     return subprocess.run(
-        cmd,
+        resolve_argv(cmd, child),
         cwd=str(cwd) if cwd else None,
-        env=env,
+        env=child,
         capture_output=True,
         text=True,
         check=check,
@@ -172,6 +177,27 @@ def _run(
 def _die(message: str) -> None:
     print(message, file=sys.stderr)
     sys.exit(1)
+
+
+_CREDENTIAL_FAILURE_MARKERS = (
+    "could not read username",
+    "could not read password",
+    "terminal prompts disabled",
+    "authentication failed",
+)
+
+
+def _die_remote(what: str, proc: subprocess.CompletedProcess) -> None:
+    """Die on a failed remote git leg, keeping git's stderr; a credential failure also names its cause and remedy."""
+    stderr = (proc.stderr or "").strip()
+    message = f"{what} failed: {stderr}"
+    if any(marker in stderr.lower() for marker in _CREDENTIAL_FAILURE_MARKERS):
+        message += (
+            "\ngit has no usable credentials for origin and prompts are disabled here. "
+            "Run `gh auth login` (or `gh auth setup-git`), or configure a git credential "
+            "helper for origin, then rerun."
+        )
+    _die(message)
 
 
 def _branch_mutation_verdict():
@@ -304,38 +330,18 @@ def cmd_recovery_branch(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 def resolve_tag_prefix(config_path: Path) -> str:
-    """Port of the awk one-liner in SKILL.md Step 1.5 Part 2 Mode A.
+    """The normalized `tag_prefix` of the config's first frontmatter block, or "" if absent.
 
-    Scans only the first YAML frontmatter block (between the first two lone
-    `---` fence lines). Returns the first `tag_prefix:` value found there,
-    with any inline `# ...` comment stripped, or "" if absent. Raises
-    SystemExit(1) (fail-loud) if the value is quoted — quoting is an
-    authoring error, not a value this CLI should silently interpret.
+    Raises SystemExit(1) (fail-loud) if the value is quoted.
     """
     text = config_path.read_text(encoding="utf-8")
-    fence_count = 0
-    for line in text.splitlines():
-        stripped_line = line.rstrip()
-        if stripped_line == "---":
-            fence_count += 1
-            if fence_count >= 2:
-                break
-            continue
-        if fence_count == 1 and line.startswith("tag_prefix:"):
-            value = line.split(":", 1)[1]
-            # Strip a trailing inline comment ("  # ...") the same way the
-            # awk sub(/[ \t]+#.*$/, "", v) did.
-            hash_idx = value.find("#")
-            if hash_idx != -1 and (hash_idx == 0 or value[hash_idx - 1] in " \t"):
-                value = value[:hash_idx]
-            value = value.strip()
-            if "'" in value or '"' in value:
-                _die(
-                    f"FATAL: tag_prefix in {config_path} must be unquoted "
-                    f"(got: {value})"
-                )
-            return value
-    return ""
+    _require_engine_on_path()
+    from coordinator_core.release_tag_prefix import TagPrefixError, parse_tag_prefix
+
+    try:
+        return parse_tag_prefix(text, str(config_path))
+    except TagPrefixError as exc:
+        _die(f"FATAL: {exc}")
 
 
 def cmd_resolve_tag_prefix(args: argparse.Namespace) -> int:
@@ -365,9 +371,10 @@ def _remote_tag_sha(repo_root: Path, tag: str) -> Optional[str]:
         ["git", "ls-remote", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"],
         cwd=repo_root,
         check=False,
+        remote=True,
     )
     if result.returncode != 0:
-        _die(f"git ls-remote origin {tag} failed: {result.stderr.strip()}")
+        _die_remote(f"git ls-remote origin {tag}", result)
     shas: dict[str, str] = {}
     for line in result.stdout.splitlines():
         sha, _, ref = line.partition("	")
@@ -384,6 +391,7 @@ def _merge_commit_of_pr(repo_root: Path, pr: str) -> str:
             ["gh", "pr", "view", pr, "--json", "mergeCommit", "-q", ".mergeCommit.oid"],
             cwd=repo_root,
             check=False,
+            remote=True,
         )
     except FileNotFoundError:
         _die("`gh` is not on PATH — cannot resolve the PR merge commit.")
@@ -423,7 +431,7 @@ def _next_free_hint(
     _require_engine_on_path()
     from coordinator_core.merge_assemble import next_free_patch_tag, parse_ls_remote_tags
 
-    listing = _run(["git", "ls-remote", "--tags", "origin"], cwd=repo_root, check=False)
+    listing = _run(["git", "ls-remote", "--tags", "origin"], cwd=repo_root, check=False, remote=True)
     taken = parse_ls_remote_tags(listing.stdout) if listing.returncode == 0 else {tag}
     free = next_free_patch_tag(tag, taken | {tag})
     if free is None:
@@ -479,9 +487,9 @@ def cut_tag(
     When `must_contain` is given, asserts merge_sha is an ancestor of it
     before either cutting or skipping — see module docstring.
     """
-    fetch = _run(["git", "fetch", "origin", fetch_ref], cwd=repo_root, check=False)
+    fetch = _run(["git", "fetch", "origin", fetch_ref], cwd=repo_root, check=False, remote=True)
     if fetch.returncode != 0:
-        _die(f"git fetch origin {fetch_ref} failed: {fetch.stderr.strip()}")
+        _die_remote(f"git fetch origin {fetch_ref}", fetch)
 
     if pr is not None:
         merge_ref = _merge_commit_of_pr(repo_root, pr)
@@ -521,9 +529,9 @@ def cut_tag(
     elif remote == merge_sha:
         return False, merge_sha
 
-    tag_push = _run(["git", "push", "origin", tag], cwd=repo_root, check=False)
+    tag_push = _run(["git", "push", "origin", tag], cwd=repo_root, check=False, remote=True)
     if tag_push.returncode != 0:
-        _die(f"git push origin {tag} failed: {tag_push.stderr.strip()}")
+        _die_remote(f"git push origin {tag}", tag_push)
 
     return True, merge_sha
 
@@ -560,12 +568,12 @@ def _stamp(repo_root: Path, report: bool) -> dict:
 
     Returns the engine result, or `{"error", "reason"}` on a refusal.
     """
+    _require_engine_on_path()
     try:
         config = repo_root / "coordinator.local.md"
         prefix = resolve_tag_prefix(config) if config.is_file() else ""
     except SystemExit:
         return {"error": "tag_prefix must be unquoted", "reason": "bad-params"}
-    _require_engine_on_path()
     from coordinator_core.cli_entry import recording_declared_writes
     from coordinator_core.ops import release_index
 

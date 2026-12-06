@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# coordinator-workflow-scaffold.py — DoE-side veneer for the claude-klabauter workflow.scaffold op.
+# coordinator-workflow-scaffold.py — DoE-side veneer for the agent-klabauter workflow.scaffold op.
 #
 # Purpose: builds the workflow.scaffold params object from CLI flags, dispatches via
 # the shared cc_invoke.py transport seam (cc_invoke_bare(), the --bare/--params-file
@@ -17,7 +17,7 @@
 # closes the duplicate-transport drift instead of adding a third private copy of the
 # scope check.
 #
-# Frozen op contract (producer-side, claude-klabauter):
+# Frozen op contract (producer-side, agent-klabauter):
 #   Op: workflow.scaffold — COMPUTE_ONLY, returns text, does NOT write to disk.
 #   Params: {"name": "<kebab-case>", "description": "<one-line>",
 #            "phases": [{"title": "...", "detail": "..."}, ...],
@@ -63,11 +63,11 @@
 #   2 — op/dispatch error: coordinator_core.invoke started and exited nonzero with
 #       what looks like a JSON-RPC business/param error (e.g. missing name/description,
 #       unknown pattern) rather than a transport failure. Stderr is printed verbatim —
-#       this is NOT "claude-klabauter isn't ready," it's the op rejecting the given params.
+#       this is NOT "agent-klabauter isn't ready," it's the op rejecting the given params.
 #       Also covers empty stdout / unparseable invoke output / missing "script" key.
 #   3 — genuine transport/engine failure: invoke timeout, ImportError/ModuleNotFoundError-
 #       shaped stderr (engine won't import/start), or engine-root resolution failure.
-#       (workflow.scaffold IS registered on claude-klabauter HEAD — see ops/__init__.py and
+#       (workflow.scaffold IS registered on agent-klabauter HEAD — see ops/__init__.py and
 #       @register_op("workflow.scaffold") in workflow_scaffold.py; this exit code
 #       does NOT imply the op is unshipped.)
 #
@@ -136,7 +136,7 @@ def _cc_invoke(op: str, params: dict, repo_root: str) -> dict:
         # `_TIMEOUT_MESSAGE_PREFIX`, so it cannot drift out from under this classifier
         # the way `"engine timeout" in msg` could. The engine-root arm accepts BOTH
         # spellings on purpose: an in-flight rename is moving this fleet's prose from
-        # `CLAUDE_KLABAUTER_ROOT` to engine-root wording, and matching only the old spelling
+        # `AGENT_KLABAUTER_ROOT` to engine-root wording, and matching only the old spelling
         # would silently reclassify a resolution failure (transport, exit 3) as an
         # op-level rejection (exit 2) the day that rename reaches cc_invoke's own
         # message text. Both spellings mean the same failure; neither is load-bearing
@@ -144,7 +144,7 @@ def _cc_invoke(op: str, params: dict, repo_root: str) -> dict:
         if (
             "engine will not import/start" in msg
             or is_timeout_error(exc)
-            or "CLAUDE_KLABAUTER_ROOT" in msg
+            or "AGENT_KLABAUTER_ROOT" in msg
             or "engine root" in msg
             or "engine-root" in msg
             or "empty stdout" in msg

@@ -8,7 +8,7 @@ fourth document family is a new reader function plus a frontmatter key; no edit 
 this module's callers, the renderer, or the comparator.
 
 Spec backlink:
-  claude-klabauter: docs/plans/2026-08-14-registry-indexes-are-emitted-from-their-directory.md,
+  agent-klabauter: docs/plans/2026-08-14-registry-indexes-are-emitted-from-their-directory.md,
                   plan-spine id C1
 
 Public surface:

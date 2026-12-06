@@ -55,12 +55,12 @@ def _grok_head(platform="linux", settings_home=None, *, model=True, effort=True)
     suffix = ".exe" if platform == "win32" else ""
     workers = [a for n in ("sizing-assemble", "coordinator-doc-new")
                for a in ("--allow", f"Bash({bin_dir / (n + suffix)}:*)")]
-    from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, model_for_role
+    from coordinator_core.agent_pipe.model_tiers import GROK_EM_EFFORT, resolve
 
     body = ["--permission-mode", "auto",
             *[a for op in _GROK_OPS for a in ("--allow", f"Bash({exe} {op}:*)")], *workers]
     if model:
-        body += ["--model", model_for_role("grok", "em")]
+        body += ["--model", resolve("grok", 3)[1]]
     if effort:
         body += ["--reasoning-effort", GROK_EM_EFFORT]
     return body
@@ -121,9 +121,11 @@ def test_launched_em_passes_require_fire_authority(family, monkeypatch: pytest.M
     rc, calls, env = _run(family, extra=["-m", "x"])
     assert rc == 0
     head = {"codex": _add_dir(), "grok": _grok_head(model=False), "agy": _agy_head(),
-            "mistral": ["--thinking", "high"]}.get(family, [])
+            "mistral": ["--thinking", "high"], "muse": ["exec", "--contributor-mode", "off", "--reasoning-effort", "high"]}.get(family, [])
     cli = f"/bin/{_CLI_NAME.get(family, family)}"
     assert calls == [(cli, [cli, *head, "-m", "x"])]
+    depth = {key: env.get(key) for key in ("VIBE_ENABLE_BACKGROUND_PROCESSES", "VIBE_INCLUDE_COMMIT_SIGNATURE")}
+    assert set(depth.values()) == ({"false"} if family == "mistral" else {None})
     assert g.headless_em_grant_matches(env, env[hel.SESSION_ENV], family)
     caller = _fire(monkeypatch, env)
     assert caller.session_id == env[hel.SESSION_ENV]
@@ -198,8 +200,14 @@ def test_windows_native_exe_on_path_used_as_is(family, capsys: pytest.CaptureFix
     rc, out = _win_prepare(family, lambda n: f"pathbin/{n}" if n.endswith(".exe") else None, capsys)
     tail = ["--bg"] if family == "claude" else _add_dir() if family == "codex" else \
         _grok_head("win32") if family == "grok" else _agy_head() if family == "agy" else \
-        ["--model", "mistral-large-4", "--thinking", "high"] if family == "mistral" else []
-    assert rc == 0 and json.loads(out.out)["argv"] == [f"pathbin/{_CLI_NAME.get(family, family)}.exe", *tail]
+        ["--model", "zai-glm-5-3", "--thinking", "high"] if family == "mistral" else \
+        ["exec", "--contributor-mode", "off", "--model", "muse-wonder-1.0", "--reasoning-effort", "high"] \
+        if family == "muse" else []
+    plan = json.loads(out.out)
+    assert rc == 0 and plan["argv"] == [f"pathbin/{_CLI_NAME.get(family, family)}.exe", *tail]
+    depth = [plan["environment"].get(key) for key in ("VIBE_ENABLE_BACKGROUND_PROCESSES",
+                                                       "VIBE_INCLUDE_COMMIT_SIGNATURE")]
+    assert depth == (["false", "false"] if family == "mistral" else [None, None])
 
 
 def test_windows_codex_cmd_shim_maps_to_native_exe(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -550,7 +558,7 @@ def _agy_prepare(capsys, extra=(), cwd=None) -> list[str]:
 
 # Flag sources: `agy --help` (1.4.x) lists `--add-dir  Add a directory to the workspace (repeatable)`,
 # `--mode  ... (accept-edits, auto, plan)` and `--dangerously-skip-permissions  Auto-approve all tool
-# permission requests without prompting`; the permissions doc (docs/research/claude-klabauter-klabauter-on-agy-codex-9c3013
+# permission requests without prompting`; the permissions doc (docs/research/agent-klabauter-klabauter-on-agy-codex-9c3013
 # gap-report) names accept-edits as a per-invocation non-bypass mode.
 def test_agy_prepare_grants_cwd_and_coordinator_home_with_accept_edits(capsys) -> None:
     argv = _agy_prepare(capsys, ["-p", "hi", "--output-format", "json"], cwd="work/tree")
@@ -967,7 +975,8 @@ def test_resume_mint_uses_existing_authority_and_exact_fire(case, tmp_path, monk
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="darwin-only endpoint")
-def test_issued_submit_uses_separate_native_generation(home, tmp_path, monkeypatch):
+@pytest.mark.parametrize("sidecar_state", ["ready", "missing", "non_executable", "symlink", "writable"])
+def test_issued_submit_uses_separate_native_generation(home, tmp_path, monkeypatch, capsys, sidecar_state):
     root = home / "native-host-submit-v1"
     generation = root / "build-fixture"
     root.mkdir(mode=0o700)
@@ -976,6 +985,12 @@ def test_issued_submit_uses_separate_native_generation(home, tmp_path, monkeypat
     (generation / "socket-directory").write_text(str(home / "sockets"))
     for name in ("codex", "coordinator-invoke"):
         (generation / name).touch(mode=0o700)
+    sidecar = generation / "codex-code-mode-host"
+    if sidecar_state == "symlink":
+        sidecar.symlink_to(generation / "codex")
+    elif sidecar_state != "missing":
+        sidecar.touch()
+        sidecar.chmod({"ready": 0o700, "non_executable": 0o600, "writable": 0o722}[sidecar_state])
     issue = tmp_path / "issued"
     issue.mkdir(mode=0o700)
     params = issue / "params.json"
@@ -983,14 +998,53 @@ def test_issued_submit_uses_separate_native_generation(home, tmp_path, monkeypat
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     calls = []
-    def capture(argv, env, *, allocation):
+    def capture(argv, env, *, allocation, issued_deadline):
+        assert issued_deadline is None
         calls.append((argv, allocation.workspace))
         return 0
     monkeypatch.setattr(hel, "_spawn_codex_events", capture)
-    assert hel.launch("codex", ["exec", "--json"], cwd=str(workspace), issued_submit=params,
-                      open_runs=lambda *_: []) == 0
+    code = hel.launch("codex", ["exec", "--json", "--enable", "code_mode", "--enable", "code_mode_host"],
+                      cwd=str(workspace), issued_submit=params, open_runs=lambda *_: [])
+    if sidecar_state != "ready":
+        assert code == hel.REFUSED
+        assert not calls
+        assert "codex-code-mode-host" in capsys.readouterr().err
+        return
+    assert code == 0
     argv, selected_workspace = calls[0]
     assert selected_workspace == workspace.resolve()
     assert argv[0] == str(generation / "codex")
     assert f'shell_environment_policy.set.COORDINATOR_HOST_SUBMIT_SOCKET="{home}/sockets/submit.sock"' in argv
     assert any(word.startswith(f'shell_environment_policy.set.PATH="{generation}:') for word in argv)
+
+
+def test_muse_launch_args_keep_exec_base_when_catalogue_import_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "coordinator_core.agent_pipe.model_tiers", None)
+    assert hel._muse_launch_args([], {}) == ["exec", "--contributor-mode", "off"]
+    assert hel._muse_launch_args(["--contributor-mode", "on"], {}) == ["exec"]
+
+
+def test_launch_args_resolve_catalogue_from_installed_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An installed launcher (parents[2] holds no catalogue) pins model+thinking via the
+    bin-local klabauter resolver ladder; only a genuinely rootless copy omits the flags."""
+    engine_root = BIN.parents[1]
+    assert hel._mistral_launch_args([], {})[:2] == ["--model", "zai-glm-5-3"]
+    assert "--thinking" in hel._mistral_launch_args([], {})
+    bin_dir = tmp_path / "settings" / "unimatrix" / "coordinator" / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "headless-em-launch.py").write_text("# installed copy\n", encoding="utf-8")
+    (bin_dir / "_resolve_agent_klabauter.py").write_text(
+        "def resolve_agent_klabauter_root_with_class():\n"
+        f"    return ({str(engine_root)!r}, 'marker')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(hel, "__file__", str(bin_dir / "headless-em-launch.py"))
+    installed = hel._mistral_launch_args([], {})
+    assert installed[:2] == ["--model", "zai-glm-5-3"]
+    assert "--thinking" in installed
+    muse = hel._muse_launch_args([], {})
+    assert muse[0] == "exec" and "--model" in muse and "--reasoning-effort" in muse
+    (bin_dir / "_resolve_agent_klabauter.py").unlink()
+    monkeypatch.setitem(sys.modules, "coordinator_core.agent_pipe.model_tiers", None)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p != str(engine_root)])
+    assert hel._mistral_launch_args([], {}) == []

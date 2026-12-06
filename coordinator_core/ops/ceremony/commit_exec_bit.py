@@ -38,7 +38,7 @@ tests/test_commit_exec_bit.py proves this shape (CC-4).
 Keying scope: common_dir — the handler receives repo_root = git_common_dir (the
 .git directory) and derives the caller's worktree via
 `main_worktree_root(common_dir)` from ops/fleet/_common.py (commit.anchors
-precedent), so the exec-bit fix lands against the CALLER's tree, never claude-klabauter's
+precedent), so the exec-bit fix lands against the CALLER's tree, never agent-klabauter's
 own clone. `params.repo_root` is the optional D3 consistency assertion only
 (`check_repo_root`), never the worktree-resolution source.
 

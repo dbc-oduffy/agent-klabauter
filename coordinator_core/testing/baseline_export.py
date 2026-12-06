@@ -1,11 +1,10 @@
 """baseline-export: check out a commit, run a runner argv inside it, remove the tree in a finally.
 
-The CLI owns the tree build (`clone --shared --no-checkout` + `checkout --detach`, so the tree is
-a real git clone with a `.git` root, never a bare extract), the runner's process group
-(POSIX) or job object (Windows), and the tree the runner runs in. Without `--link` that tree is
+The CLI builds a shared-object git repository at the exact commit and owns the runner's process group
+(POSIX) or job object (Windows). Without `--link` the runner's tree is
 the shared read-only `baseline_cache` entry for the sha (built once, leased for the run,
 evicted on drift); with `--link` it is a per-pid root with the links, removed afterwards.
-Git spawns per run: one `rev-parse`, plus `clone` and `checkout` only on a cache miss (or any
+Git spawns per run: one `rev-parse`, plus repository setup and `checkout` only on a cache miss (or any
 `--link` run). A cache miss holds the single box-wide build slot; a hit needs none.
 A tree without `.git` is refused (`require_git_root`) before the runner spawns.
 Runs as `python -m coordinator_core.testing.baseline_export`.
@@ -139,7 +138,8 @@ def resolve_runner(runner: tuple[str, ...], cwd: PurePath | str, run_cwd: PurePa
                    toplevel: PurePath | str) -> tuple[str, ...]:
     """`runner` with argv[0] resolved to an existing executable: as given, a relative path under the invoking
     cwd or the export cwd, a PATH hit, else for an interpreter name the export leg's pinned test python.
-    An unresolvable argv[0] is returned unchanged for the spawn to report."""
+    An unresolvable argv[0] is returned unchanged for the spawn to report. Raises `InterpreterPinDefect` for a
+    foreign toplevel whose pin does not resolve: no unpinned interpreter replaces it."""
     head = runner[0]
     if os.path.isfile(head) and os.path.isabs(head):
         return runner
@@ -149,10 +149,15 @@ def resolve_runner(runner: tuple[str, ...], cwd: PurePath | str, run_cwd: PurePa
     found = found or shutil.which(head)
     if found is None and _INTERPRETER_NAME.fullmatch(Path(head).name):
         from coordinator_core import pyresolve
+        from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
 
-        with contextlib.suppress(Exception):
+        try:
             pinned = pyresolve.pytest_python(Path(toplevel))
             found = pinned if os.path.isfile(pinned) else shutil.which(pinned)
+        except InterpreterPinDefect:
+            raise
+        except Exception:
+            found = None
     return (found, *runner[1:]) if found else runner
 
 
@@ -269,12 +274,19 @@ def clone_tree(toplevel: str, sha40: str, root: Path) -> None:
     read as deleted. The links are excluded via `info/exclude` so they read as neither untracked nor
     deleted. autocrlf is pinned off so bytes match the committed blobs.
     """
-    _git_checked(
-        ["clone", "-q", "--shared", "--no-checkout", toplevel, os.fspath(root)],
-        toplevel, f"clone of {sha40}",
-    )
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+
+    source_git = resolve_git_common_dir(toplevel)
     git_dir = Path(root) / ".git"
     try:
+        if (source_git / "shallow").is_file():
+            _git_checked(["init", "-q"], root, f"initialize export of {sha40}")
+            shutil.copyfile(source_git / "shallow", git_dir / "shallow")
+            object_store = (source_git / "objects").resolve().as_posix()
+            (git_dir / "objects/info/alternates").write_text(f"{object_store}\n", encoding="utf-8")
+        else:
+            _git_checked(["clone", "-q", "--shared", "--no-checkout", toplevel, os.fspath(root)],
+                         toplevel, f"clone of {sha40}")
         info = git_dir / "info"
         info.mkdir(exist_ok=True)
         patterns = ["/*", *(f"!/{d}/" for d in DATA_DIRS)]
@@ -684,14 +696,22 @@ def main(argv: list[str]) -> int:
             require_git_root(run_root)
             export_state = "ok"
             run_cwd = counterpart_cwd(toplevel, cwd, run_root)
-            runner = resolve_runner(inv.runner, cwd, run_cwd, toplevel)
+            from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
+
+            runner = None
             try:
-                with _signals_blocked(sigs):
-                    proc = group.spawn(runner, run_cwd, run_root, shared=cached)
-            except OSError as exc:
-                why = f"runner spawn failed: {runner[0]}: {exc}"
-            else:
-                runner_exit = proc.wait()
+                runner = resolve_runner(inv.runner, cwd, run_cwd, toplevel)
+            except InterpreterPinDefect as exc:
+                why = str(exc)
+                print(f"baseline-export: {why}", file=sys.stderr)
+            if runner is not None:
+                try:
+                    with _signals_blocked(sigs):
+                        proc = group.spawn(runner, run_cwd, run_root, shared=cached)
+                except OSError as exc:
+                    why = f"runner spawn failed: {runner[0]}: {exc}"
+                else:
+                    runner_exit = proc.wait()
         except _SlotRefused as exc:
             slot_refused = True
             why = str(exc)

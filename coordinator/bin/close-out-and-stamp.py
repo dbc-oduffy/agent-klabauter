@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# close-out-and-stamp — CLI trampoline over claude-klabauter
+# close-out-and-stamp — CLI trampoline over agent-klabauter
 # coordinator_core.execute_plan_assemble.close_out_and_stamp (the mutating
 # assembler that collapses `/execute-plan` Phase 4's ordinal-narrated
 # close-out sequence -- decide shipped-vs-halted, stamp `status:
@@ -66,7 +66,7 @@ def _import_module():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     import coordinator_core.execute_plan_assemble.close_out_and_stamp as _mod
 
     return _mod
@@ -76,7 +76,7 @@ def main(argv: list[str]) -> int:
     try:
         mod = _import_module()
     except RuntimeError as exc:
-        print(f"close-out-and-stamp: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"close-out-and-stamp: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
         print(

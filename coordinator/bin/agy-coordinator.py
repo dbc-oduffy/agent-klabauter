@@ -4,7 +4,8 @@
 `coordinator-agy` and `agy-coordinator` strip a leading/embedded `--coordinator`
 flag, default to `--dangerously-skip-permissions` (a caller's `--mode`/`--sandbox`
 replaces it) plus the EM model and effort from `coordinator_core.agent_pipe.model_tiers`,
-and `os.execvp` straight into `agy` on POSIX so TTY/child-process invariants hold.
+and `os.execvp` straight into `agy` on POSIX for headless and non-terminal launches. An interactive POSIX
+terminal launch runs agy under `_unimatrix.pty_bar.run_with_bar`, which owns the last terminal row.
 Native Unimatrix hooks (`unimatrix-agy-hook-sessionstart.py` + `agy-legs`) handle
 live peer delivery without a lingering parent process.
 """
@@ -39,12 +40,12 @@ def _plan_flags(extra: list[str]) -> list[str]:
         import cc_invoke
 
         cc_invoke.ensure_engine_on_path(__file__)
-        from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, model_for_role
+        from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, LAUNCH_TIERS, resolve
     except Exception:
         return []
     flags: list[str] = []
     if not any(a in ("--model", "-m") or a.startswith("--model=") for a in extra):
-        flags += ["--model", model_for_role("agy", "em")]
+        flags += ["--model", resolve("agy", LAUNCH_TIERS["em"])[1]]
     if not any(a == "--effort" or a.startswith("--effort=") for a in extra):
         flags += ["--effort", AGY_EM_EFFORT]
     return flags
@@ -88,7 +89,25 @@ def exec_agy(argv: list[str]) -> int:
     """Replace this process with agy on POSIX; run synchronously on Windows."""
     if os.name != "nt":
         os.execvp(argv[0], argv)
-    return subprocess.run(argv).returncode
+    return subprocess.run(argv, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr).returncode
+
+
+def run_interactive(argv: list[str]) -> int:
+    """Interactive launch: under the shared status-bar pty on a POSIX terminal, else today's `exec_agy` path."""
+    if os.name != "nt":
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        try:
+            from _unimatrix import pty_bar, status_bar_line
+        except ImportError:
+            pty_bar = None
+        if pty_bar is not None:
+            pty_bar.drop_owned()
+            code = pty_bar.run_with_bar(argv, lambda pid: status_bar_line.line_for_pid("agy", pid))
+            if code is not None:
+                return code
+    return exec_agy(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -104,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
             prompt = arg[len("--print=") :]
             rest = args[:i] + args[i + 1 :]
             return exec_agy(headless_argv(agy_binary(), prompt, rest))
-    return exec_agy(interactive_argv(agy_binary(), args))
+    return run_interactive(interactive_argv(agy_binary(), args))
 
 
 if __name__ == "__main__":

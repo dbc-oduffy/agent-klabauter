@@ -77,7 +77,7 @@ pytestmark = [
 ]
 
 _DEFAULT_TEST_SESSION_ID = "22222222-2222-2222-2222-222222222222"
-_NAME = "claude-klabauter-4f"
+_NAME = "agent-klabauter-4f"
 _SOCKET = r"\\.\pipe\LOCAL\cc-msg-9d6c94f6b101ab51917ba9f"
 
 
@@ -224,7 +224,7 @@ class TestHandoffClaimStampsIdentity:
         _init_repo(repo)
         hp = _seed_handoff(
             repo, "h5.md",
-            extra="claimed_by_name: claude-klabauter-old\nclaimed_by_address: old-socket\n",
+            extra="claimed_by_name: agent-klabauter-old\nclaimed_by_address: old-socket\n",
         )
         monkeypatch.setenv("CLAUDE_SESSION_ID", "sess-abc")
         _set_self_record(monkeypatch, ("sess-abc", _record(_NAME, _SOCKET)))
@@ -235,7 +235,7 @@ class TestHandoffClaimStampsIdentity:
         text = hp.read_text(encoding="utf-8")
         assert "claimed_by: sess-abc" in text
         assert _NAME in text
-        assert "claude-klabauter-old" not in text
+        assert "agent-klabauter-old" not in text
 
     def test_an_unresolvable_name_clears_a_stale_one_rather_than_leaving_it(
         self, tmp_path, monkeypatch
@@ -254,7 +254,7 @@ class TestHandoffClaimStampsIdentity:
         repo = tmp_path / "repo"
         _init_repo(repo)
         hp = _seed_handoff(
-            repo, "h6.md", extra="claimed_by_name: claude-klabauter-stale\n",
+            repo, "h6.md", extra="claimed_by_name: agent-klabauter-stale\n",
         )
         monkeypatch.setenv("CLAUDE_SESSION_ID", "sess-nameless")
         _set_self_record(monkeypatch, None)
@@ -269,7 +269,7 @@ class TestHandoffClaimStampsIdentity:
         assert rc == 0
         text = hp.read_text(encoding="utf-8")
         assert "claimed_by: sess-nameless" in text
-        assert "claude-klabauter-stale" not in text
+        assert "agent-klabauter-stale" not in text
         assert "claimed_by_name" not in text
 
     def test_a_raising_lookup_leaves_an_existing_name_untouched(self, tmp_path, monkeypatch):
@@ -282,7 +282,7 @@ class TestHandoffClaimStampsIdentity:
         repo = tmp_path / "repo"
         _init_repo(repo)
         hp = _seed_handoff(
-            repo, "h6b.md", extra="claimed_by_name: claude-klabauter-real\n",
+            repo, "h6b.md", extra="claimed_by_name: agent-klabauter-real\n",
         )
         monkeypatch.setenv("CLAUDE_SESSION_ID", "sess-registry-down")
         _set_self_record(monkeypatch, None)
@@ -302,7 +302,7 @@ class TestHandoffClaimStampsIdentity:
         # A transient registry error must leave the pre-existing name alone —
         # deleting it here would strand exactly the identity this stamp exists
         # to preserve, on nothing more than a momentary read failure.
-        assert "claimed_by_name: claude-klabauter-real" in text
+        assert "claimed_by_name: agent-klabauter-real" in text
 
     def test_foreign_ambient_record_resolves_the_claimant_by_id(self, tmp_path, monkeypatch):
         """The warm-door shape: the carried id is the caller's, the ambient record is

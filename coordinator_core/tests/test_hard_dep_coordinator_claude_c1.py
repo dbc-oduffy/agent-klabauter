@@ -1,9 +1,9 @@
 """Regression pin for AC1 — coordinator-claude flipped soft -> hard.
 
-PM ruling 2026-08-03, verbatim: "klabauter-claude-klabauter is useless without
+PM ruling 2026-08-03, verbatim: "klabauter-agent-klabauter is useless without
 DoE/coordinator-claude to wire into, it's a 100% hard dep for us." No DR
 ever ratified `soft` — it traced only to the prose of
-docs/plans/2026-07-04-claude-klabauter-install-and-doctor-system.md, which authored
+docs/plans/2026-07-04-agent-klabauter-install-and-doctor-system.md, which authored
 docs/install/agent-install-manifest.json. This chunk SETTLES that open
 question rather than reversing a ratified one.
 
@@ -17,7 +17,7 @@ implementation:
       test on the CODE (90/93), never merely non-zero, per the contract:
       a test accepting any failure would pass on an unrelated crash.
   (c) scripts/setup.py's own dep-check (`check_coordinator_claude_dep`) and
-      registration guard (`register_claude_klabauter_root`) — these implement the
+      registration guard (`register_agent_klabauter_root`) — these implement the
       soft path independently of the walker and needed an actual code
       change (not just a severity-field flip); tested here at the function
       level per this repo's existing scripts/test_setup.py convention
@@ -39,7 +39,7 @@ Spec backlink: pln-install-chain-install-md-for-m-c6fd94
   chunk C1 (AC1)
 
 Negative-spec: does not touch example-retrieval-repo's or example-game-repo's severity for
-their own claude-klabauter dep declarations — different repos, different owners.
+their own agent-klabauter dep declarations — different repos, different owners.
 """
 
 from __future__ import annotations
@@ -80,7 +80,7 @@ def _load_scripts_setup_module():
 def _drop_settings_home_override(monkeypatch):
     """Neutralise ``COORDINATOR_SETTINGS_HOME`` for every test in this module.
 
-    Both the dep probe and ``register_claude_klabauter_root`` resolve through
+    Both the dep probe and ``register_agent_klabauter_root`` resolve through
     settings-home: the dep ladder's content-root pointer rung and the engine-build
     provisioning path (which this file asserts against as
     ``$USERPROFILE/.coordinator-claude-settings/engine-build/...``, i.e. the
@@ -121,12 +121,12 @@ def _ladder_manifest(tmp_path: Path) -> tuple[Path, Path]:
     """A synthetic manifest declaring coordinator-claude as a hard dep with
     the SAME configurable_locations shape the real manifest carries — the
     ladder `dep_probe` must consult: --coordinator-root flag ->
-    COORDINATOR_CLAUDE_ROOT env -> ../coordinator-claude sibling default."""
+    COORDINATOR_CLAUDE_ROOT env -> ../agent-coordinator sibling default."""
     coord_dep = {
         "id": "coordinator-claude",
         "severity": "hard",
-        "sibling_dir_name": "coordinator-claude",
-        "upstream_url": "https://github.com/dbc-oduffy/coordinator-claude",
+        "sibling_dir_name": "agent-coordinator",
+        "upstream_url": "https://github.com/dbc-oduffy/agent-coordinator",
         "functional_probe": {
             "kind": "file_exists_any",
             "paths": [".claude-plugin/plugin.json", "coordinator/.claude-plugin/plugin.json"],
@@ -138,7 +138,7 @@ def _ladder_manifest(tmp_path: Path) -> tuple[Path, Path]:
             {
                 "name": "coordinator_root",
                 "dependency_id": "coordinator-claude",
-                "default": "../coordinator-claude",
+                "default": "../agent-coordinator",
                 "override": {
                     "flag": "--coordinator-root",
                     "env": "COORDINATOR_CLAUDE_ROOT",
@@ -146,7 +146,7 @@ def _ladder_manifest(tmp_path: Path) -> tuple[Path, Path]:
             }
         ],
     }
-    repo_root = tmp_path / "claude-klabauter-repo"
+    repo_root = tmp_path / "agent-klabauter-repo"
     manifest_dir = repo_root / "docs" / "install"
     manifest_dir.mkdir(parents=True)
     manifest_path = manifest_dir / "agent-install-manifest.json"
@@ -174,7 +174,7 @@ def test_walker_consent_gate_hard_dep_broken_exits_90(tmp_path, monkeypatch):
     monkeypatch.delenv("COORDINATOR_CLAUDE_ROOT", raising=False)
     monkeypatch.setattr(sys, "argv", ["prog"])
     repo_root, manifest_path = _ladder_manifest(tmp_path)
-    (repo_root.parent / "coordinator-claude").mkdir(parents=True)
+    (repo_root.parent / "agent-coordinator").mkdir(parents=True)
     # sibling dir exists but neither functional-probe file is present.
     with pytest.raises(scw._SetupError) as exc_info:
         scw.consent_gate(False, False, True, manifest_path, repo_root, tmp_path)
@@ -206,7 +206,7 @@ def test_walker_consent_gate_ladder_env_override_no_sibling_passes(tmp_path, mon
     (override_root / ".claude-plugin" / "plugin.json").write_text("{}")
     monkeypatch.setenv("COORDINATOR_CLAUDE_ROOT", str(override_root))
     monkeypatch.setattr(sys, "argv", ["prog"])
-    assert not (repo_root.parent / "coordinator-claude").is_dir()
+    assert not (repo_root.parent / "agent-coordinator").is_dir()
 
     scw.consent_gate(False, False, True, manifest_path, repo_root, tmp_path)  # must not raise
     assert scw.dep_probe("coordinator-claude", manifest_path, repo_root) == "present"
@@ -220,7 +220,7 @@ def test_walker_consent_gate_ladder_flag_override_no_sibling_passes(tmp_path, mo
     (override_root / "coordinator" / ".claude-plugin" / "plugin.json").write_text("{}")
     monkeypatch.delenv("COORDINATOR_CLAUDE_ROOT", raising=False)
     monkeypatch.setattr(sys, "argv", ["prog", "--coordinator-root", str(override_root)])
-    assert not (repo_root.parent / "coordinator-claude").is_dir()
+    assert not (repo_root.parent / "agent-coordinator").is_dir()
 
     scw.consent_gate(False, False, True, manifest_path, repo_root, tmp_path)  # must not raise
     assert scw.dep_probe("coordinator-claude", manifest_path, repo_root) == "present"
@@ -250,7 +250,7 @@ def test_walker_dep_probe_no_configurable_location_falls_back_to_sibling(tmp_pat
             }
         ],
     }
-    repo_root = tmp_path / "claude-klabauter-repo2"
+    repo_root = tmp_path / "agent-klabauter-repo2"
     manifest_dir = repo_root / "docs" / "install"
     manifest_dir.mkdir(parents=True)
     manifest_path = manifest_dir / "agent-install-manifest.json"
@@ -263,7 +263,7 @@ def test_walker_dep_probe_no_configurable_location_falls_back_to_sibling(tmp_pat
 
 # ---------------------------------------------------------------------------
 # (c) scripts/setup.py's OWN enforcement — check_coordinator_claude_dep
-# (dep-check) and register_claude_klabauter_root (registration guard). Function-level,
+# (dep-check) and register_agent_klabauter_root (registration guard). Function-level,
 # per this repo's existing scripts/test_setup.py convention: the
 # missing-dep branches exercised here return/exit BEFORE any subprocess
 # call, so no pip/network/machine-local touch happens.
@@ -275,7 +275,7 @@ def test_setup_py_check_coordinator_claude_dep_missing_exits_90(setup_mod, tmp_p
     never fatal) before this chunk. Now fails loud with the SAME contract
     code (90) the walker's consent_gate raises for the identical condition."""
     monkeypatch.delenv("COORDINATOR_CLAUDE_ROOT", raising=False)
-    repo_root = tmp_path / "claude-klabauter"
+    repo_root = tmp_path / "agent-klabauter"
     repo_root.mkdir()
     args = setup_mod.Args()
     with pytest.raises(SystemExit) as exc_info:
@@ -286,9 +286,9 @@ def test_setup_py_check_coordinator_claude_dep_missing_exits_90(setup_mod, tmp_p
 
 def test_setup_py_check_coordinator_claude_dep_present_passes(setup_mod, tmp_path, monkeypatch):
     monkeypatch.delenv("COORDINATOR_CLAUDE_ROOT", raising=False)
-    repo_root = tmp_path / "claude-klabauter"
+    repo_root = tmp_path / "agent-klabauter"
     repo_root.mkdir()
-    coord = tmp_path / "coordinator-claude"
+    coord = tmp_path / "agent-coordinator"
     (coord / ".claude-plugin").mkdir(parents=True)
     (coord / ".claude-plugin" / "plugin.json").write_text("{}")
     # plugin.json ALONE stopped being sufficient at 336aad969 -- a publish mirror
@@ -303,47 +303,47 @@ def test_setup_py_check_coordinator_claude_dep_case3_env_only_passes(setup_mod, 
     """Case 3, scripts/setup.py side: this entrypoint already honoured the
     ladder via _resolve_coordinator_claude_root before this chunk — pinned
     here so the two entrypoints stay symmetric."""
-    repo_root = tmp_path / "claude-klabauter"
+    repo_root = tmp_path / "agent-klabauter"
     repo_root.mkdir()
     override_root = tmp_path / "elsewhere-coord"
     (override_root / ".claude-plugin").mkdir(parents=True)
     (override_root / ".claude-plugin" / "plugin.json").write_text("{}")
     (override_root / "commands").mkdir()  # see 336aad969 note above
     monkeypatch.setenv("COORDINATOR_CLAUDE_ROOT", str(override_root))
-    assert not (tmp_path / "coordinator-claude").is_dir()
+    assert not (tmp_path / "agent-coordinator").is_dir()
     args = setup_mod.Args()
     setup_mod.check_coordinator_claude_dep(repo_root, args)  # must not raise
 
 
-def _claude_klabauter_repo_root(tmp_path: Path, name: str = "claude-klabauter") -> Path:
-    """A repo_root that `resolve_repo_identity` resolves to "claude-klabauter"
+def _agent_klabauter_repo_root(tmp_path: Path, name: str = "agent-klabauter") -> Path:
+    """A repo_root that `resolve_repo_identity` resolves to "agent-klabauter"
     -- `5080edc48` ("installer: the same setup.py installs two repos, so it
     must know which one") added that identity gate in front of
-    `register_claude_klabauter_root` after these tests were written for a
-    single-identity `register_claude_klabauter_root`; without the manifest marker,
+    `register_agent_klabauter_root` after these tests were written for a
+    single-identity `register_agent_klabauter_root`; without the manifest marker,
     identity is unresolved and the function now exits 95 before reaching the
-    behavior under test. Every register_claude_klabauter_root test here exercises the
-    claude-klabauter branch, never klabauter's."""
+    behavior under test. Every register_agent_klabauter_root test here exercises the
+    agent-klabauter branch, never klabauter's."""
     repo_root = tmp_path / name
     manifest_dir = repo_root / "docs" / "install"
     manifest_dir.mkdir(parents=True)
     (manifest_dir / "agent-install-manifest.json").write_text(
-        json.dumps({"repo_id": "claude-klabauter"})
+        json.dumps({"repo_id": "agent-klabauter"})
     )
     return repo_root
 
 
-def test_setup_py_register_claude_klabauter_root_missing_coord_no_override_exits_90(setup_mod, tmp_path, monkeypatch):
+def test_setup_py_register_agent_klabauter_root_missing_coord_no_override_exits_90(setup_mod, tmp_path, monkeypatch):
     """The registration guard's soft-dep "skip with advisory, exit 0" branch
     is now wrong when the override pair was NOT supplied — fail loud (90)."""
     monkeypatch.delenv("COORDINATOR_CLAUDE_ROOT", raising=False)
     monkeypatch.setattr(
         "coordinator_core.install._shared.resolve_machine_local_cli", lambda plugin_root: None
     )
-    repo_root = _claude_klabauter_repo_root(tmp_path)
+    repo_root = _agent_klabauter_repo_root(tmp_path)
     args = setup_mod.Args()
     with pytest.raises(SystemExit) as exc_info:
-        setup_mod.register_claude_klabauter_root(repo_root, "git-root auto-discovery", repo_root, args)
+        setup_mod.register_agent_klabauter_root(repo_root, "git-root auto-discovery", repo_root, args)
     assert exc_info.value.code == setup_mod.EXIT_HARD_DEP_MISSING
 
 
@@ -396,41 +396,41 @@ class TestUpstreamUrlSiblingFallback:
         from coordinator_core.ops.setup_chain_walker import dep_probe
 
         repo_root, manifest_path = self._manifest(
-            tmp_path, "claude-klabauter", "https://github.com/dbc-oduffy/claude-klabauter"
+            tmp_path, "agent-klabauter", "https://github.com/dbc-oduffy/agent-klabauter"
         )
-        (tmp_path / "claude-klabauter").mkdir()
+        (tmp_path / "agent-klabauter").mkdir()
         assert dep_probe("the-engine", manifest_path, repo_root) == "present"
 
     def test_upstream_url_basename_resolves_when_declared_name_absent(self, tmp_path):
         from coordinator_core.ops.setup_chain_walker import dep_probe
 
         repo_root, manifest_path = self._manifest(
-            tmp_path, "claude-klabauter", "https://github.com/dbc-oduffy/claude-klabauter"
+            tmp_path, "agent-klabauter", "https://github.com/dbc-oduffy/agent-klabauter"
         )
-        (tmp_path / "claude-klabauter").mkdir()
+        (tmp_path / "agent-klabauter").mkdir()
         assert dep_probe("the-engine", manifest_path, repo_root) == "present"
 
     def test_dot_git_suffix_is_stripped(self, tmp_path):
         from coordinator_core.ops.setup_chain_walker import dep_probe
 
         repo_root, manifest_path = self._manifest(
-            tmp_path, "claude-klabauter", "https://github.com/dbc-oduffy/claude-klabauter.git"
+            tmp_path, "agent-klabauter", "https://github.com/dbc-oduffy/agent-klabauter.git"
         )
-        (tmp_path / "claude-klabauter").mkdir()
+        (tmp_path / "agent-klabauter").mkdir()
         assert dep_probe("the-engine", manifest_path, repo_root) == "present"
 
     def test_still_missing_when_neither_name_is_on_disk(self, tmp_path):
         from coordinator_core.ops.setup_chain_walker import dep_probe
 
         repo_root, manifest_path = self._manifest(
-            tmp_path, "claude-klabauter", "https://github.com/dbc-oduffy/claude-klabauter"
+            tmp_path, "agent-klabauter", "https://github.com/dbc-oduffy/agent-klabauter"
         )
         assert dep_probe("the-engine", manifest_path, repo_root) == "missing"
 
     def test_no_upstream_url_falls_back_to_prior_behaviour(self, tmp_path):
         from coordinator_core.ops.setup_chain_walker import dep_probe
 
-        repo_root, manifest_path = self._manifest(tmp_path, "claude-klabauter", "")
+        repo_root, manifest_path = self._manifest(tmp_path, "agent-klabauter", "")
         assert dep_probe("the-engine", manifest_path, repo_root) == "missing"
-        (tmp_path / "claude-klabauter").mkdir()
+        (tmp_path / "agent-klabauter").mkdir()
         assert dep_probe("the-engine", manifest_path, repo_root) == "present"

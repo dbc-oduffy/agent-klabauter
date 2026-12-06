@@ -3,7 +3,7 @@
 Charge = RUN_FIXED + ceil(rows / batch_size) * BATCH + ceil(rows * ROW_CENTI / 100). Triage, the
 batched verify-routing kinds (route, retire, hand-back), close and adjudicate run once per batch;
 fix, its verify-agent and the review wave run per row that needs a code fix.
-Calibrated on claude-klabauter 20261114T173532Z (batch 40, verify-routing batched, b2ed825d22): 10 rows,
+Calibrated on agent-klabauter 20261114T173532Z (batch 40, verify-routing batched, b2ed825d22): 10 rows,
 17 calls = run 2 (commit, ledger-sweep) + batch 6 (triage 1, verify-routing 4, close 1; adjudicate
 reserved, +1) + row 9 (fix 3, verify-agent 2, review 4), 795k subagent tokens, 9 rows landed.
 The unbatched receipts (20261114T165441Z: 23 verify calls for 10 rows) predate b2ed825d22.
@@ -23,7 +23,7 @@ ROW_TOTAL_TOKENS = ceil(107,967 x 3 / 2) = 161,951: the measured row with a 50% 
 row, and it still covers 107,967. A 1,000,000-token budget admits 1,000,000 // 161,951 = 6 rows.
 The measured row is record-only (no fix leg); a row that edits product files adds a fix leg and costs
 more than this charge, which no post-a722ba receipt yet bounds.
-The older receipts (claude-klabauter 20261116T191317Z: 251,424 over 2 rows; DoE 783,824 over 3) predate
+The older receipts (agent-klabauter 20261116T191317Z: 251,424 over 2 rows; DoE 783,824 over 3) predate
 a722ba and no longer bound the row cost.
 """
 

@@ -108,7 +108,7 @@ def _make_git_repo(root: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "tracker-projection-test@claude-klabauter.test")
+    _git("config", "user.email", "tracker-projection-test@agent-klabauter.test")
     _git("config", "user.name", "Tracker Projection Test")
     _git("config", "commit.gpgsign", "false")
     keeper = root / ".gitkeep"

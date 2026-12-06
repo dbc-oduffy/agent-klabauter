@@ -8,10 +8,33 @@ import time
 import pytest
 
 from coordinator_core.ops.dispatch_emit import rag_use
+from coordinator_core.ops.dispatch_emit import headless_transcript
 from coordinator_core.ops.dispatch_emit import stage_rag_gate_op as gate
 
 SESSION = "sess-stage"
 RUN_ID = "ask-20261124T145236-b8a33e"
+
+
+def test_headless_stage_preserves_unknown_workers_and_judges_known_zero(env, monkeypatch):
+    rows = (
+        dict(agent_id="1", label="scout-read", agent_type="coordinator:scout", rag_calls=2),
+        dict(agent_id="2", label="scout-missing", agent_type="coordinator:scout", rag_calls=None,
+             reason="missing transcript"),
+        dict(agent_id="3", label="scout-zero", agent_type="coordinator:scout", rag_calls=0),
+        dict(agent_id="4", label="relay", agent_type="coordinator:op-relay", rag_calls=5),
+    )
+    monkeypatch.setattr(headless_transcript, "read_headless_evidence", lambda root, run_id, **kw:
+                        headless_transcript.HeadlessEvidence("fire", "codex", rows))
+    out = env(labels=["scout-read", "scout-missing"])
+    assert out["verdict"] == rag_use.TRANSCRIPT_UNREADABLE
+    assert out["rag_calls"] is None and out["rag_calls_partial"] == 2
+    assert "halted_by" not in out
+    assert out["per_worker"][1]["reason"] == "missing transcript"
+    out = env(session_id="missing")
+    assert out["verdict"] == rag_use.RAG_NOT_USED
+    assert out["halted_by"]["agents"] == [dict(agent_id="3", label="scout-zero",
+                                              agent_type="coordinator:scout", rag_calls=0)]
+    assert [r["label"] for r in out["per_worker"]] == ["scout-read", "scout-zero", "scout-missing"]
 
 
 def _tool_use(msg_id, name):
@@ -80,7 +103,7 @@ def test_gated_agent_with_zero_calls_halts_even_when_a_peer_used_rag(env):
     out = env()
     assert out["verdict"] == rag_use.RAG_NOT_USED and out["rag_calls"] == 1
     assert out["tier"] == "rag" and out["roles_source"] == "file"
-    assert out["halted_by"]["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED
+    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
     assert [a["agent_id"] for a in out["halted_by"]["agents"]] == ["a1"]
     assert out["halted_by"]["agents"][0]["rag_calls"] == 0
     rows = {w["label"]: w for w in out["per_worker"]}
@@ -96,12 +119,21 @@ def test_every_gated_agent_calling_is_ok_and_does_not_halt(env):
     assert {w["label"]: w["rag_calls"] for w in out["per_worker"]} == {"scout-A": 1, "scout-B": 4}
 
 
+def test_claude_stage_success_serialization(env):
+    env.add("a1", "scout-A", 1)
+    assert json.dumps(env(), separators=(",", ":")) == (
+        '{"verdict":"ok","rag_calls":1,"per_worker":[{"label":"scout-A","agent_id":"a1",'
+        '"agent_type":"coordinator:scout","gated":true,"rag_calls":1,"rag_failed":0,"rag_errors":0,'
+        '"grep_calls":0,"verdict":"pass"}],"roles_source":"file","tier":"rag"}'
+    )
+
+
 def test_backpressured_calls_count_as_attempts_and_record_search_degraded(env):
     env.add("a1", "scout-A", 2, error_text="backpressure: call_deadline, all lanes cut")
     out = env()
     assert out["rag_calls"] == 2 and out["verdict"] == rag_use.DEGRADED
     assert out[rag_use.SEARCH_DEGRADED_KEY] is True
-    assert not (out.get("halted_by") or {}).get("halted") == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED
+    assert not (out.get("halted_by") or {}).get("halted") == rag_use.HALT_PROJECT_RAG_UNUSED
     assert out["per_worker"][0]["rag_calls"] == 2 and out["per_worker"][0]["verdict"] == "pass"
 
 
@@ -151,14 +183,14 @@ def test_unserved_repo_still_arms_tier_rag(env):
     env.state["serving"] = False
     out = env()
     assert out["verdict"] == rag_use.RAG_NOT_USED
-    assert out["halted_by"]["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED
+    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
 
 
 def test_tier_ue_unserved_halts_not_serving(env):
     env.add("a1", "scout-A", 3)
     env.state.update(tier="ue", serving=False)
     out = env()
-    assert out["tier"] == "ue" and out["halted_by"]["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_NOT_SERVING
+    assert out["tier"] == "ue" and out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_NOT_SERVING
 
 
 def test_tier_ue_serving_boundary_both_sides(env):
@@ -171,17 +203,17 @@ def test_tier_ue_low_cadence_halts_and_tier_rag_does_not(env):
     env.add("a1", "scout-A", 1, tools=["mcp__project-rag__project_symbol"] + ["Read"] * 6)
     env.state["tier"] = "ue"
     out = env()
-    assert out["halted_by"]["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_CADENCE
+    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_CADENCE
     assert out["halted_by"]["agents"][0]["agent_id"] == "a1"
     env.state["tier"] = "rag"
     assert "halted_by" not in env()
 
 
 def test_missing_roles_file_gates_by_fallback_and_reports_it(env):
-    env.add("a1", "scout-A", 0)
+    env.add("a1", "scout-A", 0, agent_type="coordinator:research-scout")
     out = env(plugin_root=str(env.tmp / "no-such-plugin"))
     assert out["roles_source"] == "fallback" and out["roles_reason"]
-    assert out["halted_by"]["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_UNUSED
+    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
 
 
 def test_stage_param_is_echoed(env):

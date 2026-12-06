@@ -12,7 +12,7 @@ caller-supplied snapshots, keyed on competitor name (the durable `competitor_uid
 post-freeze refinement, not this leg's scope).
 
 Time axis (Item 28, wire shape per
-state/cross-repo/archive/2026-09-24-example-market-data-repo-em-x-observed-window-reply-klabauter-claude-klabauter.md):
+state/cross-repo/archive/2026-09-24-example-market-data-repo-em-x-observed-window-reply-klabauter-agent-klabauter.md):
 a competitor entry may carry an `observed_window` — a `{"from": ISO-8601, "to": ISO-8601}` pair
 (sibling `observed_window_basis` is accepted on the wire but not read here; it does not affect
 ordering). Entries WITH an `observed_window` order ascending by its `from` timestamp, ahead of
@@ -44,7 +44,7 @@ superseded-by|supersedes) — that enum is human-curated only per the frozen sch
 generator only ever contributes name/note/provenance. Never emits provenance "curated" or
 "asserted". Never mutates state; this module performs no I/O.
 
-Spec backlink: pln-claude-klabauter-generation-leg-machine--127c81 § C1 (stub) / § C3 (derivation)
+Spec backlink: pln-agent-klabauter-generation-leg-machine--127c81 § C1 (stub) / § C3 (derivation)
 """
 
 from __future__ import annotations

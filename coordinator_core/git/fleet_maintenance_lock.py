@@ -1,6 +1,6 @@
 """coordinator_core.git.fleet_maintenance_lock -- the one box-wide lock over every pack-deleting path.
 
-Purpose: `object_store_lock` is keyed per repo, so two engines (claude-klabauter and the klabauter twin) and
+Purpose: `object_store_lock` is keyed per repo, so two engines (agent-klabauter and the klabauter twin) and
 every repo's maintenance can still overlap across repos. Every path that deletes a pack file or
 launches a repack, gc or maintenance holds `hold(wait_s=0, ...)` here, so at most one engine
 process on the box is mutating any object store at a time.

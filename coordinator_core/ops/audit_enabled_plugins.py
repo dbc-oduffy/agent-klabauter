@@ -25,7 +25,7 @@ def _is_justified(plugin: str, project_type: str, stack_tags: str) -> bool:
 
     if plugin in _UNIVERSAL_PLUGINS:
         return True
-    if plugin in {"game-dev", "example-game-repo", "example-game-repo-control", "example-game-repo-docs"}:
+    if plugin in {"game-dev", "example-game-repo", "holodeck-control", "example-game-repo-docs"}:
         return (
             _tag_present(tags_padded, "unreal-engine")
             or _tag_present(tags_padded, "game")

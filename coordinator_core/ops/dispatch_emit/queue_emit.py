@@ -359,6 +359,8 @@ def emit_queue_script(
             manifest, loaded_profile, resolved_knobs, repo_root, Path(guarded_run_dir).name, total_survivors
         )
 
+    from coordinator_core.ops.dispatch_emit.ue_mandatory_belt import with_rag_mandate
+
     script = compose_grind_script(
         manifest,
         loaded_profile,
@@ -366,7 +368,7 @@ def emit_queue_script(
         run_dir=Path(os.path.relpath(guarded_run_dir, repo_root)).as_posix(),
         appetite=appetite,
         agent_type_host=agent_type_host,
-        preamble=preamble,
+        preamble=with_rag_mandate(preamble, repo_root),
         commit_trailers=commit_trailers,
         review_roster_fragment=review_roster_fragment,
         review_stage_schemas=review_stage_schemas,

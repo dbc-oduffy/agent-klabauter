@@ -23,7 +23,7 @@ CLAUDE_HOME_ENV = "CLAUDE_HOME"
 
 # C23 AC13-style bootstrap carve-out (named exception, mirrors
 # coordinator/bin/lib/cc_invoke.py's own AC13 note) -- this constant and
-# claude_klabauter_root() below are NOT routed through
+# agent_klabauter_root() below are NOT routed through
 # coordinator_core.engine_root.coordinator_engine_root_env. This module is
 # DoE-resident CLI plumbing (see module docstring) consumed by the legacy
 # State-1 CLIs (coordinator-queue-append, coordinator-lesson-promote,
@@ -31,7 +31,7 @@ CLAUDE_HOME_ENV = "CLAUDE_HOME"
 # scripts that must keep working in an environment where `coordinator_core`
 # is not yet pip-installed and is not necessarily on `sys.path` (the
 # published-mirror/State-1-fallback case DR-210 requires stays live
-# indefinitely). `claude_klabauter_root()` IS the primitive those callers use to find
+# indefinitely). `agent_klabauter_root()` IS the primitive those callers use to find
 # where `coordinator_core` even lives; importing the accessor here would be
 # the same chicken-and-egg `cc_invoke.py`'s own AC13 rung exists to avoid.
 # The retired engine-root env name has no rung here: C14 item 4 was
@@ -258,25 +258,25 @@ def machine_local_repos_keys() -> list[str]:
     return [k for k in all_keys if k.startswith("repos.")]
 
 
-def claude_klabauter_root() -> str | None:
-    """Resolve the claude-klabauter repo root, mirroring coordinator-claude-klabauter-root.sh (AC1).
+def agent_klabauter_root() -> str | None:
+    """Resolve the agent-klabauter repo root, mirroring coordinator-agent-klabauter-root.sh (AC1).
 
     Resolution chain:
       1. COORDINATOR_ENGINE_ROOT env var — if non-empty, trusted as-is (§4b
          idempotency gate).
-      2. machine-local get repos.claude_klabauter — delegates to the §4c discovery ladder.
+      2. machine-local get repos.agent_klabauter — delegates to the §4c discovery ladder.
       3. Returns None when unresolvable — callers degrade gracefully (AC13).
 
     Negative-spec: never raises; returns None when unresolvable so callers can emit
-    WARN + skip. The low-level shell primitive coordinator-claude-klabauter-root.sh hard-errors;
+    WARN + skip. The low-level shell primitive coordinator-agent-klabauter-root.sh hard-errors;
     this is the Python caller-layer resilience wrapper.
 
-    Spec backlink: pln-stop-the-rot-claude-klabauter-state-home-placement-4cc787 § AC1 / AC13
+    Spec backlink: pln-stop-the-rot-agent-klabauter-state-home-placement-4cc787 § AC1 / AC13
     """
     override = os.environ.get(COORDINATOR_ENGINE_ROOT_ENV, "").strip()
     if override:
         return override
-    val = machine_local_get("repos.claude_klabauter")
+    val = machine_local_get("repos.agent_klabauter")
     return val if val else None
 
 
@@ -382,7 +382,7 @@ _ENGINE_STAMP_RELATIVE_PARTS = ("coordinator_core", "_engine_stamp")
 
 def _is_stamped_published_root(root: str) -> bool:
     """True if `root` carries the engine build stamp — the mark of a
-    PUBLISHED engine mirror (e.g. Claude-klabauter), never a source
+    PUBLISHED engine mirror (e.g. Agent-klabauter), never a source
     authoring checkout. A stamped root's `state/` is gitignored there
     (percolate excludes it from the publish payload), so a data write
     routed there is silently lost.
@@ -393,9 +393,9 @@ def _is_stamped_published_root(root: str) -> bool:
         return False
 
 
-def claude_klabauter_data_home() -> str | None:
-    """Resolve the claude-klabauter STATE/DATA home -- where `state/` writes belong --
-    as distinct from `claude_klabauter_root()`, the engine CODE root.
+def agent_klabauter_data_home() -> str | None:
+    """Resolve the agent-klabauter STATE/DATA home -- where `state/` writes belong --
+    as distinct from `agent_klabauter_root()`, the engine CODE root.
 
     The engine-root env override names where engine code runs from, which is
     the published mirror on a standard install; that mirror's `state/` is
@@ -405,7 +405,7 @@ def claude_klabauter_data_home() -> str | None:
 
       1. COORDINATOR_ENGINE_ROOT, unless it carries the engine
          build stamp (a published mirror).
-      2. `machine-local get repos.claude_klabauter`, likewise never a mirror.
+      2. `machine-local get repos.agent_klabauter`, likewise never a mirror.
       3. None -- callers degrade gracefully (WARN + skip).
 
     Never raises; no subprocess spawn beyond `machine_local_get`'s own.
@@ -413,7 +413,7 @@ def claude_klabauter_data_home() -> str | None:
     override = os.environ.get(COORDINATOR_ENGINE_ROOT_ENV, "").strip()
     if override and not _is_stamped_published_root(override):
         return override
-    val = machine_local_get("repos.claude_klabauter")
+    val = machine_local_get("repos.agent_klabauter")
     if val and not _is_stamped_published_root(val):
         return val
     return None
@@ -422,10 +422,10 @@ def claude_klabauter_data_home() -> str | None:
 # Dual-read window for the engine-root rename (docs/plans/2026-08-20-an-engine-
 # root-is-not-named-for-the-repo.md), same class as cc_invoke's alias and found
 # by the same mechanism. The PUBLISHED engine and its CLIs are transformed on the
-# way out -- every `claude-klabauter` identifier becomes `claude_klabauter` -- but a
+# way out -- every `agent-klabauter` identifier becomes `agent_klabauter` -- but a
 # published CLI still imports THIS module from the live tree, which is not
-# transformed. So it asks for `claude_klabauter_root` and finds only `claude_klabauter_root`, and dies on
+# transformed. So it asks for `agent_klabauter_root` and finds only `agent_klabauter_root`, and dies on
 # ImportError in whatever ceremony happens to call it rather than in any test.
 # In the mirror this line transforms into a self-assignment: a harmless no-op.
 # Remove it only once no published CLI references the old spelling.
-claude_klabauter_root = claude_klabauter_root
+agent_klabauter_root = agent_klabauter_root

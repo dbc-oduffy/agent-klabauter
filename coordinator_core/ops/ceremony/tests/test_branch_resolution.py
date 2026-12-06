@@ -1141,7 +1141,7 @@ def test_resolve_named_memo_dispositions_unknown_memo_refused(git_repo):
 #
 # Spec backlink: coordinator_core.ops.ceremony.wsc_disposition.resolve_env_override
 # / normalize_override_handoff, and the resulting Branch 1 override block in
-# branch_resolution._resolve_branches. Extends claude-klabauter commit
+# branch_resolution._resolve_branches. Extends agent-klabauter commit
 # 1b07cded (coordinator/bin/wsc-session-disposition.py's own resolve_disposition)
 # to this SECOND, independent disposition resolver — the two resolvers must
 # behave identically on override reach, even though this module cannot import

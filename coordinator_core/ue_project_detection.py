@@ -1,8 +1,8 @@
-"""Shared, spawn-free predicates for UE `.uproject` detection.
+"""The one answer to "is this repo an Unreal Engine project?".
 
-Invariant: all three `.uproject` probes (SessionStart hook, orientation cache
-generator, cache-sync verifier) route through here, so a skip rule never lives
-in one probe alone. Stdlib only: no subprocess, no YAML library.
+Invariant: the declaration decides (`declared_ue`); a `*.uproject` file at the repo root decides only
+when the repo declares nothing. Never a `.uplugin`, a walk below the root, or anything the
+box has installed. Every detector routes through `ue_evidence`. Stdlib only, no subprocess.
 """
 
 from __future__ import annotations
@@ -14,20 +14,9 @@ from typing import NamedTuple
 
 from coordinator_core.resolve_validation_cmd import _extract_frontmatter
 
-SKIP_SEGMENTS: frozenset[str] = frozenset({"tests", "fixtures"})
-
 UE_DECLARED_VALUES: frozenset[str] = frozenset({"unreal", "unreal-engine"})
 
 _KEY_RE = re.compile(r"^(project_type|project_subtypes)\s*:\s*(.*)$")
-
-
-def is_skipped_path(rel_path: str) -> bool:
-    """True when a directory segment of the repo-relative path is in SKIP_SEGMENTS.
-
-    The filename segment is excluded; match is whole-segment only.
-    """
-    parts = rel_path.replace("\\", "/").split("/")
-    return any(p in SKIP_SEGMENTS for p in parts[:-1])
 
 
 def _scalar(raw: str) -> str:
@@ -44,7 +33,7 @@ def _flow_items(raw: str) -> list[str]:
     return [s for s in (_scalar(p) for p in inner.split(",")) if s]
 
 
-LOCAL_MD_RELPATHS: tuple[str, ...] = (".claude/coordinator.local.md", "coordinator.local.md")
+LOCAL_MD_RELPATH = "coordinator.local.md"
 
 
 class Declaration(NamedTuple):
@@ -60,23 +49,39 @@ class Declaration(NamedTuple):
 
 
 def declared_project(root: str | os.PathLike) -> Declaration | None:
-    """The first `LOCAL_MD_RELPATHS` file under `root` carrying a declaration, else None."""
-    for rel in LOCAL_MD_RELPATHS:
-        found = _declaration_in(Path(root) / rel)
-        if found is not None:
-            return found
-    return None
+    """The declaration in `<root>/coordinator.local.md` (the only declaration file), else None."""
+    return _declaration_in(Path(root) / LOCAL_MD_RELPATH)
 
 
 def declared_ue(root: str | os.PathLike) -> bool | None:
-    """Whether `<root>/.claude/coordinator.local.md`, else `<root>/coordinator.local.md`, declares UE.
+    """Whether `<root>/coordinator.local.md` declares UE.
 
-    The first file carrying a project_type/project_subtypes declaration wins.
-    None: no file readable or none declares either key. True: project_type or a
+    None: the file is unreadable or declares neither project_type nor project_subtypes. True: project_type or a
     project_subtypes entry is `unreal` or `unreal-engine`. False: any other declaration.
     """
     found = declared_project(root)
     return None if found is None else found.ue
+
+
+def root_uprojects(root: str | os.PathLike) -> list[str]:
+    """Names of the `*.uproject` files at `root` itself, sorted; empty when unreadable."""
+    try:
+        with os.scandir(root) as it:
+            return sorted(e.name for e in it if e.name.lower().endswith(".uproject") and e.is_file())
+    except OSError:
+        return []
+
+
+def ue_evidence(root: str | os.PathLike) -> str:
+    """Root-relative file that makes `root` an Unreal repo: its declaration, else its root .uproject; "" when not one."""
+    declared = declared_project(root)
+    if declared is not None:
+        return declared.source_file.relative_to(Path(root)).as_posix() if declared.ue else ""
+    return next(iter(root_uprojects(root)), "")
+
+
+def is_ue_repo(root: str | os.PathLike) -> bool:
+    return bool(ue_evidence(root))
 
 
 def _declaration_in(path: Path) -> Declaration | None:

@@ -13,7 +13,7 @@ subprocess invoked directly by the test itself (not through the module),
 which is the actual "spawn path" ground truth these fixtures assert
 against.
 
-Fixture corpus: claude-klabauter itself (packed objects, real history),
+Fixture corpus: agent-klabauter itself (packed objects, real history),
 plus two throwaway `git init` fixtures built with real `git` in a tmp dir
 via `subprocess` — one with a detached HEAD, one with a linked worktree.
 Using real `git` to construct test fixtures is fine; it is not the hot
@@ -67,29 +67,29 @@ def _real_git(args, cwd):
 
 
 @pytest.fixture(scope="module")
-def claude_klabauter_root() -> Path:
+def agent_klabauter_root() -> Path:
     root = pa.resolve_repo_root(REPO_ROOT)
     assert root is not None
     return root
 
 
-def test_resolve_repo_root_matches_spawn(claude_klabauter_root):
+def test_resolve_repo_root_matches_spawn(agent_klabauter_root):
     real = _real_git(["rev-parse", "--show-toplevel"], REPO_ROOT)
     assert real.returncode == 0
-    assert _same_path(claude_klabauter_root, real.stdout.strip())
+    assert _same_path(agent_klabauter_root, real.stdout.strip())
 
 
-def test_current_branch_matches_spawn(claude_klabauter_root):
-    mine = pa._current_branch(claude_klabauter_root)
-    real = _real_git(["rev-parse", "--abbrev-ref", "HEAD"], claude_klabauter_root)
+def test_current_branch_matches_spawn(agent_klabauter_root):
+    mine = pa._current_branch(agent_klabauter_root)
+    real = _real_git(["rev-parse", "--abbrev-ref", "HEAD"], agent_klabauter_root)
     assert real.returncode == 0
     assert mine == real.stdout.strip()
 
 
-def test_branch_age_matches_spawn(claude_klabauter_root):
-    branch = pa._current_branch(claude_klabauter_root)
-    mine = pa._branch_age_days(claude_klabauter_root, branch)
-    real = _real_git(["log", "-1", "--format=%ct", branch], claude_klabauter_root)
+def test_branch_age_matches_spawn(agent_klabauter_root):
+    branch = pa._current_branch(agent_klabauter_root)
+    mine = pa._branch_age_days(agent_klabauter_root, branch)
+    real = _real_git(["log", "-1", "--format=%ct", branch], agent_klabauter_root)
     assert real.returncode == 0
     real_epoch = int(real.stdout.strip())
     import datetime
@@ -98,58 +98,58 @@ def test_branch_age_matches_spawn(claude_klabauter_root):
     assert mine == expected
 
 
-def test_log_oneline_path_filter_is_a_safe_superset_of_spawn(claude_klabauter_root):
+def test_log_oneline_path_filter_is_a_safe_superset_of_spawn(agent_klabauter_root):
     path = "CLAUDE.md"
-    mine = pa._git_log_oneline(claude_klabauter_root, ["--", path])
-    real = _real_git(["log", "--format=%H", "--", path], claude_klabauter_root)
+    mine = pa._git_log_oneline(agent_klabauter_root, ["--", path])
+    real = _real_git(["log", "--format=%H", "--", path], agent_klabauter_root)
     assert real.returncode == 0
     real_shas = {line.strip() for line in real.stdout.splitlines() if line.strip()}
     mine_shas = {sha for sha, _subject in mine}
     assert real_shas <= mine_shas
 
 
-def test_since_date_is_a_safe_superset_of_spawn(claude_klabauter_root):
-    mine = pa._git_log_oneline(claude_klabauter_root, ["--since=2026-07-20"])
-    real = _real_git(["log", "--since=2026-07-20 00:00:00", "--format=%H"], claude_klabauter_root)
+def test_since_date_is_a_safe_superset_of_spawn(agent_klabauter_root):
+    mine = pa._git_log_oneline(agent_klabauter_root, ["--since=2026-07-20"])
+    real = _real_git(["log", "--since=2026-07-20 00:00:00", "--format=%H"], agent_klabauter_root)
     assert real.returncode == 0
     real_shas = {line.strip() for line in real.stdout.splitlines() if line.strip()}
     mine_shas = {sha for sha, _subject in mine}
     assert real_shas <= mine_shas
 
 
-def test_cat_file_exists_matches_spawn(claude_klabauter_root):
-    head_sha = pa._resolve_revision(pa._discover_git_dirs(claude_klabauter_root)[1], "HEAD")
-    real = _real_git(["cat-file", "-e", head_sha], claude_klabauter_root)
+def test_cat_file_exists_matches_spawn(agent_klabauter_root):
+    head_sha = pa._resolve_revision(pa._discover_git_dirs(agent_klabauter_root)[1], "HEAD")
+    real = _real_git(["cat-file", "-e", head_sha], agent_klabauter_root)
     assert real.returncode == 0
-    result = pa._run_git(["cat-file", "-e", head_sha], claude_klabauter_root)
+    result = pa._run_git(["cat-file", "-e", head_sha], agent_klabauter_root)
     assert result.returncode == 0
 
-    real_miss = _real_git(["cat-file", "-e", "f" * 40], claude_klabauter_root)
+    real_miss = _real_git(["cat-file", "-e", "f" * 40], agent_klabauter_root)
     assert real_miss.returncode != 0
-    result_miss = pa._run_git(["cat-file", "-e", "f" * 40], claude_klabauter_root)
+    result_miss = pa._run_git(["cat-file", "-e", "f" * 40], agent_klabauter_root)
     assert result_miss.returncode != 0
 
 
-def test_branch_contains_matches_spawn(claude_klabauter_root):
-    head_sha = pa._resolve_revision(pa._discover_git_dirs(claude_klabauter_root)[1], "HEAD")
-    real = _real_git(["branch", "--contains", head_sha], claude_klabauter_root)
+def test_branch_contains_matches_spawn(agent_klabauter_root):
+    head_sha = pa._resolve_revision(pa._discover_git_dirs(agent_klabauter_root)[1], "HEAD")
+    real = _real_git(["branch", "--contains", head_sha], agent_klabauter_root)
     assert real.returncode == 0
     real_branches = {b.strip().lstrip("* ").strip() for b in real.stdout.splitlines() if b.strip()}
-    result = pa._run_git(["branch", "--contains", head_sha], claude_klabauter_root)
+    result = pa._run_git(["branch", "--contains", head_sha], agent_klabauter_root)
     assert result.returncode == 0
     mine_branches = {b.strip().lstrip("* ").strip() for b in result.stdout.splitlines() if b.strip()}
     assert mine_branches == real_branches
 
 
-def test_show_at_revision_matches_spawn(claude_klabauter_root):
-    real = _real_git(["show", "HEAD:CLAUDE.md"], claude_klabauter_root)
+def test_show_at_revision_matches_spawn(agent_klabauter_root):
+    real = _real_git(["show", "HEAD:CLAUDE.md"], agent_klabauter_root)
     assert real.returncode == 0
-    mine = pa._read_file_at_revision(claude_klabauter_root, "HEAD", "CLAUDE.md")
+    mine = pa._read_file_at_revision(agent_klabauter_root, "HEAD", "CLAUDE.md")
     assert mine == real.stdout
 
 
-def test_hash_object_stdin_matches_known_git_value(claude_klabauter_root):
-    assert pa._git_hash_object_stdin("hello world\n", claude_klabauter_root) == "3b18e512dba79e4c8300dd08aeb37f8e728b8dad"
+def test_hash_object_stdin_matches_known_git_value(agent_klabauter_root):
+    assert pa._git_hash_object_stdin("hello world\n", agent_klabauter_root) == "3b18e512dba79e4c8300dd08aeb37f8e728b8dad"
 
 
 # ---------------------------------------------------------------------------
@@ -290,8 +290,8 @@ def test_detached_head_fixture():
         assert _same_path(mine_toplevel, real_toplevel)
 
 
-def test_read_pack_object_at_does_not_scale_with_pack_size(claude_klabauter_root):
-    common_dir = pa._discover_git_dirs(claude_klabauter_root)[1].common_dir
+def test_read_pack_object_at_does_not_scale_with_pack_size(agent_klabauter_root):
+    common_dir = pa._discover_git_dirs(agent_klabauter_root)[1].common_dir
     packs = pa._iter_pack_files(common_dir)
     assert packs, "expected at least one real pack in this repo's .git/objects/pack/"
     idx_path, pack_path = max(packs, key=lambda pair: pair[1].stat().st_size)
@@ -339,10 +339,10 @@ def test_read_pack_object_at_does_not_scale_with_pack_size(claude_klabauter_root
     )
 
 
-def test_repeated_object_lookups_do_not_restat_the_pack_directory(claude_klabauter_root, monkeypatch):
+def test_repeated_object_lookups_do_not_restat_the_pack_directory(agent_klabauter_root, monkeypatch):
     from coordinator_core.git import git_objects as go
 
-    common_dir = pa._discover_git_dirs(claude_klabauter_root)[1].common_dir
+    common_dir = pa._discover_git_dirs(agent_klabauter_root)[1].common_dir
     packs = go._iter_pack_files(common_dir)
     assert len(packs) >= 2, "expected a multi-pack repo to make the regression observable"
 

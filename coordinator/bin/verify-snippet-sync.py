@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-verify-snippet-sync — CONSOLIDATED CLI trampoline over claude-klabauter
+verify-snippet-sync — CONSOLIDATED CLI trampoline over agent-klabauter
 coordinator_core.snippet_sync.verify, replacing the 7 retired
 `verify-<name>-sync.sh` scripts (reviewer-calibration, docs-checker-consumption,
 plan-coverage-check-consumption, prior-art-check-consumption,
@@ -19,6 +19,12 @@ Usage:
                                          paths, regardless of current on-disk state); for
                                          scan-driven snippets (meta-ask-preamble,
                                          text-only-recovery-preamble) it is the discovered set.
+
+Any mode also accepts `--consumer-root <repo>`: consumers (and the orphan /
+eligible-glob scans) resolve under <repo> instead of the plugin root, so a repo
+that consumes a snippet can be verified or `--fix`ed in place. It wins over
+COORDINATOR_CONTENT_ROOT. A missing or non-directory <repo> exits 2. `--fix`
+still never deletes orphans.
 
 <name> must be enrolled in snippets/registry.toml (`snippet-registry list-snippets`
 enumerates the valid names).
@@ -94,9 +100,9 @@ def _resolve_plugin_root() -> Path:
     root inside it, either layout (coordinator_data_root.content_root_for).
 
     This does NOT derive from this script's own __file__ location. b644d5a9
-    migrated this executable to claude-klabauter while snippets/ (and every
+    migrated this executable to agent-klabauter while snippets/ (and every
     registry-driven consumer prompt) stayed in coordinator-content-repo — self-location
-    now resolves to <claude-klabauter>/coordinator, which has no snippets/ at all. Do
+    now resolves to <agent-klabauter>/coordinator, which has no snippets/ at all. Do
     not "restore" __file__-based resolution to regain parity with the
     pre-migration layout — that parity is exactly what caused the break
     once this file moved repos.
@@ -128,6 +134,30 @@ def _resolve_plugin_root() -> Path:
     return Path(root) / "coordinator"
 
 
+def _split_consumer_root(args: "list[str]") -> "tuple[list[str], str | None, str | None]":
+    """Return (args without --consumer-root, its raw path or None, usage error or None)."""
+    rest: "list[str]" = []
+    raw: "str | None" = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--consumer-root":
+            if i + 1 >= len(args):
+                return rest, None, "--consumer-root requires a path argument"
+            raw = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--consumer-root="):
+            raw = arg.split("=", 1)[1]
+            i += 1
+            continue
+        rest.append(arg)
+        i += 1
+    if raw is not None and not raw:
+        return rest, None, "--consumer-root requires a path argument"
+    return rest, raw, None
+
+
 def main(argv: "list[str] | None" = None) -> int:
     _bootstrap_engine()
     args = (sys.argv[1:] if argv is None else argv)
@@ -138,6 +168,16 @@ def main(argv: "list[str] | None" = None) -> int:
         sys.stderr.write(__doc__ or "")
         return 2
 
+    args, consumer_root_raw, usage_error = _split_consumer_root(args)
+    if usage_error is None and consumer_root_raw is not None:
+        if not Path(consumer_root_raw).is_dir():
+            usage_error = f"--consumer-root is not a directory: {consumer_root_raw}"
+    if usage_error is None and not args:
+        usage_error = "missing <name> argument"
+    if usage_error is not None:
+        print(f"verify-snippet-sync: {usage_error}", file=sys.stderr)
+        return 2
+
     name = args[0]
     mode = args[1] if len(args) > 1 else "verify"
 
@@ -145,7 +185,7 @@ def main(argv: "list[str] | None" = None) -> int:
     from cc_invoke import require_dispatch_engine_on_path
 
     try:
-        claude_klabauter_root = require_dispatch_engine_on_path()
+        agent_klabauter_root = require_dispatch_engine_on_path()
     except RuntimeError as exc:
         print(f"verify-snippet-sync: engine-root resolution failed: {exc}", file=sys.stderr)
         return 1
@@ -175,6 +215,8 @@ def main(argv: "list[str] | None" = None) -> int:
     plugin_root = _resolve_plugin_root()
     content_root_env = os.environ.get("COORDINATOR_CONTENT_ROOT")
     content_root = Path(content_root_env) if content_root_env else None
+    if consumer_root_raw is not None:
+        content_root = Path(consumer_root_raw)
 
     outcome = run(
         name,

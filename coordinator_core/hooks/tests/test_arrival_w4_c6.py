@@ -19,7 +19,7 @@ doctrine-asset YAML through the plugin content root / content-root pointer
 rather than a `Path(__file__)`-relative walk (this module no longer sits
 three directories under a DoE-repo root), and the dynamic, sys.path-driven
 `_oss_payload` import in `_engine_sibling_record` still degrades correctly
-when only coordinator-content-repo's own tree — not claude-klabauter's — carries that module.
+when only coordinator-content-repo's own tree — not agent-klabauter's — carries that module.
 """
 
 from __future__ import annotations
@@ -43,9 +43,13 @@ def test_module_is_not_in_eager_hook_modules():
     assert "coordinator_core.hooks.oss_operative_strings" not in _EAGER_HOOK_MODULES
 
 
-def test_import_is_fast():
+def test_import_is_fast(monkeypatch):
+    import coordinator_core.hooks as hooks_pkg
+
     mod_name = "coordinator_core.hooks.oss_operative_strings"
-    sys.modules.pop(mod_name, None)
+    # invariant: restore the original module object; importers holding it (wire_literals._oss) must see later patches.
+    monkeypatch.delitem(sys.modules, mod_name, raising=False)
+    monkeypatch.delattr(hooks_pkg, "oss_operative_strings", raising=False)
     start = time.process_time()
     import coordinator_core.hooks.oss_operative_strings  # noqa: F401
 
@@ -54,17 +58,17 @@ def test_import_is_fast():
 
 
 def test_env_var_shape_is_operative():
-    assert ops.is_identifier_shape_operative("REPO_DOE_CLAUDE", sibling_names=("coordinator-content-repo",))
+    assert ops.is_identifier_shape_operative("REPO_DOE_" + "CLAUDE", sibling_names=("DoE-claude",))
 
 
 def test_dotted_registry_key_shape_is_operative():
     assert ops.is_identifier_shape_operative(
-        "plugin.mirrors.coordinator-content-repo.source_path", sibling_names=("coordinator-content-repo",)
+        "plugin.mirrors.coordinator-content-repo.source_path", sibling_names=("DoE-claude",)
     )
 
 
 def test_bare_sibling_name_is_not_shape_operative():
-    assert not ops.is_identifier_shape_operative("coordinator-content-repo", sibling_names=("coordinator-content-repo",))
+    assert not ops.is_identifier_shape_operative("DoE-claude", sibling_names=("DoE-claude",))
 
 
 def test_trailing_sentence_period_is_stripped():
@@ -74,17 +78,17 @@ def test_trailing_sentence_period_is_stripped():
 
 def test_stable_artifact_id_component_matches_sibling():
     token = "hnd-coordinator-content-repo-something-abc123"
-    assert ops.is_stable_artifact_id(token, sibling_names=("coordinator-content-repo",))
-    assert ops.is_identifier_shape_operative(token, sibling_names=("coordinator-content-repo",))
+    assert ops.is_stable_artifact_id(token, sibling_names=("DoE-claude",))
+    assert ops.is_identifier_shape_operative(token, sibling_names=("DoE-claude",))
 
 
 def test_bare_sibling_name_is_not_a_stable_artifact_id():
-    assert not ops.is_stable_artifact_id("coordinator-content-repo", sibling_names=("coordinator-content-repo",))
+    assert not ops.is_stable_artifact_id("DoE-claude", sibling_names=("DoE-claude",))
 
 
 def test_unrelated_hyphenated_word_does_not_false_positive():
     assert not ops.is_identifier_shape_operative(
-        "some-other-thing", sibling_names=("coordinator-content-repo",)
+        "some-other-thing", sibling_names=("DoE-claude",)
     )
 
 
@@ -94,17 +98,17 @@ def test_unrelated_hyphenated_word_does_not_false_positive():
 
 
 def test_pinned_unreachable_names_always_present():
-    assert "coordinator-content-repo" in ops.SIBLING_REPO_NAMES
+    assert "DoE-claude" in ops.SIBLING_REPO_NAMES
     assert "DoE" in ops.SIBLING_REPO_NAMES
-    assert ops.SIBLING_REPO_RECORD["coordinator-content-repo"]["oss_reachable"] is False
-    assert ops.SIBLING_REPO_RECORD["coordinator-content-repo"]["case_sensitive"] is True
+    assert ops.SIBLING_REPO_RECORD["DoE-claude"]["oss_reachable"] is False
+    assert ops.SIBLING_REPO_RECORD["DoE-claude"]["case_sensitive"] is True
 
 
 def test_engine_sibling_arm_fails_open_without_oss_payload(monkeypatch):
     monkeypatch.setitem(sys.modules, "_oss_payload", None)
     record = ops._sibling_repo_record()
-    assert "claude-klabauter" not in record
-    assert set(record) == {"coordinator-content-repo", "DoE"}
+    assert "agent-klabauter" not in record
+    assert set(record) == {"DoE-claude", "DoE"}
 
 
 def test_engine_sibling_arm_resolves_when_oss_payload_importable(monkeypatch):
@@ -123,7 +127,7 @@ def test_engine_sibling_arm_resolves_when_oss_payload_importable(monkeypatch):
 def test_irreducible_literals_nonempty_and_scoped():
     assert ops.IRREDUCIBLE_LITERALS
     literal, file_, line, reason = ops.IRREDUCIBLE_LITERALS[0]
-    assert literal == "claude-klabauter"
+    assert literal == "agent-klabauter"
     assert file_.endswith("_engine_root.py")
     assert isinstance(line, int) and line > 0
     assert reason

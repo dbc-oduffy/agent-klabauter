@@ -14,11 +14,13 @@
 ## 1. Nomination — `<settings-home>/state/group-em/<repo-key>.json`
 
 `<repo-key>` is `nomination.repo_key(repo_root)`. Keys: `version`, `repo_root`, `session_id`,
-`peer_name`, `nominated_at`, `nominated_by`, `note`, `entered_via`, `entry_evidence`.
+`peer_name`, `nominated_at`, `nominated_by`, `note`, `entered_via`, `entry_evidence`, `box_id`
+(additive; readers `.get` it, a missing value means this box).
 
 - `entry_evidence` is `{status, prompt_id, claimed_at}` for a typed claim, `{kind, claimed_at}` for a
   home-start; verified at read time, never at write time.
-- A claim that takes over from another session adds `displaced_holder`, `displaced_holder_live`;
+- A claim that takes over from another session adds `displaced_holder`, `displaced_holder_live`,
+  `displaced_holder_box_id` (additive);
   a positively dead incumbent also adds `replaced_holder_session_id`, `replaced_holder_name`,
   `replaced_nominated_at`, `replaced_live_reason`.
 - The record never carries a `pid`; liveness is a registry join on `session_id`.

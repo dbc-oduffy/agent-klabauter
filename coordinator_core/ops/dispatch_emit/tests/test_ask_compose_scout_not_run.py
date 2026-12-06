@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -162,10 +163,19 @@ def test_every_gate_halt_carries_a_non_empty_reason(gate, expect, sized_in_run, 
 _RERUN_CLAUSE = "run the same gate command once more and return that second reply in its place"
 
 
+def _use_position(script: str, needle: str) -> int:
+    """Where `needle` is used: a shared `_BBn` body-block declaration sorts by name, not by use, so a needle
+    inside one counts at its first reference outside the declarations."""
+    decls = re.findall(r"^const (_BB\d+) = `(.*)`;$", script, flags=re.M)
+    body = re.sub(r"^const _BB\d+ = `.*`;$", "", script, flags=re.M)
+    hits = [body.find(needle)] + [m.start() for n, text in decls if needle in text for m in re.finditer(rf"\b{n}\b", body)]
+    return min(h for h in hits if h >= 0)
+
+
 def test_the_gate_rerun_is_the_scouts_closing_act_not_a_leg_of_its_own() -> None:
     script = _compose()
     assert "gate-recover" not in script and "_regate" not in script
-    assert script.index("dispatch.ask_gate") < script.index(_RERUN_CLAUSE)
+    assert _use_position(script, "dispatch.ask_gate") < _use_position(script, _RERUN_CLAUSE)
 
 
 def test_the_rerun_is_scouted_only_when_sized_in_run() -> None:

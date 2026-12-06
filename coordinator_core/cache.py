@@ -22,7 +22,7 @@ Tri-plane DR §1 backlink:
     key on ref_sha/git-rev, not observed_at/mtime."
 
 Plan backlink (§ C3):
-    docs/plans/2026-07-03-tri-plane-boundary-claude-klabauter-side-landing-c.md § C3
+    docs/plans/2026-07-03-tri-plane-boundary-agent-klabauter-side-landing-c.md § C3
 
 Negative-spec:
     - compute_stamp reads the full file body for every call — it does NOT

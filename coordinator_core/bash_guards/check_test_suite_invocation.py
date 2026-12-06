@@ -249,7 +249,7 @@ Negative spec for the public API -- what it deliberately does NOT do:
   - It does NOT self-apply the ``position`` label as an allow/deny policy.
     ``position`` is advisory metadata describing where a match sits
     (fenced code, inline code, negated/quoted, imperative instruction, or
-    undeterminable) -- claude-klabauter classifies, the CALLING guard decides what a
+    undeterminable) -- agent-klabauter classifies, the CALLING guard decides what a
     given position means for its own allow/deny policy. A brief that quotes
     the whole deny-list under a "delete this from the agent" instruction
     must still classify every match; the caller, not this module, decides
@@ -336,7 +336,7 @@ test``/``run-script test``, and the ``pnpm``/``yarn`` equivalents) as
 unscoped regardless of trailing args; ``bun test`` keeps routing through
 ``_classify_js_runner`` because it invokes bun's own built-in runner with
 no forwarding layer to lose args across. This is NOT a new DR-088 ruling
-(no "R10") -- DR-088's Tier-T definition is unchanged, only claude-klabauter's scope
+(no "R10") -- DR-088's Tier-T definition is unchanged, only agent-klabauter's scope
 DERIVATION for this one shape changed. Same class as R9 (a run that NAMES
 narrow scope but COVERS wide scope), in its arg-forwarding variant. Spec
 backlink: cross-repo/inbox/2026-07-30-example-cockpit-repo-em-tier-u-guard-
@@ -390,7 +390,7 @@ configured ``testpaths``, zero collection required). Same class as the
 2026-07-30 pnpm and 2026-08-03 R9 corrections above (a run that NAMES narrow
 scope but COVERS wide scope), in its selection-flag variant -- NOT a new
 DR-088 ruling ("R10"); DR-088's Tier-T definition is unchanged, only
-Claude-klabauter's scope DERIVATION for this shape changed. Spec backlink:
+Agent-klabauter's scope DERIVATION for this shape changed. Spec backlink:
 cross-repo/inbox/2026-08-14-example-retrieval-repo-em-em-level-expensive-command-guard-
 question.md
 
@@ -767,6 +767,10 @@ _PYTEST_VALUE_FLAGS = frozenset({
     "--log-cli-format", "--log-cli-date-format", "--show-capture",
     "--code-highlight", "--timeout", "--reruns", "--maxprocesses",
     "--max-worker-restart", "--pythonwarnings", "--doctest-report",
+    "--cache-dir", "--lfnf", "--verbosity", "--junit-suite-name", "--log-auto-indent", "--log-disable",
+    "--pythonpath", "--ds", "--tx", "--html", "--alluredir", "--reportlog", "--randomly-seed",
+    "--cov-fail-under", "--cov-context", "--timeout-method", "--session-timeout", "--splits", "--group",
+    "--hypothesis-seed", "--hypothesis-profile", "--asyncio-mode",
 })
 
 _PYTEST_SCOPING_FLAGS = frozenset({
@@ -1515,7 +1519,7 @@ def _classify_pytest(args: Sequence[str], testpaths: Sequence[str],
     Same class as the 2026-07-30 pnpm arg-forwarding and 2026-08-03 R9
     unexpanded-glob corrections above (a run that NAMES narrow scope but
     COVERS wide scope) -- NOT a new DR-088 ruling ("R10"). DR-088's Tier-T
-    definition is unchanged; only claude-klabauter's scope DERIVATION for this one
+    definition is unchanged; only agent-klabauter's scope DERIVATION for this one
     shape (a name-pattern/selection flag alongside a testpaths-root
     positional) changed. See the dated docstring entry below for the
     incident and spec backlink.
@@ -1786,7 +1790,7 @@ def _classify_package_manager(base: str, args: Sequence[str],
     Tier T and both ran unscoped. This is the same class as DR-088's R9 --
     a run that NAMES a narrow scope but COVERS a wide one -- in its
     arg-forwarding variant; DR-088's Tier-T definition is unchanged, only
-    claude-klabauter's scope DERIVATION for this shape changed. Not a new DR-088
+    agent-klabauter's scope DERIVATION for this shape changed. Not a new DR-088
     ruling; do not read this as "R10".
 
     Negative spec: resolving ``package.json``'s ``scripts.<name>`` and
@@ -1876,8 +1880,8 @@ def _py_scoped_alternatives() -> str:
     )
 
 
-def _subagent_test_runner_offer() -> str:
-    return "  %s\n" % _remedy("subagent-suite")
+def _subagent_test_runner_offer(caller: str = "") -> str:
+    return "  %s\n" % printed_remedy("subagent-suite", caller=caller)
 
 
 def _scoped_alternatives_block(detected: str) -> str:
@@ -2337,8 +2341,22 @@ def _runner_positionals(cfg_seg: Sequence[str]) -> List[str]:
     never reaches the positional list)."""
     _, pos = _walk_pytest_args(cfg_seg[1:])
     if cfg_seg[0] == "python" and "-m" not in cfg_seg[1:] and pos:
-        return pos[1:]
+        return [p for p in pos[1:] if not _is_script_flag_value(cfg_seg, p)]
     return pos
+
+
+def _is_script_flag_value(cfg_seg: Sequence[str], token: str) -> bool:
+    """trap: a runner script's own `--flag value` (`--tier fast`) is no test target; only a bare word
+    right after an unknown long flag is read so, never a path, file, node id or existing directory
+    (`--verbose tests` keeps `tests`). Every occurrence of `token` must follow such a flag."""
+    if os.path.isdir(token):
+        return False
+    idxs = [i for i, t in enumerate(cfg_seg) if t == token]
+    if not idxs or re.fullmatch(r"[A-Za-z0-9_-]+", token) is None:
+        return False
+    return all(
+        i > 0 and cfg_seg[i - 1].startswith("--") and "=" not in cfg_seg[i - 1] for i in idxs
+    )
 
 
 def _names_only_test_files(cfg_seg: Sequence[str], inv_seg: Sequence[str]) -> bool:
@@ -2627,7 +2645,7 @@ def _deny_reason_subagent(
     _override_line = ""
     return (
         "Full-suite subagent runs are denied (concurrency). Use instead:\n"
-        + _subagent_test_runner_offer()
+        + _subagent_test_runner_offer(str((payload or {}).get("agent_type") or ""))
         + _override_line
         + "  Detected: %s\n"
         "  Command:  %s\n\n"
@@ -3294,13 +3312,13 @@ def _pytest_directory_args(segments_argv: Sequence[Sequence[str]],
       would -- narrowing the runner-facing grammar of the argument does not
       change what it is scoped to. Widening the file carve-out to its glob
       form is the consistent reading, not a new exception.
-    Hot-path cost, measured 2026-08-03 on claude-klabauter at ~4.2k files rather than
+    Hot-path cost, measured 2026-08-03 on agent-klabauter at ~4.2k files rather than
     reasoned about: the ``any()`` short-circuits on the first directory match,
     so the realistic patterns cost ~0ms (``coordinator_core/*/tests`` and
     ``**/tests`` both hit immediately). The worst case is a ``**`` pattern
     matching NOTHING -- nothing to short-circuit on, so the generator is drained
     and the whole tree is walked: ~62ms here. That is affordable for a
-    ``PreToolUse`` guard on this repo and the walk is bounded by claude-klabauter's own
+    ``PreToolUse`` guard on this repo and the walk is bounded by agent-klabauter's own
     size (the guard is inert outside it). A future reader porting this leg to a
     substantially larger tree should re-measure before assuming it still holds
     -- this note exists so that check is possible without re-deriving the cost

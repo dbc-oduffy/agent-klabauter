@@ -78,7 +78,7 @@ def test_strip_is_identity_without_agent_lines() -> None:
 
 def _closed(tmp_path, body: str = '{"closed_to_non_claude": true}') -> None:
     d = tmp_path / ".coordinator"
-    d.mkdir()
+    d.mkdir(parents=True, exist_ok=True)
     (d / "agent-admission.json").write_text(body, encoding="utf-8")
 
 
@@ -100,6 +100,22 @@ def test_advisory_open_marker_and_garbage(tmp_path: Path) -> None:
     assert ap.admission_advisory(tmp_path, p) is None
 
 
+def test_advisory_admitted_vendors(tmp_path: Path) -> None:
+    """A closed marker naming its admitted non-Claude vendors silences their advisory
+    and keeps it for every other non-Claude vendor (the fleet's named-harness set
+    commits here as first-class EMs; an unknown vendor is still surfaced)."""
+    mistral = ap.AgentProvenance("mistral", "m", "unknown", "s")
+    codex = ap.AgentProvenance("codex", "m", "unknown", "s")
+    unknown = ap.AgentProvenance("someone-new", "m", "unknown", "s")
+    _closed(tmp_path, '{"closed_to_non_claude": true, "admitted_vendors": ["codex", "mistral"]}')
+    assert ap.admission_advisory(tmp_path, mistral) is None
+    assert ap.admission_advisory(tmp_path, codex) is None
+    assert "someone-new" in ap.admission_advisory(tmp_path, unknown)
+    other = tmp_path / "other"
+    _closed(other, '{"closed_to_non_claude": true, "admitted_vendors": "codex"}')  # wrong type: ignored
+    assert "codex" in ap.admission_advisory(other, codex)
+
+
 def test_grep_pattern_selects_by_vendor() -> None:
     any_re = re.compile(ap.provenance_grep_pattern(), re.M)
     codex_re = re.compile(ap.provenance_grep_pattern("codex"), re.M)
@@ -107,6 +123,13 @@ def test_grep_pattern_selects_by_vendor() -> None:
     assert any_re.search(msg) and codex_re.search(msg)
     assert not re.compile(ap.provenance_grep_pattern("grok"), re.M).search(msg)
     assert not any_re.search("s\n\nSession-Id: x\n")
+
+
+def test_codex_sol_and_astra_attribute_frontier_and_older_sol_standard() -> None:
+    from coordinator_core.agent_pipe.model_tiers import model_tier
+    for model in ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra"):
+        assert model_tier("codex", model) == "frontier"
+    assert model_tier("codex", "gpt-6.1-sol") == "standard"
 
 
 def test_writer_waits_for_both_consumer_readiness_acks(monkeypatch: pytest.MonkeyPatch) -> None:

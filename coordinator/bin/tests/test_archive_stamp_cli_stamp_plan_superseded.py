@@ -14,7 +14,7 @@ Two halves, deliberately not one:
   - `StampPlanSupersededArgvParsingTest` — the `_import_module()` seam is
     monkeypatched (same idiom as test_archive_stamp_cli_close_handoff.py) so
     argv -> `cs_stamp_plan_superseded(...)` call-shape translation is asserted
-    without a real claude-klabauter checkout / resolvable engine root.
+    without a real agent-klabauter checkout / resolvable engine root.
   - `StampPlanSupersededEngineBehaviorTest` — calls
     `coordinator_core.archive_stamp.cs_stamp_plan_superseded` directly
     (imported straight off this checkout, bypassing the CLI's
@@ -68,7 +68,7 @@ _cli = _load_cli_module()
 class _RecordingStampPlanSupersededMod:
     """Stand-in for coordinator_core.archive_stamp — records the exact
     args cs_stamp_plan_superseded was called with, so each test can assert
-    the argv -> call-shape translation without a real claude-klabauter checkout."""
+    the argv -> call-shape translation without a real agent-klabauter checkout."""
 
     def __init__(self, rc: int = 0):
         self.calls: list[dict] = []

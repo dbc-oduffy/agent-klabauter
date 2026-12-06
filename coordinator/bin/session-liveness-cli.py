@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# session-liveness-cli — CLI trampoline over claude-klabauter
+# session-liveness-cli — CLI trampoline over agent-klabauter
 # coordinator_core.session.liveness (the two-layer session/claim liveness
 # module: is_session_live / session_live / claim_holder_live /
 # claim_held_by_me / active_sessions / live_session_ids). Direct-import
@@ -48,7 +48,7 @@
 # session-claim-cli's convention). The two print-returning subcommands
 # (active-sessions, live-session-ids) always exit 0 on success. A missing/
 # unresolvable engine root or an ImportError (this trampoline's own transport
-# failure) exits 3 (_TRANSPORT_FAIL — "the claude-klabauter engine could not be reached,"
+# failure) exits 3 (_TRANSPORT_FAIL — "the agent-klabauter engine could not be reached,"
 # never silently degraded to 0/1). A usage error (missing/unknown subcommand,
 # wrong arity) exits 2.
 #
@@ -77,7 +77,7 @@ def _import_module():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     import coordinator_core.session.liveness as _mod
 
     return _mod
@@ -249,7 +249,7 @@ def main(argv: list[str]) -> int:
     try:
         mod = _import_module()
     except RuntimeError as exc:
-        print(f"session-liveness-cli: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"session-liveness-cli: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return _TRANSPORT_FAIL
     except ImportError as exc:
         print(f"session-liveness-cli: coordinator_core.session.liveness not importable: {exc}", file=sys.stderr)

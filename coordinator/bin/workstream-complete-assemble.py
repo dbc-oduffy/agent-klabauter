@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# workstream-complete-assemble — CLI trampoline over claude-klabauter
+# workstream-complete-assemble — CLI trampoline over agent-klabauter
 # coordinator_core.workstream_complete (the computed-skill assembler for
 # `/workstream-complete`'s ceremony spine). Direct-import variant (template-
 # variant #1, mirrors coordinator/bin/pickup-assemble): a plain in-process

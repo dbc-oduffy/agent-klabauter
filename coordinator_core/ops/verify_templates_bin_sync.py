@@ -65,7 +65,7 @@ Negative-spec:
       from the bash oracle: `${CLAUDE_HOME:-$HOME}/.claude` — i.e. the
       CLAUDE_HOME env var (when set) is treated as a *$HOME-substitute*,
       NOT a *.claude-substitute*; `/.claude` is unconditionally appended.
-      This is the OPPOSITE convention from some other claude-klabauter ops modules
+      This is the OPPOSITE convention from some other agent-klabauter ops modules
       (e.g. check_arch_audit_staleness._claude_home(), which treats an
       override as a full .claude-substitute with no suffix) — do not
       "fix" this to match that other convention. This convention now

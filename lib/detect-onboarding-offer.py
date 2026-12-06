@@ -1,5 +1,5 @@
 from __future__ import annotations
-# lib/detect-onboarding-offer.py — CLI trampoline over claude-klabauter
+# lib/detect-onboarding-offer.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.detect_onboarding_offer.
 #
 # Session-preflight onboarding currency detector: detects whether the cwd repo
@@ -28,7 +28,7 @@ from __future__ import annotations
 # Callers MUST NOT infer meaning from exit code — check stdout content.
 #
 # Exit codes: 0 — always. This is a best-effort/advisory probe (never blocks a
-# caller) — mirrors coordinator-auto-push's posture. A claude-klabauter-link failure
+# caller) — mirrors coordinator-auto-push's posture. A agent-klabauter-link failure
 # (engine root unresolvable / module not importable) is a loud stderr note, not
 # a nonzero exit or a swallowed failure — same transport-failure-degrades-to-0
 # posture as coordinator-auto-push / handoff-gate-aging (best-effort class per
@@ -43,7 +43,7 @@ from __future__ import annotations
 #   caller (commands/workday-start.md, bin/tests/test-detect-onboarding-offer.sh)
 #   — both invoke this file as a subprocess, never `source`. SOURCE mode was
 #   unused dead API surface, not load-bearing behavior; this is not a
-#   scope-drop regression (see the claude-klabauter module's own negative-spec for the
+#   scope-drop regression (see the agent-klabauter module's own negative-spec for the
 #   fuller citation).
 import os
 import sys
@@ -57,7 +57,7 @@ from cc_invoke import require_dispatch_engine_on_path  # noqa: E402
 
 
 def _import_main():
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.detect_onboarding_offer import main as _op_main
     return _op_main
 
@@ -67,7 +67,7 @@ def main() -> None:
         op_main = _import_main()
     except RuntimeError as exc:
         print(
-            f"detect-onboarding-offer.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"detect-onboarding-offer.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
         sys.exit(0)

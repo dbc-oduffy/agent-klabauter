@@ -1,6 +1,6 @@
 # subagent_sandbox — pinned contract
 
-This package is claude-klabauter's engine half of DR-047's contract-vs-engine split for the surviving
+This package is agent-klabauter's engine half of DR-047's contract-vs-engine split for the surviving
 subagent-sandbox provision/report seam. It formerly also carried the two-tier PreToolUse
 write-confinement DENY enforcement; DR-058 removed that enforcement as friction-over-EM-intent
 (the hard-deny splice was excised from `coordinator_core.write_guards.engine` in commit
@@ -11,7 +11,7 @@ provision-and-emit contract below.
 
 DoE (`~/.claude`, source repo `coordinator-content-repo`) owns the **policy contract**
 (`coordinator/subagent-sandbox-policy.yaml`) and the **spawn-hook plumbing** that invokes this
-package; claude-klabauter owns the **provisioning engine** itself. A drift on DoE's side of this
+package; agent-klabauter owns the **provisioning engine** itself. A drift on DoE's side of this
 surviving surface is a detectable break here, not a silent divergence.
 
 ## Provision-and-emit contract
@@ -79,7 +79,7 @@ against the same `provision_key` must hand back the SAME doc with its accumulate
 never silently truncate or overwrite it. When `provision_key` is absent or falsy, behavior is
 unchanged from the nonce-leaf path above.
 
-**Grammar pin (claude-klabauter-owned) — `provision_key` is a single flat segment:** `provision_key` MUST be
+**Grammar pin (agent-klabauter-owned) — `provision_key` is a single flat segment:** `provision_key` MUST be
 one `[A-Za-z0-9._-]` token, flat under the session directory — the sanitizer drops `/` (and `\`)
 silently rather than treating it as a sub-path separator, so a caller addressing something
 inherently hierarchical (e.g. a `<plan-slug>/<chunk-id>` pair) MUST pre-flatten it into a single
@@ -87,7 +87,7 @@ token (e.g. join the components on `.`) *before* passing it as `provision_key`. 
 the caller's responsibility, not this module's — the module only ever sanitizes and writes one
 segment, it does not construct nested directories from a compound key. As with the
 `report_sidecar` policy key below: **DoE owns the VALUES/call-sites** (which callers pass a
-`provision_key`, and what they derive it from); **claude-klabauter owns this GRAMMAR** (single-segment
+`provision_key`, and what they derive it from); **agent-klabauter owns this GRAMMAR** (single-segment
 shape, the sanitizer, the idempotent-reopen semantics, the path template).
 
 **Starter-doc scaffold (superset frontmatter + body):** on a fresh create (either path mode), the
@@ -159,7 +159,7 @@ place). `lead_session_id` is a **distinct identity from `agent_id`**: `agent_id`
 reader. `target_plan` is a SUBSUME addition sourced from the existing `plan_path` payload key,
 stamped verbatim (RAW, unsanitized) at the same position `lead_session_id` uses; it renders the
 literal `null` on every dispatch shape that does not carry a `plan_path` — which today is every
-session-keyed dispatch, because claude-klabauter supplies no `plan_path` producer and DoE owns the values.
+session-keyed dispatch, because agent-klabauter supplies no `plan_path` producer and DoE owns the values.
 **DoE owns the authoritative run-report doc-schema doctrine** (what each field means, how
 `divergence`/`commits`/`dispatch_feed`/`lead_session_id`/`target_plan` get consumed downstream); **the engine
 only writes these starter placeholders conforming to that doctrine** — it does not interpret or
@@ -219,8 +219,8 @@ the `run-report` template rather than raising, consistent with this module's fai
 everywhere else.
 
 **DoE owns the VALUES** (which callers pass which `type`, and what each template's prose
-questions mean downstream); **claude-klabauter owns the GRAMMAR** (the argument name, the choices set, the
-per-type body shape, and the absent-key/legacy-shape back-compat guarantee) — the same DoE/claude-klabauter
+questions mean downstream); **agent-klabauter owns the GRAMMAR** (the argument name, the choices set, the
+per-type body shape, and the absent-key/legacy-shape back-compat guarantee) — the same DoE/agent-klabauter
 split as every other axis in this contract. A `type`-shaped change on either side (new type
 added, a template's body reshaped, the back-compat guarantee weakened) is exactly as much
 breaking drift as a `report_sidecar` policy-key change (see § Drift detection below).
@@ -247,7 +247,7 @@ re-opens on collision, per **Optional `provision_key` (deterministic path mode)*
 
 **`report_sidecar` policy key:** a top-level list in the policy YAML — `list[str]` of
 `agent_type`/`subagent_type` values, exact-string-match membership, no globbing. **DoE owns the
-VALUES** (which agent/subagent types opt into a report sidecar); **claude-klabauter owns the GRAMMAR** (the
+VALUES** (which agent/subagent types opt into a report sidecar); **agent-klabauter owns the GRAMMAR** (the
 key name, the match semantics, the path template, and the sanitizer) — the same split as the rest
 of this contract. (DR-058 removed this package's other policy fields — `confined`, `exempt`,
 `sanctioned_dirs` — along with the PreToolUse DENY enforcement that consumed them;
@@ -306,7 +306,7 @@ precedent, pinned in-repo by `_G2_LENS_EXPECTED_TEMPLATE_TYPES` in
 `coordinator_core/subagent_sandbox/tests/test_g2_c13_lens_template_fit.py:71-77`).
 
 **Lens spelling — `plan-review-check`, deliberately not `plan-review`.** The sender proposed the
-bare `plan-review`; claude-klabauter owns the lens spelling (see the DoE/claude-klabauter split below) and narrowed it
+bare `plan-review`; agent-klabauter owns the lens spelling (see the DoE/agent-klabauter split below) and narrowed it
 on two grounds. First, `plan-review` is ALREADY a live `kind:` value on a different artifact class
 — persona plan reviews written as `<stem>.review.md`, enumerated in
 `coordinator_core/ops/docgen/templates/review.json` — so the bare token would name two disjoint
@@ -358,7 +358,7 @@ this, and both are correct by construction:
      illustrated the plan-less case with docs-checker's code-review dispatch alone — as leaving
      plan-less provisioning an unstated case, and asked whether their two /bug-sweep sites were
      silently broken. They are not. The rule was always general; only the illustration was narrow.
-     Reply memo: coordinator-content-repo cross-repo/inbox/2026-07-25-claude-klabauter-em-planless-dispatch-sidecar-answer.md -->
+     Reply memo: coordinator-content-repo cross-repo/inbox/2026-07-25-agent-klabauter-em-planless-dispatch-sidecar-answer.md -->
 
 Regression coverage for the plan-less fallback:
 `coordinator_core/subagent_sandbox/tests/test_provision_report.py`
@@ -374,9 +374,9 @@ agent-side concern — this engine leg never renames or deletes an existing plan
 
 **DoE owns the VALUES** (which dispatching skill/command passes `plan_path`, and what it
 derives it from — the skill/command consumes the RETURNED `report_sidecar` path, it never
-re-derives the `<plan-stem>.<lens>.md` formula itself); **claude-klabauter owns the GRAMMAR** (the
+re-derives the `<plan-stem>.<lens>.md` formula itself); **agent-klabauter owns the GRAMMAR** (the
 `plan_path` key name, the five-emitter/lens map, the stem-derivation + sanitization rule, the
-`state/plan-sidecars/` path template, and the idempotent-reopen semantics) — the same DoE/claude-klabauter
+`state/plan-sidecars/` path template, and the idempotent-reopen semantics) — the same DoE/agent-klabauter
 split as every other axis in this contract. A change to either side (a sixth emitter added, the
 lens spelling changed, the path template moved) is exactly as much breaking drift as a
 `report_sidecar`-shaped change (see § Drift detection below).
@@ -469,7 +469,7 @@ value. A caller-family name (a reviewer-persona slug, an emitter subagent_type) 
 appear in this module's source.
 
 **DoE owns the VALUES** (which `subagent_type`s carry a `contract_blocks` entry, which
-block names, in what order); **claude-klabauter owns the GRAMMAR** (the stdin key name, the
+block names, in what order); **agent-klabauter owns the GRAMMAR** (the stdin key name, the
 `header_style` dialect table, the placeholder set, the join rule, the all-or-nothing
 degraded-mode contract) — the same split as every other axis in this contract. This
 grammar is pinned in lockstep with DoE's `coordinator/subagent-sandbox-policy.yaml`
@@ -484,10 +484,10 @@ form: `- <kind>: `<name>`` per line, `<kind>` one of `stdin`/`cli`/`stdout`) and
 equality, **in both directions**, against every payload key `provision_report.py` actually
 reads, every non-plumbing CLI flag it accepts, and every key it writes to stdout. Adding an
 axis to the code without a matching row here (or vice versa) fails that test — this is what
-makes the DoE/claude-klabauter grammar coupling in this file discharge-by-test rather than
+makes the DoE/agent-klabauter grammar coupling in this file discharge-by-test rather than
 discharge-by-remembering. `--policy`/`--cwd` are deliberately excluded: pure invocation
 plumbing (where to find the policy file / what cwd to resolve the git root from), not part
-of the DoE<->claude-klabauter wire grammar this file pins.
+of the DoE<->agent-klabauter wire grammar this file pins.
 
 `plugin_root` is the contract-block leg's FIRST rung: the coordinator-claude plugin's CONTENT
 root (the directory directly holding `snippets/`), computed per call by
@@ -541,9 +541,9 @@ authorization-neutral at this layer (the loader makes no ALLOW/DENY decision).
 change, no new key, no schema bump.
 
 **DoE owns the VALUES** (which `subagent_type`s carry a `bash_policy` row, and what each row's
-allowed-surface shape means to the consumer that reads it); **claude-klabauter owns the GRAMMAR** (the key
+allowed-surface shape means to the consumer that reads it); **agent-klabauter owns the GRAMMAR** (the key
 name, the exact-match subagent_type keying, the Bash-only scope, and this loader's fail-open
-contract) — the same DoE/claude-klabauter split as every other axis in this contract. A `bash_policy`-shaped
+contract) — the same DoE/agent-klabauter split as every other axis in this contract. A `bash_policy`-shaped
 change on either side (key rename, value-grammar change, fail-open weakened) is exactly as much
 breaking drift as a `report_sidecar`-shaped change (see § Drift detection below).
 

@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from coordinator_core.agent_pipe import bridge
+from coordinator_core.agent_pipe import bridge, notice_ledger
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ops.invoke_from_argv import _run_entrypoint
 
@@ -199,6 +199,16 @@ def perform(request: dict) -> dict:
               "ceremony_completed": False, "decision_object": _decision_object(stdout)}
     # Native code owns the run and final receipts. Driver exit alone never
     # establishes that the ceremony's decisions and closing gates passed.
+    if request["ceremony"] == "handoff" and request["phase"] == "brief" and output.get("exit_code") == 0:
+        from coordinator_core.baton_assemble import handoff_apply_advice
+
+        advice = handoff_apply_advice(
+            result["decision_object"] or {}, request.get("artifact_path") or "", request.get("title"),
+            root=Path(request["repo_root"]), session_id=request.get("session_id"),
+        )
+        if advice:
+            result["decisions_template"] = advice["decisions_template"]
+            result["apply_command"] = advice["apply_command"]
     scripts = re.findall(r'Workflow\(\{\s*scriptPath:\s*"([^"]+)"\s*\}\)', stdout)
     result["workflow_fires"] = []
     if scripts and request.get("fire", True):
@@ -307,10 +317,10 @@ def _notify_claimed(run_dir: Path, target: str, marker: Path) -> None:
         return
     if _recipient_ended(target):
         return
+    text = (f"ceremony phase finished: run_id={run_dir.name} state={result['state']}; "
+            f"ceremony_completed={result.get('ceremony_completed', False)}; read ceremony.result.")
     try:
-        delivery = bridge.route(bridge.make_message("ceremony.run", target,
-            f"ceremony phase finished: run_id={run_dir.name} state={result['state']}; "
-            f"ceremony_completed={result.get('ceremony_completed', False)}; read ceremony.result."))
+        delivery = notice_ledger.deliver(run_dir.name, "ceremony.run", target, text)
         result["notify_status"] = delivery.status
         if delivery.status in ("refused", "unroutable"):
             result["notify_error"] = getattr(delivery, "reason", None) or delivery.status

@@ -63,7 +63,7 @@ def test_review_ok_returns_findings_with_provenance_and_read_only_argv(env):
 def test_build_argv_never_contains_auto_approve_and_refuses_it():
     argv = grok.build_argv(["grok"], "p", session_id="s")
     assert argv[:3] == ["grok", "-p", "p"] and "--always-approve" not in argv
-    assert argv.count("--model") == 1 and argv[argv.index("--model") + 1] == "grok-4.7"
+    assert argv.count("--model") == 1 and argv[argv.index("--model") + 1] == "grok-4.7-build-fast"
     assert argv[argv.index("-s") + 1] == "s" and argv[argv.index("--max-turns") + 1] == str(grok.GROK_MAX_TURNS)
     assert [argv[i + 1] for i, a in enumerate(argv) if a == "--deny"] == list(grok.DENY_RULES)
     with pytest.raises(ValueError):
@@ -240,11 +240,11 @@ def test_sizing_scout_argv_grants_bash_and_powershell_never_a_blanket_bypass(tmp
     assert granted == ["Bash", "PowerShell"]
     assert not set(grok.FORBIDDEN_FLAGS) & set(argv)
     relay = workflow._family_argv("grok", tmp_path, "coordinator:op-relay")
-    # POSIX invoke-only children get the absolute launcher rule: the prompt rewrite expands
-    # ${COORDINATOR_SETTINGS_HOME:-...}/bin/<cli>, and a bare-name rule does not match that path.
+    # POSIX invoke-only children get the absolute launcher rule (the prompt rewrite expands
+    # ${COORDINATOR_SETTINGS_HOME:-...}/bin/<cli>) and the bare-name rule (engine-written prompt files).
     launcher = (workflow.settings_home() / "bin" / "coordinator-invoke").as_posix()
-    expected_relay = "Bash(coordinator-invoke:*)" if os.name == "nt" else f"Bash({launcher}:*)"
-    assert [relay[i + 1] for i, flag in enumerate(relay) if flag == "--allow"] == [expected_relay]
+    expected_relay = ["Bash(coordinator-invoke:*)"] if os.name == "nt" else [f"Bash({launcher}:*)", "Bash(coordinator-invoke:*)"]
+    assert [relay[i + 1] for i, flag in enumerate(relay) if flag == "--allow"] == expected_relay
 
 
 def test_answer_object_followed_by_later_narration_is_returned(grok_stage):

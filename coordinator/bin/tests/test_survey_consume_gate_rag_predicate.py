@@ -85,7 +85,7 @@ def test_predicate_only_on_a_rag_absent_tree_invokes_no_op(gate, tmp_path, monke
     out = gate.run_gate(
         {
             "repo_root": str(tmp_path),
-            "claude_klabauter_root": str(tmp_path),
+            "agent_klabauter_root": str(tmp_path),
             "run_id": "r",
             "mode": "refresh",
             "census_buckets": [{"bucketId": "a", "dirs": ["a"]}],
@@ -111,7 +111,7 @@ def _detected(monkeypatch, registry_roots):
 def test_unregistered_repo_with_rag_detected_carries_defect(gate, tmp_path, monkeypatch):
     _detected(monkeypatch, [])
 
-    out = gate.run_gate({"repo_root": str(tmp_path), "claude_klabauter_root": str(tmp_path), "run_id": "r", "predicate_only": True})
+    out = gate.run_gate({"repo_root": str(tmp_path), "agent_klabauter_root": str(tmp_path), "run_id": "r", "predicate_only": True})
 
     pred = out["rag_predicate"]
     assert pred["rag_registered"] is False
@@ -147,15 +147,16 @@ def test_rag_present_tree_fills_the_census_slot_without_invoking_an_op(gate, tmp
     (tmp_path / "a").mkdir()
     (tmp_path / "a" / "f.py").write_text("x\n", encoding="utf-8")
     from coordinator_core.architecture_survey import tree_census
+    from coordinator_core.git.run import GitResult
 
     monkeypatch.setattr(
-        tree_census.subprocess, "run", lambda argv, **k: __import__("subprocess").CompletedProcess(argv, 0, stdout=b"a/f.py\0", stderr=b"")
+        tree_census, "run_git", lambda argv, **k: GitResult(0, "", "", False, stdout_bytes=b"a/f.py\0")
     )
 
     out = gate.run_gate(
         {
             "repo_root": str(tmp_path),
-            "claude_klabauter_root": str(Path(__file__).resolve().parents[3]),
+            "agent_klabauter_root": str(Path(__file__).resolve().parents[3]),
             "run_id": "r",
             "census_buckets": [{"bucketId": "a", "dirs": ["a"]}],
         }
@@ -174,7 +175,7 @@ def test_without_predicate_only_a_rag_absent_tree_still_runs_extraction(gate, tm
     out = gate.run_gate(
         {
             "repo_root": str(tmp_path),
-            "claude_klabauter_root": str(tmp_path),
+            "agent_klabauter_root": str(tmp_path),
             "run_id": "r",
             "census_buckets": [{"bucketId": "a", "dirs": ["a"]}],
         }

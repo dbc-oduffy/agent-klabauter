@@ -33,6 +33,45 @@ class TestUngovernedSurfaceNeverDenied:
         assert result is None
 
 
+class TestAgentsMdDecidesLikeClaudeMd:
+    @pytest.mark.parametrize("name", ["CLAUDE.md", "AGENTS.md"])
+    @pytest.mark.parametrize("size,denied", [(HARD_LIMIT_BYTES + 1, True), (10, False)])
+    def test_dev_repo_coordinator_copy_same_decision(
+        self, tmp_path: Path, name: str, size: int, denied: bool
+    ) -> None:
+        _init_git_dir(tmp_path)
+        (tmp_path / DEV_REPO_SENTINEL).write_text("sentinel", encoding="utf-8")
+        (tmp_path / "coordinator").mkdir()
+        target = tmp_path / "coordinator" / name
+
+        result = guard.check(_write_payload("Write", str(target), content="x" * size))
+
+        if denied:
+            assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
+        else:
+            assert result == doctrine_surface_advisory()
+
+    def test_repo_root_agents_md_without_manifest_is_not_governed(self, tmp_path: Path) -> None:
+        _init_git_dir(tmp_path)
+
+        result = guard.check(
+            _write_payload("Write", str(tmp_path / "AGENTS.md"), content="x" * (HARD_LIMIT_BYTES + 500))
+        )
+
+        assert result is None
+
+    def test_name_merely_ending_in_agents_md_is_not_governed(self, tmp_path: Path) -> None:
+        _init_git_dir(tmp_path)
+        (tmp_path / DEV_REPO_SENTINEL).write_text("sentinel", encoding="utf-8")
+        (tmp_path / "coordinator").mkdir()
+
+        result = guard.check(
+            _write_payload("Write", str(tmp_path / "coordinator" / "myagents.md"), content="x" * (HARD_LIMIT_BYTES + 1))
+        )
+
+        assert result is None
+
+
 class TestFlatHardLimitStillApplies:
     def test_dev_repo_coordinator_claude_md_over_hard_limit_denied(self, tmp_path: Path) -> None:
         _init_git_dir(tmp_path)

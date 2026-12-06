@@ -49,9 +49,9 @@ from coordinator_core.ops.deferral_detect_partial_strangle import (
 
 DR210_MANIFEST_ENTRY = {
     "kind": "manifest",
-    "path": "docs/decisions/DR-210-claude-klabauter-native-tooling-ownership-strangler.md",
+    "path": "docs/decisions/DR-210-agent-klabauter-native-tooling-ownership-strangler.md",
     "strangler_id": "DR-210",
-    "slug": "claude-klabauter-native-tooling-ownership-strangler",
+    "slug": "agent-klabauter-native-tooling-ownership-strangler",
     "declared_verbs": ["list", "draft", "compose", "send"],
     "shipped_native_op": {"send": "coordinator_core/ops/fleet/memo_send.py"},
 }
@@ -341,14 +341,14 @@ class TestExtractFencedManifestBlock:
 class TestParseManifestCandidate:
     def test_manifest_present_parses_fields(self):
         candidate = _parse_manifest_candidate(
-            "docs/decisions/DR-210-claude-klabauter-native-tooling-ownership-strangler.md",
+            "docs/decisions/DR-210-agent-klabauter-native-tooling-ownership-strangler.md",
             MANIFEST_BLOCK_TEXT,
         )
         assert candidate["kind"] == "manifest"
         assert candidate["strangler_id"] == "DR-210"
         assert candidate["declared_verbs"] == ["list", "draft", "compose", "send"]
         assert candidate["shipped_native_op"] == {"send": "coordinator_core/ops/fleet/memo_send.py"}
-        assert candidate["slug"] == "claude-klabauter-native-tooling-ownership-strangler"
+        assert candidate["slug"] == "agent-klabauter-native-tooling-ownership-strangler"
 
     def test_manifest_absent_is_indeterminate(self):
         candidate = _parse_manifest_candidate(
@@ -381,7 +381,7 @@ def _seed_dr210_fixture(repo_root: Path, ship_send: bool = True) -> None:
         "```\n"
     )
     _write(
-        repo_root / "docs" / "decisions" / "DR-210-claude-klabauter-native-tooling-ownership-strangler.md",
+        repo_root / "docs" / "decisions" / "DR-210-agent-klabauter-native-tooling-ownership-strangler.md",
         dr_text,
     )
     if ship_send:
@@ -396,7 +396,7 @@ def _seed_memo_tool_rebuild_plan(repo_root: Path) -> None:
         "---\ntitle: memo tool rebuild\n---\n\n"
         "# Memo-tool rebuild\n\n"
         "This plan references DR-210 and plans the `list`, `draft`, and `compose` verbs "
-        "for native ownership. See docs/decisions/DR-210-claude-klabauter-native-tooling-ownership-strangler.md.\n"
+        "for native ownership. See docs/decisions/DR-210-agent-klabauter-native-tooling-ownership-strangler.md.\n"
     )
     _write(repo_root / "docs" / "plans" / "2026-07-21-memo-tool-rebuild-full-ownership.md", plan_text)
 

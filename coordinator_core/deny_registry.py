@@ -309,6 +309,8 @@ OP_REFUSAL_CLASS: Dict[str, OpClass] = {
     _OPS + "dispatch_emit.op:SizingFireRefused": _pending("C8"),
     _OPS + "dispatch_emit.sizing_fire:SizingFireRefused": _pending("C8"),
     _OPS + "dispatch_emit.close_without_script:CloseRefusal": _pending("C8"),
+    _OPS + "dispatch_emit.resume_gate:ResumeRefused": _pending("043adb"),
+    _OPS + "workflow_fire.stage_revision:StageRevisionRefused": _pending("812486"),
     _OPS + "dispatch_emit.emit:FidelityBarRefusalError": _pending("C8"),
     _OPS + "dispatch_emit.pipeline_compose:_ScriptCapRefused": _pending("C8"),
     _OPS + "_research_sizing:ResearchSizingRefused": _pending("C8"),
@@ -326,16 +328,16 @@ OP_REFUSAL_CLASS: Dict[str, OpClass] = {
 #: landing, each with its class.
 LANDING_REFUSAL_CLASS: Dict[str, str] = {
     **{reason: HEAD_INTEGRITY for reason in (
-        "blob-drift", "branch-mismatch", "branch-unreadable", "commit-set-not-recorded-hunks", "destructive-git", "detached-head",
+        "blob-drift", "branch-mismatch", "branch-unreadable", "chain-kept-off-head", "commit-set-not-recorded-hunks", "destructive-git", "detached-head",
         "halt-on-run-owned-merge", "head-moved", "import-closure", "kept-blob-stale",
         "land-ref-behind-upstream", "landing-tree-differs-from-measured", "lost-definition", "new-red", "own-hunk-head-moved",
-        "post-commit-path-unlanded", "run-token", "run-token-adopted", "run-token-in-flight",
+        "post-commit-path-unlanded", "run-token", "run-token-adopted", "run-token-claim-denied", "run-token-in-flight",
         "shared-path-sibling-held", "stamp-merge-conflict", "verify-overlay-red", "verify-overlay-unverified",
     )},
     **{reason: MALFORMED_REQUEST for reason in (
         "both-markers", "close-job-plan-mismatch", "credited-chunk-uncommitted",
         "credited-prefix-row-zero-paths", "empty-subject", "fanout-no-sizing", "fanout-parent-sizing",
-        "fanout-plan-empty", "fanout-plan-path", "fanout-waves", "grind-params", "halted-by-malformed-json", "halted-run",
+        "fanout-plan-empty", "fanout-plan-path", "fanout-waves", "grind-params", "halt-no-cause", "halted-by-malformed-json", "halted-run",
         "malformed-request", "manifest-escapes-run-root", "mode-ambiguous", "needed-path-omitted",
         "no-close-job", "reach-claim-unreachable", "record-dir-escapes", "run-id-unsafe",
         "script-missing", "subject-declared-write-unattributed", "work-root",

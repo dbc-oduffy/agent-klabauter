@@ -42,7 +42,7 @@ _QUARTET = {
 def _plan_fm(**extra) -> dict:
     return {
         "title": "fixture",
-        "author": "claude-klabauter-em",
+        "author": "agent-klabauter-em",
         "status": "draft",
         "created": CUTOFF_SAFE_CREATED,
         **extra,

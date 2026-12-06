@@ -12,7 +12,6 @@ import time
 from pathlib import Path
 
 from coordinator_core.ops.workflow_fire import fire
-from coordinator_core.ops.workflow_fire.notify import notify_terminal
 
 _lock = threading.Lock()
 _next_tick = 0.0
@@ -31,7 +30,8 @@ def refresh_and_notify(path: Path) -> dict | None:
     record = fire._read_record(path)
     if not isinstance(record, dict):
         return None
-    return refresh_record(path, record, notify=not recipient_ended(record.get("notify_to", "")))
+    target = record.get("notify_to")
+    return refresh_record(path, record, notify=bool(target) and not recipient_ended(target))
 
 
 def recipient_ended(target: str) -> bool:
@@ -50,16 +50,23 @@ def recipient_ended(target: str) -> bool:
 
 
 def _pending(record) -> bool:
-    if not isinstance(record, dict) or not record.get("notify_to") or record.get("notified_at"):
+    if not isinstance(record, dict) or record.get("notified_at"):
         return False
+    target = record.get("notify_to")
     state = record.get("state")
     if state == "running":
-        return isinstance(record.get("pid"), int) and record["pid"] > 0
-    return state == "pending" or (state == "exited" and not recipient_ended(record["notify_to"]))
+        if type(record.get("pid")) is not int or record["pid"] <= 0:
+            return False
+        return bool(target) or (
+            record.get("executor") == "headless" and record.get("backend") == "codex"
+            and all(isinstance(value := record.get(key), str) and value
+                    for key in ("caller_session_id", "registration_generation", "run_id"))
+        )
+    return bool(target) and (state == "pending" or (state == "exited" and not recipient_ended(target)))
 
 
 def on_idle_tick(repos, *, clock=time.monotonic) -> bool:
-    """Observe pending deliveries once per second, without spawning a process.
+    """Observe pending deliveries and owner-bound Codex status once per second, without spawning a process.
 
     Returns whether pending work needs the warm engine kept alive. Discovery
     advances one bounded directory batch per tick, rotating repos. One active

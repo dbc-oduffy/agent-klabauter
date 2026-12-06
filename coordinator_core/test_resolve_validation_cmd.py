@@ -120,7 +120,7 @@ def test_shared_console_python_returns_none_on_import_error(monkeypatch: pytest.
     """`_shared_console_python` resolves `coordinator/bin/lib/python_interp.py`
     -- but `coordinator_core` and `coordinator/bin` publish to klabauter as
     TWO INDEPENDENT mirror rows (setup/publish-targets.portable:
-    `claude-klabauter` for coordinator_core, `claude-klabauter-coordinator-bin`
+    `agent-klabauter` for coordinator_core, `agent-klabauter-coordinator-bin`
     for coordinator/bin including its lib/ child), with no shared transaction
     between them. A stale or partial sync can leave this module present
     without its sibling `coordinator/bin/lib` directory ever landing. This

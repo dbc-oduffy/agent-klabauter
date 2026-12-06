@@ -53,7 +53,7 @@ still resolve via the mirror. This module changes precedence only.
 Spec backlink: this repo's own state/audits/2026-07-25-claude-bin-mirror-read-
   rungs.md (work-list); coordinator-content-repo state/audits/2026-07-24-claude-bin-compat-
   mirror-binding-audit.md (VERDICT: HAS-BINDINGS); docs/decisions/
-  DR-210-claude-klabauter-native-tooling-ownership-strangler.md Amendment 2026-07-24
+  DR-210-agent-klabauter-native-tooling-ownership-strangler.md Amendment 2026-07-24
   ("resolves nothing through ~/.claude/bin").
 
 ``registry_dir()``/``registry_get()`` (added for the "root rung 2 stops
@@ -149,11 +149,11 @@ def settings_home() -> str:
     ``claude_home()`` here would nest settings-home one level too deep
     (``~/.claude/.coordinator-claude-settings`` instead of the canonical
     ``~/.coordinator-claude-settings``) — mirrors every existing correct
-    inline copy of this ladder (`cc_invoke.py::_resolve_claude_klabauter_root`'s inline
+    inline copy of this ladder (`cc_invoke.py::_resolve_agent_klabauter_root`'s inline
     settings-home block).
 
     Inlined rather than importing ``coordinator_core._settings_home`` —
-    mirrors `cc_invoke.py::_resolve_claude_klabauter_root`'s documented rationale
+    mirrors `cc_invoke.py::_resolve_agent_klabauter_root`'s documented rationale
     ("kept inline here for the same single-file-module reason
     `_machine_local.py` documents — no cross-file import hack across the
     source/install-tree split"): this module lives in `coordinator/bin/lib/`

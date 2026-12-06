@@ -5,7 +5,7 @@ Port of: blocked.sh (DoE b5a4192c, 2026-07-20).
 
 Purpose: Two-part blocked-work detector, unchanged from the bash oracle:
   1. Handoffs with `status: blocked` or `status: paused` — via
-     `coordinator_core.ops.ceremony.records_query.query_records`, claude-klabauter's native records
+     `coordinator_core.ops.ceremony.records_query.query_records`, agent-klabauter's native records
      seam (no more `bin/query-records.js` node subprocess — see § Negative-spec).
   2. `tasks/*/todo.md` files with `status: blocked`, `status: paused`, `blocked:`,
      or `waiting on:` lines — via direct line-scan (query-records has no todo type;
@@ -21,7 +21,7 @@ Exit codes (parity-critical, unchanged from the bash oracle):
 Negative-spec:
     - Does NOT parse frontmatter directly for handoffs — delegates to
       `coordinator_core.ops.ceremony.records_query.query_records(record_type="handoff",
-      where="status in (blocked,paused)")`, claude-klabauter's own native records seam (repointed
+      where="status in (blocked,paused)")`, agent-klabauter's own native records seam (repointed
       2026-07-22, retiring the `bin/query-records.js` node subprocess this site used to
       shell out to). The one-line-per-record markdown-list rendering for `--format
       markdown-list --type handoff` is replicated in-process, byte-for-byte, from
@@ -33,7 +33,7 @@ Negative-spec:
       bash oracle) — mirrors that exact depth, not a general todo-file finder.
     - No more node/subprocess dependency for the handoff leg — `BLOCKED_QUERY_RECORDS_DIR`
       and the DoE `coordinator/bin/query-records.js` co-location are retired for this site;
-      `query_records()` walks claude-klabauter's own worktree directly, so `repo_root` is the only
+      `query_records()` walks agent-klabauter's own worktree directly, so `repo_root` is the only
       root this leg now depends on (same root the removed spawn's `cwd`/`--root` resolved
       to). Any failure in the seam (unreadable dir, bad glob, parse error) is swallowed —
       mirrors the bash oracle's `|| true` fail-open exactly as before.

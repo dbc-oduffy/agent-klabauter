@@ -700,8 +700,16 @@ CONTROL_PLANE_CORE_RESERVE = 2
 _CORE_RESERVE_ENV = "COORDINATOR_ADMISSION_CORE_RESERVE"
 
 
+def is_workflow_process(run) -> bool:
+    return isinstance(run, str) and re.fullmatch(
+        r"(?:headless-workflow-worker|[a-z]+-workflow-[0-9a-f]{16})(?::[0-9]+)?", run
+    ) is not None
+
+
 def _line_cores(line: dict) -> int:
     """Declared cores of a START row; a missing, non-integer or sub-1 value counts as 1."""
+    if is_workflow_process(line.get("run")):
+        return 0
     value = line.get("declared_cores")
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else 1
 
@@ -913,7 +921,7 @@ def register_command(
 
     line = {
         "phase": "START", "session_id": "box-memory-snapshot", "run": f"{key}:{pid}",
-        "pids": [pid], "declared_peak_mb": peak_gib * 1024, "declared_cores": max(1, int(cores)),
+        "pids": [pid], "declared_peak_mb": peak_gib * 1024, "declared_cores": 0 if is_workflow_process(key) else max(1, int(cores)),
         "ts": time.time(),
     }
     created = create_time_fn(pid)
@@ -1148,7 +1156,8 @@ def admit_and_register(
             commit_used=status.commit_used + reserved,
         )
         verdict = admit(int(peak_gib * GIB), adjusted, cushion_pct=cushion_pct, commit_limit=commit_limit)
-        verdict = _with_cpu_axis(verdict, cores, reserved_cores(admission_path, exclude_pid=pid, **liveness), cpu_budget)
+        if not is_workflow_process(key):
+            verdict = _with_cpu_axis(verdict, cores, reserved_cores(admission_path, exclude_pid=pid, **liveness), cpu_budget)
         if verdict.admit:
             for row in own_rows:
                 _append_admission(admission_path, {
@@ -1262,7 +1271,8 @@ def admit_selected_reservation(
                                        commit_used=status.commit_used + reserved)
         verdict = admit(int(peak_gib * GIB), adjusted, cushion_pct=cushion_pct, commit_limit=commit_limit)
         cpu_live = {k: v for k, v in reserved_kwargs.items() if k in ("alive_fn", "create_time_fn", "image_fn", "now_fn")}
-        verdict = _with_cpu_axis(verdict, cores, reserved_cores(admission_path, exclude_key=(sid, run), **cpu_live), cpu_budget)
+        if not is_workflow_process(key or run):
+            verdict = _with_cpu_axis(verdict, cores, reserved_cores(admission_path, exclude_key=(sid, run), **cpu_live), cpu_budget)
         if verdict.admit and pid is not None:
             birth = reserved_kwargs.get("create_time_fn", pid_create_time)(pid)
             import math

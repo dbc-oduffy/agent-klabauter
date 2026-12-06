@@ -61,7 +61,7 @@ class TestRoadmapInitiativeField:
     def test_non_null_initiative_projected_verbatim(self) -> None:
         """A roadmap OVERVIEW carrying ``initiative: <id>`` emits that value unchanged."""
         ctx = _make_ctx()
-        raw_records = [_record(initiative_key_present=True, initiative_value="claude-klabauter-strangler")]
+        raw_records = [_record(initiative_key_present=True, initiative_value="agent-klabauter-strangler")]
 
         with patch(
             "coordinator_core.ops.emit.sections.roadmaps._query_roadmap_records",
@@ -71,7 +71,7 @@ class TestRoadmapInitiativeField:
 
         assert malformed == [], f"Unexpected malformed: {malformed}"
         assert len(records) == 1
-        assert records[0]["initiative"] == "claude-klabauter-strangler"
+        assert records[0]["initiative"] == "agent-klabauter-strangler"
 
     def test_explicit_null_initiative_projects_none(self) -> None:
         """A roadmap OVERVIEW carrying ``initiative: null`` emits None (key present, not omitted)."""

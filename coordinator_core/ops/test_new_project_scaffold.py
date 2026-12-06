@@ -99,7 +99,7 @@ def _isolated_env(monkeypatch):
 def _stub_repo_registration(monkeypatch):
     """Stub out `_register_repo` for every test in this module by default.
 
-    The repo-self-registration step (§ scratchpad/scout-D-claude-klabauter-sizing.md
+    The repo-self-registration step (§ scratchpad/scout-D-agent-klabauter-sizing.md
     Item 3) shells out to a real `machine-local` binary, which is not
     guaranteed to be on PATH in a test sandbox. Tests that specifically
     exercise the registration behavior (see "Repo self-registration corpus"
@@ -374,9 +374,33 @@ def test_like_path_seeds_type_subtypes_and_conventions(tmp_path):
     assert (parent / "X" / "coordinator.local.md").read_text() == (
         "---\nproject_type: game-dev\nproject_subtypes: [unreal, multiplayer]\n---\n"
     )
-    claude = (parent / "X" / "CLAUDE.md").read_text()
-    assert "## Runtime conventions" in claude and "naked Python" in claude
-    assert "sib-specific prose" not in claude and "build prose" not in claude
+    agents = (parent / "X" / "AGENTS.md").read_text()
+    assert "## Runtime conventions" in agents and "naked Python" in agents
+    assert "sib-specific prose" not in agents and "build prose" not in agents
+    assert not (parent / "X" / "CLAUDE.md").exists()
+
+
+def test_like_reads_conventions_from_sibling_agents_md_and_prefers_it(tmp_path):
+    sib = _make_sibling(tmp_path / "sib")
+    (sib / "AGENTS.md").write_text("# sib\n\n## Agent conventions\n\n- from agents file\n", encoding="utf-8")
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    assert main(["--name", "X", "--parent", str(parent), "--template", "empty", "--no-smoke",
+                 "--like", str(sib)]) == 0
+    agents = (parent / "X" / "AGENTS.md").read_text()
+    assert "- from agents file" in agents and "naked Python" not in agents
+    assert not (parent / "X" / "CLAUDE.md").exists()
+
+
+def test_like_without_conventions_writes_neither_doctrine_file(tmp_path):
+    sib = _make_sibling(tmp_path / "sib")
+    (sib / "CLAUDE.md").unlink()
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    assert main(["--name", "X", "--parent", str(parent), "--template", "empty", "--no-smoke",
+                 "--like", str(sib)]) == 0
+    assert not (parent / "X" / "AGENTS.md").exists()
+    assert not (parent / "X" / "CLAUDE.md").exists()
 
 
 def test_like_registry_slug_and_explicit_flags_win(tmp_path, monkeypatch):
@@ -403,17 +427,17 @@ def test_like_conventions_survive_fenced_hash_lines(tmp_path):
     parent.mkdir()
     assert main(["--name", "X", "--parent", str(parent), "--template", "empty", "--no-smoke",
                  "--like", str(sib)]) == 0
-    claude = (parent / "X" / "CLAUDE.md").read_text()
-    assert "- after fence" in claude and "build prose" not in claude
+    agents = (parent / "X" / "AGENTS.md").read_text()
+    assert "- after fence" in agents and "build prose" not in agents
 
 
-def test_like_manifest_lists_claude_md(tmp_path, capsys):
+def test_like_manifest_lists_agents_md(tmp_path, capsys):
     sib = _make_sibling(tmp_path / "sib")
     parent = tmp_path / "parent"
     parent.mkdir()
     assert main(["--name", "X", "--parent", str(parent), "--template", "empty", "--no-smoke",
                  "--like", str(sib)]) == 0
-    assert _manifest(capsys.readouterr().out) == ["CLAUDE.md", "README.md", "coordinator.local.md"]
+    assert _manifest(capsys.readouterr().out) == ["AGENTS.md", "README.md", "coordinator.local.md"]
 
 
 def test_like_unresolved_or_without_local_md_fails_before_creating(tmp_path, monkeypatch, capsys):

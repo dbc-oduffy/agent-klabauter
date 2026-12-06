@@ -37,9 +37,9 @@ HOUSE_PATTERNS = {
         "// const DIMENSIONS = [ /* { key, prompt } */ ]\n"
         "// const results = await pipeline(\n"
         "//   DIMENSIONS,\n"
-        "//   d => agent(d.prompt, { label: `review:${d.key}`, phase: 'Review', model: 'sonnet', schema: FINDINGS_SCHEMA }),\n"
+        "//   d => agent(d.prompt, { label: `review:${d.key}`, phase: 'Review', agentType: 'coordinator:executor', model: 'sonnet', schema: FINDINGS_SCHEMA }),\n"
         "//   review => parallel(review.findings.map(f => () =>\n"
-        "//     agent(`Verify: ${f.title}`, { label: `verify:${f.file}`, phase: 'Verify', model: 'sonnet', schema: VERDICT_SCHEMA })\n"
+        "//     agent(`Verify: ${f.title}`, { label: `verify:${f.file}`, phase: 'Verify', agentType: 'coordinator:executor', model: 'sonnet', schema: VERDICT_SCHEMA })\n"
         "//       .then(v => ({ ...f, verdict: v })))),\n"
         "// )\n"
         "// return { confirmed: results.flat().filter(Boolean) }\n"
@@ -49,7 +49,7 @@ HOUSE_PATTERNS = {
         "parallel() barrier collects them\n"
         "// const ITEMS = [ /* work items */ ]\n"
         "// const out = await parallel(ITEMS.map((item, i) => () =>\n"
-        "//   agent(`Process ${item}`, { label: `work:${i}`, phase: 'Process', model: 'sonnet', schema: RESULT_SCHEMA })))\n"
+        "//   agent(`Process ${item}`, { label: `work:${i}`, phase: 'Process', agentType: 'coordinator:executor', model: 'sonnet', schema: RESULT_SCHEMA })))\n"
         "// return out.filter(Boolean)\n"
     ),
     "adversarial-verify": (
@@ -57,7 +57,7 @@ HOUSE_PATTERNS = {
         "before you trust it\n"
         "// const votes = await parallel(Array.from({ length: 3 }, (_, i) =>\n"
         "//   () => agent(`Try to refute this claim: ${claim}. Default to refuted=true if uncertain.`,\n"
-        "//     { label: `refute:${i}`, phase: 'Verify', model: 'sonnet', schema: VERDICT_SCHEMA })))\n"
+        "//     { label: `refute:${i}`, phase: 'Verify', agentType: 'coordinator:executor', model: 'sonnet', schema: VERDICT_SCHEMA })))\n"
         "// const survives = votes.filter(Boolean).filter(v => !v.refuted).length >= 2\n"
     ),
     "loop-until-dry": (
@@ -66,7 +66,7 @@ HOUSE_PATTERNS = {
         "// const seen = new Set(); const confirmed = []; let dry = 0\n"
         "// while (dry < 2) {\n"
         "//   const found = (await parallel(FINDERS.map(f => () =>\n"
-        "//     agent(f.prompt, { phase: 'Find', model: 'sonnet', schema: FINDINGS_SCHEMA }))))\n"
+        "//     agent(f.prompt, { phase: 'Find', agentType: 'coordinator:executor', model: 'sonnet', schema: FINDINGS_SCHEMA }))))\n"
         "//     .filter(Boolean).flatMap(r => r.findings)\n"
         "//   const fresh = found.filter(x => !seen.has(keyOf(x)))\n"
         "//   if (!fresh.length) { dry++; continue }\n"

@@ -18,16 +18,16 @@ _NO_CONSOLE_WINDOW = (
 )
 
 
-def _claude_klabauter_env() -> Optional[dict]:
+def _agent_klabauter_env() -> Optional[dict]:
     try:
-        from cc_invoke import _resolve_claude_klabauter_root, _build_subprocess_env  # noqa: E402
+        from cc_invoke import _resolve_agent_klabauter_root, _build_subprocess_env  # noqa: E402
     except ImportError:
         return None
     try:
-        claude_klabauter_root = _resolve_claude_klabauter_root()
+        agent_klabauter_root = _resolve_agent_klabauter_root()
     except Exception:
         return None
-    return _build_subprocess_env(claude_klabauter_root)
+    return _build_subprocess_env(agent_klabauter_root)
 
 
 def _js_bridge_cli(args: list, env: dict) -> subprocess.CompletedProcess:
@@ -42,7 +42,7 @@ def _js_bridge_cli(args: list, env: dict) -> subprocess.CompletedProcess:
 
 
 def resolve_live_session_ids() -> list:
-    env = _claude_klabauter_env()
+    env = _agent_klabauter_env()
     if env is None:
         return []
     try:
@@ -60,7 +60,7 @@ def claim_path(touched_file: str, entry: str) -> None:
 
     Best-effort: emits a warning to stderr and returns without raising on any
     failure (no session, ambiguous sessions, subprocess errors, unresolvable
-    claude-klabauter engine).
+    agent-klabauter engine).
 
     ``entry`` MUST be repo-relative. Since 2026-08-21 the CLI REFUSES an
     absolute entry (``claims.canonical_claim_entry`` returns None) rather than
@@ -75,10 +75,10 @@ def claim_path(touched_file: str, entry: str) -> None:
         touched_file: Absolute path to the session's touched.txt.
         entry: Repo-relative path to record (the file that was just written).
     """
-    env = _claude_klabauter_env()
+    env = _agent_klabauter_env()
     if env is None:
         print(
-            f"coordinator-session: claude-klabauter engine not resolvable — skipping self-claim for {entry}",
+            f"coordinator-session: agent-klabauter engine not resolvable — skipping self-claim for {entry}",
             file=sys.stderr,
         )
         return
@@ -101,10 +101,10 @@ def claim_path(touched_file: str, entry: str) -> None:
 
 
 def self_claim(written_path: str) -> None:
-    env = _claude_klabauter_env()
+    env = _agent_klabauter_env()
     if env is None:
         print(
-            f"coordinator-session: claude-klabauter engine not resolvable — skipping self-claim for {written_path}",
+            f"coordinator-session: agent-klabauter engine not resolvable — skipping self-claim for {written_path}",
             file=sys.stderr,
         )
         return

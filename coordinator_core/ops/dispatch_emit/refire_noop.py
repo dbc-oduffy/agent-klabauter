@@ -7,7 +7,11 @@ id, revise note or blocking id the register has since ruled) would spend the led
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Mapping, Sequence
+
+from coordinator_core.git.run import run_git
 
 from .ask_contract import (
     ALL_LANDED_HALT_KIND,
@@ -31,6 +35,66 @@ _BLOCKING_FIELD = "blocking"
 _LEG_ACTION_FIELD = "action"
 # A blocking id absent from the register's rulable ids was ruled (met/waived) after the halt: a change.
 _RULABLE_FIELD = "rulable_ids"
+
+
+#: `resume_ledger` verdict fields whose presence means the world changed since the halt.
+CHANGE_SIGNAL_FIELDS = (
+    RESUME_LEDGER_CREDITED_FIELD,
+    RESUME_LEDGER_SINCE_HALT_SHAS_FIELD,
+    RESUME_LEDGER_UNCLAIMED_FIELD,
+    RESUME_LEDGER_UNSERVED_FIELD,
+    RESUME_LEDGER_REVISED_FIELD,
+    RESUME_LEDGER_NOTES_FIELD,
+)
+_LINEAGE_BOUND = 16
+
+
+def _has_change_signal(resume_ledger: Mapping) -> bool:
+    return any(resume_ledger.get(field) for field in CHANGE_SIGNAL_FIELDS)
+
+
+def _halt_signature(record) -> tuple | None:
+    """`(sorted blocking ids, per-id remaining lines)` of a ledger-check halt record, None when it has no blocking ids."""
+    if not record.blocking:
+        return None
+    ids = tuple(sorted(record.blocking))
+    lines = tuple(
+        (i, tuple(str(r) for r in (record.remaining.get(i) or {}).get("remaining") or ())) for i in ids
+    )
+    return ids, lines
+
+
+def same_reason_rehalt(repo_root, run_id: str, resume_ledger: Mapping | None = None) -> str | None:
+    """The earlier run id when the newest two ledger-check halts of `run_id`'s `resumed_from` lineage
+    carry the same blocking ids and remaining lines, else None.
+
+    `resume_ledger` is the gate's verdict: any change signal set on it means the world moved, so None. With
+    no verdict (the spool guard) the halt-record comparison alone decides. Walks at most 16 hops.
+    """
+    if resume_ledger and _has_change_signal(resume_ledger):
+        return None
+    from .ask_contract import _read_json_object, read_halt_record, record_dir
+
+    root = Path(repo_root)
+    halts: list[tuple[str, tuple]] = []
+    seen: set[str] = set()
+    cur = run_id
+    for _ in range(_LINEAGE_BOUND):
+        if not isinstance(cur, str) or cur in seen:
+            break
+        seen.add(cur)
+        try:
+            record = read_halt_record(root, cur)
+            if record is not None and (sig := _halt_signature(record)) is not None:
+                halts.append((cur, sig))
+                if len(halts) == 2:
+                    break
+            cur = (_read_json_object(record_dir(root, cur) / "run.json") or {}).get("resumed_from")
+        except ValueError:
+            break
+    if len(halts) == 2 and halts[0][1] == halts[1][1]:
+        return halts[1][0]
+    return None
 
 
 def identical_rehalt_reason(
@@ -61,16 +125,8 @@ def identical_rehalt_reason(
         return None
     if leg and leg.get(_LEG_ACTION_FIELD) == LEG_DISPATCH:
         return None
-    for field in (
-        RESUME_LEDGER_CREDITED_FIELD,
-        RESUME_LEDGER_SINCE_HALT_SHAS_FIELD,
-        RESUME_LEDGER_UNCLAIMED_FIELD,
-        RESUME_LEDGER_UNSERVED_FIELD,
-        RESUME_LEDGER_REVISED_FIELD,
-        RESUME_LEDGER_NOTES_FIELD,
-    ):
-        if resume_ledger.get(field):
-            return None
+    if _has_change_signal(resume_ledger):
+        return None
     halt_sha = str(resume_ledger.get(RESUME_LEDGER_HALT_SHA_FIELD) or "")[:10] or "unknown"
     ids = ", ".join(str(b) for b in blocking)
     return (
@@ -126,3 +182,90 @@ def identical_rehalt_refusal(
     if reason is None:
         return None
     return MutationReply(applied=(), refused=(reason,), target=target)
+
+
+def _holder_landed_sha(root, base_sha: str | None, chunk_id: str) -> str | None:
+    """Newest commit after `base_sha` whose `Lands-Chunks:` trailer names `chunk_id`, else None (also when git fails
+    or the base is unknown: a landing the check cannot see changes nothing it can compare)."""
+    from .ask_contract import _FULL_SHA_RE
+
+    if not isinstance(base_sha, str) or not _FULL_SHA_RE.fullmatch(base_sha):
+        return None
+    done = run_git(
+        ["-C", str(root), "log", "--grep=^Lands-Chunks:", "--format=%H%x1f%B%x1e", f"{base_sha}..HEAD"],
+    )
+    if done.returncode != 0:
+        return None
+    out = done.stdout
+    pattern = re.compile(r"^Lands-Chunks:(.*)$", re.MULTILINE)
+    for entry in out.split("\x1e"):
+        sha, _, body = entry.strip().partition("\x1f")
+        for m in pattern.finditer(body):
+            if chunk_id in {t.strip() for t in re.split(r"[,\s]+", m.group(1)) if t.strip()}:
+                return sha
+    return None
+
+
+def _owed_act(row: Mapping) -> str | None:
+    from .em_only_act import em_run_acceptance_half, row_is_em_performed
+
+    half = em_run_acceptance_half(dict(row))
+    if half is not None:
+        return f"run {half} after the code lands"
+    if row_is_em_performed(dict(row)):
+        return "perform its EM-only act"
+    return None
+
+
+def unchanged_holder_reason(root, halted_run_id: str, plan_rel: str | None = None) -> str | None:
+    """One-line refusal when `halted_run_id` halted `dependents_unstarted` and every holder it fingerprinted is unchanged.
+
+    The persisted `holder_fingerprint` map in `halted.json` is compared with `ask_contract.holder_fingerprint`
+    recomputed from the plan row, its em-discharge entry and any landing since the halt's run base; evidence
+    count is not an input. None (admit) when the record is not such a halt, carries no fingerprints, any
+    holder changed or vanished, the hold is stale, or anything is unreadable. Reads files only; spawns one `git log`.
+    """
+    from .ask_contract import (
+        HALT_DEPENDENTS_UNSTARTED,
+        HOLDER_FINGERPRINT_FIELD,
+        _read_json_object,
+        holder_fingerprint,
+        record_dir,
+    )
+
+    try:
+        root = Path(root)
+        halted = _read_json_object(record_dir(root, halted_run_id) / "halted.json")
+        if not halted or halted.get("halted") != HALT_DEPENDENTS_UNSTARTED:
+            return None
+        persisted = halted.get(HOLDER_FINGERPRINT_FIELD)
+        if not isinstance(persisted, dict) or not persisted:
+            return None
+        plan = halted.get("plan") or plan_rel
+        if not isinstance(plan, str) or not plan:
+            return None
+        from .halted_hold_release import stale_release
+
+        if stale_release(root, halted_run_id) is not None:
+            return None
+        from coordinator_core.ops.plan_tasks_mutate import read_em_discharges
+        from coordinator_core.ops.plan_tasks_render import load_rows
+
+        plan_file = root / plan
+        rows = {r["id"]: r for r in load_rows(plan_file.read_text(encoding="utf-8")).rows if isinstance(r, dict) and isinstance(r.get("id"), str)}
+        discharged = read_em_discharges(plan_file)
+        acts = []
+        for cid, was in sorted(persisted.items()):
+            row = rows.get(cid)
+            if row is None:
+                return None
+            landed = _holder_landed_sha(root, halted.get("run_base_sha"), cid)
+            if holder_fingerprint(row, discharged.get(cid), landed) != was:
+                return None
+            acts.append(f"{cid} owes {_owed_act(row) or 'its act'}, then plan.tasks.mutate em-discharge {cid}")
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return (
+        f"refire would re-run the pass and halt identically: holder unchanged since halt {halted_run_id}: "
+        + "; ".join(acts) + ". Perform it and record it, then refire."
+    )

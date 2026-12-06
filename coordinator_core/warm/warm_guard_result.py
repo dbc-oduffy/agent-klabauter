@@ -11,7 +11,7 @@ NEGATIVE SPEC -- why this file exists rather than three lines inlined at the cal
 envelopes included**; only `METHOD_NOT_FOUND` falls through to cold. The server cannot enforce
 what a caller does with that. So a caller that reads `hit=True` as "a verdict arrived" turns an
 engine error into a SILENT PASS -- the guard did not evaluate anything, and the command runs
-anyway with nothing said. That is the C14 trap one layer out, reported by claude-klabauter-23 with
+anyway with nothing said. That is the C14 trap one layer out, reported by agent-klabauter-23 with
 the op registration, and it is a security defect rather than a bug: the failure is invisible and
 fails toward permitting.
 
@@ -30,7 +30,7 @@ NOT claimed by the op registration -- it lives in the client's reach path, which
 Authoring the correct interpreter now is free and makes the trap un-fall-into-able the day the
 caller lands.
 
-CONTRACT (claude-klabauter-23, `warm_guard.evaluate`, live on `work/machine-a/2026-08-18to20`):
+CONTRACT (agent-klabauter-23, `warm_guard.evaluate`, live on `work/machine-a/2026-08-18to20`):
   deny          -> result {"permissionDecision": "deny", "permissionDecisionReason": "<reason>"}
   no objection  -> result {} with NO permissionDecision key -- deliberately never a literal
                    "allow", because an explicit allow overrides the operator's own permission

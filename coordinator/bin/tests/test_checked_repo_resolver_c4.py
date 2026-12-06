@@ -37,7 +37,7 @@ the plausibility band) -- never by monkeypatching
 `resolve_checked_repo_root`'s own return value, mirroring C1's own
 `test_checked_repo_resolver.py` harness. Each script's actual downstream
 write/dispatch call is stubbed out (route_mutation, or the op main) so
-this module never depends on the full claude-klabauter transport/op stack --- only
+this module never depends on the full agent-klabauter transport/op stack --- only
 on whether that downstream call site was reached at all, which is what
 AC10's "before any write" ordering claim is actually about.
 

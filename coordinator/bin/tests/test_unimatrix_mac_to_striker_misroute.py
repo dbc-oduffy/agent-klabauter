@@ -1,4 +1,4 @@
-"""A Mac send to a Machine-a mirror by bare name or `name [ref]` reaches only that mirror, never the claude-klabauter-a1 mirror.
+"""A Mac send to a Machine-a mirror by bare name or `name [ref]` reaches only that mirror, never the agent-klabauter-a1 mirror.
 
 Hermetic: tmp_path sessions dir holding rows shaped like the live Mac sessions dir (Machine-a mirrors carry
 name == unimatrixFarName, a unix mirror socket, a far pipe in macSocketPath, farPid and unimatrixRemote;
@@ -30,7 +30,7 @@ def _load(filename, modname) -> "ModuleType":
 router = _load("unimatrix-peer-router.py", "mac_to_machine_a_router")
 send_cli = _load("unimatrix-send.py", "mac_to_machine_a_send")
 
-TARGET, DECOY = "example-retrieval-repo-ue-addon-a1", "claude-klabauter-a1"
+TARGET, DECOY = "example-retrieval-repo-ue-addon-a1", "agent-klabauter-a1"
 REF = "[b9ae48]"
 ENDPOINT_STYLES = {
     "pipe-far": {"target": r"\\.\pipe\LOCAL\cc-msg-8060", "decoy": r"\\.\pipe\LOCAL\cc-msg-3a8d"},

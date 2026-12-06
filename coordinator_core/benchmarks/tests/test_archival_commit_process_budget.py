@@ -332,9 +332,9 @@ this file's own scaffolding."""
 
 _NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
-_CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
 """coordinator_core/benchmarks/tests/<this file> -> parents[3] is the repo
-root (mirrors test_commit_path_process_budget.py's own _CLAUDE_KLABAUTER_ROOT
+root (mirrors test_commit_path_process_budget.py's own _AGENT_KLABAUTER_ROOT
 derivation, one level shallower to account for this file sitting one
 package deeper than that file's sibling)."""
 
@@ -358,15 +358,15 @@ def _git(repo, *args, check=True, env=None):
 
 def _env(**overrides) -> dict:
     """Base env for every spawned child in this file -- carries an explicit
-    `COORDINATOR_ENGINE_ROOT` plus `PYTHONPATH` pointed at the real claude-klabauter
+    `COORDINATOR_ENGINE_ROOT` plus `PYTHONPATH` pointed at the real agent-klabauter
     checkout (never the throwaway clone) so a driver subprocess can `import
     coordinator_core...` regardless of its own `cwd` -- same
     `COORDINATOR_ENGINE_ROOT`-as-Rung-1 convention
     test_commit_path_process_budget.py's own `_env` uses.
     """
     base = dict(os.environ)
-    base.setdefault("COORDINATOR_ENGINE_ROOT", str(_CLAUDE_KLABAUTER_ROOT))
-    base["PYTHONPATH"] = str(_CLAUDE_KLABAUTER_ROOT)
+    base.setdefault("COORDINATOR_ENGINE_ROOT", str(_AGENT_KLABAUTER_ROOT))
+    base["PYTHONPATH"] = str(_AGENT_KLABAUTER_ROOT)
     base.setdefault("COORDINATOR_AUTO_PUSH_SYNC", "1")
     base.update(overrides)
     return base
@@ -377,7 +377,7 @@ def _reprice_git_version_floor() -> dict:
     session, rather than inheriting the 25.3ms cited in CLAUDE.md -- this
     chunk's own instruction ("Re-price the spawn floor rather than
     inheriting a number")."""
-    return batched_process_time_ms(["git", "--version"], k=20, cwd=str(_CLAUDE_KLABAUTER_ROOT), env=_env())
+    return batched_process_time_ms(["git", "--version"], k=20, cwd=str(_AGENT_KLABAUTER_ROOT), env=_env())
 
 
 GIT_VERSION_FLOOR_MS = None  # populated at collection-adjacent fixture time, see conftest note below
@@ -386,7 +386,7 @@ GIT_VERSION_FLOOR_MS = None  # populated at collection-adjacent fixture time, se
 def _bench_root() -> Path:
     """Same-volume parent for the hardlinked clone (see `_clone_repo_at_scale`):
     the repo's git-ignored `scratch/`, never the drive root."""
-    root = _CLAUDE_KLABAUTER_ROOT / "scratch"
+    root = _AGENT_KLABAUTER_ROOT / "scratch"
     root.mkdir(exist_ok=True)
     return root
 
@@ -400,12 +400,12 @@ def _clone_repo_at_scale(dest_root: Path) -> Path:
     volume as the source repo hardlinks pack/loose objects (verified during
     this chunk's own authorship: a cross-volume destination fails hard with
     "Improper link" -- `dest_root` below is therefore always under
-    `_CLAUDE_KLABAUTER_ROOT`'s git-ignored `scratch/`, never a drive root), so
+    `_AGENT_KLABAUTER_ROOT`'s git-ignored `scratch/`, never a drive root), so
     this clone reproduces the source repo's real 36k-tracked-file / ~410MB
     /6-pack shape in ~5s rather than copying 400MB+ byte-for-byte.
     """
     dest = dest_root / "repo"
-    branch = _git(_CLAUDE_KLABAUTER_ROOT, "rev-parse", "--abbrev-ref", "HEAD", env=_env()).stdout.strip()
+    branch = _git(_AGENT_KLABAUTER_ROOT, "rev-parse", "--abbrev-ref", "HEAD", env=_env()).stdout.strip()
     _git(
         dest_root,
         "clone",
@@ -413,7 +413,7 @@ def _clone_repo_at_scale(dest_root: Path) -> Path:
         "--branch",
         branch,
         "--single-branch",
-        str(_CLAUDE_KLABAUTER_ROOT),
+        str(_AGENT_KLABAUTER_ROOT),
         str(dest),
         env=_env(),
     )
@@ -423,9 +423,9 @@ def _clone_repo_at_scale(dest_root: Path) -> Path:
     # A local bare `origin` so the post-commit auto-push hook's push is a
     # real, bounded, no-network fast-forward rather than failing outright
     # (no remote configured) or reaching the real GitHub remote `clone`
-    # inherited from `_CLAUDE_KLABAUTER_ROOT` -- same shape
+    # inherited from `_AGENT_KLABAUTER_ROOT` -- same shape
     # test_commit_path_process_budget.py's own `_build_fixture_repo` uses.
-    # `clone` already points `origin` at `_CLAUDE_KLABAUTER_ROOT` itself; retarget it
+    # `clone` already points `origin` at `_AGENT_KLABAUTER_ROOT` itself; retarget it
     # rather than `remote add` (which fails -- origin already exists).
     bare = dest_root / "origin.git"
     _git(dest_root, "init", "-q", "--bare", str(bare), env=_env())
@@ -480,7 +480,7 @@ import asyncio
 import sys
 from pathlib import Path
 
-sys.path.insert(0, r"{_CLAUDE_KLABAUTER_ROOT}")
+sys.path.insert(0, r"{_AGENT_KLABAUTER_ROOT}")
 
 from coordinator_core.ops.fleet._common import Move, archive_and_commit
 
@@ -695,13 +695,13 @@ def ac1_convention_controls():
     git, and that shape difference is exactly what would make a borrowed
     reading unpinned.
 
-    No git repo needed for either arm -- both run against `_CLAUDE_KLABAUTER_ROOT`
+    No git repo needed for either arm -- both run against `_AGENT_KLABAUTER_ROOT`
     itself (read-only: `git --version` and a no-op `pass`).
     """
     _require_windows()
     env = _env()
     bare = batched_process_time_ms(
-        [sys.executable, "-c", "pass"], k=AC1_CONTROL_K, cwd=str(_CLAUDE_KLABAUTER_ROOT), env=env
+        [sys.executable, "-c", "pass"], k=AC1_CONTROL_K, cwd=str(_AGENT_KLABAUTER_ROOT), env=env
     )
     one_child_script = (
         "import subprocess, sys; "
@@ -711,7 +711,7 @@ def ac1_convention_controls():
     one_child = batched_process_time_ms(
         [sys.executable, "-c", one_child_script],
         k=AC1_CONTROL_K,
-        cwd=str(_CLAUDE_KLABAUTER_ROOT),
+        cwd=str(_AGENT_KLABAUTER_ROOT),
         env=env,
     )
     return {

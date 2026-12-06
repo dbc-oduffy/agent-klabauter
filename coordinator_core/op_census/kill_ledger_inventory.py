@@ -150,7 +150,7 @@ class LedgerAbsent(FileNotFoundError):
     """Raised by `fate_entries()` when the ledger file does not exist on disk.
 
     A distinguishable result, not an empty list — the published mirror ships
-    `coordinator_core/` without claude-klabauter's `state/` corpus (see this module's own
+    `coordinator_core/` without agent-klabauter's `state/` corpus (see this module's own
     docstring), so a non-test caller (`op_census.breaches`, C2) that cannot use
     `pytest.skip` must be able to tell "no corpus here" apart from "corpus read,
     zero findings". Rendering absence as `[]` would turn a published mirror into

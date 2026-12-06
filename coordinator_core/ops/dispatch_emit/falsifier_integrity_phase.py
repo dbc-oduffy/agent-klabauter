@@ -1,8 +1,8 @@
 """Blinded falsifier-integrity review inputs and agent specs for an emitted inventory script.
 
-Invariants: a review prompt carries only the six permitted reviewer fields
+Invariants: a review prompt carries only the seven permitted reviewer fields
 (criterion, how, baseline_output, expected_when_true, baseline_ref,
-can_report_red_report) and never a plan path or plan-context text; labels are
+can_report_red_report, coverage_report) and never a plan path or plan-context text; labels are
 ordinals, not plan stems; nothing here spawns a subprocess.
 """
 
@@ -22,9 +22,29 @@ from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.ops.dispatch_emit.predispatch import CACHED_SCHEMA, AgentSpec
 from coordinator_core.ops.dispatch_emit.spine_read import load_frontmatter_doc
 from coordinator_core.ops.review_mint.execute_review import resolve_operative_criterion
+from coordinator_core.verify_coverage.contract import RED_VERDICTS
+from coordinator_core.verify_coverage.coverage import instrument_coverage
 
 REVIEW_PHASE_TITLE = "Falsifier integrity"
 REVIEWER_AGENT_TYPE = "coordinator:falsifier-integrity-reviewer"
+
+
+#: invariant: only these reply fields are folded; `contamination`, `body` and each tell's `note` are prose the caller never reads.
+CALLER_CONSUMED_FIELDS = ("verdict", "tells")
+
+
+def reviewer_return_js(report_path_js: str) -> list[str]:
+    """Execute-loop lines for reviewer reply ``_v``: the full reply is queued in ``_verdictReports`` at
+    ``report_path_js`` (the engine persists it; the read-only reviewer never writes), and the row returns
+    only the status line, the structured fields and ``Sidecar: <path>``."""
+    verdict_field, tells_field = CALLER_CONSUMED_FIELDS
+    return [
+        f"        const _rp = {report_path_js};",
+        "        _verdictReports.push({ path: _rp, text: JSON.stringify(_v) });",
+        f"        const _fired = (Array.isArray(_v.{tells_field}) ? _v.{tells_field} : [])"
+        ".filter((t) => t && t.status === 'FIRED').map((t) => String(t.tell));",
+        f"        return 'DONE: ' + r.id + ' verdict ' + _v.{verdict_field} + ' tells ' + JSON.stringify(_fired) + '\\nSidecar: ' + _rp;",
+    ]
 
 
 def reviewer_agent_model() -> str:
@@ -54,6 +74,7 @@ class ReviewInput:
     plan_sha: str = ""
     cache_path: Optional[str] = None
     cached: Optional[dict] = None
+    coverage_report: Optional[dict] = None
 
 
 CACHE_DIR_NAME = ".can-report-red"
@@ -97,13 +118,15 @@ def _falsifier_sha(
     report_json: Optional[str],
     instrument_source: Optional[str],
     rubric_identity: str,
+    coverage_report: Optional[dict] = None,
 ) -> str:
     """Covers every reviewer input, the instrument report, the instrument source (the reviewer
-    can read it and the report omits it), the reviewer model and the reviewer rubric, so a
-    changed instrument, model tier or rubric misses instead of replaying a stale verdict."""
+    can read it and the report omits it), the reviewer model, the reviewer rubric and the
+    coverage report, so a changed instrument, model tier, rubric, scope or requirement site
+    misses instead of replaying a stale verdict."""
     return _sha(
         json.dumps(
-            [fields, report_json, instrument_source, reviewer_agent_model(), rubric_identity],
+            [fields, report_json, instrument_source, reviewer_agent_model(), rubric_identity, coverage_report],
             sort_keys=True,
         )
     )
@@ -156,6 +179,49 @@ def _baseline_ref(plan_text: str) -> Optional[str]:
     return str(ref).strip() or None if ref is not None else None
 
 
+def requirement_scope(plan_text: str) -> Optional[dict]:
+    """``falsifier.requirement_scope`` as declared, which ``emit``'s falsifier reader drops."""
+    split = split_frontmatter(plan_text)
+    if split is None:
+        return None
+    try:
+        doc = load_frontmatter_doc(split.fm_text)
+    except yaml.YAMLError:
+        return None
+    block = doc.get("prime_exit_criterion") if isinstance(doc, dict) else None
+    fals = block.get("falsifier") if isinstance(block, dict) else None
+    scope = fals.get("requirement_scope") if isinstance(fals, dict) else None
+    return scope if isinstance(scope, dict) else None
+
+
+_M_PLUS = frozenset({"M", "L", "XL", "XXL"})
+
+
+def sized_m_or_above(plan_text: str, repo_root: Path) -> bool:
+    """True only when the plan's `sizing_object` resolves to a sizing sized M or larger or carrying an accepted PM quote."""
+    split = split_frontmatter(plan_text)
+    if split is None:
+        return False
+    try:
+        doc = load_frontmatter_doc(split.fm_text)
+    except yaml.YAMLError:
+        return False
+    ref = doc.get("sizing_object") if isinstance(doc, dict) else None
+    if not isinstance(ref, str) or not ref.strip():
+        return False
+    try:
+        sizing = yaml.safe_load((repo_root / ref.strip()).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return False
+    estimate = sizing.get("estimate") if isinstance(sizing, dict) else None
+    tshirt = estimate.get("tshirt") if isinstance(estimate, dict) else None
+    if isinstance(tshirt, str) and tshirt.strip().upper() in _M_PLUS:
+        return True
+    exit_criterion = sizing.get("exit_criterion") if isinstance(sizing, dict) else None
+    accepted = exit_criterion.get("accepted") if isinstance(exit_criterion, dict) else None
+    return isinstance(accepted, dict) and bool(str(accepted.get("pm_quote") or "").strip())
+
+
 def plans_with_falsifier(plan_paths: Iterable[str], *, repo_root: Path) -> frozenset[str]:
     """Plan paths whose frontmatter carries ``prime_exit_criterion.falsifier``."""
     return frozenset(
@@ -163,7 +229,7 @@ def plans_with_falsifier(plan_paths: Iterable[str], *, repo_root: Path) -> froze
     )
 
 
-def _instrument_path(how: str, repo_root: Path) -> Optional[str]:
+def instrument_path(how: str, repo_root: Path) -> Optional[str]:
     """Repo-relative POSIX path of the first existing ``.py`` or ``.sh`` file named in ``how``."""
     root = repo_root.resolve()
     for token in _PY_TOKEN.findall(how):
@@ -246,7 +312,7 @@ def review_inputs(
         mismatch = oracle_falsifier_arg_mismatch(text)
         if mismatch is not None:
             raise OracleFalsifierArgMismatch(f"{plan_path}: {mismatch}")
-        instrument =_instrument_path(fals["how"], repo_root)
+        instrument =instrument_path(fals["how"], repo_root)
         report_path: Optional[str] = None
         report_json: Optional[str] = None
         source: Optional[str] = None
@@ -257,6 +323,12 @@ def review_inputs(
             # Indented, not one line: a dispatched reader reads this file with a line-capped Read.
             report_json = json.dumps(verdict(source, instrument), indent=2, sort_keys=True) + "\n"
             report_path = (report_dir / f"{Path(plan_path).stem}.json").as_posix()
+        scope = requirement_scope(text)
+        coverage_report: Optional[dict] = (
+            dict(instrument_coverage(source, instrument, scope, repo_root))
+            if source is not None and instrument is not None and (scope is not None or sized_m_or_above(text, repo_root))
+            else None
+        )
         criterion = getattr(resolve_operative_criterion(text, repo_root), "statement", "")
         baseline_ref = _baseline_ref(text)
         falsifier_sha = _falsifier_sha(
@@ -270,6 +342,7 @@ def review_inputs(
             report_json,
             source,
             rubric_identity,
+            coverage_report,
         )
         plan_sha = _sha(text)
         cache_path: Optional[str] = None
@@ -294,6 +367,7 @@ def review_inputs(
                 plan_sha=plan_sha,
                 cache_path=cache_path,
                 cached=cached,
+                coverage_report=coverage_report,
             )
         )
     return out
@@ -311,7 +385,14 @@ def _prompt(inp: ReviewInput) -> str:
         lines.append("can_report_red_report: no code to walk")
     else:
         lines.append(f"can_report_red_report: {inp.report_path}")
+    if inp.coverage_report is not None:
+        lines.append(f"coverage_report: {json.dumps(inp.coverage_report, sort_keys=True)}")
     return "\n".join(lines)
+
+
+def _coverage_red(inp: ReviewInput) -> Optional[str]:
+    verdict = (inp.coverage_report or {}).get("verdict")
+    return verdict if verdict in RED_VERDICTS else None
 
 
 def review_specs(inputs: Sequence[ReviewInput]) -> list[AgentSpec]:
@@ -327,6 +408,11 @@ def _spec(n: int, inp: ReviewInput) -> AgentSpec:
         agent_type=REVIEWER_AGENT_TYPE,
         model=reviewer_agent_model(),
     )
+    red = _coverage_red(inp)
+    if red is not None:
+        tells = [*(inp.cached["tells"] if inp.cached is not None else []), red]
+        result = {"verdict": "BROKEN", "tells": [{"tell": t, "status": "FIRED"} for t in tells]}
+        return AgentSpec(**common, prompt=json.dumps(result), schema=CACHED_SCHEMA)
     if inp.cached is not None:
         # Same shape the reviewer's structured output folds from (`tells[].status`), so a
         # hit flows through the script's fold exactly as a fresh verdict does.

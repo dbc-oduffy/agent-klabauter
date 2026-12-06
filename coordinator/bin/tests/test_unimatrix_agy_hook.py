@@ -260,8 +260,41 @@ def test_peer_reply_allow_needs_run_command_and_yields_to_guard_deny(home, monke
 def test_engine_root_argument_reaches_the_guard(home, monkeypatch, capsys):
     seen = stub_guard(monkeypatch, {"decision": "ask"})
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(run_payload(name="read_file"))))
-    assert pre.main(["--engine-root", "/eng"]) == 0
-    assert seen[0][1] == "/eng" and json.loads(capsys.readouterr().out)["decision"] == "ask"
+    assert pre.main(["--engine-root", str(home)]) == 0
+    assert seen[0][1] == str(home) and json.loads(capsys.readouterr().out)["decision"] == "ask"
+
+
+def _register_engine(home, engine):
+    (home / "machine-local").mkdir(exist_ok=True)
+    (home / "machine-local" / "registry.local.toml").write_text(f'"repos.agent_klabauter" = "{engine.as_posix()}"\n')
+
+
+def test_engine_root_arg_follows_the_registry_when_the_stated_root_is_gone_or_absent(home, tmp_path, monkeypatch):
+    monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    _register_engine(home, engine)
+    assert pre.engine_root_arg(["--engine-root", str(tmp_path / "removed")]) == str(engine)
+    assert pre.engine_root_arg([]) == str(engine)
+    assert pre.engine_root_arg(["--engine-root", str(home)]) == str(home)
+
+
+def test_engine_root_arg_keeps_the_stated_value_when_nothing_resolves(home, monkeypatch):
+    monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    assert pre.engine_root_arg([]) is None
+    assert pre.engine_root_arg(["--engine-root", "/removed"]) == "/removed"
+
+
+def test_settings_home_unset_comes_from_the_installed_location(tmp_path, monkeypatch):
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    installed = tmp_path / "moved-settings"
+    (installed / "machine-local").mkdir(parents=True)
+    monkeypatch.setattr(pre, "__file__", str(installed / "unimatrix" / "unimatrix-agy-hook-pretool.py"))
+    assert pre.settings_home() == installed
 
 
 def test_entry_point_with_missing_engine_root_allows_without_rewrite(home):
@@ -388,6 +421,19 @@ class FakeProc:
 
     def poll(self):
         return None
+
+
+@pytest.fixture(autouse=True)
+def em_conversation_store(tmp_path_factory, monkeypatch):
+    """agy's store proves CONV a top-level conversation (first gen_metadata row, no parent_cascade_id)."""
+    import sqlite3
+    root = tmp_path_factory.mktemp("agy-conversations")
+    con = sqlite3.connect(root / f"{CONV}.db")
+    con.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
+    con.execute("INSERT INTO gen_metadata VALUES (0, ?)", (b"\x0a\x03model",))
+    con.commit()
+    con.close()
+    monkeypatch.setenv("UNIMATRIX_AGY_CONVERSATIONS_DIR", str(root))
 
 
 @pytest.fixture
@@ -530,6 +576,31 @@ def test_launcher_swallows_internal_errors(home, agy_env, monkeypatch):
 # --- SessionStart hook ----------------------------------------------------------------------
 
 sess = load("unimatrix-agy-hook-sessionstart")
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _sessionstart_refresh_never_writes_the_checkout(tmp_path_factory):
+    # trap: sess.HERE is this checkout's bin/; sess.main() refreshes it from the resolved engine
+    # (a mirror's conftest exports COORDINATOR_ENGINE_ROOT), rewriting every tracked bin/ file.
+    scratch = tmp_path_factory.mktemp("sessionstart-vendored")
+    real = sess._refresh_vendored
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sess, "_refresh_vendored", lambda here, root: real(scratch if Path(here).resolve() == BIN else here, root))
+        yield
+
+
+def test_sessionstart_main_under_test_leaves_the_checkout_bin_untouched(tmp_path, monkeypatch):
+    target = BIN / "unimatrix-agy-hook-launch.py"
+    before = target.read_bytes()
+    eng_bin = tmp_path / "engine" / "coordinator" / "bin"
+    eng_bin.mkdir(parents=True)
+    (eng_bin / target.name).write_bytes(b"engine copy")
+    monkeypatch.setattr(sys, "stdin", io.StringIO("{}"))
+    try:
+        assert sess.main(["--engine-root", str(tmp_path / "engine")]) == 0
+        assert target.read_bytes() == before
+    finally:
+        target.write_bytes(before)
 
 
 def test_sessionstart_spawns_leg_with_conversation_id_and_notes_visibly(home, agy_env, monkeypatch):
@@ -797,8 +868,8 @@ def test_tool_hooks_leave_the_spool_for_the_next_preinvocation_and_every_hook_lo
     capsys.readouterr()
     assert (d / f"{CONV}.queue.jsonl").read_text() != ""
     assert len(_preinvocation(monkeypatch, capsys)["injectSteps"]) == 1
-    events = [line.split()[-1] for line in (d / f"{CONV}.log").read_text().splitlines()]
-    assert events == ["PostToolUse", "PreToolUse", "PreInvocation"]
+    events = [line.split()[2] for line in (d / f"{CONV}.log").read_text().splitlines()]
+    assert events == ["PostToolUse", "PreToolUse", "PreInvocation", "drain"]
 
 
 def test_live_leg_spool_is_left_to_the_leg(home, capsys, monkeypatch):
@@ -909,6 +980,7 @@ def test_worker_sessionstart_preserves_doctrine_without_enrolling(home, monkeypa
     elif marker == "parent_cascade_id":
         monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(Path(agy_adapter.__file__).resolve().parents[2]))
         monkeypatch.setattr(agy_adapter, "conversations_dir", lambda: home)
+        monkeypatch.setenv("UNIMATRIX_AGY_CONVERSATIONS_DIR", str(home))
         with sqlite3.connect(home / f"{CONV}.db") as db:
             db.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
             db.execute("INSERT INTO gen_metadata VALUES (0, ?)", (b"parent_cascade_id",))
@@ -986,6 +1058,25 @@ def test_sessionstart_injects_repo_claude_md_from_root_and_subdir(home, tmp_path
     assert msg.index("Be concise.") < msg.index("Local rule.")
 
 
+def test_repo_conventions_read_agents_md_when_claude_md_absent(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "AGENTS.md").write_text("# Agents Standing\nUse AGENTS.\n", encoding="utf-8")
+    text = sess._repo_claude_md(str(repo))
+    assert text is not None
+    assert f"[Project standing conventions: {(repo / 'AGENTS.md').resolve()}]" in text
+    assert "Use AGENTS." in text
+
+
+def test_repo_conventions_prefer_claude_md_when_both_exist(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "CLAUDE.md").write_text("claude text\n", encoding="utf-8")
+    (repo / "AGENTS.md").write_text("agents text\n", encoding="utf-8")
+    text = sess._repo_claude_md(str(repo))
+    assert text is not None and "claude text" in text and "agents text" not in text
+
+
 def test_sessionstart_missing_claude_md_injects_nothing_extra(home, tmp_path, monkeypatch, capsys):
     repo = tmp_path / "empty_repo"
     (repo / ".git").mkdir(parents=True)
@@ -1006,6 +1097,43 @@ def test_sessionstart_oversize_claude_md_truncates_on_line_boundary(tmp_path):
     assert capped is not None
     assert len(capped.encode("utf-8")) <= 600
     assert capped.endswith("x" * 80)
+
+
+def _engine_root() -> str:
+    # trap: the engine root is coordinator_core's parent, which is this checkout's root only in agent-klabauter.
+    import coordinator_core
+    return str(Path(coordinator_core.__file__).resolve().parents[1])
+
+
+def stub_lifecycle(monkeypatch, verdict):
+    from coordinator_core.host_hooks import codex_lifecycle
+    seen = []
+    monkeypatch.setattr(codex_lifecycle, "handle", lambda payload, env: seen.append(payload) or dict(verdict))
+    return seen
+
+
+def test_stop_block_verdict_is_emitted_as_agy_continue(home, monkeypatch):
+    stub_lifecycle(monkeypatch, {"decision": "block", "reason": "keep going"})
+    out = pre._lifecycle_reply("Stop", {"conversationId": CONV}, _engine_root())
+    assert out == {"decision": "continue", "reason": "keep going"}
+
+
+@pytest.mark.parametrize("key", ["continuationActive", "stop_hook_active", "stopHookActive"])
+def test_stop_continuation_flag_reaches_the_engine_as_stop_hook_active(home, monkeypatch, key):
+    seen = stub_lifecycle(monkeypatch, {})
+    pre._lifecycle_reply("Stop", {"conversationId": CONV, key: True}, _engine_root())
+    assert seen[0]["stop_hook_active"] is True
+
+
+def test_stop_without_continuation_flag_leaves_stop_hook_active_unset(home, monkeypatch):
+    seen = stub_lifecycle(monkeypatch, {})
+    pre._lifecycle_reply("Stop", {"conversationId": CONV, "continuationActive": False}, _engine_root())
+    assert "stop_hook_active" not in seen[0]
+
+
+def test_stop_block_without_reason_emits_nothing_to_continue(home, monkeypatch):
+    stub_lifecycle(monkeypatch, {"decision": "block"})
+    assert pre._lifecycle_reply("Stop", {"conversationId": CONV}, _engine_root()) == {}
 
 
 def test_sessionstart_script_hardcodes_no_home_path():
@@ -1035,6 +1163,21 @@ def test_sessionstart_registers_external_session_when_stamped_engine_root_presen
     unstamped = tmp_path / "unstamped"
     unstamped.mkdir()
     assert sess.register_external_session(CONV, str(tmp_path), rec_file, engine_root=str(unstamped)) is False
+
+
+def test_sessionstart_alone_registers_the_roster_row_with_the_roster_name(home, tmp_path, monkeypatch):
+    from coordinator_core.session import external_registry
+    recorded = []
+    monkeypatch.setattr(external_registry, "register_current", lambda p: recorded.append(p) or p)
+    monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: FakeProc())
+    fake_root = tmp_path / "eng"
+    (fake_root / "coordinator_core").mkdir(parents=True)
+    (fake_root / "coordinator_core" / "_engine_stamp").write_text("stamp\n", encoding="utf-8")
+    assert sess.register({"conversationId": CONV, "cwd": str(tmp_path)}, os.getpid(), str(fake_root)) is True
+    assert [(p["session_id"], p["provider"], p["hook_event_name"]) for p in recorded] == [(CONV, "agy", "SessionStart")]
+    assert recorded[0]["name"].startswith("agy-")
 
 
 # --- agy ancestor walk and workspace cwd ------------------------------------------------------
@@ -1237,3 +1380,110 @@ def test_darwin_proc_reader_resolves_self_without_subprocess(monkeypatch):
 
 
 PASS_ASK = {"decision": "ask"}
+
+
+def test_preinvocation_drains_a_spool_written_pending_record(home, capsys, monkeypatch):
+    spec = importlib.util.spec_from_file_location("agy_spool_for_hook_test", BIN / "_unimatrix" / "agy_spool.py")
+    spool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(spool)
+    d = home / "unimatrix" / "agy-legs"
+    assert spool.ensure_pending_record(d, CONV, name="agy-session-x", cwd="/w") is True
+    record = json.loads((d / f"{CONV}.json").read_text())
+    assert record["mode"] == "pending" and "pid" not in record and "agy_pid" not in record
+    spool.spool_append(d, CONV, "[from doe-b9 on machine-a · abc]\nhello", "doe-b9")
+    steps = _preinvocation(monkeypatch, capsys)["injectSteps"]
+    assert len(steps) == 1 and "hello" in steps[0]["systemMessage"]["systemMessage"]
+    assert not list(d.glob(f"{CONV}.queue.claimed.*"))
+    assert _preinvocation(monkeypatch, capsys) == {}
+
+
+def test_spool_without_any_pending_record_is_left_undrained(home, capsys, monkeypatch):
+    d = home / "unimatrix" / "agy-legs"
+    d.mkdir(parents=True)
+    (d / f"{CONV}.queue.jsonl").write_text(json.dumps({"text": "x"}) + "\n")
+    assert _preinvocation(monkeypatch, capsys) == {}
+    assert (d / f"{CONV}.queue.jsonl").read_text() != ""
+
+
+def test_router_request_refusal_exits_nonzero_with_reason_while_hook_stays_zero(home, agy_env, monkeypatch, capsys):
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda cmd, **kw: FakeProc())
+    monkeypatch.setattr(launch, "_start_locked", lambda *a: "dead-leg")
+    router_req = json.dumps({"conversationId": CONV, "routerStarted": True})
+    assert launch.main(["--request", router_req]) == 1
+    assert "dead-leg" in capsys.readouterr().err
+    assert launch.main(["--request", json.dumps({"conversationId": CONV})]) == 0
+    assert launch.main(["--conversation", CONV, "--agy-pid", "99"]) == 0
+    assert capsys.readouterr().err == ""
+
+
+def _spooled_pending(home, texts):
+    spec = importlib.util.spec_from_file_location("agy_spool_for_drain_test", BIN / "_unimatrix" / "agy_spool.py")
+    spool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(spool)
+    d = home / "unimatrix" / "agy-legs"
+    assert spool.ensure_pending_record(d, CONV, name="agy-session-x", cwd="/w") is True
+    return d, [spool.spool_append(d, CONV, t, "doe-b9") for t in texts]
+
+
+def _log_lines(d):
+    return [ln.split(" ", 1)[1] for ln in (d / f"{CONV}.log").read_text().splitlines()]
+
+
+def _spool_ids(d):
+    return [json.loads(x)["id"] for x in (d / f"{CONV}.queue.jsonl").read_text().splitlines()]
+
+
+def test_drain_of_two_spooled_rows_is_logged_with_each_id_and_the_reply_bytes(home, capsys, monkeypatch):
+    d, ids = _spooled_pending(home, ["one", "two"])
+    out = _preinvocation(monkeypatch, capsys)
+    assert len(out["injectSteps"]) == 2
+    drain = [ln for ln in _log_lines(d) if ln.startswith("hook drain 2 ids=")]
+    assert len(drain) == 1 and all(f"{i}:emitted" in drain[0] for i in ids)
+    assert f"bytes={len(json.dumps(out).encode())}" in drain[0]
+    assert _spool_ids(d) == [] and not list(d.glob(f"{CONV}.queue.claimed.*"))
+
+
+def test_suppressed_emission_restores_every_row_and_logs_a_drop_per_id(home, capsys, monkeypatch):
+    d, ids = _spooled_pending(home, ["one", "two"])
+    real_hint = pre.reply_hint
+    monkeypatch.setattr(pre, "reply_hint", lambda sender: (_ for _ in ()).throw(RuntimeError("no reply command")))
+    assert _preinvocation(monkeypatch, capsys) == {}
+    assert _spool_ids(d) == ids and not list(d.glob(f"{CONV}.queue.claimed.*"))
+    log = _log_lines(d)
+    assert all(f"hook drop {i} reason=not-emitted" in log for i in ids)
+    monkeypatch.setattr(pre, "reply_hint", real_hint)
+    assert len(_preinvocation(monkeypatch, capsys)["injectSteps"]) == 2 and _spool_ids(d) == []
+
+
+def test_a_reply_that_never_reached_stdout_restores_the_rows(home, capsys, monkeypatch):
+    d, ids = _spooled_pending(home, ["one"])
+
+    def broken_pipe(*a, **k):
+        raise BrokenPipeError
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"conversationId": CONV})))
+    monkeypatch.setattr(pre, "print", broken_pipe, raising=False)
+    assert pre.main(["--event", "PreInvocation"]) == 0
+    assert _spool_ids(d) == ids and not list(d.glob(f"{CONV}.queue.claimed.*"))
+    assert f"hook drop {ids[0]} reason=not-emitted" in _log_lines(d)
+
+
+def test_an_already_printed_row_is_logged_skip_delivered_and_not_restored(home, capsys, monkeypatch):
+    d, ids = _spooled_pending(home, ["rung already"])
+    delivery = pre.load_sibling("unimatrix-agy-leg")._delivery()
+    marker = delivery.delivery_marker(d / f"{CONV}.doorbell", {"id": ids[0]})
+    delivery.finish_delivery(marker)
+    assert _preinvocation(monkeypatch, capsys) == {}
+    assert any(ln.startswith("hook drain 1 ids=") and f"{ids[0]}:skip-delivered" in ln for ln in _log_lines(d))
+    assert _spool_ids(d) == []
+
+
+def test_owner_guard_refusal_is_logged_and_leaves_the_spool(home, capsys, monkeypatch):
+    d, ids = _spooled_pending(home, ["one"])
+    record = json.loads((d / f"{CONV}.json").read_text())
+    (d / f"{CONV}.json").write_text(json.dumps(dict(record, agy_pid=os.getpid())))
+    liveness = pre.load_sibling("unimatrix-agy-leg")._liveness()
+    monkeypatch.setattr(liveness, "agy_pending_owner_state", lambda rec: "dead")
+    assert _preinvocation(monkeypatch, capsys) == {}
+    assert "hook owner-refused owner-state=dead" in _log_lines(d)
+    assert _spool_ids(d) == ids

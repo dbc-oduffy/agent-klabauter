@@ -203,6 +203,39 @@ def test_queue_prune_sweep_default_route_reports_which_queue_failed(tmp_path):
     assert result.verdict == udg.GateVerdict.FINDING
     assert result.severity == udg.Severity.BLOCKING
     assert any("not-a-queue.md" in line for line in result.detail["lines"])
+    assert "not-a-queue.md" in result.summary
+    assert "unexpected structure" not in result.summary
+
+
+def test_queue_prune_sweep_skips_legacy_md_superseded_by_yaml_family(tmp_path):
+    (tmp_path / "state" / "improvement-queue").mkdir(parents=True)
+    (tmp_path / "state" / "improvement-queue.md").write_text("not a queue at all\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_fake_cli(bin_dir / "prune-closed-improvements.py", 0)
+
+    result = uds._gate_queue_prune_sweep(tmp_path, tmp_path, {})
+
+    assert result.severity != udg.Severity.BLOCKING
+    assert "state/improvement-queue.md" in result.summary
+    assert "superseded by YAML family state/improvement-queue/" in result.summary
+    assert (tmp_path / "state" / "improvement-queue.md").read_text() == "not a queue at all\n"
+
+
+def test_queue_prune_sweep_unsuperseded_legacy_failure_names_queue_and_stderr(tmp_path):
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "bug-backlog.md").write_text("## Open\n- b\n")
+    (tmp_path / "state" / "not-a-queue.md").write_text("## Open\n- b\n")
+
+    result = uds._gate_queue_prune_sweep(
+        tmp_path, tmp_path, {"queues": ["state/bug-backlog.md", "state/not-a-queue.md"]}
+    )
+
+    assert result.severity == udg.Severity.BLOCKING
+    assert "state/not-a-queue.md" in result.summary
+    assert "state/bug-backlog.md" not in result.summary
+    stderr_first = result.detail["lines"][0]
+    assert stderr_first in result.summary
 
 
 # ---------------------------------------------------------------------------

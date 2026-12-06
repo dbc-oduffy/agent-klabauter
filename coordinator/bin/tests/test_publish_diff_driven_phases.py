@@ -290,7 +290,7 @@ def test_post_rsync_forwards_known_inputs_to_the_engine(monkeypatch, tmp_path):
         raise RuntimeError("stop after capture")
 
     engine = SimpleNamespace(resolve_target=lambda _s, _n: {}, run_percolate=run_percolate)
-    ctx = publish.PercolateEngineContext(engine_claude_klabauter=engine, store={}) if hasattr(
+    ctx = publish.PercolateEngineContext(engine_agent_klabauter=engine, store={}) if hasattr(
         publish, "PercolateEngineContext"
     ) else None
     monkeypatch.setattr(publish, "_compute_effective_source_count", lambda *a, **k: 1)

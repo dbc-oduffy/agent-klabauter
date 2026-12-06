@@ -124,7 +124,7 @@ def test_empty_body_with_other_content_is_kept(tmp_path: Path) -> None:
 
 def test_retag_table_and_unmapped_scope(tmp_path: Path) -> None:
     home = _home(tmp_path)
-    for i, scope in enumerate(['local', '"local"', "'claude-klabauter'", "fleet", "bespoke", "universal", "project"]):
+    for i, scope in enumerate(['local', '"local"', "'agent-klabauter'", "fleet", "bespoke", "universal", "project"]):
         _row(home, f"r{i}", scope=scope, body=f"{BODY} variant {i}", created=f"2026-10-0{i + 1}")
     v = _by_id(mc.close_candidates(object(), tmp_path))
     assert {k: (x.verdict, x.new_scope) for k, x in v.items()} == {

@@ -213,8 +213,10 @@ def _verdict_from_envelope(
     return {"permissionDecision": "deny", "permissionDecisionReason": reason}
 
 
-#: grok tools routed through `tool_policy.evaluate` (write guards); grok Bash keeps the Claude chain.
-_GROK_WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
+#: invariant: these hosts' calls all take `tool_policy.evaluate`, the route that keeps an advisory; the Claude chain keeps only denies.
+_POLICY_HOSTS = frozenset({"codex", "agy", "muse", "mistral"})
+#: invariant: only these grok tools take `tool_policy.evaluate`; the others keep the Claude chain.
+_GROK_POLICY_TOOLS = frozenset({"Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"})
 
 
 @register_op("warm_guard.evaluate")
@@ -250,9 +252,9 @@ async def _warm_guard_evaluate(params: dict, repo_root: Optional[Path] = None) -
         )
     payload = dict(payload)
     want_trace = bool(payload.pop(TRACE_REQUEST_KEY, False))
-    if payload.get("host") == "codex" or (
+    if payload.get("host") in _POLICY_HOSTS or (
         payload.get("host") == "grok"
-        and payload.get("tool_name") in _GROK_WRITE_TOOLS
+        and payload.get("tool_name") in _GROK_POLICY_TOOLS
     ):
         from coordinator_core.host_hooks.tool_policy import evaluate as evaluate_codex
         return await asyncio.to_thread(

@@ -40,7 +40,7 @@ NEVER commits or stages files. NEVER edits the plan or any sidecar.
 
 Sidecar addressing (DR-047 contract-derived, NOT a DoE-side path reconstruction):
 each chunk sidecar lives at state/subagent-share/<session-id>/<provision_key>.md per
-Claude-klabauter's landed CONTRACT.md (coordinator_core/subagent_sandbox/CONTRACT.md
+Agent-klabauter's landed CONTRACT.md (coordinator_core/subagent_sandbox/CONTRACT.md
 § Provision-and-emit contract). provision_key is the SAME pre-flattened
 "<plan-slug>.<chunk-id>" token fan-out-dispatch.py passes at provision time (join on
 ".", per DEC-6) — this module reconstructs that exact token per known chunk-id and

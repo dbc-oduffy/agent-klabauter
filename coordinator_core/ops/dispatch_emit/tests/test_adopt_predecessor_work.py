@@ -90,6 +90,39 @@ def test_a_kept_path_carrying_its_print_is_credited(root):
     assert _run_json(fresh)["sizing_rel"] == SIZING
 
 
+def _evicted(home: Path, rel: str, blob: str) -> None:
+    (home / "evicted.json").write_text(json.dumps({rel: {"blob": blob, "head": blob}}), encoding="utf-8")
+
+
+def test_an_evicted_path_whose_live_blob_equals_its_own_blob_is_credited(root):
+    fp = _file(root, KEPT, "x = 1\n")
+    fresh, pred = _fresh(root), _pred(root, {})
+    _evicted(pred, KEPT, fp)
+    out = apw.adopt_predecessor_work(root, FRESH, PRED)
+    assert out["applied"] is True and out["adopted"] == [KEPT] and out["refused"] == {}
+    assert _baseline(fresh)[KEPT] is None
+
+
+def test_an_evicted_path_whose_live_blob_moved_off_its_own_blob_is_refused(root):
+    stale = _file(root, KEPT, "x = 1\n")
+    _file(root, KEPT, "x = 2222\n")
+    fresh, pred = _fresh(root), _pred(root, {})
+    _evicted(pred, KEPT, stale)
+    out = apw.adopt_predecessor_work(root, FRESH, PRED)
+    assert out["applied"] is False and list(out["refused"]) == [KEPT]
+    assert _baseline(fresh)[KEPT] == "f" * 40
+
+
+def test_an_unparsable_evicted_record_credits_nothing_and_is_named_in_an_advisory(root, capsys):
+    _file(root, KEPT, "x = 1\n")
+    _fresh(root)
+    pred = _pred(root, {})
+    (pred / "evicted.json").write_text("{not json", encoding="utf-8")
+    out = apw.adopt_predecessor_work(root, FRESH, PRED)
+    assert out["applied"] is False and out["adopted"] == []
+    assert str(pred / "evicted.json") in capsys.readouterr().err
+
+
 def test_a_peer_hunk_beside_the_print_keeps_the_credit(root):
     print_ = _persist(root, "x = 1\n")
     _file(root, KEPT, "x = 1\ny = 2\n")

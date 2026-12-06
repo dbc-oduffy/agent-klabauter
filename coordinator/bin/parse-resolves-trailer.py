@@ -5,18 +5,18 @@ from __future__ import annotations
 import os
 import sys
 
-def _prepare_claude_klabauter_root() -> None:
+def _prepare_agent_klabauter_root() -> None:
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
 
 
 def main(argv: "list[str] | None" = None) -> int:
     try:
-        _prepare_claude_klabauter_root()
+        _prepare_agent_klabauter_root()
     except RuntimeError as exc:
-        print(f"parse-resolves-trailer.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"parse-resolves-trailer.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 2
 
     from coordinator_core.cli_entry import run_op_main

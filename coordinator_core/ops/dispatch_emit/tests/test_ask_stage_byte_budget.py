@@ -67,3 +67,15 @@ def test_stage_bytes_attributes_a_planted_block() -> None:
     assert got["core"] == len(script.encode()) - len(block.encode())
     assert got["staged"] == 0 and got["roadmapBlitz"] == 0
     assert asb.stage_bytes("head\n", {"planBlitz": block})["planBlitz"] == 0
+
+
+def test_a_block_whose_lines_were_rewritten_is_still_located_by_its_return_marker() -> None:
+    wrapped = "async function planBlitz(args) {\nconst longName = 1\n}\n"
+    block = "async function planBlitz(args) {\nconst a=1\n}\nreturn planBlitz;\n"
+    script = "head\n" + block + "tail\n"
+    assert asb.stage_bytes(script, {"planBlitz": wrapped})["planBlitz"] == len("async function planBlitz(args) {\nconst a=1\n}\n".encode())
+
+
+def test_a_block_that_cannot_be_aligned_is_attributed_zero_bytes() -> None:
+    script = "head\nasync function planBlitz(args) {\nconst a=1\ntail\n"
+    assert asb.stage_bytes(script, {"planBlitz": "async function planBlitz(args) {\nx\ny\n}\n"})["planBlitz"] == 0

@@ -349,7 +349,7 @@ def test_keep_set_member_under_a_run_mark_is_not_tombstoned(repo, monkeypatch, t
     _record(repo, RUN, "landed")
     temp = tmp_path_factory.mktemp("coord-temp")
     monkeypatch.setattr(temp_layout, "coordinator_temp_root", lambda r: temp)
-    engine = _owned(temp, "claude-klabauter-publish-engine", RUN, repo)
+    engine = _owned(temp, "agent-klabauter-publish-engine", RUN, repo)
     monkeypatch.setattr(owner_mark, "keep_paths", lambda: {"publish-engine": [engine]})
     out = run_scratch_reap.reap_run(repo, RUN, NOW)
     assert engine.exists() and str(engine) in out["kept"]

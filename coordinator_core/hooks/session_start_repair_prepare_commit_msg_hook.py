@@ -19,7 +19,7 @@ port uses the engine's own zero-spawn primitives instead —
 `coordinator_core.git.repo_root.git_dir`/`show_toplevel` — falling through to
 the identical `git rev-parse` subprocess only when the zero-spawn walk cannot
 resolve (mirrors those primitives' own documented fallback contract). The
-`resolve_claude_klabauter_root()` rung DoE's `_engine_root` provided is replaced with
+`resolve_agent_klabauter_root()` rung DoE's `_engine_root` provided is replaced with
 `coordinator_core.engine_root.coordinator_engine_root()` — the resolver this
 op is already running inside of; both name the same tree this process's own
 `coordinator_core` package was imported from.
@@ -91,11 +91,11 @@ def _candidate_script_paths(repo_root: str) -> "list[str]":
     try:
         from coordinator_core.engine_root import coordinator_engine_root
 
-        claude_klabauter_root = coordinator_engine_root()
+        agent_klabauter_root = coordinator_engine_root()
     except Exception:
-        claude_klabauter_root = None
-    if claude_klabauter_root:
-        candidates.append(str(Path(claude_klabauter_root) / _SCRIPT_RELATIVE))
+        agent_klabauter_root = None
+    if agent_klabauter_root:
+        candidates.append(str(Path(agent_klabauter_root) / _SCRIPT_RELATIVE))
 
     candidates.append(
         str(Path.home() / ".claude" / "plugins" / "coordinator-claude" / _SCRIPT_RELATIVE)

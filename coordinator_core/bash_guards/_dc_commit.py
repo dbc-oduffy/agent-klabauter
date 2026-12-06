@@ -1450,7 +1450,7 @@ def check_validate_commit(
 
     # Check 7: CLAUDE.md char budget -- GOVERNED (fleet-loaded OR audience-
     # manifest-declared) surfaces only, per
-    # coordinator_core.claude_md_budget.is_governed_claude_md (claude-klabauter-owned
+    # coordinator_core.claude_md_budget.is_governed_claude_md (agent-klabauter-owned
     # SSOT, unified with DoE's check-claude-md-size.py hook). A bare
     # basename match (the pre-unification shape) fires on ANY file named
     # CLAUDE.md, including a repo-scoped copy that is not fleet-loaded and
@@ -1469,7 +1469,7 @@ def check_validate_commit(
         load_audience_manifest(_repo_root_for_governance) if _repo_root_for_governance else []
     )
     _budget_candidates = [
-        f for f in staged if re.search(r"(^|/)CLAUDE\.md$", f) or f in _audience_manifest
+        f for f in staged if re.search(r"(^|/)(CLAUDE|AGENTS)\.md$", f) or f in _audience_manifest
     ]
     _budget_blobs: Dict[str, Optional[str]] = {}
     _head_blobs: Dict[str, Optional[str]] = {}

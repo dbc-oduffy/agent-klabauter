@@ -1,5 +1,5 @@
 """
-coordinator_core.tests conftest — pytest configuration for claude-klabauter-native hook op tests.
+coordinator_core.tests conftest — pytest configuration for agent-klabauter-native hook op tests.
 
 Ensures the project root (resolved via Path(__file__).parent.parent.parent) is importable
 when pytest is invoked from coordinator_core/ or any subdirectory. Idempotent — no-op if

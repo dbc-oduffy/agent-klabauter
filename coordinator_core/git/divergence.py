@@ -87,7 +87,7 @@ class DivergenceCheckFailed(Exception):
     (`git_native.commit_scoped`, and `commit_pipeline.explicit_stage`'s own
     `git add` decision feeding it) -- there, treating "we could not tell"
     as "clean" silently selects the unsafe branch on a genuinely diverged
-    path, reproducing the claude-klabauter 506748a0 incident through the
+    path, reproducing the agent-klabauter 506748a0 incident through the
     very tool built to prevent it. Callers that need to distinguish the two
     outcomes pass `fail_loud=True` and catch this exception; callers that
     are fine with the ambiguous collapse (Check 13) leave the default

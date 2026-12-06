@@ -57,7 +57,7 @@ _REPO_STOP = frozenset(
     "out-of-scope not-now another-repo other-repo trade-off".split()
 )
 _REPO_TOKEN_RE = re.compile(r"(?<![\w./-])(?:[A-Za-z][\w.]*(?:-[\w.]+)+|[\w.-]+/[\w.-]+)(?![\w/-])")
-_REPO_NAME_RE = re.compile(r"\b(?:DoE|claude-klabauter|klabauter|example-retrieval-repo|uhura)\b", _I)
+_REPO_NAME_RE = re.compile(r"\b(?:DoE|agent-klabauter|klabauter|example-retrieval-repo|uhura)\b", _I)
 _PLAN_REF_RE = re.compile(
     r"[\w./-]*\b(?:plans?|batons?)/[\w./-]+|\bpln-[\w-]+|\bbtn-[\w-]+|\bbaton[-_][\w-]+"
     r"|\b\d{4}-\d{2}-\d{2}-[a-z][\w-]*",

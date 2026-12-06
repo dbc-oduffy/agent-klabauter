@@ -17,7 +17,7 @@ computation instead of calling the shared resolver — is exactly the drift
 this plan exists to make structurally impossible.
 
 NEGATIVE-SPEC:
-  - `bin/claude-klabauter-doctor-probe.py::_resolve_claude_klabauter_root` is excluded BY NAME
+  - `bin/agent-klabauter-doctor-probe.py::_resolve_agent_klabauter_root` is excluded BY NAME
     (§ "The fourth site") — it must keep its own local ladder so the doctor
     stays functional on a tree where `coordinator_core` is not importable.
     It is outside `coordinator_core` entirely and this test does not scan it;

@@ -66,21 +66,36 @@ class MissingRelayKeyError(RuntimeError):
     """No relay key resolves for an ordinary roster invocation; raised before any supervisor startup."""
 
 
+def _override_home(env: str) -> Path:
+    """`env` verbatim, except `<home>/.coordinator-claude-settings` while `<home>/.agent-coordinator-settings` exists."""
+    base = Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
+    return new if stale else Path(env)
+
+
 def settings_home() -> Path:
-    """The settings home named by $COORDINATOR_SETTINGS_HOME; raises MissingSettingsError when unset or empty."""
+    """The settings home named by $COORDINATOR_SETTINGS_HOME, else the one this installed script lives under; raises MissingSettingsError otherwise."""
     env = os.environ.get(SETTINGS_HOME_KEY)
     if not env or not env.strip():
+        installed = _core_module("hook_roots").installed_settings_home(__file__)
+        if installed:
+            return installed
         raise MissingSettingsError(f"missing-settings: {SETTINGS_HOME_KEY} is unset; set it to the settings home")
-    return Path(env)
+    return _override_home(env)
 
 
 def delivery_settings_home() -> Path:
-    """The settings home for a delivery leg: $COORDINATOR_SETTINGS_HOME, else ~/.coordinator-claude-settings; never raises.
+    """The settings home for a delivery leg: $COORDINATOR_SETTINGS_HOME, else ~/.agent-coordinator-settings (the legacy directory while only it exists); never raises.
 
     An sshd forced command and a supervisor-spawned bridge or router carry no env, so every helper
     reachable from a relay delivery or a bridge send uses this form. Ordinary roster callers use settings_home()."""
     env = os.environ.get(SETTINGS_HOME_KEY)
-    return Path(env) if env and env.strip() else Path.home() / ".coordinator-claude-settings"
+    if env and env.strip():
+        return _override_home(env)
+    base = Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    return legacy if legacy.exists() and not new.exists() else new
 
 
 def export_settings_home() -> None:
@@ -380,6 +395,26 @@ def transport_row(d):
     return isinstance(d, dict) and (d.get("vendor") == "transport" or bool(d.get("unimatrixTransport")))
 
 
+_FACE_FROM_NAME = re.compile(r'from-name="unimatrix-transport-[^"]*"')
+_VIA_TRANSPORT = re.compile(r"\[([^\]\s]+) via Unimatrix transport\]")
+
+
+def far_sender_name(frame) -> "str | None":
+    """The originating session of a frame whose `from-name` is a transport face, else None."""
+    msg = frame.get("message") if isinstance(frame, dict) else None
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if not isinstance(content, str) or not _FACE_FROM_NAME.search(content):
+        return None
+    prov = frame.get("provenance")
+    name = prov.get("target") if isinstance(prov, dict) and prov.get("vendor") == "transport" else None
+    if not isinstance(name, str) or not name:
+        found = _VIA_TRANSPORT.search(content)
+        name = found.group(1) if found else None
+    if not isinstance(name, str) or name in ("", "cli") or name.startswith("unimatrix-transport-"):
+        return None
+    return name
+
+
 def far_duplicate(d, rows):
     """True when a lower alias of this mirror's box lists the same far session among `rows`."""
     remote, sock = d.get("unimatrixRemote"), d.get(FAR_SOCKET_FIELD)
@@ -428,10 +463,9 @@ def listed_row(d, rows=()) -> bool:
             and not codex_superseded(d, rows))
 
 
-def agy_leg_listening(d) -> bool | None:
-    """False when a local agy router face's leg record shows no live leg process, True when one holds
-    it, None when the registration cannot be read (no verdict)."""
-    if not isinstance(d, dict) or d.get("vendor") != "agy" or not d.get("unimatrixRouterPid"):
+def _local_router_peer(d, vendor) -> "tuple[Path, dict, str] | None":
+    """(unimatrix state dir, peers.json row, target) of a local router face of `vendor`, else None."""
+    if not isinstance(d, dict) or d.get("vendor") != vendor or not d.get("unimatrixRouterPid"):
         return None
     if d.get(FAR_SOCKET_FIELD) or d.get("unimatrixMirror") or d.get("unimatrixRemote"):
         return None
@@ -446,6 +480,57 @@ def agy_leg_listening(d) -> bool | None:
     target = row.get("target") if row else None
     if not isinstance(target, str) or not target or "/" in target or "\\" in target:
         return None
+    return base, row, target
+
+
+def grok_listening(d) -> bool | None:
+    """False when a local grok face has no accepting agent-mail listener, True when it has, None for no verdict."""
+    found = _local_router_peer(d, "grok")
+    if found is None:
+        if (isinstance(d, dict) and d.get("vendor") == "grok" and not d.get("unimatrixRouterPid")
+                and not (d.get(FAR_SOCKET_FIELD) or d.get("unimatrixMirror") or d.get("unimatrixRemote"))):
+            return grok_name_listening(d.get("name"))
+        return None
+    _, row, target = found
+    grok = _core_module("adapters.grok")
+    return _grok_inbox_accepting(grok, grok.inbox_root(row.get("grok_home") or grok.grok_home(), target))
+
+
+def _grok_inbox_accepting(grok, root) -> bool:
+    """True when the inbox at `root` has a listener.json whose port accepts a connection."""
+    info = grok._listener_info(root) if root else None
+    if info is None:
+        return False
+    try:
+        socket.create_connection(("127.0.0.1", info["port"]), timeout=0.25).close()
+    except OSError:
+        return False
+    return True
+
+
+def grok_name_listening(name) -> bool | None:
+    """True/False: a live Grok registry session named `name` has/lacks an accepting listener; None when none carries the name."""
+    if not isinstance(name, str) or not name:
+        return None
+    grok = _core_module("adapters.grok")
+    home = grok.grok_home()
+    try:
+        peers = grok.discover_peers(home, pid_alive)
+    except Exception:
+        return None
+    peer = next((p for p in peers if name == p.get("name") or name in (p.get("aliases") or ())), None)
+    if peer is None:
+        return None
+    return _grok_inbox_accepting(grok, grok.inbox_root(home, peer["target"]))
+
+
+def agy_leg_listening(d) -> bool | None:
+    """False when a local agy router face's leg record shows no live leg process, True when one holds
+    it, None when the registration cannot be read (no verdict)."""
+    found = _local_router_peer(d, "agy")
+    if found is None:
+        return None
+    base, _, target = found
     try:
         rec = json.loads((base / "agy-legs" / f"{target}.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -470,6 +555,8 @@ def receive_state(d) -> tuple[bool, str | None]:
         return False, d["receiveReason"]
     if agy_leg_listening(d) is False:
         return False, "no_leg_listening"
+    if grok_listening(d) is False:
+        return False, "no_listener"
     return True, None
 
 
@@ -694,6 +781,10 @@ def ssh_endpoint(alias):
     return _ENDPOINTS[alias]
 
 
+def _far_dial(address, timeout=None) -> socket.socket:
+    return _box_mux()._far_addresses().dial(address, timeout)
+
+
 def _dial(alias, resolve, connect):
     """(ok, reason): one TCP connect to `alias`'s ssh endpoint; after a failure the endpoint is re-resolved
     once and dialled again only if it moved."""
@@ -706,7 +797,7 @@ def _dial(alias, resolve, connect):
             tried = ep
             connect(ep, timeout=PROBE_SECONDS).close()
             return True, ""
-        except (OSError, ValueError, subprocess.SubprocessError) as ex:
+        except (OSError, ValueError, OverflowError, subprocess.SubprocessError) as ex:
             where = f" {tried[0]}:{tried[1]}" if tried else ""
             reason = f"{alias}{where}: {type(ex).__name__}: {ex}"
             _ENDPOINTS.pop(alias, None)
@@ -715,7 +806,7 @@ def _dial(alias, resolve, connect):
 
 def lan_reachable(alias, resolve=None, connect=None):
     """True when a TCP connection to the alias's ssh endpoint opens within PROBE_SECONDS."""
-    return _dial(alias, resolve or ssh_endpoint, connect or socket.create_connection)[0]
+    return _dial(alias, resolve or ssh_endpoint, connect or _far_dial)[0]
 
 
 def link_probe(remote, tunnel_remote=None, resolve=None, connect=None):
@@ -723,7 +814,7 @@ def link_probe(remote, tunnel_remote=None, resolve=None, connect=None):
     connect within PROBE_SECONDS. Spawns nothing while the cached endpoint answers; independent of the roster."""
     reasons = []
     for alias in dict.fromkeys(a for a in (remote, tunnel_remote) if a):
-        ok, why = _dial(alias, resolve or ssh_endpoint, connect or socket.create_connection)
+        ok, why = _dial(alias, resolve or ssh_endpoint, connect or _far_dial)
         if ok:
             return True, ""
         reasons.append(why)
@@ -795,8 +886,8 @@ def stable_remote(alias, reachable=None, fields=None, connect=None, read_key=Non
                 box, who, addresses[:FAR_ADDRESSES_TRIED], connect=within, verify=verify or bounded)
             if address:
                 return far.target_for(who, address)
-        (connect or socket.create_connection)((name, port), timeout=PROBE_SECONDS).close()
-    except (OSError, ValueError, subprocess.SubprocessError):
+        (connect or _far_dial)((name, port), timeout=PROBE_SECONDS).close()
+    except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
         return None
     return f"{who}@{name}" if who else name
 
@@ -1614,12 +1705,26 @@ def engine_fields(row):
     return {k: row[k] for k in ENGINE_FIELDS if k in row}
 
 
+def muse_session_registered(entry) -> bool:
+    """True when a vendorless sessions entry carries the session id of a Muse root in the host-sessions registry."""
+    sid = entry.get("sessionId")
+    if entry.get("vendor") or not isinstance(sid, str) or not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]{0,127}", sid):
+        return False
+    try:
+        row = json.loads((delivery_settings_home() / "host-sessions" / "muse" / f"{sid}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(row, dict) and row.get("provider") == "muse" and row.get("session_id") == sid
+
+
 def session_identity(entry, box=None) -> dict:
     """Add display metadata without changing the address owned by the harness."""
     vendor = entry.get("vendor")
     if vendor not in ("claude", "transport") and vendor not in _contract().VENDORS:
         sid = entry.get("sessionId") or ""
-        if isinstance(sid, str) and sid.startswith("peer-codex-"):
+        if muse_session_registered(entry):
+            vendor = "muse"
+        elif isinstance(sid, str) and sid.startswith("peer-codex-"):
             vendor = "codex"
         elif isinstance(sid, str) and sid.startswith("peer-agy-"):
             vendor = "agy"
@@ -1725,7 +1830,7 @@ def bridge_unlisted(pid):
     return not os.path.exists(os.path.join(sessions_dir(), f"{pid}.json"))
 
 
-def mirror_record(row, cfg, scan, owner, ip):
+def mirror_record(row, cfg, scan, owner, ip) -> dict:
     e = row["entry"]
     far_sock = e["messagingSocketPath"]
     d = {k: v for k, v in e.items() if k not in ("pid", "procStart", "pidDomain", "messagingSocketPath")}
@@ -1740,6 +1845,9 @@ def mirror_record(row, cfg, scan, owner, ip):
         d[REMOTE_IP_FIELD] = ip
     d.update(farPid=e["pid"], unimatrixRemote=cfg.remote,
              **{FAR_SOCKET_FIELD: far_sock}, **owner, **far_seen_fields(), **engine_fields(row))
+    role = _core_module("sender_role")
+    if d.get(role.ROLE_FIELD) not in role.ROLES:
+        d.pop(role.ROLE_FIELD, None)
     return d
 
 
@@ -1847,13 +1955,30 @@ def rename_live_mirror(pid, sock, row, cfg, say, scan=None, adopt_restart=False)
             updates[field] = value
     if not _liveness().stamp_fresh(d, FAR_SEEN_FIELD, POLL_SECONDS):
         updates.update(far_seen_fields())
-    if isinstance(name, str) and name and not far_identity_crossed(d, row, sock):
+    crossed = far_identity_crossed(d, row, sock)
+    if isinstance(name, str) and name and not crossed:
         want = mirror_entry_name(row["entry"], cfg.remote, sock, scan)
         if d.get("unimatrixFarName") != name:
             updates["unimatrixFarName"] = name
         if d.get("name") != want:
             updates["name"] = want
-    if updates or left_pending:
+    projection_cleared = False
+    if not crossed:
+        for field in ("target", "aliases"):
+            if field in row["entry"]:
+                if d.get(field) != row["entry"][field]:
+                    updates[field] = row["entry"][field]
+            elif field in d:
+                d.pop(field)
+                projection_cleared = True
+    role = _core_module("sender_role")
+    far_role = row["entry"].get(role.ROLE_FIELD)
+    role_dropped = False
+    if crossed or far_role not in role.ROLES:
+        role_dropped = d.pop(role.ROLE_FIELD, None) is not None
+    elif d.get(role.ROLE_FIELD) != far_role:
+        updates[role.ROLE_FIELD] = far_role
+    if updates or left_pending or role_dropped or projection_cleared:
         d.update(updates)
         write_json_atomic(path, d)
         if left_pending or set(updates) != {FAR_SEEN_FIELD}:
@@ -1899,14 +2024,30 @@ def crossed_mirrors(bridges, rows):
     return [(seen[s], s) for s in rows if s in crossed]
 
 
-def replaced_by_live_row(pid, far_sids):
+def renamed_muse_target(entry, rows) -> bool:
+    """True when Muse `entry` (a far row or a mirror record) names a session that a live far row in `rows`
+    lists under another name: its registry row was rewritten, and the new row carries the old address as an alias."""
+    if not isinstance(entry, dict) or entry.get("vendor") != "muse":
+        return False
+    target = entry.get("target")
+    if not isinstance(target, str) or not target:
+        return False
+    name = bare_name(entry.get("unimatrixFarName") or entry.get("name"))
+    return any(r["entry"].get("target") == target and bare_name(r["entry"].get("name")) != name
+               for r in rows.values())
+
+
+def replaced_by_live_row(pid, far_sids, rows=None) -> bool:
     """True when mirror `pid`'s far session has been replaced: `far_sids` (bare far name -> live session ids)
-    lists its far name only under other session ids, so no re-registration gap can bring it back."""
+    lists its far name only under other session ids, so no re-registration gap can bring it back.
+    A Muse mirror whose session `rows` list under a rewritten name is replaced too (`renamed_muse_target`)."""
     try:
         with open(os.path.join(sessions_dir(), f"{pid}.json"), encoding="utf-8") as fh:
             d = json.load(fh)
     except (OSError, ValueError):
         return False
+    if rows and isinstance(d, dict) and renamed_muse_target(d, rows):
+        return True
     live = far_sids.get(bare_name(d.get("unimatrixFarName"))) if isinstance(d, dict) else None
     sid = d.get("sessionId") if isinstance(d, dict) else None
     return bool(live) and isinstance(sid, str) and bool(sid) and sid not in live and None not in live
@@ -1960,7 +2101,7 @@ def _mirror_control(req):
     return mod.request_line(mod.endpoint_path(mod.ROUTER_ENDPOINT_SEED), req, 3)
 
 
-def sync_shared(bridges, current, rows, cfg, owner, say):
+def sync_shared(bridges, current, rows, cfg, owner, say) -> bool:
     """Publish hub routes while retaining legacy endpoints for replies already in flight."""
     far_ids = {}
     for row in rows.values():
@@ -1971,7 +2112,8 @@ def sync_shared(bridges, current, rows, cfg, owner, say):
     for sock in current.keys() - rows.keys():
         prior = current[sock]["entry"]
         live_ids = far_ids.get(bare_name(prior.get("name")), ())
-        replaced = live_ids and prior.get("sessionId") and prior["sessionId"] not in live_ids and None not in live_ids
+        replaced = (live_ids and prior.get("sessionId") and prior["sessionId"] not in live_ids and None not in live_ids
+                    or renamed_muse_target(prior, rows))
         missed = previous_misses.get(sock, 0) + 1
         if not replaced and missed < ABSENT_POLLS_BEFORE_UNMIRROR:
             kept[sock], misses[sock] = current[sock], missed
@@ -2078,7 +2220,7 @@ def sync(bridges, rows, cfg, say) -> None:
     for sock in [s for s in bridges if s not in rows]:
         missed = _ABSENT[sock] = _ABSENT.get(sock, 0) + 1
         if (missed < ABSENT_POLLS_BEFORE_UNMIRROR and bridges[sock].poll() is None
-                and not replaced_by_live_row(bridges[sock].pid, far_sids)):
+                and not replaced_by_live_row(bridges[sock].pid, far_sids, rows)):
             say(f"row for {sock} absent ({missed}/{ABSENT_POLLS_BEFORE_UNMIRROR}); mirror kept")
             continue
         _ABSENT.pop(sock, None)

@@ -254,6 +254,17 @@ def test_unresolvable_interpreter_name_resolves_to_the_pinned_test_python(repo, 
     assert code == 0 and res["export"] == "ok" and res["runner_exit"] == 7 and res["why"] is None
 
 
+def test_a_foreign_repo_without_a_pin_or_path_pytest_runs_no_runner_and_reports_the_defect_as_why(repo, monkeypatch, capsys):
+    from coordinator_core.ops.dispatch_emit import interpreter_pin
+
+    monkeypatch.setattr(interpreter_pin, "_path_python", lambda name: None)
+    code, res, err = _run(repo, ["--sha", _base(repo), "--", "python9.99", "-c", "raise SystemExit(7)"], monkeypatch, capsys)
+    assert res["runner_exit"] is None and res["removed"] is True
+    assert "interpreter-pin-defect" in res["why"] and "targeted_test_python" in res["why"]
+    assert "interpreter-pin-defect" in err
+    assert _exports(repo) == []
+
+
 def test_runner_resolution_tries_cwd_relative_path_then_path_then_pin(tmp_path, monkeypatch):
     exe = tmp_path / "bin" / "tool.exe"
     exe.parent.mkdir()

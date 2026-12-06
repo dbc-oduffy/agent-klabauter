@@ -27,7 +27,7 @@ from coordinator_core.ipc import register_op
 
 
 def _file_cache_trim() -> Any:
-    """`file_cache_trim` by file path: it lives in bin/lib, which is not a package. Tries the claude-klabauter
+    """`file_cache_trim` by file path: it lives in bin/lib, which is not a package. Tries the agent-klabauter
     layout (`coordinator/bin/lib`) then the OSS mirror layout (`bin/lib`)."""
     from coordinator_core.bin_lib_binding import exec_module_bin_bound
 

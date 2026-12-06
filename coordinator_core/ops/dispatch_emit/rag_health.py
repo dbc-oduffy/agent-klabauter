@@ -18,8 +18,9 @@ from typing import Any, Dict, List, Optional
 
 SOURCE = "project_health"
 SEMANTIC_LANE = "semantic_served_set"
+MID_RECOUNT = "mid_recount"
 _INDEX_MARKER = ".index_job.json"
-NEXT_ACTION = "ask the example-retrieval-repo peer over unimatrix for project_health of this repo"
+NEXT_ACTION = "ask the project-rag peer over unimatrix for project_health of this repo"
 
 
 def _entry(
@@ -27,8 +28,9 @@ def _entry(
     reason: str,
     lanes: Optional[List[Dict[str, str]]] = None,
     stale_since: Optional[str] = None,
+    mid_recount: bool = False,
 ) -> Dict[str, Any]:
-    return {
+    out: Dict[str, Any] = {
         "source": SOURCE,
         "verdict": verdict,
         "lanes": lanes or [],
@@ -36,6 +38,14 @@ def _entry(
         "stale_since": stale_since,
         "next_action": NEXT_ACTION,
     }
+    if mid_recount:
+        out["mid_recount"] = True
+    return out
+
+
+def is_mid_recount(entry: Optional[Dict[str, Any]]) -> bool:
+    """True when `entry` marks an index that is being recounted: 0 files indexed, or a health record the recount is rewriting."""
+    return bool(entry) and entry.get("mid_recount") is True
 
 
 def _norm(path: str) -> str:
@@ -80,16 +90,26 @@ def _semantic_block(record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not isinstance(block, dict):
         return None
     verdict = block.get("verdict")
-    if not isinstance(verdict, str) or verdict == "ok":
+    if not isinstance(verdict, str):
         return None
+    indexed, eligible = block.get("indexed_files"), block.get("eligible_files")
+    recount = (
+        isinstance(indexed, int) and not isinstance(indexed, bool) and indexed == 0
+        and isinstance(eligible, int) and not isinstance(eligible, bool) and eligible == 0
+    )
+    if verdict == "ok" and not recount:
+        return None
+    if verdict == "ok":
+        verdict = MID_RECOUNT
     detail = block.get("reason") or "semantic search not ok"
     if "indexed_files" in block and "eligible_files" in block:
-        detail = f"{detail} ({block['indexed_files']}/{block['eligible_files']} files indexed)"
+        detail = f"{detail} ({indexed}/{eligible} files indexed)"
     return _entry(
         verdict,
         f"semantic_search {verdict}: {detail}",
         [{"lane": "semantic_search", "state": verdict, "reason": str(detail)}],
         block.get("checked_at") if isinstance(block.get("checked_at"), str) else None,
+        mid_recount=recount,
     )
 
 
@@ -99,7 +119,7 @@ def _verdict_for(record: Dict[str, Any], rag_home: Path, slug: str) -> Optional[
         return semantic
     health = record.get("corpus_health")
     if not isinstance(health, dict):
-        return _entry("health_unreadable", f"corpus-state.json carries no corpus_health for {slug}")
+        return _entry("health_unreadable", f"corpus-state.json carries no corpus_health for {slug}", mid_recount=True)
     bad: List[Dict[str, str]] = []
     stamps: List[Any] = []
     for name in sorted(health):
@@ -151,4 +171,7 @@ def repo_verdict(repo_root: Any, rag_home: Optional[Path] = None) -> Optional[Di
             return _entry("health_unknown_repo", f"{slug} has no record in example-retrieval-repo's corpus-state.json")
         return _verdict_for(record, rag_home, slug)
     except Exception as exc:  # noqa: BLE001 - a reader failure is an entry, never a failed compose
-        return _entry("health_unreadable", f"example-retrieval-repo health unreadable: {type(exc).__name__}: {exc}")
+        return _entry(
+            "health_unreadable", f"example-retrieval-repo health unreadable: {type(exc).__name__}: {exc}",
+            mid_recount=isinstance(exc, json.JSONDecodeError),
+        )

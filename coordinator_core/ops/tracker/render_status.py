@@ -10,7 +10,7 @@ registering it itself as COMPUTE_ONLY — see that module's docstring for the
 refuted-draft history and the exact guard citation.
 
 Classification ruling (C2, DR-241 amendment dated 2026-08-20): MUTATING, not
-COMPUTE_ONLY. No live claude-klabauter-internal consumer of `render_status` exists at
+COMPUTE_ONLY. No live agent-klabauter-internal consumer of `render_status` exists at
 HEAD — only the benchmark harness, `test_tracker_projection`, and assertions
 inside `test_tracker_completion_policy` (which does not itself call
 `render_status`) reference it. `coordinator_core/tests/`'s per-op affirmation
@@ -39,7 +39,7 @@ Spec backlink: docs/decisions/DR-241-sovereign-tracker-substrate-write-carveout.
 
 Negative-spec — a future editor must NOT:
   - Reclassify this op to `OpClass.COMPUTE_ONLY` without a fresh DR-241
-    amendment naming a live claude-klabauter-internal consumer (C2's ruling; a
+    amendment naming a live agent-klabauter-internal consumer (C2's ruling; a
     benchmark harness or test file alone does not satisfy that bar).
   - Widen the DR-241-affirmed allowlist of sanctioned referencers of the
     underlying sovereign-tracker event-store module to admit this module.

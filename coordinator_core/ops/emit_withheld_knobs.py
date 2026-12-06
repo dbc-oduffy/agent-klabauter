@@ -1,12 +1,12 @@
 """
-coordinator_core.ops.emit_withheld_knobs — emit claude-klabauter's withheld-knob set as data,
+coordinator_core.ops.emit_withheld_knobs — emit agent-klabauter's withheld-knob set as data,
 into the coordinator-content-repo coordinator/ tree, beside the manifest that runs the other way.
 
 PURPOSE
 Some env knobs are live in the engine but deliberately NOT ADVERTISED on a particular
 path — the code reads them elsewhere, and the refusal/guard text on that path withholds
-them by design. That fact lives in claude-klabauter and is asserted only behaviourally, inside
-Claude-klabauter's own tests. A doctrine surface in DoE (a skill, a wiki page) that prescribes such
+them by design. That fact lives in agent-klabauter and is asserted only behaviourally, inside
+Agent-klabauter's own tests. A doctrine surface in DoE (a skill, a wiki page) that prescribes such
 a knob as the remedy for that path sends an agent to set something inert, and then to go
 hunting for the thing that is not inert. This op emits the set so a DoE-side test can
 refuse that prescription mechanically.
@@ -30,14 +30,14 @@ NEGATIVE SPEC — what this artifact is NOT
   - NOT a claim that a listed knob is dead, deprecated, or unread. Every knob here is LIVE.
     The entry constrains where it may be PRESCRIBED, nothing else.
   - NOT a second source of truth for any knob's name. Every `knob` value below is read from
-    the constant that owns it (see `_registry`), so a rename moves this artifact, claude-klabauter's
+    the constant that owns it (see `_registry`), so a rename moves this artifact, agent-klabauter's
     own assertions, and DoE's guard together. A hand-typed name here would be the exact
     drift the artifact exists to stop, wearing the costume of the fix.
 
 CROSS-REPO WRITE (same shape as `emit_artifact_shape_contract`, deliberately)
 Writes into a SIBLING repo's working tree: coordinator-content-repo owns `coordinator/withheld-knobs.json`,
-Claude-klabauter owns the sole regeneration path. It lands beside `coordinator/doctrine-surfaces.json`,
-which runs the other way — DoE emits it, claude-klabauter's `verify_skill_anchor_links` consumes it.
+Agent-klabauter owns the sole regeneration path. It lands beside `coordinator/doctrine-surfaces.json`,
+which runs the other way — DoE emits it, agent-klabauter's `verify_skill_anchor_links` consumes it.
 The write is deterministic and uncommitted; claim it with the peer rather than leaving it
 for them to find in a diff.
 
@@ -72,7 +72,7 @@ SCHEMA_VERSION = 1
 OUT_DIR_ENV = "WITHHELD_KNOBS_OUT_DIR"
 
 # Generator-provenance: emits coordinator/withheld-knobs.json under the
-# coordinator-content-repo tree (or OUT_DIR_ENV's override), explicitly NOT claude-klabauter -- see
+# coordinator-content-repo tree (or OUT_DIR_ENV's override), explicitly NOT agent-klabauter -- see
 # module docstring CROSS-REPO WRITE. Same declaration as the sibling op that
 # runs the same way, `emit_artifact_shape_contract`.
 GENERATES = []
@@ -183,13 +183,13 @@ def _registry() -> List[Dict[str, object]]:
 def build(entries: List[Dict[str, object]]) -> Dict[str, object]:
     return {
         "schema_version": SCHEMA_VERSION,
-        "generated_by": "coordinator_core.ops.emit_withheld_knobs (claude-klabauter)",
+        "generated_by": "coordinator_core.ops.emit_withheld_knobs (agent-klabauter)",
         "generator_note": (
-            "claude-klabauter owns the sole regeneration path for this file. Do not hand-edit it in "
+            "agent-klabauter owns the sole regeneration path for this file. Do not hand-edit it in "
             "DoE — an edit here is overwritten on the next emit and, worse, silently "
             "disagrees with the engine constants it is derived from in the meantime."
         ),
-        "reference": "docs/reference/withheld-knobs.md (claude-klabauter)",
+        "reference": "docs/reference/withheld-knobs.md (agent-klabauter)",
         "means": (
             "Each entry says: on this PATH, this KNOB must not be prescribed as the remedy. "
             "It does NOT say the knob is dead, deprecated, or unread — every knob listed is "
@@ -221,7 +221,7 @@ _USAGE = (
     "for a named path. Takes no arguments.\n"
     "\n"
     "NOTE — this writes into a SIBLING repo's working tree (coordinator-content-repo owns the file;\n"
-    "claude-klabauter owns the sole regeneration path). The write is deterministic and\n"
+    "agent-klabauter owns the sole regeneration path). The write is deterministic and\n"
     "uncommitted; claim it with the peer rather than leaving it in their diff.\n"
     "\n"
     f"Env: {OUT_DIR_ENV} (output-dir override; also the seam the pin test emits through).\n"

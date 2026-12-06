@@ -78,7 +78,7 @@ from coordinator_core.machine_resolver import merged_flat_registry as _merged_fl
 # "are not unclassifiable repos; they are not repos at all, and never reach a
 # verdict." Same generic/public-slug class as 'game_dev', 'web_dev',
 # 'data_science', 'coordinator', 'experiments' above.
-# 'claude_klabauter' kept: this is THIS MIRROR'S OWN PUBLIC IDENTITY -- the
+# 'agent_klabauter' kept: this is THIS MIRROR'S OWN PUBLIC IDENTITY -- the
 # name every other slug in the store scrubs TO, not a private codename that
 # leaks. Same class as 'content_root' above (the sibling mirror's public
 # identity), and the two were jointly renamed onto each mirror's public
@@ -86,10 +86,10 @@ from coordinator_core.machine_resolver import merged_flat_registry as _merged_fl
 # (cross-repo/inbox/2026-08-05-coordinator-content-repo-em-joint-rename-agreed-our-outlier-
 # is-worse.md); 'content_root' was added to KEEPSET then and this one was not.
 # Scrubbing it is incoherent by construction: `base.depersonalize` maps
-# claude_klabauter -> claude_klabauter, so a rule satisfying the leak oracle
+# agent_klabauter -> agent_klabauter, so a rule satisfying the leak oracle
 # for this slug would have to rewrite the placeholder the sweep itself
 # just produced, corrupting every published byte that names the mirror.
-# Registered as `repos.claude_klabauter` and classified by
+# Registered as `repos.agent_klabauter` and classified by
 # `consumer_corpus_preflight` (NON_FLEET_EXCLUDED_KEYS, not FLEET_REPO_KEYS),
 # which is how it entered the leak oracle's slug universe with no KEEPSET
 # entry and left `test_registry_slug_scrub_coverage` red across 9 targets --
@@ -101,6 +101,22 @@ from coordinator_core.machine_resolver import merged_flat_registry as _merged_fl
 # general-work folder, a published product config key (`coordinator.general_work_home`)
 # and dirname (`general-work`) read by `group_em/gem_home.py`'s legacy fallback --
 # a product term, not a private repo codename.
+# 'claude_klabauter' kept: THIS MIRROR'S OWN PRE-RENAME PUBLIC IDENTITY, not a
+# private codename. `repos.claude_klabauter` is a live registry alias for the
+# SAME checkout `repos.agent_klabauter` names (the DR-132 dual-boot engine-root
+# gate reads it by name to pick the published engine over a broken live tree,
+# so no box may simply deregister it), and the shipped mirror legitimately
+# carries its pre-rename name in compat shims and its own pre-rename issue
+# citations (`claude-klabauter#NN` -- the same repo, same issue numbers). Same
+# public-identity class as 'agent_klabauter' and 'content_root' above. Found
+# 2026-12-03 when a percolate round on the example-fleet box refused on ~50 payload
+# files whose post-transform content carried only this token -- the box
+# registry had re-registered the legacy key (2026-12-02) while mac-mini,
+# whose registry never carried it, published the same source green. The
+# guard pattern is registry-relative by design (§ percolate_run
+# `_registry_alternation_pattern`), so a slug naming the publish target's own
+# identity must sit here, not in any one box's registry. KEEPSET is the
+# narrow, named fix; not a pattern loosen.
 KEEPSET: Sequence[str] = (
     "project_rag",
     "deep_research",
@@ -112,6 +128,7 @@ KEEPSET: Sequence[str] = (
     "content_root",
     "example_doctrine_repo",
     "fleet_root",
+    "agent_klabauter",
     "claude_klabauter",
     "general_work",
 )

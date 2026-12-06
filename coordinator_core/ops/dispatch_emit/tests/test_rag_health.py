@@ -134,3 +134,57 @@ def test_read_spawns_no_subprocess(tmp_path, monkeypatch):
 def test_root_match_is_case_and_separator_insensitive_on_windows(tmp_path):
     home, repo = _home(tmp_path, {"semantic_served_set": OK})
     assert rag_health.repo_verdict(str(repo).upper().replace("\\", "/"), home) is None
+
+
+@pytest.mark.parametrize("verdict", ["ok", "indexing"])
+def test_a_zero_of_zero_semantic_block_is_mid_recount_whatever_its_verdict(tmp_path, verdict):
+    block = {"verdict": verdict, "indexed_files": 0, "eligible_files": 0, "checked_at": "2026-12-04T10:00:00Z"}
+    home, repo = _home(tmp_path, {"semantic_served_set": OK}, extra={"semantic_search": block})
+    entry = rag_health.repo_verdict(repo, home)
+    assert rag_health.is_mid_recount(entry)
+    assert "0/0 files indexed" in entry["reason"]
+
+
+def test_a_fully_indexed_ok_semantic_block_is_not_mid_recount(tmp_path):
+    block = {"verdict": "ok", "indexed_files": 880, "eligible_files": 880}
+    home, repo = _home(tmp_path, {"semantic_served_set": OK}, extra={"semantic_search": block})
+    assert rag_health.repo_verdict(repo, home) is None
+
+
+def test_a_partial_non_ok_block_is_degraded_but_not_mid_recount(tmp_path):
+    block = {"verdict": "broken", "indexed_files": 880, "eligible_files": 6846}
+    home, repo = _home(tmp_path, {"semantic_served_set": OK}, extra={"semantic_search": block})
+    entry = rag_health.repo_verdict(repo, home)
+    assert entry["verdict"] == "broken" and not rag_health.is_mid_recount(entry)
+
+
+def test_a_record_without_corpus_health_is_mid_recount(tmp_path):
+    home, repo = _home(tmp_path, {})
+    (home / "corpus-state.json").write_text(json.dumps({"repos": {"demo": {}}}), encoding="utf-8")
+    entry = rag_health.repo_verdict(repo, home)
+    assert entry["verdict"] == "health_unreadable" and rag_health.is_mid_recount(entry)
+
+
+def test_a_truncated_corpus_state_is_mid_recount(tmp_path):
+    home, repo = _home(tmp_path, {"semantic_served_set": OK})
+    (home / "corpus-state.json").write_text('{"repos": {"dem', encoding="utf-8")
+    assert rag_health.is_mid_recount(rag_health.repo_verdict(repo, home))
+
+
+def test_absent_health_files_are_not_mid_recount(tmp_path):
+    home = tmp_path / "project-rag"
+    home.mkdir()
+    assert not rag_health.is_mid_recount(rag_health.repo_verdict(tmp_path / "x", home))
+    assert not rag_health.is_mid_recount(None)
+
+
+def test_an_unknown_repo_is_not_mid_recount(tmp_path):
+    home, _repo = _home(tmp_path, {"semantic_served_set": OK})
+    assert not rag_health.is_mid_recount(rag_health.repo_verdict(tmp_path / "elsewhere", home))
+
+
+def test_a_non_json_read_failure_is_not_mid_recount(tmp_path):
+    home, repo = _home(tmp_path, {"semantic_served_set": OK})
+    (home / "corpus-state.json").write_bytes(b"\xff\xfe\x00bad")
+    entry = rag_health.repo_verdict(repo, home)
+    assert entry["verdict"] == "health_unreadable" and not rag_health.is_mid_recount(entry)

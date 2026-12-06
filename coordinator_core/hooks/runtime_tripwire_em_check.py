@@ -74,7 +74,7 @@ already zero-spawn in the source and are ported verbatim in that respect.
 
 `_resolve_subagent_identity` here is the byte-identical 3-path port already
 established in `coordinator_core.hooks.postuse_advisory_dispatch` (source
-script's own docstring: "IDENTICAL to the one already ported into claude-klabauter's
+script's own docstring: "IDENTICAL to the one already ported into agent-klabauter's
 postuse_advisory_dispatch.py::_resolve_subagent_identity") — this module
 carries its own copy rather than importing that sibling module's private
 name, matching how `postuse_advisory_dispatch` itself carries its own copy

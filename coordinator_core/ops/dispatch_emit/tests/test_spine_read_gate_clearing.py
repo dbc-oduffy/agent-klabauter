@@ -115,7 +115,7 @@ def _klabauter_gated(writes: list[str]) -> str:
         "  writes:\n"
         + "".join(f"    - '{w}'\n" for w in writes)
         + "  external_gate:\n"
-        "    - owner_repo: claude-klabauter\n"
+        "    - owner_repo: agent-klabauter\n"
         "      requires: commit-in-owner-repo\n"
         "      condition: land in klabauter\n"
         "      blocks: execution\n"
@@ -125,13 +125,13 @@ def _klabauter_gated(writes: list[str]) -> str:
 @pytest.mark.parametrize(
     "writes",
     [
-        ["C:/dev/claude-klabauter/coordinator/bin/x.py", "C:/dev/claude-klabauter/coordinator/bin/tests/t.py"],
-        [r"C:\dev\claude-klabauter\coordinator\bin\x.py"],
-        ["/home/u/claude-klabauter/coordinator/bin/x.py"],
+        ["C:/dev/agent-klabauter/coordinator/bin/x.py", "C:/dev/agent-klabauter/coordinator/bin/tests/t.py"],
+        [r"C:\dev\agent-klabauter\coordinator\bin\x.py"],
+        ["/home/u/agent-klabauter/coordinator/bin/x.py"],
         ["coordinator/bin/x.py"],
     ],
 )
-def test_mirror_only_klabauter_gate_is_dropped_and_writes_resolve_to_claude_klabauter(tmp_path: Path, writes) -> None:
+def test_mirror_only_klabauter_gate_is_dropped_and_writes_resolve_to_agent_klabauter(tmp_path: Path, writes) -> None:
     rows = read_spine(_write_plan(tmp_path, _klabauter_gated(writes)))
 
     assert [r.id for r in rows] == ["C1"]
@@ -140,7 +140,7 @@ def test_mirror_only_klabauter_gate_is_dropped_and_writes_resolve_to_claude_klab
 
 def test_klabauter_only_path_keeps_the_gate_and_withholds(tmp_path: Path) -> None:
     body = _klabauter_gated(
-        ["C:/dev/claude-klabauter/coordinator/bin/x.py", "C:/dev/claude-klabauter/README.md"]
+        ["C:/dev/agent-klabauter/coordinator/bin/x.py", "C:/dev/agent-klabauter/README.md"]
     )
 
     assert read_spine(_write_plan(tmp_path, body)) == []

@@ -12,6 +12,7 @@ from typing import List, Optional, Tuple
 
 from coordinator_core.git.run import git_out
 from coordinator_core.merge_assemble import _parse_version_tag
+from coordinator_core.release_tag_prefix import tag_stem
 from coordinator_core.session.record_homes import home_dir
 from coordinator_core.workweek_complete.release.contract import (
     DAILY_BLOCK_RE,
@@ -66,6 +67,7 @@ def detect(repo_root, *, tag_prefix: str, release_mode: str) -> ReleaseState:
     `HEAD` read are spent.
     """
     root = Path(repo_root)
+    tag_prefix = tag_stem(tag_prefix)
     tags = local_release_tags(root, tag_prefix)
     latest = next((t for t in tags if _parse_version_tag(t, tag_prefix)), "")
     latest_key = _parse_version_tag(latest, tag_prefix) if latest else None

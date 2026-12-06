@@ -37,10 +37,10 @@ siblings from the same chunk (`generate-doctrine-surfaces.py`,
 `REPO_ROOT` from `Path(__file__).resolve().parents[2]` -- the
 Coordinator-content-repo@b644d5a9 lesson this wave exists to fix: that resolved correctly
 only so long as the file stayed inside coordinator-content-repo's own `coordinator/lib/`.
-This module has no claude-klabauter-side consumer today (every importer is a
+This module has no agent-klabauter-side consumer today (every importer is a
 DoE-resident hook, per this chunk's arrival record); it lands here because
 DoE's `coordinator/lib` is not published -- the mirror's `lib` is sourced
-from claude-klabauter -- so every published citation of it was already dangling for a
+from agent-klabauter -- so every published citation of it was already dangling for a
 consumer before this move (plan intro).
 
 Spec: docs/plans/2026-08-13-doctrinal-surface-weight-ratchet.md, chunk C3b

@@ -80,7 +80,7 @@ Each sub-module self-registers its op via `register_op()` at import time.
 | `handoff_stamp.py` | `handoff.stamp` | Port of `stamp-shipped-in.js` |
 | `handoff_transition.py` | `handoff.transition` | Port of `handoff-transition.js` — atomic lifecycle frontmatter mutation |
 | `hibernate_machine.py` | `machine.hibernate` | Cross-platform (macOS pmset/Windows/Linux systemctl) machine hibernate dispatch, no shell-out |
-| `init_anchor_injection_state.py` | `ceremony.init_anchor_injection_state` | Resolves the coordinator-claude/DoE root + today's date and initializes the empty anchor-injection accumulator |
+| `init_anchor_injection_state.py` | `ceremony.init_anchor_injection_state` | Resolves the agent-coordinator/DoE root + today's date and initializes the empty anchor-injection accumulator |
 | `initiatives_serve.py` | `initiative.serve_set` | Read-only — serves attachable-initiative set |
 | `lessons_filter.py` | `lessons.filter_undated_universal`, `lessons.reject_orphan_strip_entries` | learn-lessons routing-set filters — undated-universal-lesson filter + orphan strip-list-entry rejection |
 | `list_files_newer_than_marker.py` | `percolate.list_files_newer_than_marker` | Lists files newer than a marker file (`Path.stat().st_mtime` comparison), capped at 20 results |
@@ -102,7 +102,7 @@ Each sub-module self-registers its op via `register_op()` at import time.
 | `probe_fresh_repo_noop.py` | `update_docs.probe_fresh_repo_noop` | Read-only fresh-repo probe (DIRECTORY.md/archive/tasks existence) for `/update-docs` no-op detection |
 | `queue_append.py` | `queue.append` | Port of `coordinator-queue-append` — one YAML entry writer |
 | `queue_promote.py` | `queue.promote` | Port of `coordinator-lesson-promote` — lessons-outbox appender |
-| `records_query.py` | `records.query` | COMPUTE_ONLY — queries claude-klabauter's own state records |
+| `records_query.py` | `records.query` | COMPUTE_ONLY — queries agent-klabauter's own state records |
 | `release_tagging.py` | `release.cut_tag`, `release.cut_tag_and_publish` | Idempotent annotated-tag cutting, with an optional GitHub-release publish step |
 | `sibling_repo_provision.py` | `repo.provision_local` | Idempotent local-only create-or-update of a sibling repo from a manifest; marks it and registers it (no remote, no push) |
 | `repo_bootstrap.py` | `repo.clone_and_register` | Clones + registers a sibling repo in the operator's machine-local registry (guarded no-op on already-present) |
@@ -157,7 +157,7 @@ Spine in `context.py`/`validate.py`; per-entity porters under `sections/`.
 `_shared.py` holds constants/helpers used across ≥2 porters.
 
 `competitor_summaries` / `intelligence_signals` (cockpit-contract v2.16.0) have NO porter —
-present-but-empty-by-design in `resolvers.py`'s skeleton. Claude-klabauter is not the data path for
+present-but-empty-by-design in `resolvers.py`'s skeleton. Agent-klabauter is not the data path for
 Example-market-data-repo (routes to cockpit `ingestEmission` directly); do not add a section here.
 
 ### `ops/fleet/` — fleet.* MUTATING archival ops
@@ -258,7 +258,7 @@ and is not yet reconciled (see the top-of-file Coverage note).
 |---|---|---|
 | `clone_sibling_repo.py` | `install.clone_idempotent` | Idempotent sibling-repo clone (guards on `.git` presence before cloning) |
 | `prereq_probe.py` | `install.probe_skill_frontmatter_valid`, `install.probe_windows_terminal_presence` (+ sibling probes) | SSOT functional-prerequisite probe suite for the coordinator install Step Zero gate |
-| `shell_rc_guard.py` | `install.write_shell_rc_guard_block` | Idempotent sentinel-guarded CLAUDE_KLABAUTER_CLONE shell-rc block installer |
+| `shell_rc_guard.py` | `install.write_shell_rc_guard_block` | Idempotent sentinel-guarded AGENT_KLABAUTER_CLONE shell-rc block installer |
 | `wrapper_onto_path.py` | `install.wrapper_onto_path` | Content-idempotent wrapper-executable copy onto the operator's per-user bin dir + PATH-membership check |
 
 ### `reconcile/` — auto-reconcile compute engines (COMPUTE_ONLY, DR-208)
@@ -367,7 +367,7 @@ a quoted superseding receipt).
 
 ### `contract/`
 Vendored cockpit-contract pin (see `docs/wiki/cockpit-contract-revendor.md`). Also home of
-producer-contract docs for claude-klabauter-owned ops, e.g. `handoff-reconcile-producer-contract.md`
+producer-contract docs for agent-klabauter-owned ops, e.g. `handoff-reconcile-producer-contract.md`
 (`handoff.reconcile_open`, turnable-on) and `auto-reconcile-policy.grammar.md` (the DoE-owned
 policy YAML's grammar pin).
 

@@ -513,9 +513,14 @@ def _gb_to_mib(value: Any) -> Optional[float]:
 
 
 def _specs_row(sample: dict, source: str) -> dict:
-    """A raw capacity row from a ``probe_specs`` sample: maxima plus RAM available; no jobs or load."""
+    """A raw capacity row from a ``probe_specs`` sample: maxima, RAM available, cpu_pct, load5 and top_cpu; no jobs."""
     gpu = sample.get("gpu")
+    top = sample.get("top_cpu")
     return {
+        "os": sample.get("os"),
+        "cpu_pct": sample.get("cpu_pct"),
+        "load5": sample.get("load5"),
+        "top_cpu": top if isinstance(top, list) and top else None,
         "cores": sample.get("cpu_cores"),
         "ram_total_mb": _gb_to_mib(sample.get("ram_gb")),
         "ram_free_mb": _gb_to_mib(sample.get("ram_available_gb")),

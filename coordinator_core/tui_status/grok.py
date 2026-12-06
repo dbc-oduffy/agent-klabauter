@@ -1,10 +1,13 @@
 """Grok `[ui.status_line] type = "command"` renderer: peer name, pre-compact budget used, spend."""
 from __future__ import annotations
 
-from coordinator_core.tui_status.agy import usd_or_none
-from coordinator_core.tui_status.fields import UNKNOWN, format_line, resolve_name
+from typing import TYPE_CHECKING
 
-_CELLS = 5
+from coordinator_core.tui_status.agy import usd_or_none
+from coordinator_core.tui_status.fields import canonical_line, payload_effort, payload_model, resolve_name, spend_text
+
+if TYPE_CHECKING:
+    from coordinator_core.tui_status.session_status import SessionStatusStore
 
 
 def _pct(raw: object) -> float | None:
@@ -35,20 +38,32 @@ def budget_used(remaining: object, threshold: object) -> float | None:
     return min(100.0, used / threshold * 100.0)
 
 
-def _ascii_context(pct: float) -> str:
-    """Filled `#` cells and the percent. No empty cells, so the footer stays selectable text."""
-    filled = max(0, min(_CELLS, round(pct / (100 / _CELLS))))
-    cells = "#" * filled
-    return f"{cells} {pct:.0f}% ctx" if cells else f"{pct:.0f}% ctx"
+def _store() -> SessionStatusStore:
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    return SessionStatusStore()
 
 
-def line(payload: dict) -> str:
-    """The status line for one Grok statusLine payload.
+def workflow_token(session_id: object) -> str | None:
+    """`wf <run-id prefix> <outcome or stage>[ exit N]` for the run published to exactly this native session.
 
-    Context is the rising pre-compaction budget, drawn with ASCII cells. `format_line`'s
-    block gauge is not used, so an observed name, context, and cost never include `unknown`
-    or an unfilled box.
+    None for a non-UUID id, no run (idle), a superseded registration, or any failed read.
     """
+    from coordinator_core.tui_status.session_status import _is_native_uuid
+
+    if not isinstance(session_id, str) or not _is_native_uuid(session_id):
+        return None
+    try:
+        status = _store().read(session_id)
+    except Exception:  # noqa: BLE001 - the workflow slot degrades to absent
+        return None
+    from coordinator_core.tui_status.fields import footer
+
+    return footer(status.run if status is not None else None)
+
+
+def status_fields(payload: dict) -> dict:
+    """The canonical status fields of one Grok statusLine payload; context is the rising pre-compaction budget."""
     window = payload.get("context_window")
     window = window if isinstance(window, dict) else {}
     cost = payload.get("cost")
@@ -56,10 +71,13 @@ def line(payload: dict) -> str:
     threshold = window.get("auto_compact_threshold_percent")
     if threshold is None:
         threshold = payload.get("auto_compact_threshold_percent")
-    name = resolve_name("grok", [payload.get("session_id")])
     usd = usd_or_none(cost.get("total_cost_usd") if isinstance(cost, dict) else None)
-    pct = budget_used(window.get("remaining_percentage"), threshold)
-    if pct is None:
-        return format_line(name, None, usd)
-    cost_text = UNKNOWN if usd is None else f"~${usd:.2f}"
-    return " · ".join((name or UNKNOWN, _ascii_context(pct), cost_text))
+    return {"name": resolve_name("grok", [payload.get("session_id")]), "model": payload_model(payload),
+            "effort": payload_effort(payload),
+            "context_pct": budget_used(window.get("remaining_percentage"), threshold),
+            "spend": spend_text(usd), "workflow": workflow_token(payload.get("session_id"))}
+
+
+def line(payload: dict) -> str:
+    """The status line for one Grok statusLine payload, through the one canonical formatter."""
+    return canonical_line(**status_fields(payload))

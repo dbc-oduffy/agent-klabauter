@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://claude-klabauter/coordinator_core/contract/ghidra-program-facts.schema.json",
+  "$id": "https://agent-klabauter/coordinator_core/contract/ghidra-program-facts.schema.json",
   "title": "ghidra program facts export",
   "description": "Headless Ghidra export of one caller-held binary: functions, xrefs, imports and strings. Addresses are lowercase hex strings (0x prefix). Every array is sorted ascending by the string comparison of its key fields in declared order: functions by entry; xrefs by from, to, ref_type; imports by library, symbol, address; strings by address, encoding. Sort order is enforced by the consumer, not by this schema.",
   "type": "object",

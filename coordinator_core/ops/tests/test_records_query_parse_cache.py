@@ -79,7 +79,7 @@ def test_persisted_record_cache_serves_unchanged_files_and_follows_edits(tmp_pat
     rq._RECORD_CACHES.clear()
 
     first = query_records("handoff", tmp_path)
-    assert (tmp_path / ".git" / "claude-klabauter-records-query-cache-handoff.json").is_file()
+    assert (tmp_path / ".git" / "agent-klabauter-records-query-cache-handoff.json").is_file()
 
     rq._RECORD_CACHES.clear()
     real = rq._load_record_uncached
@@ -93,6 +93,6 @@ def test_persisted_record_cache_serves_unchanged_files_and_follows_edits(tmp_pat
     rq._RECORD_CACHES.clear()
     assert query_records("handoff", tmp_path)[0]["frontmatter"]["status"] == "shipped"
 
-    (tmp_path / ".git" / "claude-klabauter-records-query-cache-handoff.json").write_text("x{", encoding="utf-8")
+    (tmp_path / ".git" / "agent-klabauter-records-query-cache-handoff.json").write_text("x{", encoding="utf-8")
     rq._RECORD_CACHES.clear()
     assert query_records("handoff", tmp_path)[0]["frontmatter"]["status"] == "shipped"

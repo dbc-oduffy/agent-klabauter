@@ -37,8 +37,8 @@ own § Exit-code contract):
         exit code the underlying submodule may compute.
 
 Spec backlink: coordinator-content-repo coordinator/commands/workday-complete.md § Step 0.95, § apply
-Spec backlink: claude-klabauter coordinator_core/workday_complete/brief.py
-Spec backlink: claude-klabauter coordinator_core/workday_complete/apply.py
+Spec backlink: agent-klabauter coordinator_core/workday_complete/brief.py
+Spec backlink: agent-klabauter coordinator_core/workday_complete/apply.py
 
 Negative-spec: does NOT reimplement the decision-object compute or the
 directive-execution loop — both live entirely in the named submodule; this

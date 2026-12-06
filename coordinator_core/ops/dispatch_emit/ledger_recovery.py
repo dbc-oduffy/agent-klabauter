@@ -27,6 +27,8 @@ REMNANT_LABEL = "remnant-complete"
 REMNANT_PHASE = "remnant-complete"
 #: Never `verify` nor `ledger-reverify`: the ask script composes exactly one `verify` leg.
 REMNANT_REVERIFY_LABEL = "remnant-reverify"
+#: One read-only leg per remnant pass over the capped rows the re-verify left not_met; never `verify`.
+REMNANT_REJUDGE_LABEL = "remnant-rejudge"
 #: One remnant leg plus one re-verify; a gap still open after it halts as before.
 REMNANT_ATTEMPT_CAP = 1
 
@@ -491,6 +493,42 @@ def footprint(chunk_row: Mapping[str, Any], failed_tests: Iterable[str]) -> list
 
 def _status_of(entry: Any) -> str:
     return str(entry.get("status")) if isinstance(entry, Mapping) else str(entry)
+
+
+def persist_engine_record(run_dir: Path, withheld: Iterable[str], record: Any) -> list[str]:
+    """Merge the engine's own withheld-chunk entries from `params.recovery_record` into the run's `recovery.json`.
+
+    Writes only an id in `withheld` that the engine record holds as exhausted, blocked or held and that the file
+    has no entry for; an entry already on disk is never overwritten. Returns the ids written. A `withheld` id
+    with no engine entry stays unbacked, so the commit gate still refuses it.
+    """
+    if not isinstance(record, Mapping):
+        return []
+    path = run_dir / RECOVERY_RECORD_FILE
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        doc = {}
+    if not isinstance(doc, dict):
+        doc = {}
+    chunks = doc.get("chunks")
+    if not isinstance(chunks, dict):
+        chunks = {}
+    added = [
+        c for c in dict.fromkeys(withheld)
+        if c not in chunks and isinstance(record.get(c), Mapping) and record[c].get("status") in STATUS_REASON
+    ]
+    if not added:
+        return []
+    for c in added:
+        chunks[c] = dict(record[c])
+    doc["chunks"] = chunks
+    doc.setdefault("cap", RECOVERY_ATTEMPT_CAP)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(doc), encoding="utf-8")
+    tmp.replace(path)
+    return added
 
 
 def landing_withheld(reopen_status, manifest_rows, import_edges) -> dict:

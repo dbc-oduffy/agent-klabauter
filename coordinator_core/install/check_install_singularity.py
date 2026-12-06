@@ -12,7 +12,12 @@ recognized:
     plugin.mirrors.coordinator-claude.live_path in registry.local.toml
     (delivered live via --plugin-dir; ~/.claude/plugins/coordinator-claude is
     ABSENT).
-In both cases exactly one distinct canonical tree is expected. Detects
+  Published-clone shape: CLAUDE_PLUGIN_ROOT names a git clone of the
+    agent-coordinator marketplace and every other enumerated tree is a path an
+    installed_plugins.json record names under ~/.claude/plugins/cache. A
+    registry live_path under that cache that no record names is a superseded
+    version and is enumerated as the recorded install path instead.
+Otherwise exactly one distinct canonical tree is expected. Detects
 accidental splits where >1 coordinator tree, divergent settings files, a
 doubled venv pin, or a .claude-suffixed CLAUDE_HOME breaks the invariant.
 
@@ -492,7 +497,7 @@ def _check4_tree_enumeration(
 
     live_path = _registry_live_path(claude_base)
     if live_path:
-        trees.add(live_path)
+        trees.add(_effective_live_path(claude_base, live_path))
 
     if coordinator_clone:
         trees.add(coordinator_clone)
@@ -504,6 +509,90 @@ def _check4_tree_enumeration(
         trees.add(claude_plugin_root)
 
     return trees, live_path
+
+
+def _plugin_root_identity(raw: str) -> object:
+    norm = _to_plugin_root(raw)
+    return dir_identity(norm, fallback=_canonical_dir(norm) or norm)
+
+
+def _under_identity(path: str, ancestor: str) -> bool:
+    """True when ``path`` lies strictly below ``ancestor`` (filesystem identity)."""
+    want = dir_identity(ancestor, fallback="")
+    if not want:
+        return False
+    for parent in Path(path).parents:
+        if dir_identity(str(parent), fallback="") == want:
+            return True
+    return False
+
+
+def _recorded_coordinator_paths(claude_base: Optional[str]) -> List[str]:
+    if not claude_base:
+        return []
+    from coordinator_core.install.live_plugin_registration import installed_plugin_install_paths
+
+    return installed_plugin_install_paths(Path(claude_base)).get("coordinator", [])
+
+
+def _effective_live_path(claude_base: Optional[str], live_path: str) -> str:
+    """Tree enumeration's stand-in for a registry ``live_path``.
+
+    A ``live_path`` strictly under ``<claude_base>/plugins/cache`` that no
+    installed record names is a superseded cache version; it is replaced by the
+    last recorded ``coordinator`` installPath when that is a coordinator tree.
+    Otherwise ``live_path`` is returned unchanged.
+    """
+    if not claude_base or not live_path:
+        return live_path
+    plugin_root = _to_plugin_root(live_path)
+    if not _under_identity(plugin_root, f"{claude_base}/plugins/cache"):
+        return live_path
+    recorded = _recorded_coordinator_paths(claude_base)
+    live_id = _plugin_root_identity(live_path)
+    if any(_plugin_root_identity(r) == live_id for r in recorded):
+        return live_path
+    for candidate in reversed(recorded):
+        if _looks_like_coordinator_tree(_to_plugin_root(candidate)):
+            return candidate
+    return live_path
+
+
+def _is_published_clone(root: str) -> bool:
+    """A git clone of the published marketplace whose plugin root is ``root``."""
+    base = Path(root)
+    if not (base / ".git").exists():
+        return False
+    marketplace = _read_json(str(base / ".claude-plugin" / "marketplace.json"))
+    plugin = _read_json(str(base / ".claude-plugin" / "plugin.json"))
+    if not isinstance(marketplace, dict) or not isinstance(plugin, dict):
+        return False
+    listed = marketplace.get("plugins")
+    return (
+        marketplace.get("name") == "agent-coordinator"
+        and isinstance(listed, list)
+        and any(isinstance(p, dict) and p.get("name") == "coordinator" for p in listed)
+        and plugin.get("name") == "coordinator"
+    )
+
+
+def _clone_with_installed_cache(
+    trees: _TreeSet, claude_base: Optional[str], claude_plugin_root: Optional[str]
+) -> bool:
+    """``CLAUDE_PLUGIN_ROOT`` names the published clone and every other tree is
+    an installed-record path under the plugin cache."""
+    if not claude_base or not claude_plugin_root:
+        return False
+    clone = _to_plugin_root(claude_plugin_root)
+    if not _is_published_clone(clone):
+        return False
+    clone_id = _plugin_root_identity(clone)
+    recorded = {_plugin_root_identity(r) for r in _recorded_coordinator_paths(claude_base)}
+    cache = f"{claude_base}/plugins/cache"
+    others = [p for p in trees.paths if _plugin_root_identity(p) != clone_id]
+    return bool(others) and all(
+        _plugin_root_identity(p) in recorded and _under_identity(p, cache) for p in others
+    )
 
 
 def _doe_with_fallback(trees: _TreeSet, claude_base: str, live_path: str) -> bool:
@@ -616,6 +705,7 @@ def run() -> Tuple[int, str, str]:
     coordinator_root = os.environ.get("COORDINATOR_ROOT") or None
     claude_plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT") or None
     exempt_tree_check, exempt_reason = _check3_exemption(coordinator_clone, coordinator_root)
+    clone_with_cache = False
 
     # CHECK 4
     trees, live_path = _check4_tree_enumeration(
@@ -625,6 +715,11 @@ def run() -> Tuple[int, str, str]:
         out_lines.append(_emit_info(exempt_reason))
     elif _doe_with_fallback(trees, claude_base, live_path):
         out_lines.append(_emit_info("DoE authoring checkout with marketplace fallback cache."))
+    elif trees.count > 1 and _clone_with_installed_cache(trees, claude_base, claude_plugin_root):
+        clone_with_cache = True
+        out_lines.append(
+            _emit_info("CLAUDE_PLUGIN_ROOT names the published clone beside the installed plugin cache.")
+        )
     elif trees.count > 1:
         if _has_parent_child_pair(trees.paths):
             remedy = (
@@ -686,6 +781,13 @@ def run() -> Tuple[int, str, str]:
                 _emit_info(
                     f"coordinator install singularity OK (exempted) — {exempt_reason} — "
                     f"trees resolved: {all_trees}"
+                )
+            )
+        elif clone_with_cache:
+            out_lines.append(
+                _emit_info(
+                    "coordinator install singularity OK — published clone with installed cache: "
+                    + ", ".join(trees.paths)
                 )
             )
         else:

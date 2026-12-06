@@ -283,6 +283,37 @@ def test_a_leg_that_recorded_itself_red_is_not_credited_as_a_stamp(tmp_path, red
     assert reason is not None and reason.startswith(STALE_TESTS_REASON)
 
 
+def _unstamped_leg(tmp_path, body, *, at=LEG):
+    leg = tmp_path / RECORD_DIR_ROOT / RUN / "test-leg.json"
+    leg.write_text(json.dumps(body), encoding="utf-8")
+    os.utime(leg, (at.timestamp(), at.timestamp()))
+
+
+def test_a_green_leg_record_without_measured_at_vouches_by_its_file_mtime(tmp_path):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path)
+    _unstamped_leg(tmp_path, {"status": "pass", "tests_run": 267})
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is None
+    _unstamped_leg(tmp_path, {"status": "pass", "tests_run": 267}, at=EDIT - timedelta(minutes=5))
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is not None
+
+
+@pytest.mark.parametrize("body", (
+    {"status": "pass", "tests_run": 0},
+    {"status": "pass"},
+    {"status": "fail", "tests_run": 267},
+    {"status": "error", "tests_run": 267},
+    {"status": "pass", "tests_run": 267, "failing": ["t.py::test_x"]},
+    {"tests_run": 267},
+))
+def test_an_unstamped_red_or_zero_run_leg_record_never_vouches(tmp_path, body):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path)
+    _unstamped_leg(tmp_path, body)
+    reason = stale_tests_refusal(tmp_path, ["a.py"], {}, RUN)
+    assert reason is not None and "tests_ran_at absent" in reason
+
+
 def _reverify(tmp_path, *, at, **fields):
     """An `inline_review` whose re-verify record names a sidecar file stamped `at`."""
     _touch(tmp_path / "rv.json", at)
@@ -401,3 +432,51 @@ def test_a_green_leg_record_is_still_credited(tmp_path):
     leg = tmp_path / RECORD_DIR_ROOT / RUN / "test-leg.json"
     leg.write_text(json.dumps({"measured_at": LEG.isoformat(), "status_after": "pass", "failing": []}), encoding="utf-8")
     assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is None
+
+
+CHILD = "warp-20261120T010000-child1"
+
+
+def _resumed_child(tmp_path, parent=RUN):
+    child_dir = tmp_path / RECORD_DIR_ROOT / CHILD
+    child_dir.mkdir(parents=True, exist_ok=True)
+    (child_dir / "run.json").write_text(json.dumps({"resumed_from": parent}), encoding="utf-8")
+
+
+def test_a_resumed_run_is_credited_with_the_leg_of_the_run_it_resumed(tmp_path):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path)
+    _unstamped_leg(tmp_path, {"status": "pass", "tests_run": 218})
+    _resumed_child(tmp_path)
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD) is None
+    _touch(tmp_path / "a.py", LEG + timedelta(hours=1))
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD) is None
+    (tmp_path / "a.py").write_text("changed\n", encoding="utf-8")
+    _touch(tmp_path / "a.py", LEG + timedelta(hours=1))
+    reason = stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD)
+    assert reason is not None and "a.py" in reason
+
+
+@pytest.mark.parametrize("body", (
+    {"status": "fail", "tests_run": 218},
+    {"status": "pass", "tests_run": 0},
+))
+def test_a_resumed_run_is_refused_when_the_ancestor_leg_is_red_or_ran_nothing(tmp_path, body):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path)
+    _unstamped_leg(tmp_path, body)
+    _resumed_child(tmp_path)
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD) is not None
+
+
+def test_a_resumed_run_with_no_leg_anywhere_in_its_chain_is_refused(tmp_path):
+    _touch(tmp_path / "a.py")
+    _record(tmp_path, leg=None)
+    _resumed_child(tmp_path)
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD) is not None
+
+
+def test_a_run_json_cycle_does_not_loop(tmp_path):
+    _touch(tmp_path / "a.py")
+    _resumed_child(tmp_path, parent=CHILD)
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, CHILD) is not None

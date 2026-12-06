@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Generate C2's four-class reference manifest: every ``claude-klabauter``-noun LINE across the
+"""Generate C2's four-class reference manifest: every ``agent-klabauter``-noun LINE across the
 four code trees (``coordinator/``, ``coordinator_core/``, ``bin/``, ``scripts/``),
 classified into exactly one of RENAMEABLE-LOCAL, CONTRACT-BOUND, EXTERNALLY-NAMED-THING,
 PROSE-ONLY or FIXTURE-LITERAL (a test file whose noun sits only in non-f string literals or a test function's name), under the most-binding tie-break order
 EXTERNALLY-NAMED-THING > CONTRACT-BOUND > RENAMEABLE-LOCAL > PROSE-ONLY.
 
-Plan: docs/plans/2026-09-10-claude-klabauter-noun-sweep-across-the-tree.md, row C2.
+Plan: docs/plans/2026-09-10-agent-klabauter-noun-sweep-across-the-tree.md, row C2.
 Spec backlink: that row's body and AC2/AC8.
 
 Methodology precedent: coordinator/bin/classify-engine-root-residue.py (bucket-by-line,
-generated not hand-authored). Slice-list precedent: coordinator/bin/claude-klabauter-4th-class-ref-
+generated not hand-authored). Slice-list precedent: coordinator/bin/agent-klabauter-4th-class-ref-
 manifest.md (dated ground-truth snapshot with a classification key).
 
 Negative spec: this script never edits anything outside the two artifacts it emits. It
 does not itemize the 17 `-assemble` entry points' failures (plan Anti-scope), does not
-re-derive the CLAUDE_KLABAUTER_ROOT allowlist (cites `docs/reference/engine-root-residue-
+re-derive the AGENT_KLABAUTER_ROOT allowlist (cites `docs/reference/engine-root-residue-
 allowlist.md`'s buckets instead), and refuses -- unless given ``--admit-renameable
 file:line`` -- to add a RENAMEABLE-LOCAL row outside the slice list recorded at this
 row's own SHA (the ratchet, escalation E2).
@@ -39,14 +39,14 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 TREES = ("coordinator", "coordinator_core", "bin", "scripts")
-NOUN = re.compile(r"claude-klabauter", re.IGNORECASE)
+NOUN = re.compile(r"agent-klabauter", re.IGNORECASE)
 
 #: EXTERNALLY-NAMED-THING: the noun because the thing IS still called that. Line-level,
 #: highest precedence -- a line matching any of these is never anything else.
 EXTERNALLY_NAMED_PATTERNS = (
-    re.compile(r"repos\.claude_klabauter"),
-    re.compile(r"\.claude-klabauter-live-root"),
-    re.compile(r"claude-klabauter"),
+    re.compile(r"repos\.agent_klabauter"),
+    re.compile(r"\.agent-klabauter-live-root"),
+    re.compile(r"agent-klabauter"),
 )
 
 #: CONTRACT-BOUND by FILE (whole file, every matching line): the file itself IS the
@@ -55,28 +55,28 @@ EXTERNALLY_NAMED_PATTERNS = (
 CONTRACT_BOUND_FILES = frozenset(
     {
         "coordinator_core/engine_root.py",
-        "coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py",
-        "coordinator/lib/resolve-claude-klabauter/tests/test_dispatch_prefers_stamped_engine.py",
-        "coordinator/bin/check-claude-klabauter-doctor-sentinel.sh",
-        "coordinator/bin/remove-claude-klabauter-precommit-hook.py",
-        "coordinator_core/tests/test_claude_klabauter_doctor_probe_selectors.py",
+        "coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py",
+        "coordinator/lib/resolve-agent-klabauter/tests/test_dispatch_prefers_stamped_engine.py",
+        "coordinator/bin/check-agent-klabauter-doctor-sentinel.sh",
+        "coordinator/bin/remove-agent-klabauter-precommit-hook.py",
+        "coordinator_core/tests/test_agent_klabauter_doctor_probe_selectors.py",
         "coordinator_core/tests/test_engine_root_census.py",
         "coordinator_core/tests/test_engine_root_conformance.py",
         "coordinator_core/tests/test_engine_root_env_accessor.py",
         "coordinator_core/tests/test_engine_root_mirror_parity.py",
         "coordinator_core/tests/test_engine_root_module_name_is_not_repo_named.py",
         "coordinator_core/tests/test_engine_root_two_tier.py",
-        "coordinator_core/install/test_resolve_claude_klabauter.py",
-        "coordinator_core/install/test_resolve_claude_klabauter_currency_signal.py",
-        "coordinator_core/install/test_resolve_claude_klabauter_publisher_only.py",
-        "coordinator_core/install/test_resolve_claude_klabauter_rename_retry.py",
-        "coordinator_core/install/test_resolve_claude_klabauter_exec_cli.py",
+        "coordinator_core/install/test_resolve_agent_klabauter.py",
+        "coordinator_core/install/test_resolve_agent_klabauter_currency_signal.py",
+        "coordinator_core/install/test_resolve_agent_klabauter_publisher_only.py",
+        "coordinator_core/install/test_resolve_agent_klabauter_rename_retry.py",
+        "coordinator_core/install/test_resolve_agent_klabauter_exec_cli.py",
         "coordinator_core/percolate/codename_provenance_seed.py",
-        "bin/claude-klabauter-doctor-probe.py",
-        "bin/tests/test_claude_klabauter_doctor_generation_probe.py",
-        "bin/tests/test_claude_klabauter_doctor_warm_probes.py",
-        "bin/tests/test_claude_klabauter_doctor_root_channels_reconciled_probe.py",
-        "bin/tests/test_claude_klabauter_doctor_route_share_probe.py",
+        "bin/agent-klabauter-doctor-probe.py",
+        "bin/tests/test_agent_klabauter_doctor_generation_probe.py",
+        "bin/tests/test_agent_klabauter_doctor_warm_probes.py",
+        "bin/tests/test_agent_klabauter_doctor_root_channels_reconciled_probe.py",
+        "bin/tests/test_agent_klabauter_doctor_route_share_probe.py",
     }
 )
 
@@ -84,7 +84,7 @@ CONTRACT_BOUND_FILES = frozenset(
 #: aliases (plan C3's default is keep-as-shim; this generator does not decide the arm,
 #: it only records that these two lines are not renameable-local candidates).
 CC_INVOKE_PATH = "coordinator/bin/lib/cc_invoke.py"
-CC_INVOKE_ALIAS_NAMES = ("_resolve_claude_klabauter_root", "_resolve_claude_klabauter_root")
+CC_INVOKE_ALIAS_NAMES = ("_resolve_agent_klabauter_root", "_resolve_agent_klabauter_root")
 
 #: The ratchet: RENAMEABLE-LOCAL identifiers recorded at THIS row's own SHA. Any later
 #: regeneration that would add a new RENAMEABLE-LOCAL identifier not in this set is
@@ -94,16 +94,16 @@ SLICE_LIST_PATH = REPO_ROOT / "coordinator/bin/legacy-engine-noun-reference-clas
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-#: A repo key (`claude_klabauter`, `claude-klabauter`) or an UPPER_CASE env var is a real
+#: A repo key (`agent_klabauter`, `agent-klabauter`) or an UPPER_CASE env var is a real
 #: identifier a rename sweep cannot touch; a line whose noun sits only in these is
 #: admitted under E2 without --admit-renameable.
-_UPPER_ENV_VAR = re.compile(r"\b[A-Z0-9_]*CLAUDE-KLABAUTER[A-Z0-9_]*\b")
+_UPPER_ENV_VAR = re.compile(r"\b[A-Z0-9_]*AGENT-KLABAUTER[A-Z0-9_]*\b")
 
 
 def _is_real_identifier_line(text: str) -> bool:
     """True iff every noun occurrence on ``text`` is inside a repo key or an
     UPPER_CASE env var name."""
-    stripped = re.sub(r"project[-_]claude-klabauter", "", text, flags=re.IGNORECASE)
+    stripped = re.sub(r"project[-_]agent-klabauter", "", text, flags=re.IGNORECASE)
     stripped = _UPPER_ENV_VAR.sub("", stripped)
     return NOUN.search(text) is not None and NOUN.search(stripped) is None
 
@@ -420,7 +420,7 @@ def _render_manifest(
         "     python coordinator/bin/classify-legacy-engine-noun-references.py -->"
     )
     a("")
-    a("# Legacy engine-noun (`claude-klabauter`) four-class reference manifest")
+    a("# Legacy engine-noun (`agent-klabauter`) four-class reference manifest")
     a("")
     a(f"repo SHA: `{repo_sha}`")
     a("")
@@ -434,7 +434,7 @@ def _render_manifest(
         "swallowed."
     )
     a("")
-    denom_cmd = "grep -rn --include='*.py' -i claude-klabauter coordinator/ coordinator_core/ bin/ scripts/ | wc -l"
+    denom_cmd = "grep -rn --include='*.py' -i agent-klabauter coordinator/ coordinator_core/ bin/ scripts/ | wc -l"
     a(f"Denominator command: `{denom_cmd}`")
     a(f"Denominator at `{repo_sha}`: **{sum(1 for _ in rows)}** re-run-at-HEAD result below.")
     a("")
@@ -450,7 +450,7 @@ def _render_manifest(
     a(f"- **Total (reconciles to denominator)**: {total}")
     a("")
     a(
-        "The `CLAUDE_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites "
+        "The `AGENT_KLABAUTER_ROOT` env-var subset is not re-derived here; it cites "
         "`docs/reference/engine-root-residue-allowlist.md`'s buckets by reference "
         "(generated by `coordinator/bin/classify-engine-root-residue.py`)."
     )

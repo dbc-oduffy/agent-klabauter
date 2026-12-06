@@ -29,7 +29,7 @@ Worktree resolution mirrors ``goals_match.py`` and ``plan_match.py``:
   - If ``repo_root`` is absent the op returns ``{"candidates": []}`` with a logged
     warning rather than raising — empty is safe for a picker nudge.
 
-Spec backlink: pln-claude-klabauter-fork-provenance-creatio-01c09f § C2
+Spec backlink: pln-agent-klabauter-fork-provenance-creatio-01c09f § C2
 Sibling: coordinator_core/ops/plan_match.py, coordinator_core/ops/goals_match.py
 """
 
@@ -105,7 +105,7 @@ def _handler(
                     If absent or empty, returns ``{"candidates": []}``.
         repo (str): Accepted and logged; path resolution uses ``repo_root``
                     (the router-supplied git common dir) NOT ``repo``.
-                    Negative-spec: claude-klabauter ops resolve paths from the router-supplied
+                    Negative-spec: agent-klabauter ops resolve paths from the router-supplied
                     repo_root — there is no cross-repo path registry in this op.
 
     Returns:

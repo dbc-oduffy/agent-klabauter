@@ -48,6 +48,8 @@ def _line(res: dict, label: str) -> str:
     text = f"{res['verdict']}  {label}: {res['reason']}"
     if res["applied"]:
         text += f" -> applied, now {res['after']}"
+        if res.get("wrote"):
+            text += f" (wrote {res['wrote']})"
     elif res.get("repair"):
         text += f"\n    run: {res['repair']['command']}"
     elif res.get("hint"):

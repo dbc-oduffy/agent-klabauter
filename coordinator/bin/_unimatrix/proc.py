@@ -391,6 +391,8 @@ def agy_face_unbacked(d, home=None) -> bool:
     try:
         peers = json.loads((base / "peers.json").read_text(encoding="utf-8"))
         row = next((p for p in peers if isinstance(p, dict) and p.get("name") == d.get("name")), None)
+    except FileNotFoundError:
+        return True
     except (OSError, ValueError, TypeError):
         return False
     if row is None:
@@ -399,7 +401,7 @@ def agy_face_unbacked(d, home=None) -> bool:
     if not isinstance(target, str) or not target:
         return True  # a row naming no conversation has no leg record to serve it
     if "/" in target or "\\" in target:
-        return False
+        return True
     try:
         rec = json.loads((base / "agy-legs" / f"{target}.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -732,24 +734,30 @@ def codex_cli_process(pid) -> bool:
 
 def codex_writer_daemon(row, binding, locks_dir) -> "int | None":
     """Return the birth-verified managed daemon if it alone holds this binding's writer lock."""
-    if sys.platform != "darwin":
+    if sys.platform not in ("darwin", "win32"):
         return None
     pid = row.get("codexPid")
     birth = row.get("codexProcStart")
     epoch = binding.get("start_epoch")
-    if (type(pid) is not int or pid <= 0 or binding.get("pid") != pid or not birth
-            or type(epoch) is not int or epoch <= 0):
+    daemon = binding.get("pid")
+    if (type(pid) is not int or pid <= 0 or not birth or type(daemon) is not int
+            or daemon <= 0 or type(epoch) is not int or epoch <= 0):
         return None
     try:
-        if proc_start(pid) != birth or process_start_epoch(pid) != epoch:
+        if pid == daemon:
+            if proc_start(pid) != birth:
+                return None
+        elif sys.platform != "win32" or pid_alive(pid):
             return None
-        argv = _process_argv(pid) or []
+        if process_start_epoch(daemon) != epoch:
+            return None
+        argv = _process_argv(daemon) or []
         if "app-server" not in argv[1:] or "--managed-daemon" not in argv[1:]:
             return None
         target = row["target"]
         if (agy_presence_held(target, presence_dir=locks_dir)
-                and lock_holder_pids(locks_dir / f"{target}.lock") == [pid]):
-            return pid
+                and lock_holder_pids(locks_dir / f"{target}.lock") == [daemon]):
+            return daemon
     except OSError:
         return None
     return None
@@ -768,6 +776,32 @@ def _darwin_tty_pids(device):
 
 def codex_terminal_snapshot():
     """Read one bounded Terminal tab snapshot for an explicit routing operation."""
+    if sys.platform == "win32":
+        from _unimatrix import console_title
+
+        try:
+            import psutil
+        except ImportError:
+            return []
+        try:
+            ports = {}
+            for conn in psutil.net_connections(kind="tcp4"):
+                if conn.status == psutil.CONN_LISTEN and conn.laddr.ip == "127.0.0.1":
+                    ports.setdefault(conn.pid, []).append(conn.laddr.port)
+            tabs = []
+            for process in psutil.process_iter(["name"]):
+                pid = process.pid
+                if pid not in ports or (process.info["name"] or "").lower() != "codex.exe":
+                    continue
+                if not codex_cli_process(pid):
+                    continue
+                with console_title.CONSOLE_LOCK:
+                    title = console_title._read_title(pid)
+                if title and process.is_running():
+                    tabs.extend((port, title) for port in ports[pid])
+            return tabs
+        except (OSError, psutil.Error):
+            return []
     from _unimatrix.terminal_tabs import terminal_tab_snapshot
 
     return terminal_tab_snapshot()
@@ -775,6 +809,9 @@ def codex_terminal_snapshot():
 
 def codex_terminal_owns_listener(name, port, tabs=None) -> bool:
     """Whether the exact Terminal tab's foreground native Codex owns the loopback listener."""
+    if sys.platform == "win32":
+        tabs = codex_terminal_snapshot() if tabs is None else tabs
+        return [title.partition(" · ")[0] for bound, title in tabs if bound == port and " · " in title] == [name]
     if sys.platform != "darwin":
         return False
     try:
@@ -834,10 +871,113 @@ def codex_holder_live(row, pid_alive_fn=None, proc_start_fn=None, presence_held_
     if not isinstance(evidence, Path):
         return evidence
     holders = (lock_pids_fn or lock_holder_pids)(evidence)
-    return any((cli_fn or codex_cli_process)(pid) for pid in holders or ())
+    return any((cli_fn or codex_cli_process)(pid) or _is_recorded_shared_daemon(row, pid, proc_start_fn, argv_fn)
+               for pid in holders or ())
 
 
-def codex_holders_live(peers):
+def _is_recorded_shared_daemon(row, pid, proc_start_fn=None, argv_fn=None, clients_fn=None) -> bool:
+    """True when `pid` is the row's recorded app-server daemon, birth-verified, holding its thread lock, and
+    either managed or serving an attached codex client."""
+    recorded = row.get("codexPid")
+    birth = row.get("codexProcStart")
+    if type(recorded) is not int or pid != recorded or not birth:
+        return False
+    if (proc_start_fn or proc_start)(pid) != birth:
+        return False
+    argv = (argv_fn or _process_argv)(pid) or []
+    if "app-server" not in argv[1:]:
+        return False
+    return "--managed-daemon" in argv[1:] or _daemon_has_attached_client(argv, clients_fn, pid)
+
+
+def _argv_option(argv, flag) -> "str | None":
+    """The value of `--flag VALUE` or `--flag=VALUE` in `argv`, else None."""
+    for index, arg in enumerate(argv):
+        if arg == flag and index + 1 < len(argv):
+            return argv[index + 1]
+        if arg.startswith(flag + "="):
+            return arg[len(flag) + 1:]
+    return None
+
+
+def _listen_url(url) -> str:
+    return (url or "").strip().rstrip("/").lower()
+
+
+# invariant: client discovery walks the process table, and the router asks once per codex row, so one walk is
+# reused for the TTL.
+_REMOTE_CLIENTS: "tuple[float, list[str]] | None" = None
+_REMOTE_CLIENTS_TTL_S = 3.0
+
+
+def _remote_client_urls() -> "list[str]":
+    """`--remote` endpoints of every live codex client process (`codex`, `codex-coordinator`, ...).
+
+    Reads a command line only for processes whose image name starts with `codex`; fails closed to no clients."""
+    global _REMOTE_CLIENTS
+    now = time.monotonic()
+    if _REMOTE_CLIENTS is not None and now - _REMOTE_CLIENTS[0] < _REMOTE_CLIENTS_TTL_S:
+        return list(_REMOTE_CLIENTS[1])
+    try:
+        import psutil
+    except ImportError:
+        return []
+    urls = []
+    try:
+        for process in psutil.process_iter(["name"]):
+            if not (process.info.get("name") or "").lower().startswith("codex"):
+                continue
+            try:
+                argv = process.cmdline()
+            except psutil.Error:
+                continue
+            # trap: the router's own sends are one-shot `codex --remote <url> queue ...` clients, not attached sessions.
+            if not argv or "app-server" in argv[1:] or "queue" in argv[1:]:
+                continue
+            remote = _argv_option(argv[1:], "--remote")
+            if remote:
+                urls.append(_listen_url(remote))
+    except (OSError, psutil.Error):
+        return []
+    _REMOTE_CLIENTS = (now, urls)
+    return list(urls)
+
+
+def _established_to_port(pid, port) -> bool:
+    """True when `pid` has an ESTABLISHED TCP connection on its listening `port` (a client is attached)."""
+    try:
+        import psutil
+    except ImportError:
+        return False
+    try:
+        process = psutil.Process(pid)
+        connections = getattr(process, "net_connections", None) or process.connections
+        return any(c.status == psutil.CONN_ESTABLISHED and c.laddr and c.laddr.port == port
+                   for c in connections(kind="tcp"))
+    except (OSError, psutil.Error):
+        return False
+
+
+def _daemon_has_attached_client(daemon_argv, clients_fn=None, pid=None, established_fn=None) -> bool:
+    """True when a live codex client is attached to the daemon's `--listen` endpoint: a codex process whose argv
+    carries `--remote <that url>`, or (ws listener) an established TCP connection on the daemon's listen port.
+
+    A daemon that merely retains a disconnected root's lock has neither and is not proof of life."""
+    listen = _listen_url(_argv_option(daemon_argv[1:], "--listen"))
+    if not listen or listen in ("unix:", "unix://", "stdio://"):
+        return False
+    if listen in (clients_fn or _remote_client_urls)():
+        return True
+    if listen.startswith(("ws://", "wss://")) and type(pid) is int:
+        try:
+            port = int(listen.rsplit(":", 1)[1].split("/")[0])
+        except (IndexError, ValueError):
+            return False
+        return (established_fn or _established_to_port)(pid, port)
+    return False
+
+
+def codex_holders_live(peers) -> dict:
     """Resolve one operation's named rows, surveying only locks still needing holder evidence."""
     if len(peers) <= 1 or sys.platform == "win32":
         return {name: codex_holder_live(peer) for name, peer in peers.items()}
@@ -854,8 +994,8 @@ def codex_holders_live(peers):
         for pid in pids or ():
             if pid not in cli:
                 cli[pid] = codex_cli_process(pid)
-        live = any(cli[pid] for pid in pids or ())
-        results.update(dict.fromkeys(unresolved[path], live))
+        for name in unresolved[path]:
+            results[name] = any(cli[pid] or _is_recorded_shared_daemon(peers[name], pid) for pid in pids or ())
     return results
 
 
@@ -889,13 +1029,30 @@ def codex_face_holder(d, home=None, peers=False) -> "str | None":
     if (not isinstance(sid, str) or not sid.startswith("peer-") or d.get("vendor") != "codex"
             or d.get("unimatrixMirror") or d.get("macSocketPath") or d.get("unimatrixRemote")):
         return None
-    row = next(_matching_codex_peers(d, _codex_peer_rows(home) if peers is False else peers), None)
+    rows = _codex_peer_rows(home) if peers is False else peers
+    row = next(_matching_codex_peers(d, rows), None)
     if row is None:
-        return None
+        return "live" if _logged_holder_live(d.get("target"), None, rows) else None
     verdict = codex_holder_live(row)
+    if verdict is not True and verdict is not None and _logged_holder_live(row.get("target"), row, rows):
+        return "live"
     if verdict is False and not _has_recorded_pid(row):
         return "lockless"
     return "unknown" if verdict is None else ("live" if verdict else "dead")
+
+
+def _logged_holder_live(thread, row, rows) -> bool:
+    """trap: opens the Codex logs db, so reach it only for a face no recorded holder proves live."""
+    if not isinstance(thread, str) or not thread:
+        return False
+    holder = codex_thread_holder(codex_locks_dir().parent, thread)
+    pid = holder.get("codexPid")
+    if not isinstance(pid, int) or not codex_cli_process(pid):
+        return False
+    if any(isinstance(r, dict) and r is not row and r.get("vendor") == "codex" and r.get("codexPid") == pid
+           and isinstance(r.get("target"), str) and r["target"] != thread for r in rows or ()):
+        return False
+    return bool(codex_holder_live({"vendor": "codex", "target": thread, **holder}))
 
 
 def _bound_codex_thread(row):

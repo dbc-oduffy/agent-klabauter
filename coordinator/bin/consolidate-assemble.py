@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# consolidate-assemble — CLI trampoline over claude-klabauter
+# consolidate-assemble — CLI trampoline over agent-klabauter
 # coordinator_core.consolidate_assemble (the computed-skill assembler for
 # `/consolidate-git`'s branch/worktree sprawl inventory + absorb/delete
 # sequencing). Direct-import variant (template-variant #1, mirrors
@@ -10,10 +10,12 @@
 # Spec backlink: coordinator-content-repo:pln-b4-baton-branch-lifecycle-comp-780d48, chunk C8
 #
 # Subcommands:
-#   brief
-#     Computes and returns the consolidate decision object (branch/worktree
-#     inventory + ownership category, unique-commit evidence, absorb/delete
-#     directives[], judgment_points[]). READ-ONLY.
+#   brief [--json] [--full-evidence] [--superseded <branch>=<sha>]...
+#     Computes the consolidate decision object (branch/worktree inventory +
+#     ownership category, unique-commit evidence, absorb/delete directives[],
+#     judgment_points[]) and prints a readable report with a recommendation
+#     per judgment point; --json prints the decision object as one JSON line.
+#     READ-ONLY.
 #   apply [--session-id <id>] [--decisions <json>]
 #     Recomputes the brief and dispatches its directives[] through the
 #     closed CLI table.

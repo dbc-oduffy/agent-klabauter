@@ -7,10 +7,10 @@ retryable classes (ref-lock, network, gh-transient) get a bounded jittered
 retry and everything else fails loud without blocking the commit. Always
 exits 0 -- auto-push must never block a commit.
 
-This module is the claude-klabauter half of the auto-push reimplementation; the DoE half
+This module is the agent-klabauter half of the auto-push reimplementation; the DoE half
 (retiring the bash script + repointing `coordinator-ensure-post-commit-hook` to
 exec this module directly, no `bash`/`nohup` layer) routes via cross-repo memo
-per DR-047 (DoE owns contract/generator, claude-klabauter owns engine). Do NOT edit DoE's
+per DR-047 (DoE owns contract/generator, agent-klabauter owns engine). Do NOT edit DoE's
 `coordinator-auto-push` or `coordinator-ensure-post-commit-hook` from here.
 
 Spec backlink: state/handoffs/2026-07-15_164501_auto-push-naked-python-reimpl.md
@@ -339,7 +339,7 @@ _PAT_NETWORK = re.compile(
 # shape the `spawn-error` and `timeout` arms took.
 _PAT_AUTH = re.compile(
     r"(Permission denied|Authentication failed|Host key verification|publickey|"
-    r"could not read from remote|access denied)",
+    r"could not read from remote|could not read (?:Username|Password) for |access denied)",
     re.IGNORECASE,
 )
 # Catch-all for server-side rejections we haven't pattern-matched yet (HTTP
@@ -1002,7 +1002,7 @@ def _module_provenance() -> str:
     """Identify the module file, interpreter, and Python version that actually ran.
 
     The hook does not exec any fixed checkout: DoE's generated post-commit shim
-    execs `coordinator/bin/coordinator-auto-push`, which resolves CLAUDE_KLABAUTER_ROOT at
+    execs `coordinator/bin/coordinator-auto-push`, which resolves AGENT_KLABAUTER_ROOT at
     fire time and imports this module from *whatever* tree that resolves to --
     a mid-edit working tree, a second checkout, or a stale importable copy all
     produce identical log rows otherwise. Recording the resolved path plus the
@@ -1086,7 +1086,7 @@ def log_failure(
     clone, or submodule, `<repo_root>/.git` is a regular FILE, not a
     directory, and the literal join would raise `NotADirectoryError` and
     silently degrade to stderr-only, never creating the log at all. One
-    shared log per repo -- a push failure is a repo-level fact, and claude-klabauter
+    shared log per repo -- a push failure is a repo-level fact, and agent-klabauter
     already keys session bookkeeping on the git common dir throughout
     `coordinator_core/op_scopes.py`.
 
@@ -1342,7 +1342,7 @@ def log_dead_ref_failure(
 # so example-retrieval-repo's and example-cockpit-repo's daily ceremonies would each have
 # tried to publish a tag to DoE's origin and failed forever on any machine
 # where DoE is unresolvable (coordinator-content-repo
-# cross-repo/archive/2026-07-25-claude-klabauter-em-cockpit-publish-use-a-github-action-not-a-claude-klabauter-directive.md).
+# cross-repo/archive/2026-07-25-agent-klabauter-em-cockpit-publish-use-a-github-action-not-a-agent-klabauter-directive.md).
 # The guard below is intrinsic to the committing repo (a file that only
 # coordinator-content-repo tracks), not a repo-name allowlist or a ceremony hook, so it
 # cannot reproduce that failure mode in any other repo.
@@ -1494,7 +1494,7 @@ def _maybe_publish_cockpit_contract(
 
 
 def _engine_source_root_for_currency() -> "Path":
-    """The claude-klabauter source tree, taken as the root of the package this module is
+    """The agent-klabauter source tree, taken as the root of the package this module is
     running from — an IDENTITY, never a registry lookup.
 
     Separate function so the scope test in `_refresh_engine_currency_cache` has

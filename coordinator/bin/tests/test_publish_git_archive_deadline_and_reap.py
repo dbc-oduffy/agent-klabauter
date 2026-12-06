@@ -1,7 +1,7 @@
 """coordinator/bin/tests/test_publish_git_archive_deadline_and_reap.py —
 pins `publish.py`'s bounded `git archive` (`GitArchiveDeadlineError`) and the
-start-of-run reaper for dead-pid `claude-klabauter-publish-archive-*` /
-`claude-klabauter-publish-materialize-*` temps.
+start-of-run reaper for dead-pid `agent-klabauter-publish-archive-*` /
+`agent-klabauter-publish-materialize-*` temps.
 
 Run: python -m pytest coordinator/bin/tests/test_publish_git_archive_deadline_and_reap.py -q
 """
@@ -55,7 +55,7 @@ def managed(tmp_path, monkeypatch):
 def _make_foreign_repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "c1@claude-klabauter.test"],
+    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "c1@agent-klabauter.test"],
                  ["config", "user.name", "C1"], ["config", "commit.gpgsign", "false"]):
         subprocess.run(["git", "-C", str(repo), *args], check=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -118,27 +118,27 @@ def test_archive_passes_the_deadline_to_git(tmp_path, monkeypatch, managed):
     shadow = publish._extract_git_archive(repo, sha)
     assert seen["timeout"] == publish._GIT_ARCHIVE_DEADLINE_SECS
     assert (shadow / "f.txt").is_file()
-    assert re.match(rf"claude-klabauter-publish-materialize-{os.getpid()}-", shadow.name)
+    assert re.match(rf"agent-klabauter-publish-materialize-{os.getpid()}-", shadow.name)
 
 
 def test_reap_removes_dead_pid_temps_keeps_live_and_young_legacy(managed, monkeypatch):
     dead = _dead_pid()
-    gone_dir = managed / f"claude-klabauter-publish-materialize-{dead}-abc"
+    gone_dir = managed / f"agent-klabauter-publish-materialize-{dead}-abc"
     gone_dir.mkdir()
     (gone_dir / "f").write_bytes(b"1")
-    gone_tar = managed / f"claude-klabauter-publish-archive-{dead}-abc.tar"
+    gone_tar = managed / f"agent-klabauter-publish-archive-{dead}-abc.tar"
     gone_tar.write_bytes(b"1")
-    live_dir = managed / f"claude-klabauter-publish-materialize-{os.getpid()}-abc"
+    live_dir = managed / f"agent-klabauter-publish-materialize-{os.getpid()}-abc"
     live_dir.mkdir()
-    live_tar = managed / f"claude-klabauter-publish-archive-{os.getpid()}-abc.tar"
+    live_tar = managed / f"agent-klabauter-publish-archive-{os.getpid()}-abc.tar"
     live_tar.write_bytes(b"1")
-    young_legacy = managed / "claude-klabauter-publish-archive-wg620402.tar"
+    young_legacy = managed / "agent-klabauter-publish-archive-wg620402.tar"
     young_legacy.write_bytes(b"1")
-    old_legacy = managed / "claude-klabauter-publish-materialize-wg620403"
+    old_legacy = managed / "agent-klabauter-publish-materialize-wg620403"
     old_legacy.mkdir()
     old = time.time() - 2 * 24 * 3600
     os.utime(old_legacy, (old, old))
-    other = managed / "claude-klabauter-publish-inject-zzz"
+    other = managed / "agent-klabauter-publish-inject-zzz"
     other.mkdir()
 
     publish._reap_dead_publish_temps()
@@ -152,9 +152,9 @@ def test_reap_removes_dead_pid_temps_keeps_live_and_young_legacy(managed, monkey
 
 def test_reap_skips_a_tar_it_cannot_unlink_and_never_raises(managed, monkeypatch):
     dead = _dead_pid()
-    held = managed / f"claude-klabauter-publish-archive-{dead}-held.tar"
+    held = managed / f"agent-klabauter-publish-archive-{dead}-held.tar"
     held.write_bytes(b"1")
-    free = managed / f"claude-klabauter-publish-archive-{dead}-free.tar"
+    free = managed / f"agent-klabauter-publish-archive-{dead}-free.tar"
     free.write_bytes(b"1")
     real_unlink = Path.unlink
 
@@ -173,7 +173,7 @@ def test_reap_skips_a_tar_it_cannot_unlink_and_never_raises(managed, monkeypatch
 
 def test_reap_spawns_nothing(managed, monkeypatch):
     dead = _dead_pid()
-    (managed / f"claude-klabauter-publish-archive-{dead}-x.tar").write_bytes(b"1")
+    (managed / f"agent-klabauter-publish-archive-{dead}-x.tar").write_bytes(b"1")
 
     def boom(*a, **k):
         raise AssertionError("reaper spawned a subprocess")

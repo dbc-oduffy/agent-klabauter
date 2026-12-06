@@ -24,7 +24,7 @@ the shape down to a bare advisory. The index axis is
 still live for the SOLO bare commit and the `-a`/`--all` sweep.
 
 Each row below uses a real, isolated `tmp_path` git repo (never the
-Claude-klabauter checkout itself -- this check's probe reads the ACTUAL
+Agent-klabauter checkout itself -- this check's probe reads the ACTUAL
 `git diff --cached` state of whatever cwd it resolves, so a test that ran
 against the live checkout would be hostage to whatever this session
 happens to have staged at test time). `-C <repo>` on both segments is how

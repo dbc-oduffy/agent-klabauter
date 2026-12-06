@@ -9,7 +9,7 @@ DoE's `goal-assessment-staleness.py` sibling is itself not import-safe as a pack
 copy imports `load_by_path` directly from `coordinator_core.group_em.atomic_record` — an "engine"
 class resolution (§ Path resolution): the primitive already lives in this engine's own tree
 (ported at W2-C1), with no `bin/lib` shim needed here. The by-path load of the hyphenated sibling
-module (`goal-assessment-staleness.py`, landing in this same chunk) is unchanged, since claude-klabauter's
+module (`goal-assessment-staleness.py`, landing in this same chunk) is unchanged, since agent-klabauter's
 `coordinator/bin/*.py` CLIs are hyphenated the same way DoE's are.
 
 WHY THIS EXISTS. `goal-assessment-staleness.py` (imported here, never re-derived) already tells
@@ -92,7 +92,7 @@ _TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
 
 def git_root_walk(start: "str | None" = None) -> "str | None":
     """`_git_root_walk.git_root_walk`, imported on first call so a bare import leaves
-    `sys.path` untouched. A bare claude-klabauter checkout (hooks/scripts absent) falls back to this
+    `sys.path` untouched. A bare agent-klabauter checkout (hooks/scripts absent) falls back to this
     file's own repo root."""
     lib_dir_walk = str(Path(__file__).resolve().parents[1] / "lib")
     if lib_dir_walk not in sys.path:

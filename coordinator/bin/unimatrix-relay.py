@@ -5,7 +5,7 @@ belongs to a separate key and forced command (unimatrix-file-relay.py); this one
 
 authorized_keys line (restrict = no pty, no forwarding of any kind; key body elided). The exact
 line for a box, with absolute interpreter and relay paths, is printed by `unimatrix-install.py --install`:
-  restrict,command="/opt/homebrew/bin/python3 /Users/me/.coordinator-claude-settings/unimatrix/unimatrix-relay.py" ssh-ed25519 <key-body> unimatrix
+  restrict,command="/opt/homebrew/bin/python3 /Users/me/.agent-coordinator-settings/unimatrix/unimatrix-relay.py" ssh-ed25519 <key-body> unimatrix
 
 Modes, read from SSH_ORIGINAL_COMMAND:
   roster            print one JSON line per live local session: its registry entry
@@ -55,11 +55,13 @@ Modes, read from SSH_ORIGINAL_COMMAND:
                     hand it to relayed_grant_peer.receive_relayed_revoke; exit 0 only when revoked.
   keypin <box_id>   read {"box_id", "key_b64"} (one JSON line on stdin) and pin that key through
                     relayed_grant_peer.receive_key_pin; refused `no_peer` without the forced command's
-                    `--peer`, `issuer_not_peer` unless box_id is that peer.
+                    `--peer`, `issuer_not_peer` unless box_id is that peer or the opaque id its member row binds.
   freshness         print {"ok": true, "box_id", "result"}: this box's klabauter clone freshness from the
                     engine (fetching, and advancing the clone when the engine's freshness pass does);
                     {"ok": false, "reason"} and exit 1 when the engine cannot run.
-  grant, revoke and keypin refuse `issuer_not_peer` when `--peer` is set and the envelope's issuer box differs.
+  grant, revoke and keypin accept an issuer box that is the pinned member's name, or the opaque
+  `issuer_box_id` (`box-<hex>`) the signed membership row binds in its `box_id` to the member the
+  pinned key belongs to; any other issuer is refused `issuer_not_peer`.
   membership get    print the held signed membership snapshot (canonical JSON line, then its
                     base64 signature line); exit 1 when none is held.
   membership put    read the snapshot line and base64 signature line (and an optional signer
@@ -150,7 +152,8 @@ def mark_stale(name, state, until, box):
 # Every verb parse_mode accepts; a sender probes this list instead of guessing a far mirror's version.
 CAPABILITIES = ["send-mux-v1", "roster", "source", "specs", "capabilities", "send", "send-batch", "send-to", "send-named",
                 "send-session", "receipts", "inbox-mux", "inbox", "reply-inbox", "mirror-stale",
-                "membership", "grant", "revoke", "keypin", "roster-mirrors", "freshness", "reap-scratch"]
+                "membership", "grant", "revoke", "keypin", "roster-mirrors", "freshness", "reap-scratch", "inbox-pipe",
+                "admission-spool"]
 
 
 def parse_mode(original_command) -> "tuple | None":
@@ -172,6 +175,8 @@ def parse_mode(original_command) -> "tuple | None":
         return "freshness", None
     if cmd == ["reap-scratch"]:
         return "reap-scratch", None
+    if len(cmd) == 2 and cmd[0] == "admission-spool" and cmd[1].isascii() and cmd[1].isdigit():
+        return "admission-spool", int(cmd[1])
     if len(cmd) == 2 and cmd[0] == "send" and cmd[1].isdigit():
         return "send", int(cmd[1])
     if len(cmd) == 2 and cmd[0] == "send-batch" and cmd[1].isdigit():
@@ -270,9 +275,21 @@ def mirror_orphaned(d):
         {"pid": d.get("unimatrixRosterPid"), "procStart": d.get("unimatrixRosterProcStart")})
 
 
-def _peers_file():
-    home = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return (Path(home) if home else Path.home() / ".coordinator-claude-settings") / "unimatrix" / "peers.json"
+def _default_settings_home(env=None) -> Path:
+    """The settings home, by two rules.
+
+    `env` set: use it, except that the legacy home path becomes the new home once the new home exists.
+    `env` unset: use the legacy home only while the new home does not exist, else the new home."""
+    base = Path.home()
+    new, legacy = base / ".agent-coordinator-settings", base / ".coordinator-claude-settings"
+    if env:
+        stale = new.exists() and os.path.normcase(os.path.normpath(env)) == os.path.normcase(os.path.normpath(str(legacy)))
+        return new if stale else Path(env)
+    return legacy if legacy.exists() and not new.exists() else new
+
+
+def _peers_file() -> Path:
+    return _default_settings_home(os.environ.get("COORDINATOR_SETTINGS_HOME")) / "unimatrix" / "peers.json"
 
 
 def codex_holder_dead(d, holders):
@@ -386,7 +403,7 @@ def engine_fields():
         if checkout is None:
             checkout = _head_sha(root)
     out = {"engine_sha": sha, "engine_checkout_sha": checkout}
-    home = Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".coordinator-claude-settings")
+    home = _default_settings_home(os.environ.get("COORDINATOR_SETTINGS_HOME"))
     try:
         rec = json.loads((home / "coordinator" / "klabauter-freshness.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -451,13 +468,61 @@ def relay_sha():
         return None
 
 
-def roster(mirrors=False):
+_SEAT_FACE_FIELDS = ("name", "sessionId", "pid", "messagingSocketPath", "unimatrixRouterPid", "unimatrixRouterStart")
+
+
+def _codex_seat_proof(session_id) -> dict:
+    try:
+        result = _router_request({"op": "codex-seat-face", "session_id": session_id}, 0.15)
+    except (OSError, ValueError, ImportError):
+        return {}
+    face = result.get("face") if isinstance(result, dict) and result.get("ok") is True else None
+    return face if isinstance(face, dict) and all(face.get(key) for key in _SEAT_FACE_FIELDS) else {}
+
+
+def _attest_rows(exported_rows, inbox_ids, daemon_ids=frozenset()) -> None:
+    """Set `unimatrixSenderRole` on every exported row from the engine's box holder, read once and only
+    when a non-inbox row exists. A reply-inbox row is "none": its sessionId came from the pushing client.
+    An unreadable holder is "unknown". Codex rows need a router-owned face or daemon roster proof.
+    Any existing role on a row is overwritten."""
+    if not exported_rows:
+        return
+    module = _core_module("sender_role")
+    holder, read, proof = None, False, None
+    for exported in exported_rows:
+        if id(exported) in inbox_ids:
+            role = "none"
+        else:
+            if not read:
+                read = True
+                try:
+                    from coordinator_core.group_em import nomination
+                    holder = nomination.box_holder() or {}
+                except Exception:  # noqa: BLE001 - an unreadable holder is "could not verify", not "no role"
+                    holder = None
+            if holder is None:
+                role = "unknown"
+            elif exported.get("vendor") != "codex" or id(exported) in daemon_ids:
+                role = module.attest(exported.get("sessionId"), holder)["role"]
+            else:
+                role = "none"
+                sid = holder.get("session_id") if isinstance(holder, dict) and holder.get("live") is True else None
+                if isinstance(sid, str) and sid and exported.get("target") == sid and exported.get("unimatrixRouterPid"):
+                    if proof is None:
+                        proof = _codex_seat_proof(sid)
+                    if proof and all(exported.get(key) == proof[key] for key in _SEAT_FACE_FIELDS):
+                        role = module.attest(sid, holder)["role"]
+        exported[module.ROLE_FIELD] = role
+
+
+def roster(mirrors=False) -> None:
     """Print one JSON row per exportable local session. `mirrors` (read-only diagnosis) also lists the
     mirror rows, unmodified, that the export skips."""
-    fields = {**engine_fields(), "relay_sha": relay_sha()}
+    fields = {**engine_fields(), "relay_sha": relay_sha(), "capabilities": CAPABILITIES}
     helpers = load_roster()
     codex_cache = {}
     rows = []
+    inbox_rows = set()
     for pid, d, key in entries():
         reply_inbox = d.get("unimatrixMirror") is True and d.get("unimatrixReplyInbox") is True
         if mirrors and d.get("unimatrixMirror") and not reply_inbox:
@@ -474,11 +539,14 @@ def roster(mirrors=False):
             for field in ("unimatrixMirror", "unimatrixRemoteSocket", "unimatrixClient"):
                 exported.pop(field, None)
             exported.update(vendor="transport", box=local_box())
+            inbox_rows.add(id(exported))
         # `key` stays as an empty string for one release so an old receiver indexing row["key"] mints a
         # local token instead of KeyError-ing; a key body never leaves this box.
         rows.append((pid, exported, {"entry": exported, "key_name": key, "key": "", **fields}))
-    for entry in _daemon_entries([e for _, e, _ in rows]):
+    daemon_rows = _daemon_entries([e for _, e, _ in rows])
+    for entry in daemon_rows:
         rows.append((entry["pid"], entry, {"entry": entry, "key_name": "", "key": "", **fields}))
+    _attest_rows([exported for _, exported, _ in rows], inbox_rows, {id(entry) for entry in daemon_rows})
     holders = {}
     for pid, exported, _ in rows:
         if exported.get("messagingSocketPath") is not None:
@@ -737,8 +805,14 @@ def _session_path(pid, expected_digest=None, expected_name_digest=None, expected
         refuse(f"refusing non-session socket {path}")
     name = _exported_name(target)
     _REACHED.update(pid=pid, name=name if isinstance(name, str) else None, session=target.get("sessionId"),
-                    router_face=bool(target.get("unimatrixRouterPid")))
+                    router_face=bool(target.get("unimatrixRouterPid")), host_pid=_host_pid(target))
     return path
+
+
+def _host_pid(entry) -> "int | None":
+    """The pid the journal reports as injected into: a Grok leg's real `hostPid` when the row carries one, else the row `pid`."""
+    host = entry.get("hostPid") if isinstance(entry, dict) else None
+    return host if type(host) is int and host > 0 else (entry.get("pid") if isinstance(entry, dict) else None)
 
 
 #: The session the last `_session_path` resolved (pid, exported name, sessionId); send-* replies name it.
@@ -924,6 +998,107 @@ def _read_ack_pipe(win32file, h) -> bytes:
     return box["buf"]
 
 
+_ROLE_CLAIM_RE = re.compile(r"(?<!unverified-)(from-role|role-box|role-status|role-reason)", re.I)
+
+
+_LOOKALIKE_TAG_RE = re.compile(r"<(?=/?cross-session-message(?![\w-])[^>]*>)", re.I)
+_LOOKALIKE_VERDICT_RE = re.compile(r"\[(?=[ \t]*Unimatrix[ \t]+sender[ \t]+role[ \t]*:[^\]\r\n]*\])", re.I)
+_WRAPPER_HEAD_RE = re.compile(r"""^\s*<cross-session-message(?:"[^"]*"|'[^']*'|[^>"'])*>""", re.I)
+_WRAPPER_TAIL_RE = re.compile(r"</cross-session-message[ \t]*>\s*\Z", re.I)
+
+
+def _escape_lookalikes(value, wrapped=True) -> object:
+    """`value` with every string in it escaped as `sender_role.escape_body` does, keeping a string's leading
+    wrapper header and its one closing tag. Standalone: it must run where the role code cannot."""
+    if isinstance(value, list):
+        return [_escape_lookalikes(v, False) for v in value]
+    if isinstance(value, dict):
+        return {k: _escape_lookalikes(v, False) for k, v in value.items()}
+    if not isinstance(value, str):
+        return value
+    head = _WRAPPER_HEAD_RE.match(value) if wrapped else None
+    head = head.group(0) if head else ""
+    rest = value[len(head):]
+    tail = _WRAPPER_TAIL_RE.search(rest) if head else None
+    cut = tail.start() if tail else len(rest)
+    body = _LOOKALIKE_VERDICT_RE.sub("&#91;", _LOOKALIKE_TAG_RE.sub("&lt;", rest[:cut]))
+    return head + body + rest[cut:]
+
+
+def drop_role_claim(frame) -> bytes:
+    """`frame` as a line with no usable role claim, for when the role code cannot run: the `senderRole`
+    field is dropped, every role attribute name in the frame is prefixed `unverified-` and look-alike
+    wrapper tags and verdict lines in the message content are escaped."""
+    out = {k: v for k, v in frame.items() if k.lower() != "senderrole"}
+    message = out.get("message")
+    if isinstance(message, dict) and "content" in message:
+        out["message"] = {**message, "content": _escape_lookalikes(message["content"])}
+    return _ROLE_CLAIM_RE.sub(r"unverified-\1", json.dumps(out)).encode() + b"\n"
+
+
+def annotate_sender_role(line) -> bytes:
+    """`line` with any sender-supplied role removed and this relay's verdict on the authenticated peer
+    (`_PEER["box"]`) written in. A verdict fault strips the claim; a module-load or annotate fault
+    delivers `drop_role_claim`. A delivery is never refused for want of the annotation."""
+    try:
+        frame = json.loads(line)
+    except ValueError:
+        return line
+    if not isinstance(frame, dict):
+        return line
+    try:
+        module = _core_module("sender_role")
+    except Exception:  # noqa: BLE001 - a delivery is never refused for want of the annotation
+        return drop_role_claim(frame)
+    try:
+        result = module.sender_role(frame, [d for _, d, _ in entries()], _PEER.get("box"))
+    except Exception:  # noqa: BLE001
+        result = None
+    try:
+        out = module.annotate(frame, result)
+    except Exception:  # noqa: BLE001
+        return drop_role_claim(frame)
+    return line if out is frame else json.dumps(out).encode() + b"\n"
+
+
+UNFRAMED_REFUSAL = "refused: stdin is not a framed message (a JSON object with a `message` object); send with unimatrix-send.py --to <name> <text>"
+
+
+def require_framed(line) -> None:
+    """Raise FaceRefused(UNFRAMED_REFUSAL) unless `line` is a JSON object carrying a `message` object,
+    the frame unimatrix-send.py emits."""
+    try:
+        frame = json.loads(line)
+    except ValueError:
+        frame = None
+    if not isinstance(frame, dict) or not isinstance(frame.get("message"), dict):
+        raise FaceRefused(UNFRAMED_REFUSAL)
+
+
+GATE_PROBE_RE = re.compile(r"inbound-gate-probe from \S+ [0-9a-f]{12}")
+_TRANSPORT_HOP_RE = re.compile(r"^\s*\[[^\]\s]+ via Unimatrix transport\]\s*")
+
+
+def is_gate_probe(line) -> bool:
+    """True when `line` is a frame whose whole message body is one `unimatrix-inbound-gate.py` probe
+    (`new_probe`'s text, optionally inside the sender's cross-session wrapper). Such a line is receipted,
+    never delivered; any body with more than the probe text is a real message."""
+    try:
+        frame = json.loads(line)
+        message = frame.get("message") if isinstance(frame, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str):
+            return False
+        head = _WRAPPER_HEAD_RE.match(content)
+        tail = _WRAPPER_TAIL_RE.search(content, head.end()) if head else None
+        body = content[head.end():tail.start()] if head and tail else content
+        # trap: a router-face transport prefixes the body with its hop marker (unimatrix-peer-router's send).
+        body = _TRANSPORT_HOP_RE.sub("", body, count=1)
+        return GATE_PROBE_RE.fullmatch(body.strip()) is not None
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def _write_line(path, line) -> "str | None":
     """Deliver one message line to the session endpoint `path` (pipe on Windows, unix socket elsewhere).
 
@@ -974,9 +1149,22 @@ def _own_box():
         return None
 
 
-def send(pid):
+def _live_inbox_took(path, expected_session_id, reached_session) -> bool:
+    """trap: a write to a path the live roster row no longer advertises (stale or sibling endpoint) is not injection evidence."""
+    if not expected_session_id or reached_session != expected_session_id:
+        return False
+    return any(d.get("sessionId") == expected_session_id and d.get("messagingSocketPath") == path
+               for _, d, _ in entries())
+
+
+def send(pid) -> None:
     path = _session_path(pid)
-    _write_line(path, sys.stdin.buffer.readline())
+    line = sys.stdin.buffer.readline()
+    try:
+        require_framed(line)
+    except FaceRefused as e:
+        sys.exit(str(e))
+    _write_line(path, annotate_sender_role(line))
 
 
 def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_session_id=None, *,
@@ -1007,24 +1195,32 @@ def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_se
                 raise ValueError("empty message line")
             advisory = None
             if daemon:
-                frame = json.loads(local_reply_address(line))
+                frame = json.loads(local_reply_address(annotate_sender_role(line)))
                 if not isinstance(frame, dict) or not isinstance(frame.get("message"), dict):
                     raise FaceRefused("invalid inbound message")
                 protocol = _core_module("protocol")
                 claimed = protocol.inbound_box(frame)
                 if claimed and protocol.box_id(claimed) != protocol.box_id(_PEER["box"]):
                     raise FaceRefused("sender box differs from authenticated peer")
-                ack = _router_request({"op": "daemon-inbound", "name": reached["name"],
-                                       "router_pid": pid, "session_id": expected_session_id,
-                                       "frame": frame}, FACE_ACK_DEADLINE_S)
-                if (not isinstance(ack, dict) or ack.get("ok") is not True or ack.get("queued") is not True
-                        or not isinstance(ack.get("msg_id"), str) or not ack["msg_id"].strip()):
-                    raise FaceRefused(str(ack.get("error") or "native queue receipt missing")
-                                      if isinstance(ack, dict) else "native queue receipt missing")
-                reply = {"ok": True, "written": True, "queued": True, "msg_id": ack["msg_id"]}
+                if expected_session_id and is_gate_probe(line):
+                    reply = {"ok": True, "written": True, "injected": False, "absorbed": True}
+                else:
+                    ack = _router_request({"op": "daemon-inbound", "name": reached["name"],
+                                           "router_pid": pid, "session_id": expected_session_id,
+                                           "frame": frame}, FACE_ACK_DEADLINE_S)
+                    if (not isinstance(ack, dict) or ack.get("ok") is not True or ack.get("queued") is not True
+                            or not isinstance(ack.get("msg_id"), str) or not ack["msg_id"].strip()):
+                        raise FaceRefused(str(ack.get("error") or "native queue receipt missing")
+                                          if isinstance(ack, dict) else "native queue receipt missing")
+                    reply = {"ok": True, "written": True, "queued": True, "injected": False, "msg_id": ack["msg_id"]}
             else:
-                advisory = _write_line(path, line)
-                reply = {"ok": True, "written": True}
+                require_framed(line)
+                if expected_session_id and is_gate_probe(line):
+                    reply = {"ok": True, "written": True, "injected": False, "absorbed": True}
+                else:
+                    advisory = _write_line(path, annotate_sender_role(line))
+                    reply = {"ok": True, "written": True,
+                             "injected": _live_inbox_took(path, expected_session_id, reached.get("session"))}
             if advisory == FLUSH_UNCONFIRMED:
                 reply["advisory"] = "delivered-unconfirmed: write completed, reader had not drained within the flush deadline"
             if expected_session_id:
@@ -1036,7 +1232,7 @@ def send_batch(pid, expected_digest=None, expected_name_digest=None, expected_se
             reply = {"ok": False, "error": str(e)}
         except Exception as e:  # pywintypes.error is not an OSError subclass
             reply = {"ok": False, "error": f"{type(e).__name__}: {e}"}
-        record_delivery({**reply, "pid": pid, "session": reached.get("session") or expected_session_id,
+        record_delivery({**reply, "pid": reached.get("host_pid") or pid, "session": reached.get("session") or expected_session_id,
                          "name": reached.get("name"), "ref": shown_ref(reached.get("name"))})
         if emit is None:
             print(json.dumps(reply), flush=True)
@@ -1361,7 +1557,7 @@ def key_file_name(pid, socket_path):
 def release(sock_path, our_ino, others):
     """Unlink `others`, and the socket only when it is still the inode this relay bound."""
     try:
-        mine = os.stat(sock_path).st_ino == our_ino
+        mine = our_ino is not None and os.stat(sock_path).st_ino == our_ino
     except OSError:
         mine = False
     for p in ([sock_path] if mine else []) + list(others):
@@ -1402,13 +1598,9 @@ def record_mirror_forward(name, line, frame, error=None):
     record_delivery(row)
 
 
-def serve(srv, stdin_fd, out, name=None, lease=LEASE_SECONDS, clock=None):
-    """Forward each message delivered to `srv` to `out`; return when stdin hits EOF or the lease lapses."""
-    import time
-    clock = clock or time.monotonic
-    last = None
-
-    def emit(buf):
+def _raw_emit(out, name) -> "callable":
+    """Emitter that writes each delivered buffer to `out` and records every frame it carried."""
+    def emit(buf) -> None:
         error = None
         try:
             out.write(buf)
@@ -1423,6 +1615,18 @@ def serve(srv, stdin_fd, out, name=None, lease=LEASE_SECONDS, clock=None):
                 except (UnicodeError, ValueError):
                     continue
                 record_mirror_forward(name, line, frame, error)
+    return emit
+
+
+def serve(srv, stdin_fd, out, name=None, lease=LEASE_SECONDS, clock=None, mirror=None, wall=None) -> None:
+    """Forward each message delivered to `srv` to `out`; return when stdin hits EOF or the lease lapses.
+
+    Each heartbeat re-stamps far-liveness on `mirror` (`wall` is epoch seconds)."""
+    import time
+    clock = clock or time.monotonic
+    wall = wall or time.time
+    last = None
+    emit = _raw_emit(out, name)
     while True:
         ready, _, _ = select.select([srv, stdin_fd], [], [], _lease_timeout(last, lease, clock))
         if not ready:
@@ -1431,7 +1635,10 @@ def serve(srv, stdin_fd, out, name=None, lease=LEASE_SECONDS, clock=None):
             chunk = os.read(stdin_fd, 4096)
             if not chunk:
                 return
-            last = _heartbeat_seen(chunk, last, clock) or last
+            beat = _heartbeat_seen(chunk, last, clock)
+            last = beat or last
+            if beat is not None and mirror is not None:
+                mirror.refresh_far_liveness(wall())
             continue
         forward_one(srv, emit)
 
@@ -1450,11 +1657,35 @@ def forward_one(srv, emit):
 UNSUPPORTED_HOST_RC = 3  # unimatrix-inbox.py and unimatrix-mirror-all.py match this exit code
 
 
-def check_inbox_host(mode):
-    """Exit UNSUPPORTED_HOST_RC where mirror sessions cannot be hosted (pipe endpoints)."""
-    if endpoint_kind() == "pipe":
-        print(f"{mode}: mirror sessions are hosted on macOS/Linux boxes only", file=sys.stderr)
+def pipe_host_ready() -> bool:
+    """True when this interpreter can serve named pipes (pywin32 plus the transport module)."""
+    try:
+        import win32api, win32file, win32pipe, win32security  # noqa: F401,E401
+        _core_module("transport")
+    except ImportError:
+        return False
+    return True
+
+
+def check_inbox_host(mode) -> None:
+    """Exit UNSUPPORTED_HOST_RC where mirror sessions cannot be hosted: a pipe endpoint without pywin32."""
+    if endpoint_kind() == "pipe" and not pipe_host_ready():
+        print(f"{mode}: mirror sessions on a pipe endpoint need pywin32 and _unimatrix/transport.py", file=sys.stderr)
         sys.exit(UNSUPPORTED_HOST_RC)
+
+
+def pipe_handler(emit) -> "callable":
+    """Pipe-server handler that drains one delivery into `emit`.
+
+    trap: the transport consumes the leading auth frame, so it is re-prepended from `reader.auth_token`."""
+    async def handle(reader, writer) -> None:
+        buf = await reader.read()
+        token = getattr(reader, "auth_token", None)
+        if buf.strip():
+            if token:
+                buf = json.dumps({"type": "auth", "token": token}).encode() + b"\n" + buf
+            emit(buf.rstrip(b"\n") + b"\n")
+    return handle
 
 
 class Mirror:
@@ -1493,11 +1724,12 @@ class Mirror:
         self.srv.close()
 
 
-def register_name(name, raw, key_body, export_reply=False, mux=False, now=None):
-    """Register mirror `name`: free-check, stale-marker clear, socket, registry entry and peer key.
+def register_name(name, raw, key_body, export_reply=False, mux=False, now=None, emit=None):
+    """Register mirror `name`: free-check, stale-marker clear, endpoint, registry entry and peer key.
 
     Both `inbox` (one name per process) and `inbox-mux` (many) run exactly this. `mux` names the
-    entry `{pid}.{name digest}.json` so several entries can share the process pid.
+    entry `{pid}.{name digest}.json` so several entries can share the process pid. On a pipe endpoint
+    the name is bound as a named pipe on the running asyncio loop and each delivery goes to `emit`.
     """
     if not isinstance(raw, dict):
         sys.exit("inbox: refused: entry is not a JSON object")
@@ -1513,40 +1745,53 @@ def register_name(name, raw, key_body, export_reply=False, mux=False, now=None):
     except OSError:
         pass
     entry = mirror_entry(raw, name, *client_box(client))
-    os.makedirs(SOCKS, mode=0o700, exist_ok=True)
-    path = f"{SOCKS}/unimatrix-{name}.sock"
-    if os.path.exists(path):
-        os.unlink(path)
-    srv = socket.socket(socket.AF_UNIX)
-    srv.bind(path)
-    os.chmod(path, 0o600)  # bind honours umask; other local users must not reach the far session
+    pipe = endpoint_kind() == "pipe"
+    helpers = load_roster()
+    if pipe:
+        path = helpers.local_endpoint(f"unimatrix-mirror:{name}", "win32")
+        srv = _core_module("transport").PipeServer(path, pipe_handler(emit or (lambda buf: None)))
+    else:
+        os.makedirs(SOCKS, mode=0o700, exist_ok=True)
+        path = f"{SOCKS}/unimatrix-{name}.sock"
+        if os.path.exists(path):
+            os.unlink(path)
+        srv = socket.socket(socket.AF_UNIX)
+        srv.bind(path)
+        os.chmod(path, 0o600)  # bind honours umask; other local users must not reach the far session
     entry_path = key_path = None
     try:
-        our_ino = os.stat(path).st_ino
-        srv.listen(8)
-        # The harness compares procStart byte for byte: /proc ticks on Linux, padded-day lstart on macOS.
-        ps = proc_start(pid)
-        if ps is None:
-            ps = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
-                                capture_output=True, text=True, check=True).stdout.strip()
-        entry.update(pid=pid, procStart=ps, pidDomain=pid_domain(),
-                     messagingSocketPath=path, unimatrixMirror=True, unimatrixClient=client,
-                     unimatrixSocketIno=our_ino)
+        our_ino = None
+        if pipe:
+            ps, domain = proc_start(pid), helpers.pid_domain("win32")
+            if ps is None:
+                raise OSError(f"cannot read the process start of pid {pid}")
+            key_name = helpers.key_name(pid, path, "win32")
+        else:
+            our_ino = os.stat(path).st_ino
+            srv.listen(8)
+            # The harness compares procStart byte for byte: /proc ticks on Linux, padded-day lstart on macOS.
+            ps = proc_start(pid)
+            if ps is None:
+                ps = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
+                                    capture_output=True, text=True, check=True).stdout.strip()
+            domain, key_name = pid_domain(), key_file_name(pid, path)
+        entry.update(pid=pid, procStart=ps, pidDomain=domain,
+                     messagingSocketPath=path, unimatrixMirror=True, unimatrixClient=client)
+        if our_ino is not None:
+            entry["unimatrixSocketIno"] = our_ino
         if export_reply:
             # This field is intentionally absent from MIRROR_FIELDS: only explicit mode
             # selection can opt in, never an untrusted registration payload.
             entry["unimatrixReplyInbox"] = True
-        if mux:
-            import time
-            entry[_core_module("protocol").FAR_LIVE_AT_FIELD] = time.time() if now is None else now
+        import time
+        entry[_core_module("protocol").FAR_LIVE_AT_FIELD] = time.time() if now is None else now
         base = os.path.expanduser(SESS)
         entry_path = os.path.join(base, f"{pid}.{name_digest(name)}.json" if mux else f"{pid}.json")
-        key_path = os.path.join(base, key_file_name(pid, path))
+        key_path = os.path.join(base, key_name)
         with open(entry_path, "w", encoding="utf-8", newline="\n") as fh:
             json.dump(entry, fh)
-        helpers = load_roster()
         helpers.write_peer_key(key_path, helpers.local_peer_key(
-            key_body, entry["procStart"], entry["pidDomain"]))
+            key_body, entry["procStart"], entry["pidDomain"], *(("win32",) if pipe else ())))
     except BaseException:
         srv.close()
         for leaked in (path, entry_path, key_path):
@@ -1566,11 +1811,64 @@ def inbox(name, export_reply=False):
     release_on_sigterm()
     raw = json.loads(sys.stdin.readline())
     key_body = sys.stdin.readline().rstrip("\n")
+    if endpoint_kind() == "pipe":
+        import asyncio
+        asyncio.run(serve_inbox_pipe(name, raw, key_body, sys.stdin.fileno(), sys.stdout.buffer, export_reply))
+        return
     m = register_name(name, raw, key_body, export_reply=export_reply)
     try:
-        serve(m.srv, sys.stdin.fileno(), sys.stdout.buffer, name=name)
+        serve(m.srv, sys.stdin.fileno(), sys.stdout.buffer, name=name, mirror=m)
     finally:
         m.release()
+
+
+def _stdin_queue(stdin_fd, read=os.read) -> "asyncio.Queue":
+    """Queue fed by a daemon thread reading `stdin_fd` (select cannot wait on a Windows pipe); b"" is EOF."""
+    import asyncio
+    import threading
+    loop, queue = asyncio.get_running_loop(), asyncio.Queue()
+
+    def pump() -> None:
+        while True:
+            try:
+                chunk = read(stdin_fd, 65536)
+            except OSError:
+                chunk = b""
+            loop.call_soon_threadsafe(queue.put_nowait, chunk)
+            if not chunk:
+                return
+    threading.Thread(target=pump, daemon=True).start()
+    return queue
+
+
+async def _next_chunk(queue, timeout) -> "bytes | None":
+    """Next stdin chunk; None when `timeout` seconds pass first."""
+    import asyncio
+    try:
+        return await asyncio.wait_for(queue.get(), timeout)
+    except asyncio.TimeoutError:
+        return None
+
+
+async def serve_inbox_pipe(name, raw, key_body, stdin_fd, out, export_reply=False, lease=LEASE_SECONDS,
+                           clock=None, read=os.read) -> None:
+    """`inbox` on a pipe endpoint: host one name until stdin EOF or the lease lapses."""
+    import time
+    clock = clock or time.monotonic
+    queue = _stdin_queue(stdin_fd, read)
+    m = register_name(name, raw, key_body, export_reply=export_reply, emit=_raw_emit(out, name))
+    last = None
+    try:
+        while True:
+            chunk = await _next_chunk(queue, _lease_timeout(last, lease, clock))
+            if not chunk:
+                return
+            beat = _heartbeat_seen(chunk, last, clock)
+            last = beat or last
+            if beat is not None:
+                m.refresh_far_liveness(time.time())
+    finally:
+        m.retire()
 
 
 def _emit_frame(out, name, frame=None, error=None):
@@ -1593,7 +1891,8 @@ def _mux_apply(frame, mirrors, out, now=None):
     if op == "drop":
         return
     try:
-        mirrors[name] = register_name(name, frame.get("entry"), str(frame.get("key") or ""), mux=True, now=now)
+        mirrors[name] = register_name(name, frame.get("entry"), str(frame.get("key") or ""), mux=True, now=now,
+                                      emit=_wrap_line(name, out))
     except SystemExit as e:
         _emit_frame(out, name, error=str(e.code))
     except Exception as e:  # one name's bind/ps/write failure must not end the process hosting every name
@@ -1657,9 +1956,45 @@ def serve_mux(stdin_fd, out, lease=LEASE_SECONDS, clock=None, wall=None):
             m.retire()
 
 
-def inbox_mux():
+async def serve_mux_pipe(stdin_fd, out, lease=LEASE_SECONDS, clock=None, wall=None, read=os.read) -> None:
+    """`serve_mux` on a pipe endpoint: add/drop frames and pipe deliveries share one asyncio loop.
+
+    trap: select cannot wait on a Windows pipe or stdin, so stdin is read on a thread and applied on the loop."""
+    import time
+    clock = clock or time.monotonic
+    wall = wall or time.time
+    queue = _stdin_queue(stdin_fd, read)
+    mirrors, pending, last = {}, b"", None
+    try:
+        while True:
+            chunk = await _next_chunk(queue, _lease_timeout(last, lease, clock))
+            if not chunk:
+                return
+            beat = _heartbeat_seen(chunk, last, clock)
+            last = beat or last
+            pending += chunk
+            *lines, pending = pending.split(b"\n")
+            for line in lines:
+                try:
+                    _mux_apply(json.loads(line), mirrors, out, now=wall())
+                except ValueError:
+                    continue
+            if beat is not None:
+                now = wall()
+                for m in mirrors.values():
+                    m.refresh_far_liveness(now)
+    finally:
+        for m in mirrors.values():
+            m.retire()
+
+
+def inbox_mux() -> None:
     check_inbox_host("inbox-mux")
     release_on_sigterm()
+    if endpoint_kind() == "pipe":
+        import asyncio
+        asyncio.run(serve_mux_pipe(sys.stdin.fileno(), sys.stdout.buffer))
+        return
     serve_mux(sys.stdin.fileno(), sys.stdout.buffer)
 
 
@@ -1670,6 +2005,23 @@ def receive_grant():
     except ImportError:
         return _receive_via_door
     return suite_grant.receive_relayed_grant
+
+
+def admission_spool(offset, read=None) -> dict:
+    """The `admission-spool <offset>` mode's reply: this box's admission-spool lines past ``offset``.
+
+    Same reply as the ``groupem.admission_spool_read`` op (``{"ok", "lines", "next_offset"}``); read-only.
+    Never raises; ``{"ok": False, "reason"}`` when the engine cannot run.
+    """
+    try:
+        if read is None:
+            from coordinator_core.group_em.admission_spool import read_since as read
+    except ImportError:
+        return {"ok": False, "reason": "engine_unavailable"}
+    try:
+        return read(int(offset))
+    except Exception as exc:
+        return {"ok": False, "reason": f"admission_spool_failed:{type(exc).__name__}"}
 
 
 def freshness(run=None, box_id=None):
@@ -1784,7 +2136,7 @@ def _receive_via_door(env, op="groupem.suite_grant_receive", wrap=True):
     The forced command can run under a system python with no engine and no lib/ beside this copy.
     """
     try:
-        home = Path(os.environ.get("COORDINATOR_SETTINGS_HOME") or Path.home() / ".coordinator-claude-settings")
+        home = _default_settings_home(os.environ.get("COORDINATOR_SETTINGS_HOME"))
         exe = home / "bin" / ("coordinator-invoke.exe" if os.name == "nt" else "coordinator-invoke")
         proc = subprocess.run([str(exe), op, json.dumps({"envelope": env} if wrap else env)],
                               capture_output=True, text=True, timeout=30)
@@ -1831,8 +2183,8 @@ def _pinned_key_bodies(pin, path):
     return bodies
 
 
-def resolve_peer(peer, issuer_box, home=None, authorized_keys=None, run=None):
-    """The member box name `issuer_box` is accepted as under the `--peer` pin, else None; every failure refuses."""
+def resolve_peer(peer, issuer_box, home=None, authorized_keys=None, run=None) -> "str | None":
+    """The member box name `issuer_box` (a name or the opaque id its signed row binds) is accepted as under the `--peer` pin, else None."""
     if not isinstance(peer, str) or not isinstance(issuer_box, str) or not issuer_box:
         return None
     if fold_box_id(peer) == fold_box_id(issuer_box):
@@ -1845,7 +2197,7 @@ def resolve_peer(peer, issuer_box, home=None, authorized_keys=None, run=None):
             return None
         members = membership.verified_members(Path(home) if home is not None else settings_home(),
                                               **({"run": run} if run is not None else {}))
-        row = next((m for m in members if fold_box_id(m["box"]) == fold_box_id(issuer_box)), None)
+        row = membership.member_for_box_id(members, issuer_box)
         if row is not None and pinned & set(membership.member_key_bodies(row)):
             return row["box"]
     except Exception:  # noqa: BLE001 -- an unreadable or unverifiable membership refuses
@@ -1882,7 +2234,7 @@ def revoke(args, line, receive=None, peer=None):
     return (receive or receive_revoke())(env)
 
 
-def keypin(args, line, peer=None, receive=None):
+def keypin(args, line, peer=None, receive=None) -> dict:
     """Pin the key on `line` (``{"box_id", "key_b64"}``) for the forced command's `peer`.
 
     Fails closed: no `peer` is `no_peer`; a claimed box the peer pin does not accept is `issuer_not_peer`.
@@ -1895,7 +2247,8 @@ def keypin(args, line, peer=None, receive=None):
     member = resolve_peer(peer, body.get("box_id"))
     if member is None:
         return {"ok": False, "reason": "issuer_not_peer"}
-    if fold_box_id(args["box_id"]) != fold_box_id(member):
+    claimed = fold_box_id(args["box_id"])
+    if claimed != fold_box_id(member) and claimed != fold_box_id(body["box_id"]):
         return {"ok": False, "reason": "argv_mismatch:box_id"}
     return (receive or receive_keypin())(member, body.get("key_b64"), member)
 
@@ -1932,9 +2285,9 @@ def grant(args, line, receive=None, peer=None):
     return (receive or receive_grant())(env)
 
 
-def settings_home():
+def settings_home() -> Path:
     env = os.environ.get("COORDINATOR_SETTINGS_HOME")
-    return Path(env) if env and env.strip() else Path.home() / ".coordinator-claude-settings"
+    return _default_settings_home(env if env and env.strip() else None)
 
 
 MANIFEST = "MANIFEST.sha256"
@@ -2540,17 +2893,154 @@ def _safe(probe):
         return None
 
 
-def probe_specs(platform=None):
-    """This box's RAM, CPU and GPU as one record; any field the OS will not give is None."""
+_TOP_CPU_N = 5
+_PS_TIMEOUT_S = 5
+_WIN_SAMPLE_GAP_S = 0.1
+_WIN_SAMPLE_REUSE_S = 5.0
+_win_last = {"at": 0.0, "value": None}
+
+
+def _win_cpu_times() -> tuple:
+    """(idle, total) 100ns ticks across all cores via GetSystemTimes."""
+    import ctypes
+    from ctypes import wintypes
+    idle, kern, user = (wintypes.FILETIME() for _ in range(3))
+    if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user)):
+        raise OSError("GetSystemTimes failed")
+
+    def ticks(ft) -> int:
+        return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+    return ticks(idle), ticks(kern) + ticks(user)
+
+
+def _win_proc_times() -> dict:
+    """{pid: (exe name, kernel+user 100ns ticks)} via a Toolhelp snapshot and GetProcessTimes."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_void_p), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+    k32 = ctypes.windll.kernel32
+    k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.GetProcessTimes.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    snap = k32.CreateToolhelp32Snapshot(0x2, 0)
+    out = {}
+    if snap in (None, ctypes.c_void_p(-1).value):
+        return out
+    try:
+        entry = Entry()
+        entry.dwSize = ctypes.sizeof(Entry)
+        ok = k32.Process32FirstW(ctypes.c_void_p(snap), ctypes.byref(entry))
+        while ok:
+            handle = k32.OpenProcess(0x1000, False, entry.th32ProcessID)
+            if handle:
+                try:
+                    c, e, kern, user = (wintypes.FILETIME() for _ in range(4))
+                    if k32.GetProcessTimes(handle, ctypes.byref(c), ctypes.byref(e), ctypes.byref(kern), ctypes.byref(user)):
+                        used = ((kern.dwHighDateTime << 32) | kern.dwLowDateTime) + ((user.dwHighDateTime << 32) | user.dwLowDateTime)
+                        out[entry.th32ProcessID] = (entry.szExeFile, used)
+                finally:
+                    k32.CloseHandle(handle)
+            ok = k32.Process32NextW(ctypes.c_void_p(snap), ctypes.byref(entry))
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(snap))
+    return out
+
+
+def _win_load(cpu_times=None, proc_times=None, sleep=None, now=None) -> dict:
+    """Two samples over one short gap: {cpu_pct, top_cpu}. Reused for a few seconds so both readers share one gap."""
+    import time
+    clock = now or time.monotonic
+    if _win_last["value"] is not None and clock() - _win_last["at"] < _WIN_SAMPLE_REUSE_S:
+        return _win_last["value"]
+    cpu_times, proc_times = cpu_times or _win_cpu_times, proc_times or _win_proc_times
+    idle0, total0 = cpu_times()
+    procs0 = proc_times()
+    (sleep or time.sleep)(_WIN_SAMPLE_GAP_S)
+    idle1, total1 = cpu_times()
+    procs1 = proc_times()
+    span = total1 - total0
+    cpu_pct = round(max(0.0, min(100.0, (1 - (idle1 - idle0) / span) * 100.0)), 1) if span > 0 else None
+    cores = os.cpu_count() or 1
+    rows = []
+    for pid, (comm, used) in procs1.items():
+        before = procs0.get(pid)
+        if before and span > 0:
+            rows.append({"pid": pid, "comm": comm, "pcpu": round((used - before[1]) / span * cores * 100.0, 1),
+                         "session": None, "repo": None})
+    top = sorted(rows, key=lambda r: r["pcpu"], reverse=True)[:_TOP_CPU_N]
+    value = {"cpu_pct": cpu_pct, "top_cpu": top}
+    _win_last.update(at=clock(), value=value)
+    return value
+
+
+def _read_cpu_pct() -> float | None:
+    try:
+        from coordinator_core.group_em import capacity_probe
+    except ImportError:
+        if sys.platform == "win32":
+            return _win_load()["cpu_pct"]
+        if not hasattr(os, "getloadavg"):
+            return None
+        return round(min(os.getloadavg()[0] / (os.cpu_count() or 1), 1.0) * 100.0, 1)
+    return capacity_probe.read_cpu_pct()
+
+
+def _read_load5() -> float | None:
+    try:
+        from coordinator_core.group_em import box_load
+    except ImportError:
+        return round(os.getloadavg()[1], 2) if hasattr(os, "getloadavg") else None
+    return box_load.read_load5()
+
+
+def _ps_top_cpu(out: str) -> list:
+    rows = []
+    for line in out.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        try:
+            rows.append({"pid": int(parts[0]), "comm": parts[3].strip(), "pcpu": float(parts[2]),
+                         "session": None, "repo": None})
+        except ValueError:
+            continue
+    return sorted(rows, key=lambda r: r["pcpu"], reverse=True)[:_TOP_CPU_N]
+
+
+def _read_top_cpu() -> list:
+    try:
+        from coordinator_core.group_em import capacity_probe
+    except ImportError:
+        if sys.platform == "win32":
+            return _win_load()["top_cpu"]
+        proc = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pcpu=,comm="], capture_output=True, text=True,
+                              timeout=_PS_TIMEOUT_S)
+        return _ps_top_cpu(proc.stdout)
+    return capacity_probe._top_cpu()
+
+
+def probe_specs(platform=None) -> dict:
+    """This box's RAM, CPU, GPU and load as one record; any field the OS will not give is None (top_cpu: [])."""
     platform = platform or sys.platform
     ram = {"win32": _ram_windows, "darwin": _ram_darwin}.get(platform, _ram_linux)
     gpu = {"win32": _gpu_windows, "darwin": _gpu_darwin}.get(platform, _gpu_linux)
     total, available = _safe(ram) or (None, None)
     return {
         "box": local_box(),
+        "os": {"win32": "Windows", "darwin": "Darwin"}.get(platform, "Linux"),
         "ram_gb": round(total / GIB, 1) if total else None,
         "ram_available_gb": round(available / GIB, 1) if available else None,
         "cpu_cores": os.cpu_count(),
+        "cpu_pct": _safe(_read_cpu_pct),
+        "load5": _safe(_read_load5),
+        "top_cpu": _safe(_read_top_cpu) or [],
         "gpu": _safe(gpu),
         "sampled_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
@@ -2577,7 +3067,7 @@ def main() -> None:
     parsed = parse_mode(os.environ.get("SSH_ORIGINAL_COMMAND", ""))
     if parsed is None:
         sys.exit("usage: roster | capabilities | specs | send <pid> | send-batch <pid> | send-to <pid> <digest> | send-named <pid> <digest> <name-digest> | send-session <pid> <digest> <name-digest> <session-id> | receipts <session-id|name|ref|pid> <since> | inbox <name> | inbox-mux | reply-inbox <name> | source | "
-                 "grant <grantee> <note> <ttl> <repo> | revoke <grantee> | keypin <box_id> | freshness | reap-scratch | membership get | membership put; the verb comes from SSH_ORIGINAL_COMMAND")
+                 "grant <grantee> <note> <ttl> <repo> | revoke <grantee> | keypin <box_id> | freshness | reap-scratch | admission-spool <offset> | membership get | membership put; the verb comes from SSH_ORIGINAL_COMMAND")
     mode, arg = parsed
     _PEER["box"] = peer_arg(sys.argv[1:])
     if mode == "membership":
@@ -2609,6 +3099,10 @@ def main() -> None:
         sys.exit(0 if reply.get("ok") is True else 1)
     if mode == "freshness":
         reply = freshness()
+        print(json.dumps(reply))
+        sys.exit(0 if reply.get("ok") is True else 1)
+    if mode == "admission-spool":
+        reply = admission_spool(arg)
         print(json.dumps(reply))
         sys.exit(0 if reply.get("ok") is True else 1)
     if mode == "reap-scratch":

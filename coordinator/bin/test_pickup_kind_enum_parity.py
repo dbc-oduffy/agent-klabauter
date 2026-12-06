@@ -26,7 +26,7 @@ FileNotFoundError, not a genuine drift):
     more precise than the regex it replaces, since there is no longer a
     second hand-authored copy of this leg to drift out of parseable shape.
   - Leg 3 (SKILL.md) was retired from this repo's tree by the 2026-07-20
-    plugin-surface retirement (docs/plans/2026-07-20-retire-claude-klabauter-plugin-surface.md)
+    plugin-surface retirement (docs/plans/2026-07-20-retire-agent-klabauter-plugin-surface.md)
     — discovery-resolved surfaces (skills, plugins, hooks) now live only in
     coordinator-claude (coordinator-content-repo). This repo can no longer observe that leg
     at a co-located path. Rather than hardcode an absolute path to a sibling
@@ -157,7 +157,7 @@ def test_pickup_pinned_enum_matches_cli_valid_kinds() -> None:
         static string in SKILL.md, so there is no longer a third parseable
         leg on DoE's side at all. This is DoE's artifact and DoE's design
         choice; re-adding a parity anchor there (if wanted) is a cross-repo
-        ask, not a claude-klabauter-side fix — asserting against text that no longer
+        ask, not a agent-klabauter-side fix — asserting against text that no longer
         exists by design would be a false requirement on a file this repo
         does not own.
 
@@ -235,7 +235,7 @@ def test_cli_matches_engine_valid_kinds() -> None:
 
     Both legs live in this repo (unlike the SKILL.md leg above) and are
     hand-duplicated tuples — coordinator/bin/cross-repo-memo.py is the ported
-    CLI (claude-klabauter-owned since the a05cae48 executable-surface adoption);
+    CLI (agent-klabauter-owned since the a05cae48 executable-surface adoption);
     coordinator_core/ops/fleet/memo_send.py is the newer native engine op
     strang-03/DR-210 is migrating the send verb into. Until that migration
     retires one of the two declarations, this is a real same-repo drift risk

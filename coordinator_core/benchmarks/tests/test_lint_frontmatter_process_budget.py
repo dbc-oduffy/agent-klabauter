@@ -1,7 +1,7 @@
 """Standing gate: the lint-frontmatter whole-tree sweep under the 500ms bar, by tree process time.
 
 The fixture is a `git init` repo at census scale (live and archived handoffs, plans, research and
-decisions counted off the claude-klabauter tree at test time). One planted violation makes rc 1 prove the
+decisions counted off the agent-klabauter tree at test time). One planted violation makes rc 1 prove the
 walk completed. The store is primed once, then the CLI is sampled five times.
 
 UNIT: process time and spawn count from `batched_process_time_ms`, never wall clock (CLAUDE.md,
@@ -27,14 +27,14 @@ SAMPLES = 5
 BUDGET_MS = 500.0
 MAX_PROCS = 3
 
-_CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
-_SHIM = _CLAUDE_KLABAUTER_ROOT / "coordinator" / "bin" / "lint-frontmatter.py"
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
+_SHIM = _AGENT_KLABAUTER_ROOT / "coordinator" / "bin" / "lint-frontmatter.py"
 
 _ARCHIVE_MONTHS = ("2026-05", "2026-06", "2026-07", "2026-08", "2026-09")
 
 
 def _count_md(rel: str, *, recursive: bool = False) -> int:
-    base = _CLAUDE_KLABAUTER_ROOT / rel
+    base = _AGENT_KLABAUTER_ROOT / rel
     if not base.is_dir():
         return 0
     it = base.rglob("*.md") if recursive else base.glob("*.md")

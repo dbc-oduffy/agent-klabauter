@@ -11,9 +11,12 @@ try:
     import fcntl
 except ImportError:  # Windows: the spool is locked through msvcrt on a sidecar file
     fcntl = None
+import asyncio
 import contextlib
 import json
 import os
+import shlex
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -24,7 +27,86 @@ from _unimatrix.protocol import canonical_session_uuid
 
 SPOOL_MAX_BYTES = 1 << 20
 NT_LOCK_TIMEOUT_SECS = 15
-RECEIPT = "[unimatrix-peer-vibe] written to the spool of session {sid}: delivered at its next turn."
+RECEIPT = "[unimatrix-peer-vibe] written to the spool of session {sid}: queued, unread."
+PUSH_RECEIPT = "[unimatrix-peer-vibe] injected into live session {sid} via the app-server peer channel."
+
+#: Vibe app-server peer registration dir, relative to VIBE_HOME (vibe's own
+#: `_turns_in_flight_peers.APP_SERVERS`): <id>.json holds {process_id, port, token}.
+APP_SERVERS_DIR = Path("active") / "app-servers"
+INJECT_METHOD = "session/context/inject"
+_PUSH_TIMEOUT_SECS = 5.0
+
+
+def _vibe_home(env=None) -> Path:
+    environ = os.environ if env is None else env
+    home = environ.get("VIBE_HOME")
+    return Path(home) if home else Path.home() / ".vibe"
+
+
+def _live_app_servers(env=None) -> list[dict]:
+    """Live app-server registrations {id, process_id, port, token}; dead pids skipped."""
+    directory = _vibe_home(env) / APP_SERVERS_DIR
+    out = []
+    try:
+        entries = sorted(directory.glob("*.json"))
+    except OSError:
+        return out
+    for entry in entries:
+        try:
+            row = json.loads(entry.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        pid = row.get("process_id")
+        port = row.get("port")
+        token = row.get("token")
+        if (isinstance(pid, int) and 0 < pid < 1 << 31 and _proc.pid_alive(pid)
+                and isinstance(port, int) and 0 < port < 1 << 16
+                and isinstance(token, str) and token):
+            out.append({"id": entry.name.removesuffix(".json"), "process_id": pid,
+                        "port": port, "token": token})
+    return out
+
+
+def _ask_app_server(server: dict, session_id: str, request: str, params: dict,
+                    timeout: float = _PUSH_TIMEOUT_SECS) -> "dict | None":
+    """One held request line to a peer app-server; its reply dict, or None on any failure."""
+    import socket
+    line = (json.dumps({"token": server["token"], "method": "held", "sessionId": session_id,
+                        "request": request, "params": params}, ensure_ascii=False) + "\n").encode()
+    try:
+        with socket.create_connection(("127.0.0.1", server["port"]), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(line)
+            chunks = []
+            while b"\n" not in b"".join(chunks):
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        raw = b"".join(chunks).split(b"\n", 1)[0]
+        reply = json.loads(raw)
+        return reply if isinstance(reply, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def push_inject(session_id: str, text: str, env=None) -> "dict | None":
+    """Push a message into a LIVE Vibe session over the app-server peer channel — no user turn needed.
+
+    Sends `session/context/inject` (as_message) through the `held` forward to every live
+    app-server; the process holding the session answers. Returns {"pushed": True} on success,
+    None when no live app-server accepted it (caller falls back to the spool).
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    params = {"sessionId": session_id,
+              "input": [{"type": "text", "text": text}],
+              "asMessage": True}
+    for server in _live_app_servers(env):
+        reply = _ask_app_server(server, session_id, INJECT_METHOD, params)
+        if reply is not None and reply.get("held") is True and reply.get("error") is None:
+            return {"pushed": True, "via": server["id"]}
+    return None
 
 
 def own_session(env=None) -> str | None:
@@ -59,20 +141,65 @@ def _live_roots(env=None):
             yield sid, pid
 
 
-def _routing_name(sid):
-    path = _paths.settings_home() / "host-sessions" / "mistral" / f"{sid}.json"
+def registered_name(provider, sid) -> "str | None":
+    """The engine-allocated name in host-sessions/<provider>/<sid>.json, or None without a live valid row."""
+    path = _paths.settings_home() / "host-sessions" / provider / f"{sid}.json"
     try:
         row = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        row = None
-    if (isinstance(row, dict) and row.get("provider") == "mistral" and row.get("session_id") == sid
+        return None
+    if (isinstance(row, dict) and row.get("provider") == provider and row.get("session_id") == sid
             and "ended_at" not in row and _paths.safe_alias(row.get("name"))):
         return row["name"]
-    return f"vibe-{sid}"
+    return None
 
 
-def live_sender(env=None, *, parent_of=None):
-    """Find the unique live Vibe root whose process owns the calling shell."""
+def registered_cwd(provider, sid) -> str:
+    """The working directory host-sessions/<provider>/<sid>.json records for the session, else ''; the sender's repo derives from it."""
+    path = _paths.settings_home() / "host-sessions" / provider / f"{sid}.json"
+    try:
+        row = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    cwd = row.get("cwd") if isinstance(row, dict) else None
+    return cwd if isinstance(cwd, str) else ""
+
+
+def peer_row(provider, prefix, sid) -> dict:
+    """The roster row: the registry name, with the raw `<prefix>-<uuid>` kept as a send alias when the two differ."""
+    raw = f"{prefix}-{sid}"
+    name = registered_name(provider, sid) or raw
+    row = {"name": name, "vendor": provider, "target": sid}
+    if cwd := registered_cwd(provider, sid):
+        row["cwd"] = cwd
+    if name != raw:
+        row["aliases"] = [raw]
+    return row
+
+
+def send_command() -> str:
+    """The exact `unimatrix-send` invocation (interpreter plus installed script) a session runs, quoted for its shell."""
+    script = Path(__file__).resolve().parents[2] / "unimatrix-send.py"
+    if sys.platform == "win32":
+        return "& '{}' '{}'".format(str(sys.executable).replace("'", "''"), str(script).replace("'", "''"))
+    return f"{shlex.quote(sys.executable)} {shlex.quote(str(script))}"
+
+
+def identity_context(name, degraded=None) -> str:
+    """The text that tells a session its own Unimatrix address and how to send, for hook additional context."""
+    send = send_command()
+    head = f"Your Unimatrix session name is {name}"
+    if degraded:
+        head += f" (raw routable address; registration degraded: {degraded})"
+    return (f"{head}. Other agents reach you with --to {name}. To message an agent: "
+            f"{send} --to <name> '<message>'. To list peers: {send} --list.")
+
+
+def live_sender(env=None, *, parent_of=None) -> str | None:
+    """Find the unique live Vibe root whose process owns the calling shell.
+
+    When several live sessions share that owning process, the shell's own VIBE_SESSION_ID picks among them
+    only if it names one of them; otherwise the root is ambiguous and the result is None."""
     roots = {}
     for sid, owner in _live_roots(env):
         roots.setdefault(owner, []).append(sid)
@@ -83,23 +210,149 @@ def live_sender(env=None, *, parent_of=None):
     for _ in range(16):
         if pid in roots:
             sessions = roots[pid]
-            return sessions[0] if len(sessions) == 1 else None
+            if len(sessions) == 1:
+                return sessions[0]
+            named = own_session(env)
+            return named if named in sessions else None
         if pid is None:
             break
         pid = step(pid)
     return None
 
 
-async def deliver_root(peer, text):
-    """Queue only to a live Vibe root, returning a spool receipt to the router."""
+def root_live(sid) -> bool:
+    """True when `sid` is a canonical session uuid with a live, presence-held Vibe active lock."""
+    return bool(canonical_session_uuid(sid) and _active_pid(_active_dir() / f"{sid}.lock.json", sid))
+
+
+async def deliver_root(peer, text) -> str | dict:
+    """Push into a live Vibe root over the app-server peer channel; fall back to the spool.
+
+    Push first: `session/context/inject` reaches the session immediately, no user turn needed
+    (parity with Codex/Claude socket delivery). The spool stays as the reliable fallback for a
+    session whose app-server did not accept the held request — the drain hook still empties it.
+    """
     import asyncio
     sid = peer["target"]
-    if not canonical_session_uuid(sid) or not _active_pid(_active_dir() / f"{sid}.lock.json", sid):
+    if not root_live(sid):
         return f"delivery failed: Vibe root {sid!r} is not live"
+    pushed = await asyncio.to_thread(push_inject, sid, text)
+    if pushed:
+        return {"pushed": True, "session": sid, "via": pushed["via"]}
     receipt = await asyncio.to_thread(spool_append, sid, text, from_=peer.get("source_name"))
     if receipt["written"]:
         return {"queued": True, "msg_id": receipt["msg_id"]}
     return f"delivery failed: {receipt['reason']}"
+
+
+WAKE_PROMPT = ("Unimatrix: messages are waiting for you. Read them, then answer each sender with "
+               "the unimatrix-send command from your session context.")
+WAKE_INFLIGHT_SECS = 300
+WAKE_MAX_TURNS = "8"
+WAKE_TIME_LIMIT_SECS = "300"
+
+
+def _launch(argv, log_path) -> int:
+    """Start `argv` detached from this process; returns the child pid."""
+    import subprocess
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "ab") as log:
+        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True,
+                                 start_new_session=sys.platform != "win32",
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return child.pid
+
+
+def wake(session_id, *, settings_home=None, launcher=None, which=None, now=None) -> dict:
+    """Wake a Vibe session with no live root whose spool holds messages: a detached headless
+    `vibe --resume <id> -p` turn, whose pre_agent drain hook hands the spool to the model.
+
+    A live root is never woken: its own pre_agent hook drains the spool, so nothing is spawned.
+
+    Returns {"woke": True, "pid": n} or {"woke": False, "reason": text}; never raises. A wake still
+    running for the session (marker pid alive, started under WAKE_INFLIGHT_SECS ago) is not doubled.
+    """
+    import shutil
+    try:
+        sid = _safe_session_id(session_id)
+        spool = spool_path(sid, settings_home)
+    except ValueError as exc:
+        return {"woke": False, "reason": str(exc)}
+    if not canonical_session_uuid(sid):
+        return {"woke": False, "reason": f"not a native session id: {sid!r}"}
+    if root_live(sid):
+        return {"woke": False, "reason": "session live: its pre_agent hook drains the spool"}
+    try:
+        if spool.stat().st_size <= 0:
+            return {"woke": False, "reason": "nothing pending"}
+    except OSError:
+        return {"woke": False, "reason": "nothing pending"}
+    marker = spool.with_name(f"{sid}.wake.json")
+    clock = (now or time.time)()
+    stale = None
+    try:
+        stale = marker.read_text(encoding="utf-8")
+        row = json.loads(stale)
+        if (isinstance(row, dict) and clock - float(row.get("ts", 0)) < WAKE_INFLIGHT_SECS
+                and _proc.pid_alive(row.get("pid"))):
+            return {"woke": False, "reason": "wake already in flight", "pid": row["pid"]}
+    except (OSError, ValueError, TypeError):
+        pass
+    exe = (which or shutil.which)("vibe")
+    if not exe:
+        return {"woke": False, "reason": "vibe not found on PATH"}
+    argv = [exe, "--resume", sid, "--max-turns", WAKE_MAX_TURNS, "--time-limit", WAKE_TIME_LIMIT_SECS,
+            "-p", WAKE_PROMPT]
+    if _evict_stale_marker(marker, stale):
+        return {"woke": False, "reason": "wake already in flight"}
+    try:
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return {"woke": False, "reason": "wake already in flight"}
+    except OSError as exc:
+        return {"woke": False, "reason": f"wake claim failed: {exc}"}
+    with os.fdopen(fd, "w", encoding="utf-8") as claim:
+        claim.write(json.dumps({"pid": os.getpid(), "ts": clock}))
+    try:
+        pid = (launcher or _launch)(argv, spool.with_name(f"{sid}.wake.log"))
+    except OSError as exc:
+        try:
+            marker.unlink()
+        except OSError:
+            pass
+        return {"woke": False, "reason": f"launch failed: {exc}"}
+    try:
+        marker.write_text(json.dumps({"pid": pid, "ts": clock}), encoding="utf-8")
+    except OSError:
+        pass
+    return {"woke": True, "pid": pid}
+
+
+def _evict_stale_marker(marker, seen) -> bool:
+    """Move the stale wake marker aside atomically; True when the moved file was not the one `seen`.
+
+    A rival waker that already replaced the marker has its fresh claim linked back and the caller yields."""
+    if seen is None:
+        return False
+    aside = marker.with_name(f"{marker.name}.{os.getpid()}.{time.monotonic_ns()}.stale")
+    try:
+        os.rename(marker, aside)
+    except OSError:
+        return False
+    try:
+        taken = aside.read_text(encoding="utf-8")
+    except OSError:
+        taken = seen
+    if taken != seen:
+        try:
+            os.link(aside, marker)
+        except OSError:
+            pass
+    try:
+        aside.unlink()
+    except OSError:
+        pass
+    return taken != seen
 
 
 def _safe_session_id(session_id) -> str:
@@ -176,7 +429,8 @@ def spool_append(session_id, text, from_=None, settings_home=None) -> dict:
     if not isinstance(text, str) or not text.strip():
         return {"written": False, "reason": "empty"}
     path = spool_path(session_id, settings_home)
-    line = (json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    msg_id = str(uuid.uuid4())
+    line = (json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "id": msg_id,
                         "from": from_ or "unknown", "text": text}, ensure_ascii=False) + "\n").encode()
     path.parent.mkdir(parents=True, exist_ok=True)
     with _spool_lock(path):
@@ -187,26 +441,188 @@ def spool_append(session_id, text, from_=None, settings_home=None) -> dict:
             size -= len(lines[0])
             lines.pop(0)
         _rewrite(path, lines)
-    return {"written": True, "msg_id": str(uuid.uuid4())}
+    return {"written": True, "msg_id": msg_id}
 
 
-def drain(session_id, settings_home=None) -> list[dict]:
-    """Return every pending line, oldest first, and truncate the spool. Malformed lines are dropped."""
-    path = spool_path(session_id, settings_home)
-    if not path.is_file():
-        return []
+def journal_path(session_id, settings_home=None) -> Path:
+    """The read-evidence journal: one line per drained message, appended by drain()."""
+    return _leg_dir(settings_home) / f"{_safe_session_id(session_id)}.drained.jsonl"
+
+
+JOURNAL_MAX_BYTES = 1 << 20
+
+
+def _journal_append(session_id, recs, settings_home=None) -> None:
+    """Append drained records to the journal, dropping the oldest lines past JOURNAL_MAX_BYTES."""
+    if not recs:
+        return
+    path = journal_path(session_id, settings_home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamped = [(json.dumps({**rec, "drained_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
+                           ensure_ascii=False) + "\n").encode() for rec in recs]
     with _spool_lock(path):
         lines = _read_lines(path)
-        _rewrite(path, [])
-    out = []
+        lines.extend(stamped)
+        size = sum(len(l) for l in lines)
+        while len(lines) > 1 and size > JOURNAL_MAX_BYTES:
+            size -= len(lines[0])
+            lines.pop(0)
+        _rewrite(path, lines)
+
+
+def pending(session_id, settings_home=None) -> dict:
+    """Read-only unread summary: {"unread": n, "oldest_ts": str|None}. Best-effort, never raises."""
+    try:
+        path = spool_path(session_id, settings_home)
+        lines = _read_lines(path)
+    except (OSError, ValueError):
+        return {"unread": 0, "oldest_ts": None}
+    oldest = None
+    count = 0
     for line in lines:
         try:
             rec = json.loads(line)
         except ValueError:
             continue
         if isinstance(rec, dict) and isinstance(rec.get("text"), str) and rec["text"]:
-            out.append(rec)
+            count += 1
+            ts = rec.get("ts")
+            if isinstance(ts, str) and (oldest is None or ts < oldest):
+                oldest = ts
+    return {"unread": count, "oldest_ts": oldest}
+
+
+def drain(session_id, settings_home=None) -> list[dict]:
+    """Return every pending line, oldest first, truncate the spool and journal what was read.
+
+    Malformed lines are dropped. The journal (read evidence) is written before the caller
+    consumes the records, so a crash between drain and delivery still leaves a read trail.
+    """
+    path = spool_path(session_id, settings_home)
+    if not path.is_file():
+        return []
+    out = []
+    with _spool_lock(path):
+        lines = _read_lines(path)
+        for line in lines:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and isinstance(rec.get("text"), str) and rec["text"]:
+                out.append(rec)
+        _journal_append(session_id, out, settings_home)
+        _rewrite(path, [])
     return out
+
+
+def journal_path(session_id, settings_home=None) -> Path:
+    """The session's append-only drained-message journal, beside its spool."""
+    return _leg_dir(settings_home) / f"{_safe_session_id(session_id)}.drained.jsonl"
+
+
+def _journal_append(session_id, recs, settings_home=None) -> None:
+    """Append one row per drained message in a single O_APPEND write; never trims or rewrites.
+
+    Best-effort: a journal failure never blocks the drain."""
+    if not recs:
+        return
+    drained_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    blob = "".join(json.dumps({"ts": r.get("ts"), "id": r.get("id"), "drained_at": drained_at,
+                               "from": r.get("from") or "unknown", "text": r["text"]},
+                              ensure_ascii=False) + "\n" for r in recs).encode("utf-8")
+    try:
+        fd = os.open(journal_path(session_id, settings_home),
+                     os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
+        try:
+            os.write(fd, blob)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        log_hook_error("drain-journal", exc, settings_home)
+
+
+def journal_rows(session_id, settings_home=None) -> list[dict]:
+    """Every drained-message row, oldest first; [] for a missing journal, malformed lines skipped."""
+    try:
+        raw = journal_path(session_id, settings_home).read_bytes()
+    except OSError:
+        return []
+    rows = []
+    for line in raw.splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("text"), str) and rec["text"]:
+            rows.append(rec)
+    return rows
+
+
+def spool_depth(session_id, settings_home=None) -> int | None:
+    """Count of queued lines without the lock (off by at most one on a torn read); 0 for a missing spool, None when unreadable."""
+    try:
+        path = spool_path(session_id, settings_home)
+        with open(path, "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValueError):
+        return None
+    return data.count(b"\n")
+
+
+def message_status(msg_id, settings_home=None) -> dict:
+    """Delivery state of one spooled message id, from file reads only (no spawn).
+
+    Returns {"state": "queued", "session": sid} while a spool line carries the id,
+    {"state": "drained", "session": sid, "drained_at": ts} once a journal row does, and
+    {"state": "not found"} otherwise. A drained row wins over a queued line."""
+    if not isinstance(msg_id, str) or not msg_id.strip():
+        return {"state": "not found"}
+    leg = _leg_dir(settings_home)
+    queued = None
+    try:
+        spools = sorted(leg.glob("*.queue.jsonl"))
+        journals = sorted(leg.glob("*.drained.jsonl"))
+    except OSError:
+        return {"state": "not found"}
+    for path in journals:
+        sid = path.name.removesuffix(".drained.jsonl")
+        for row in journal_rows(sid, settings_home):
+            if row.get("id") == msg_id:
+                return {"state": "drained", "session": sid, "drained_at": row.get("drained_at")}
+    for path in spools:
+        sid = path.name.removesuffix(".queue.jsonl")
+        for line in _read_lines(path):
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("id") == msg_id:
+                queued = {"state": "queued", "session": sid}
+    return queued or {"state": "not found"}
+
+
+def log_hook_error(hook, exc, settings_home=None) -> None:
+    """Append a row to unimatrix/vibe-hook-errors.jsonl and write one stderr line; never raises."""
+    line = f"[unimatrix] {hook}: {type(exc).__name__}: {exc}".replace("\n", " ")
+    try:
+        row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "hook": str(hook),
+               "type": type(exc).__name__, "message": str(exc)}
+        path = _paths.state_dir(settings_home) / "vibe-hook-errors.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
+        try:
+            os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
+    try:
+        print(line, file=sys.stderr)
+    except Exception:
+        pass
 
 
 class VibeAdapter:
@@ -217,8 +633,7 @@ class VibeAdapter:
 
     def discover_peers(self, **kwargs) -> list[dict]:
         """Build peer rows from the native Vibe active locks."""
-        return [{"name": _routing_name(sid), "vendor": self.vendor, "target": sid}
-                for sid, _ in _live_roots(kwargs.get("env"))]
+        return [peer_row("mistral", "vibe", sid) for sid, _ in _live_roots(kwargs.get("env"))]
 
     async def deliver(self, peer: dict, text: str, **kwargs) -> str:
         sid = peer["target"]

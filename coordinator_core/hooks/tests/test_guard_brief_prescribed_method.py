@@ -33,8 +33,8 @@ def _table(root, level: str = "warn", lint: bool = True) -> None:
     (root / ".claude" / "route-table.json").write_text(json.dumps(data), encoding="utf-8")
 
 
-def _agent(prompt):
-    return {"tool_name": "Agent", "tool_input": {"prompt": prompt}}
+def _agent(prompt, subagent_type="Explore"):
+    return {"tool_name": "Agent", "tool_input": {"prompt": prompt, "subagent_type": subagent_type}}
 
 
 def _hso(result):
@@ -87,7 +87,7 @@ def test_outcome_brief_admits(tmp_path: Path) -> None:
 
 def test_workflow_inline_script_is_linted(tmp_path: Path) -> None:
     _table(tmp_path, "warn")
-    payload = {"tool_name": "Workflow", "tool_input": {"script": f'agent({{prompt: "{_BRIEF}"}})'}}
+    payload = {"tool_name": "Workflow", "tool_input": {"script": f'agent({{prompt: "{_BRIEF}"}}, {{agentType: "Explore"}})'}}
     assert _hso(g.evaluate(payload, repo_root=tmp_path))["permissionDecision"] == "allow"
 
 
@@ -136,6 +136,43 @@ def test_malformed_table_fails_open(tmp_path: Path) -> None:
 
 def test_garbage_payload_fails_open() -> None:
     assert g.evaluate({"tool_name": "Agent", "tool_input": "x"}) == {}
+
+
+def test_method_advisory_gains_the_type_text(tmp_path: Path) -> None:
+    _table(tmp_path, "warn")
+    hso = _hso(g.evaluate(_agent(_BRIEF, "general-purpose"), repo_root=tmp_path))
+    assert hso["permissionDecision"] == "allow"
+    assert "ue_build_job.py" in hso["additionalContext"] and "Explore" in hso["additionalContext"]
+
+
+def test_method_deny_stands_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _table(tmp_path, "strict")
+    monkeypatch.setattr(g, "apply_guard_level", lambda name, env: env)
+    hso = _hso(g.evaluate(_agent(_BRIEF, "general-purpose"), repo_root=tmp_path))
+    assert hso["permissionDecision"] == "deny"
+    assert "Explore" not in hso["permissionDecisionReason"]
+
+
+def test_type_text_alone_is_context_only(tmp_path: Path) -> None:
+    hso = _hso(g.evaluate(_agent("import the meshes", "general-purpose"), repo_root=tmp_path))
+    assert "permissionDecision" not in hso and "updatedInput" not in hso
+    assert "Explore" in hso["additionalContext"]
+
+
+def test_method_lint_raising_still_yields_type_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(g, "_method_lint", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert "Explore" in _hso(g.evaluate(_agent("x", ""), repo_root=tmp_path))["additionalContext"]
+
+
+def test_type_check_raising_still_yields_method_advisory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _table(tmp_path, "warn")
+    monkeypatch.setattr(g, "_all_tools_count", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
+    hso = _hso(g.evaluate(_agent(_BRIEF, "general-purpose"), repo_root=tmp_path))
+    assert "ue_build_job.py" in hso["additionalContext"] and "Explore" not in hso["additionalContext"]
+
+
+def test_method_lint_alone_ignores_the_agent_type(tmp_path: Path) -> None:
+    assert g.evaluate_method_lint(_agent("import the meshes", ""), repo_root=tmp_path) == {}
 
 
 def test_handler_delegates(tmp_path: Path) -> None:

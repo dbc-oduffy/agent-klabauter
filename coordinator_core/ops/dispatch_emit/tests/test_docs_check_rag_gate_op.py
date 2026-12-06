@@ -9,6 +9,7 @@ import json
 import pytest
 
 from coordinator_core.ops.dispatch_emit import docs_check_gate_op as gate
+from coordinator_core.ops.dispatch_emit import headless_transcript
 from coordinator_core.ops.dispatch_emit import rag_use
 
 # Assembled: the publish scrub rewrites the whole-word literal, so a test literal would drift.
@@ -18,6 +19,70 @@ SESSION = "sess-gate"
 RUN_ID = "ask-20261106T000000-abc123"
 LABEL = "plan-docs-check"
 AGENT = "agdocs1"
+
+
+def test_headless_docs_citations_use_same_run_evidence_and_preserve_unknown(env, monkeypatch):
+    _repo, transcript, call = env
+    transcript([_tool_use("m1", "Read")])
+    checker = dict(label=LABEL, rag_calls=1, final_text="[rag: project_symbol L_Main]",
+                   tool_evidence_complete=True)
+    peer = dict(label="peer", rag_evidence=({"tool": "project_symbol", "arguments": {"symbol": "L_Main"}},),
+                tool_evidence_complete=True)
+    missing = dict(label="missing", tool_evidence_complete=False)
+    rows = [checker, peer, missing]
+    monkeypatch.setattr(headless_transcript, "read_headless_evidence", lambda root, run_id, **kw:
+                        headless_transcript.HeadlessEvidence("fire", "codex", tuple(rows)))
+    assert call(headless=True)["verdict"] == "ok"
+    checker["final_text"] = "[rag: project_symbol L_Unknown]"
+    out = call(session_id="absent-session")
+    assert out["verdict"] == rag_use.TRANSCRIPT_UNREADABLE
+    assert "unbacked" not in out
+    rows.remove(missing)
+    out = call(headless=True)
+    assert out["verdict"] == "citation_unbacked"
+    assert out["unbacked"] == [checker["final_text"]]
+    rows.append(checker.copy())
+    assert call(headless=True)["branch"] == "headless_checker_not_located"
+
+
+def test_headless_docs_reads_completed_fire_and_rejects_truncated_output(env):
+    repo, _transcript, call = env
+    fire_id = "a" * 32
+    registry = repo / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
+    fire = registry / "headless" / fire_id
+    worker = fire / "agents" / "1"
+    worker.mkdir(parents=True)
+    (registry / f"{fire_id}.json").write_text(json.dumps({
+        "fire_id": fire_id, "run_id": RUN_ID, "backend": "codex", "artifact_dir": str(fire),
+    }), encoding="utf-8")
+
+    def jsonl(path, events):
+        path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+
+    options = {"label": LABEL, "phase": "docs-check", "agentType": "coordinator:docs-checker"}
+    jsonl(fire / "journal.jsonl", [
+        {"type": "event", "event": "agent-start", "label": LABEL, "phase": "docs-check"},
+        {"type": "agent", "id": "1", "options": options},
+        {"type": "event", "event": "agent-complete", "label": LABEL, "phase": "docs-check"},
+    ])
+    invocation = {"id": "1", "type": "mcp_tool_call", "server": REAL, "tool": "project_symbol",
+                  "arguments": {"symbol": "L_Main"}}
+    stdout = worker / "stdout.jsonl"
+    jsonl(stdout, [
+        {"type": "turn.started"},
+        {"type": "item.started", "item": {**invocation, "status": "in_progress"}},
+        {"type": "item.completed", "item": {**invocation, "status": "completed", "result": {}}},
+        {"type": "item.completed", "item": {"id": "2", "type": "agent_message",
+                                             "text": "[rag: project_symbol L_Main]"}},
+        {"type": "turn.completed"},
+    ])
+    out = call(session_id="absent-session")
+    assert out["verdict"] == "ok" and out["rag_calls"] == 1 and out["unbacked"] == [], out
+    assert out["fire_id"] == fire_id
+    with stdout.open("a", encoding="utf-8") as stream:
+        stream.write('{"type":')
+    out = call(session_id="absent-session")
+    assert out["verdict"] == rag_use.TRANSCRIPT_UNREADABLE and "rag_calls" not in out
 
 
 def _line(msg_id, content):
@@ -110,7 +175,10 @@ def test_zero_rag_calls_with_engine_queryable_false_is_down(env):
 def test_one_successful_rag_call_is_ok(env):
     _repo, transcript, call = env
     transcript([_tool_use("m1", "mcp__project-rag__project_symbol")])
-    assert call()["verdict"] == "ok"
+    assert json.dumps(call(), separators=(",", ":")) == (
+        '{"verdict":"ok","rag_calls":1,"rag_failed":0,"rag_timeouts":0,"rag_refused":0,"unbacked":[],'
+        '"index_freshness":{"state":"unknown","refresh_queued":false}}'
+    )
 
 
 def test_unclassified_all_failed_is_degraded_not_down(env):
@@ -214,7 +282,7 @@ def test_all_citations_backed_across_run_is_ok(env):
         _tool_use("m1", RAG, {"name": "AActor"}),
         _text("m2", "AActor exists [rag: project_cpp_symbol AActor] and [live: inspect L_Main]."),
     ])
-    call.peer([_tool_use("p1", "mcp__example_game_repo-control__inspect", {"target": "L_Main"})])
+    call.peer([_tool_use("p1", "mcp__holodeck-control__inspect", {"target": "L_Main"})])
     out = call()
     assert out["verdict"] == "ok"
     assert out["unbacked"] == []

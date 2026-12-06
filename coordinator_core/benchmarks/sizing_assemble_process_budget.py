@@ -38,8 +38,8 @@ BAR_MS = 500.0
 DEFAULT_RUNS = 5
 SIZING_REL = "state/sizings/2026-11/2026-11-06-sizing-assemble-bench.yaml"
 PLAN_REL = "docs/plans/2026-11/2026-11-06-sizing-assemble-bench.md"
-CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[2]
-_BIN = CLAUDE_KLABAUTER_ROOT / "coordinator" / "bin"
+AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[2]
+_BIN = AGENT_KLABAUTER_ROOT / "coordinator" / "bin"
 #: Door hops: (module, attribute) wrapped to count calls. A `-32004` is minted only inside the first.
 DOOR_HOPS = (
     ("coordinator_core.warm.client", "try_warm_dispatch"),
@@ -120,7 +120,7 @@ def _call_once(repo: Path) -> dict:
     out = io.StringIO()
     try:
         mp.chdir(repo)
-        mp.setattr(shim, "_cc_invoke_resolve_claude_klabauter_root", lambda: (lambda: str(CLAUDE_KLABAUTER_ROOT)))
+        mp.setattr(shim, "_cc_invoke_resolve_agent_klabauter_root", lambda: (lambda: str(AGENT_KLABAUTER_ROOT)))
         spawn_mp = pytest.MonkeyPatch()
         with _counted_hops(mp, hops), _count_spawns_attributed(spawn_mp) as spawns, \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):

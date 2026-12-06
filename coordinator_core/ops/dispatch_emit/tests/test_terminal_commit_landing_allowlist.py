@@ -27,8 +27,8 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 _REVIEWED = reviewed()
-_ENGINE_ROW = "claude-klabauter"
-_BIN_ROW = "claude-klabauter-coordinator-bin"
+_ENGINE_ROW = "agent-klabauter"
+_BIN_ROW = "agent-klabauter-coordinator-bin"
 _PORTABLE = "setup/publish-targets.portable"
 _ENGINE_DIRS = ("hooks", "ops", "write_guards", "bash_guards", "frontmatter", "session", "contract")
 _ENGINE_FILES = (

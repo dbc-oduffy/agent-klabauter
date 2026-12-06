@@ -33,7 +33,7 @@ def test_init_anchor_injection_state_unresolved_root_names_no_repo(monkeypatch):
         init_mod._handler({})
 
     message = str(excinfo.value)
-    assert "coordinator-content-repo" not in message
+    assert "DoE-claude" not in message
     assert "cannot resolve the coordinator root" in message
     assert "repos.content_root" in message
 
@@ -47,13 +47,13 @@ def test_verify_skill_anchor_links_unresolved_root_names_no_repo(monkeypatch, ca
 
     assert excinfo.value.code == 2
     err = capsys.readouterr().err
-    assert "coordinator-content-repo" not in err
+    assert "DoE-claude" not in err
     assert "cannot resolve the coordinator root" in err
     assert "repos.content_root" in err
 
 
 def test_kill_switch_historical_disarm_status_drops_repo_citation():
-    assert "coordinator-content-repo" not in guard_mod._HISTORICAL_DISARM_STATUS
+    assert "DoE-claude" not in guard_mod._HISTORICAL_DISARM_STATUS
     assert "MET as of 2026-07-28" in guard_mod._HISTORICAL_DISARM_STATUS
 
 

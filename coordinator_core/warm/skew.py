@@ -125,7 +125,7 @@ __all__ = [
 #: `publish_lag`'s `rev-list` scoping -- mirrors the amplification gate's
 #: own notion of engine surface (see
 #: `coordinator_core/tests/test_no_unbatched_per_item_git_spawn.py`) and
-#: `claude-klabauter-doctor-probe.py::_run_probe_publish_provenance`'s sibling
+#: `agent-klabauter-doctor-probe.py::_run_probe_publish_provenance`'s sibling
 #: computation, which this function is a placement move of, not a
 #: reimplementation.
 _ENGINE_TOUCHING_PATHS = ("coordinator_core/", "coordinator/")
@@ -541,7 +541,7 @@ class PublishLag:
 
 def publish_lag(engine_root: Path, source_root: Path) -> Optional[PublishLag]:
     """DR-335's publish-lag computation -- reused from, not a reimplementation
-    of, `bin/claude-klabauter-doctor-probe.py::_run_probe_publish_provenance`'s verdict
+    of, `bin/agent-klabauter-doctor-probe.py::_run_probe_publish_provenance`'s verdict
     shape, moved onto the consuming path per the decision's § Consequences.
 
     At most TWO bounded git subprocess calls, both scoped to
@@ -667,7 +667,7 @@ def publish_lag_message(lag: PublishLag, *, site: str = "fire") -> Optional[str]
     INCIDENTAL on the remedy's repo name (probe row 21, same shape as
     `cc_invoke._announce_engine_cli_split`): this text surfaces broadly
     (engine floor, cross-repo) regardless of the reader's own repo, but
-    `claude-klabauter` is the publish DESTINATION, not the reader's
+    `agent-klabauter` is the publish DESTINATION, not the reader's
     problem to name unless the reader owns this engine's own checkout.
     `_reader_owns_engine_repo` suppresses only that repo name for a
     third-repo reader; the lag fact and the rest of the sentence are
@@ -684,7 +684,7 @@ def publish_lag_message(lag: PublishLag, *, site: str = "fire") -> Optional[str]
         else "These are not live for any session until a round lands them."
     )
     remedy = (
-        "Publish claude-klabauter: python coordinator/bin/coordinator-publish.py"
+        "Publish agent-klabauter: python coordinator/bin/coordinator-publish.py"
         if _reader_owns_engine_repo()
         else "Publish: run a percolate round to publish this engine."
     )
@@ -722,7 +722,7 @@ def _reader_owns_engine_repo() -> bool:
 # --- the currency cache: computed where git is already paid for, read where -
 #     it is not ---------------------------------------------------------------
 #
-# The forwarder door (`coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py`)
+# The forwarder door (`coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py`)
 # diverts a session to the published mirror and, until now, said nothing about
 # that mirror's vintage. It cannot call `publish_lag` itself: it is on the
 # interpreter floor of every coordinator invocation on a box carrying 50-70
@@ -756,9 +756,9 @@ def currency_cache_path() -> Optional[Path]:
     `install/substrate.py::_dispatch_root_cache_path` already established for
     exactly this shape -- a machine-local accelerator a later reader consults,
     never authoritative state. Kept byte-compatible with the door's own
-    standalone twin (`_resolve_claude_klabauter.py::_currency_cache_path`), which cannot
+    standalone twin (`_resolve_agent_klabauter.py::_currency_cache_path`), which cannot
     import this module; the two are synchronised by hand and by
-    `test_resolve_claude_klabauter_currency_signal.py`, which asserts they agree.
+    `test_resolve_agent_klabauter_currency_signal.py`, which asserts they agree.
     """
     local = os.environ.get("LOCALAPPDATA", "").strip()
     if not local:
@@ -986,7 +986,7 @@ class ServerVersionState:
         tested `_source_stale` first and returned early, which is correct
         for the boolean and wrong for attribution: when both axes hold,
         only axis 2 was ever reachable, so any count built on it
-        under-reports axis 1 BY CONSTRUCTION (claude-klabauter-22,
+        under-reports axis 1 BY CONSTRUCTION (agent-klabauter-22,
         2026-08-26). Each axis has its own remediation -- axis 1 is the
         publish cadence stranding servers, axis 2 is something editing
         engine source in the clone that serves the fleet -- so a telemetry

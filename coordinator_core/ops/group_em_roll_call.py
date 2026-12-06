@@ -22,7 +22,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from coordinator_core.group_em import roll_call
+from coordinator_core.group_em import gem_home, roll_call
 from coordinator_core.ipc import CallerFacingValidationError, register_op
 
 
@@ -56,18 +56,24 @@ def _checked_id(op: str, roll_call_id: str) -> str:
 
 @register_op("groupem.roll_call")
 def _groupem_roll_call(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """JSON-RPC "groupem.roll_call" handler.
+    """JSON-RPC "groupem.roll_call" handler; an internal and recovery op (the operator action is
+    `groupem.roll_call_start`).
 
     Params (all optional):
-        caller_session_id (str) -- excluded from the addressees.
+        caller_session_id (str) -- excluded from the addressees; must be the live Group EM
+            holder's session (`gem_home.gem_holder()`), defaulting to the current session. A
+            mismatch or no live holder returns `{ok: False, reason: "not_group_em"}` and writes no
+            record and launches nothing; an existing `roll_call_id` is still gated.
         roll_call_id (str) -- defaults to a fresh `rc-<stamp>-<hex>`; an id already on disk
             returns its record's addressees and launches nothing.
         note (str) -- appended to the templated ask.
-        deadline_minutes (number > 0) -- reply deadline; default 60.
+        deadline_minutes (number > 0) -- check-in reply deadline; default 60.
+        scout_deadline_minutes (number > 0) -- scout reply deadline; default twice deadline_minutes.
         dry_run (bool) -- write the record, launch no worker, deliver nothing.
         repo_root (str) -- repo whose peer roster is read; defaults to the process cwd.
 
-    Returns: {roll_call_id, text, local: [{session_id, name}], far: [{key, box_id, name}],
+    Returns: `{ok: False, reason: "not_group_em"}` for a non-holder, else {roll_call_id, text,
+    local: [{session_id, name}], far: [{key, box_id, name}],
     excluded: [{key, reason}], record_path, deadline, dry_run, delivery} where `delivery` is the
     worker launch result (`{launched, pid | reason}`); the worker delivers to `local` and `far` and
     records one `deliveries` row per addressee key.
@@ -79,8 +85,20 @@ def _groupem_roll_call(params: dict, repo_root: Optional[Path] = None) -> dict:
         isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0
     ):
         raise CallerFacingValidationError(f"{op}: deadline_minutes must be a positive number")
+    scout_minutes = p.get("scout_deadline_minutes")
+    if scout_minutes is not None and (
+        isinstance(scout_minutes, bool) or not isinstance(scout_minutes, (int, float)) or scout_minutes <= 0
+    ):
+        raise CallerFacingValidationError(f"{op}: scout_deadline_minutes must be a positive number")
     dry_run = bool(p.get("dry_run"))
     caller = _str(op, p, "caller_session_id")
+    if caller is None:
+        from coordinator_core.ops.session_context import resolve_current_session_id
+
+        caller = resolve_current_session_id() or None
+    holder = gem_home.gem_holder()
+    if not (caller and isinstance(holder, dict) and holder.get("session_id") == caller):
+        return {"ok": False, "reason": "not_group_em"}
     note = _str(op, p, "note")
     supplied = _str(op, p, "roll_call_id")
     rc_id = _checked_id(op, supplied) if supplied else roll_call.new_roll_call_id()
@@ -99,6 +117,7 @@ def _groupem_roll_call(params: dict, repo_root: Optional[Path] = None) -> dict:
             addressees,
             roll_call.render_ask(rc_id, note, origin_box=box_registry.local_box_id()),
             deadline_minutes=minutes,
+            scout_deadline_minutes=scout_minutes,
         )
         if not created:
             launched = {"launched": False, "reason": "existing_roll_call"}
@@ -125,19 +144,23 @@ def _groupem_roll_call(params: dict, repo_root: Optional[Path] = None) -> dict:
 
 
 def _forward_reply(origin: str, p: dict) -> dict:
-    """Run `groupem.roll_call_reply` on the issuing box `origin` and return its reply; never raises."""
+    """Run `groupem.roll_call_reply` on the issuing box `origin` and return its reply; never raises.
+
+    An origin with no registry row yields `forward_unknown_origin_box`, so the caller stores the reply."""
     from coordinator_core.group_em import box_registry
 
     box = next(
         (b for b in box_registry.read_boxes() if box_registry.same_box(b.get("box_id"), origin)), None
     )
     if box is None:
-        return {"ok": False, "reason": "unknown_origin_box"}
+        return {"ok": False, "reason": "forward_unknown_origin_box"}
     return _send_reply(box, p)
 
 
 def _probe_minting_box(p: dict) -> Optional[dict]:
-    """Forward to each other registered box; the first reply that is not a miss, else None."""
+    """Forward to each other registered box; the first reply that is not a miss.
+
+    None when there is no other box; `forward_no_box_had_the_roll_call` when every box missed."""
     from coordinator_core.group_em import box_registry
 
     from concurrent.futures import ThreadPoolExecutor
@@ -152,7 +175,7 @@ def _probe_minting_box(p: dict) -> Optional[dict]:
             res = fut.result()
             if res.get("ok") or res.get("error") or res.get("reason") == "not_an_addressee":
                 return res
-        return None
+        return {"ok": False, "reason": "forward_no_box_had_the_roll_call"}
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
@@ -180,28 +203,41 @@ def _groupem_roll_call_reply(params: dict, repo_root: Optional[Path] = None) -> 
     Params: roll_call_id (str, required), session_key (str, optional; the caller's own session
     when absent), goals (list, optional): one `{goal_id, target, measured_now, gap, next_lever,
     expected_gain, owner, eta (ISO date), blocked_on?: {what, owner, date}}` per goal;
-    priority_goal_id (str, required with goals; one of the reply's goal_ids, else refused); jobs
+    priority_goal_id (str, required with goals; one of the reply's goal_ids, else refused); phase
+    (str, optional; `checkin` (default) or `scout`, else refused: each phase is stored beside the
+    other under the EM's key); report (object, optional; the scout evidence naming goal,
+    slice_evidence, remaining_distance, next_action, blocker_owner and pause_changed; counts
+    toward the minimal reply); jobs
     (list: id, pid, cores, hard stop), queued (list) and eta (str): the minimal reply, at least one
     of goals, jobs, queued, eta; activity (any JSON, optional; log only); origin_box (str,
     optional): the issuing box named in the ask; without it and without a local record, each other
-    registered box is tried in turn and the first non-miss reply is returned. When it is a
+    registered box is tried in turn and the first non-miss reply is returned, and when all miss
+    the reply is stored here (`forward_no_box_had_the_roll_call`). When it is a
     registered box other than this one and no local record exists, the call runs there through
-    `box_transport.invoke_remote` and its reply is returned (`unknown_origin_box` when
-    unregistered); a forward with no path (`forward_unsupported_transport`,
+    `box_transport.invoke_remote` and its reply is returned; a forward with no path
+    (`forward_unknown_origin_box` for an unregistered origin, `forward_unsupported_transport`,
     `forward_failed:<reason>`) stores the reply on this box instead, `origin_box` kept on it, and
     returns the stored dict plus `stored_locally: true` and `forward_reason`. `forwarded_by` (str)
     marks the issuing-side leg of a forward: its `session_key` must be a far addressee of the
     record, else `not_an_addressee`.
+
+    Both params pass through unchanged on the far forward leg.
 
     Returns the `upsert_reply` dict: `{ok, result: stored | unchanged, late}` or
     `{ok: False, reason: "unknown_roll_call"}`. A reply failing the per-goal check (missing field,
     TBD, no ISO ETA, blocked_on without owner and date) stores nothing and returns the typed
     refusal `{ok: False, error: "RollCallReplyRefused", roll_call_id, session_key, refusals:
     [{goal_id, field, reason}]}` to the replying EM. A repeat of the same payload is a no-op; a
-    reply past the record's deadline is stored `late: true`.
+    reply past its phase's deadline is stored `late: true`.
     """
     p = params if isinstance(params, dict) else {}
     op = "groupem.roll_call_reply"
+    phase = p.get("phase")
+    if phase is not None and phase not in roll_call.PHASES:
+        raise CallerFacingValidationError(f"{op}: phase must be one of {list(roll_call.PHASES)}")
+    report = p.get("report")
+    if report is not None and not isinstance(report, dict):
+        raise CallerFacingValidationError(f"{op}: report must be an object")
     rc_id = _checked_id(op, _required(op, p, "roll_call_id"))
     origin = _str(op, p, "origin_box")
     forwarded_by = _str(op, p, "forwarded_by")
@@ -232,6 +268,12 @@ def _groupem_roll_call_reply(params: dict, repo_root: Optional[Path] = None) -> 
     elif record is None and origin is None:
         found = _probe_minting_box(p)
         if found is not None:
+            reason = found.get("reason")
+            if found.get("ok") is False and reason == "forward_no_box_had_the_roll_call":
+                return _store_reply(rc_id, session_key, p, forwarded_by, create=True) | {
+                    "stored_locally": True,
+                    "forward_reason": reason,
+                }
             return found
     return _store_reply(rc_id, session_key, p, forwarded_by)
 
@@ -272,6 +314,8 @@ def _store_reply(
             queued=p.get("queued"),
             eta=p.get("eta"),
             create_if_missing=create,
+            phase=p.get("phase") or "checkin",
+            report=p.get("report"),
         )
     except roll_call.RollCallReplyRefused as refused:
         return {"ok": False, "error": "RollCallReplyRefused", **refused.as_dict()}
@@ -283,8 +327,8 @@ def _groupem_roll_call_status(params: dict, repo_root: Optional[Path] = None) ->
 
     Params: roll_call_id (str, required).
 
-    Returns the progress-to-goals brief `{ok, roll_call_id, deadline, goals, replied, missing,
-    deliveries}` (one `goals` row per goal; never per-EM activity) or
+    Returns the progress-to-goals brief `{ok, roll_call_id, deadline, phases: {checkin, scout:
+    {replied, missing, late}}, goals, replied, missing, deliveries}` (one `goals` row per goal; never per-EM activity) or
     `{ok: False, reason: "unknown_roll_call"}`. Reads one file; writes nothing.
     """
     p = params if isinstance(params, dict) else {}

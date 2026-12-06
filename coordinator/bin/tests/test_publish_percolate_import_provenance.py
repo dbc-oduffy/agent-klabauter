@@ -1,7 +1,7 @@
 """coordinator/bin/tests/test_publish_percolate_import_provenance.py — the
 inverse of the retired AC9 gate (DR-390).
 
-`_import_claude_klabauter_percolate` (coordinator/bin/publish.py) once refused the whole
+`_import_agent_klabauter_percolate` (coordinator/bin/publish.py) once refused the whole
 publish when any file in its percolate-transform import set carried an
 uncommitted edit. That refusal is FORBIDDEN (PM ruling, 2026-08-30): this tree
 is shared by dozens of concurrent sessions and is near-permanently dirty, so a
@@ -50,14 +50,14 @@ def test_no_source_dirty_gate_symbols_survive() -> None:
 
 
 def test_import_path_runs_no_source_dirty_probe() -> None:
-    """`_import_claude_klabauter_percolate`'s body must carry no cleanliness probe of the
+    """`_import_agent_klabauter_percolate`'s body must carry no cleanliness probe of the
     engine source tree. `_git_is_clean` at the DESTINATION is a different
     question (published-mirror drift) and stays."""
     source = (_BIN_DIR / "publish.py").read_text(encoding="utf-8")
-    start = source.index("def _import_claude_klabauter_percolate(")
+    start = source.index("def _import_agent_klabauter_percolate(")
     end = source.index("\ndef ", start + 1)
     body = source[start:end]
     for banned in ("status_porcelain_scoped", "_dirty_paths_under", "_git_is_clean", "--porcelain"):
         assert banned not in body, (
-            f"_import_claude_klabauter_percolate probes source cleanliness via {banned!r} — forbidden (DR-390)"
+            f"_import_agent_klabauter_percolate probes source cleanliness via {banned!r} — forbidden (DR-390)"
         )

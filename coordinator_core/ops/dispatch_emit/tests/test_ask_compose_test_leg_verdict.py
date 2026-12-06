@@ -595,3 +595,124 @@ def test_composed_script_wires_the_unmet_row_detail_into_both_halts(monkeypatch)
     ledger_at = script.index("_halted = { halted: 'ledger-check', ")
     assert ledger_at < script.index(ask_compose.LEDGER_CHECK_DETAIL_JS, ledger_at)
     assert "halted_by: _halted" in script[commit_at:]
+
+
+_PYTEST_ROW = {
+    "row_id": "C1",
+    "register_rows": ["R1"],
+    "argv": ["python", "-m", "pytest", "pkg/tests/test_a.py", "-q"],
+    "command": "python -m pytest pkg/tests/test_a.py -q",
+}
+
+
+def test_composed_script_strips_then_coerces_test_infra_around_demote_red(monkeypatch):
+    monkeypatch.setattr(ask_compose, "_acceptance_rows", lambda *_: [_PYTEST_ROW])
+    script = _script(monkeypatch)
+    coerce = ask_compose.TEST_INFRA_COERCE_JS.replace("REFIRE_EXPR", ask_compose._refire_js(_SIZING))
+    assert "REFIRE_EXPR" not in script
+    assert coerce in script
+    strip_at = script.index(ask_compose.TEST_INFRA_STRIP_JS)
+    demote_at = script.index("_ledger.items = _demoteRed(")
+    assert strip_at < demote_at < script.index(coerce)
+
+
+def test_composed_script_without_acceptance_rows_still_strips_and_never_coerces(monkeypatch):
+    monkeypatch.setattr(ask_compose, "_acceptance_rows", lambda *_: [])
+    script = _script(monkeypatch)
+    assert ask_compose.TEST_INFRA_STRIP_JS in script
+    assert "_tiFlagged" not in script
+
+
+def _coerce(items, *, test_result, targets, exit_code=120, row=_PYTEST_ROW, halted="null", item_script=""):
+    import json
+
+    node = shutil.which("node")
+    results = [{"row_id": row["row_id"], "register_rows": row["register_rows"], "command": row["command"], "exit": exit_code}]
+    program = (
+        f"let _ledger = {{ items: {json.dumps(items)} }}; let _halted = {halted}; const _runId = 'r';\n"
+        f"const _manifest = {{ test_targets: {json.dumps(targets)} }}; const _testResult = {test_result};\n"
+        f"const _ACCEPT_ROWS = {json.dumps([row])}; let _acceptResults = {json.dumps(results)};\n"
+        + item_script
+        + ask_compose.TEST_INFRA_COERCE_JS.replace("REFIRE_EXPR", "'REFIRE'")
+        + "\nconsole.log(JSON.stringify({ items: _ledger.items, halted: _halted }));"
+    )
+    out = subprocess.run(
+        [node, "-"], input=program, capture_output=True, text=True, check=True, **no_console_creationflags()
+    ).stdout
+    return json.loads(out)
+
+
+_FLAGGED = {"id": "R1", "status": "met", "test_infra": True, "test_infra_detail": ["acceptance infra exit 120: x"]}
+_PASS = "{ status: 'pass', sidecar_path: 'a.md', tests_run: 12, failing_ids: [] }"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("status", ["pass", "pass-with-skips"])
+@pytest.mark.parametrize("target", ["pkg/tests/test_a.py", "pkg/tests", "pkg\\tests\\"])
+def test_a_passing_leg_covering_the_command_files_keeps_the_flagged_item_met(status, target):
+    result = f"{{ status: '{status}', sidecar_path: 'a.md', tests_run: 3 }}"
+    got = _coerce([dict(_FLAGGED, remaining=["x"])], test_result=result, targets=[target])
+    assert got["halted"] is None
+    item = got["items"][0]
+    assert item["status"] == "met" and item["tests_from"] == "test-leg" and "remaining" not in item
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+@pytest.mark.spawns_process
+@pytest.mark.parametrize(
+    "result, targets",
+    [
+        ("null", ["pkg/tests/test_a.py"]),
+        ("{ status: 'fail', sidecar_path: 'a.md', tests_run: 3, failing_ids: ['t::x'] }", ["pkg/tests/test_a.py"]),
+        ("{ status: 'pass', sidecar_path: 'a.md', tests_run: 0 }", ["pkg/tests/test_a.py"]),
+        ("{ status: 'pass', sidecar_path: 'a.md', tests_run: 3, failing_ids: ['t::x'] }", ["pkg/tests/test_a.py"]),
+        ("{ status: 'pass', tests_run: 3 }", ["pkg/tests/test_a.py"]),
+        (_PASS, ["pkg/tests/test_other.py"]),
+        (_PASS, ["pkg/tests/test_a.py::test_one"]),
+        (_PASS, []),
+    ],
+)
+def test_without_a_passing_covering_leg_the_run_halts_test_infra_failure(result, targets):
+    got = _coerce([dict(_FLAGGED)], test_result=result, targets=targets)
+    assert got["halted"]["halted"] == "test_infra_failure"
+    assert "R1" in got["halted"]["detail"] and "REFIRE" in got["halted"]["next_action"]
+    assert "tests_from" not in got["items"][0]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+@pytest.mark.spawns_process
+def test_a_command_naming_no_test_path_is_not_covered_and_a_prior_halt_is_kept():
+    bare = dict(_PYTEST_ROW, argv=["python", "-m", "pytest", "-q"], command="python -m pytest -q")
+    got = _coerce([dict(_FLAGGED)], test_result=_PASS, targets=["pkg/tests"], row=bare)
+    assert got["halted"]["halted"] == "test_infra_failure"
+    kept = _coerce([dict(_FLAGGED)], test_result="null", targets=[], halted="{ halted: 'other' }")
+    assert kept["halted"] == {"halted": "other"}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+@pytest.mark.spawns_process
+def test_an_exit_other_than_120_and_unflagged_items_are_left_alone():
+    got = _coerce([dict(_FLAGGED)], test_result=_PASS, targets=["pkg/tests"], exit_code=1)
+    assert got["halted"]["halted"] == "test_infra_failure" and "tests_from" not in got["items"][0]
+    unflagged = {"id": "R1", "status": "not_met", "remaining": ["gap"]}
+    got = _coerce([unflagged], test_result=_PASS, targets=["pkg/tests"])
+    assert got["halted"] is None and got["items"][0] == unflagged
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
+@pytest.mark.spawns_process
+def test_a_judge_set_flag_never_promotes_an_item_the_strip_removes_it():
+    import json
+
+    judged = {"id": "R1", "status": "not_met", "test_infra": True, "tests_from": "test-leg", "remaining": ["gap"],
+              "test_infra_detail": ["forged"]}
+    program = (
+        f"let _ledger = {{ items: {json.dumps([judged])} }};\n{ask_compose.TEST_INFRA_STRIP_JS}\n"
+        "console.log(JSON.stringify(_ledger.items[0]));"
+    )
+    out = subprocess.run(
+        [shutil.which("node"), "-"], input=program, capture_output=True, text=True, check=True,
+        **no_console_creationflags(),
+    ).stdout
+    assert json.loads(out) == {"id": "R1", "status": "not_met", "remaining": ["gap"]}

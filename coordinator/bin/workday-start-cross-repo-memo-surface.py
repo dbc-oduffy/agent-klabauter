@@ -4,7 +4,7 @@
 # start/SKILL.md, coordinator/commands/workday-start.md, coordinator/pipelines/
 # workday-start-internals.md).
 #
-# workday-start-cross-repo-memo-surface.py — CLI trampoline over claude-klabauter
+# workday-start-cross-repo-memo-surface.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.workday_start_cross_repo_memo_surface.
 #
 # Purpose: Glob THIS repo's cross-repo/inbox/ directory (receiver-inbound), parse
@@ -60,7 +60,7 @@ def _resolve_run_op_main():
     """Resolve the engine root, put it on sys.path, and import `run_op_main`.
 
     Reuses cc_invoke's battle-tested engine-root resolution ladder (env var ->
-    settings-home pointer file -> coordinator-claude-klabauter-root.sh) rather than
+    settings-home pointer file -> coordinator-agent-klabauter-root.sh) rather than
     re-deriving it — this is a plain in-process import, not an RPC invoke, so
     cc_invoke's subprocess-spawn transport (cc_invoke()/route()) is
     deliberately NOT used here. This is an on-demand /workday-start-time
@@ -76,7 +76,7 @@ def _resolve_run_op_main():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

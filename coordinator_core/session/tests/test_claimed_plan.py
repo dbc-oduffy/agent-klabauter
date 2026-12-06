@@ -25,6 +25,7 @@ import pytest
 def _set_sid(monkeypatch, sid: str = "me-sid") -> None:
     monkeypatch.setenv("COORDINATOR_SESSION_ID", sid)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
 
@@ -130,6 +131,7 @@ class TestListHeldPlanClaims:
         _make_sessions_dir(tmp_path, monkeypatch)
         monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+        monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         assert claimed_plan.list_held_plan_claims(str(tmp_path)) == []
 

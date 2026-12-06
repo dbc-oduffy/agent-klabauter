@@ -261,6 +261,18 @@ def test_recompose_script_serves_a_kept_script_composed_by_the_running_engine(re
     assert hrb.recompose_script(repo, RUN) == ("// kept", "")
 
 
+def test_recompose_script_rebuilds_after_the_session_is_recorded(repo, monkeypatch):
+    kept = _kept_script_run(repo, monkeypatch, "e" * 40)
+    previous = hrr.read(kept.parent, 1000)
+    assert previous["fingerprint"]["session_id"] == ""
+    _stage(repo, SID)
+    current = hrr.fingerprint_for_run(repo, kept.parent, REL, previous["resume_plan_rel"])
+    assert not hrr.matches(previous, current)
+    text, reason = hrb.recompose_script(repo, RUN)
+    assert reason == "" and SID in text
+    assert hrr.matches(hrr.read(kept.parent, 1000), current)
+
+
 def test_recompose_script_rebuilds_a_kept_script_composed_by_another_engine(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     kept = _kept_script_run(repo, monkeypatch, "e" * 40)
     kept.write_text("// old engine", encoding="utf-8")

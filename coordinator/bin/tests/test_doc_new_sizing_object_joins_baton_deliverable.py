@@ -1,7 +1,7 @@
 """
 coordinator/bin/tests/test_doc_new_sizing_object_joins_baton_deliverable.py
 
-25a (docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-fyi-rest.md § R25): when a
+25a (docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-fyi-rest.md § R25): when a
 sizing-object is scaffolded for a baton, it inherits that baton's
 deliverable_id instead of minting a second id off the same title slug. This
 mirrors 5ec297b2's handoff-side join (`_resolve_same_title_sizing_deliverable_id`,

@@ -60,7 +60,7 @@ async def _merge_assemble_apply(params: dict[str, Any], repo_root: Optional[Path
         session_id: optional str, forwarded to `apply(session_id=...)`.
         decisions:  optional dict, forwarded to `apply(decisions=...)`.
         force:      optional bool, default False, forwarded to `apply(force=...)`.
-        tag_prefix: optional str, default "v", forwarded to `apply(tag_prefix=...)`.
+        tag_prefix: optional str, default None (the repo's declared tag_prefix), forwarded to `apply(tag_prefix=...)`.
     """
     apply_kwargs: dict[str, Any] = {
         "session_id": params.get("session_id"),

@@ -60,8 +60,12 @@ def live_run_ids(session_id: str, root: str) -> list:
 
         live = []
         deadline = _now() + SCAN_BUDGET_S
+        harness_ids = flag_em_poll_in_flight.session_workflow_run_ids(session_id)
+        if not harness_ids and root:
+            native = _native_live_run_id(session_id, root, deadline=deadline)
+            return [native] if native else []
         engine_ids = _engine_run_id_map(session_id)
-        for run_id in flag_em_poll_in_flight.session_workflow_run_ids(session_id):
+        for run_id in harness_ids:
             engine_id = engine_ids.get(run_id, run_id)
             if engine_id in live:
                 continue
@@ -87,6 +91,31 @@ def live_run_ids(session_id: str, root: str) -> list:
         return live
     except Exception:
         return []
+
+
+def _native_live_run_id(session_id: str, root: str, *, deadline: float | None = None) -> str | None:
+    from pathlib import Path
+
+    from coordinator_core.session import em_turn_count
+    from coordinator_core.session.engine_route_state import (
+        PHASE_IN_FLIGHT,
+        native_session_route_phase,
+        unbound_native_route_phase,
+    )
+
+    repo_root = Path(root)
+    phase = native_session_route_phase(repo_root, session_id)
+    if phase is None:
+        deadline = _now() + SCAN_BUDGET_S if deadline is None else deadline
+        if _now() >= deadline:
+            return None
+        prior = (em_turn_count.read_state(repo_root, session_id, None) or {}).get("last_engine_run_id")
+        if _now() >= deadline:
+            return None
+        phase = unbound_native_route_phase(repo_root, session_id, prior if isinstance(prior, str) else None)
+        if _now() >= deadline:
+            return None
+    return phase.run_id if phase == PHASE_IN_FLIGHT else None
 
 
 def fired(session_id: str, root: str = "") -> bool:
@@ -361,7 +390,9 @@ def _is_em_row_surface(path: str, base: str, session_id: str) -> bool:
         from coordinator_core.hooks import flag_em_poll_in_flight
 
         root = os.path.abspath(base)
-        for run_id in flag_em_poll_in_flight.session_workflow_run_ids(session_id):
+        harness_ids = flag_em_poll_in_flight.session_workflow_run_ids(session_id)
+        native = None if harness_ids else _native_live_run_id(session_id, root)
+        for run_id in harness_ids or ([native] if native else []):
             plan = _run_plan_file(root, run_id, session_id)
             if not plan:
                 continue
@@ -390,10 +421,12 @@ def _deny_text(paths: tuple[str, ...]) -> str:
         from coordinator_core.claude_md_budget import is_claude_md_class
         from coordinator_core.session.claude_md_grant import GRANT_CLI_COMMAND
 
-        if any(is_claude_md_class(p) for p in paths):
+        hit = next((p for p in paths if is_claude_md_class(p)), None)
+        if hit is not None:
+            name = "AGENTS.md" if hit.replace("\\", "/").rsplit("/", 1)[-1] == "AGENTS.md" else "CLAUDE.md"
             return (
-                "CLAUDE.md edit in a fired run: with the PM's approval run "
-                f"`{GRANT_CLI_COMMAND}` from the repo that holds the CLAUDE.md, then send the edit "
+                f"{name} edit in a fired run: with the PM's approval run "
+                f"`{GRANT_CLI_COMMAND}` from the repo that holds the {name}, then send the edit "
                 "through workflow.revise. "
                 f"Commit via: `{COMMIT_ROUTE}`."
             )

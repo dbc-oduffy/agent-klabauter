@@ -67,7 +67,7 @@ _cli = _load_cli_module()
 class _RecordingUnclaimHandoffMod:
     """Stand-in for coordinator_core.archive_stamp — records the exact
     positional args cs_unclaim_handoff was called with, so each test can
-    assert the argv -> call-shape translation without a real claude-klabauter
+    assert the argv -> call-shape translation without a real agent-klabauter
     checkout."""
 
     def __init__(self):

@@ -224,7 +224,7 @@ def test_total_cap_removes_oldest_unrecognised_dirs_first(home):
 def test_total_cap_spares_owned_elsewhere_and_embedder_snapshot(home):
     roots = resolve_roots(home=home, environ={})
     ladder = _file(roots.cache / "experiments-1d" / "l.bin", 20 * MiB, 1_400_000_000.0)
-    retest = _file(roots.cache / "claude-klabauter-retest-exports" / "r.bin", 20 * MiB, 1_400_000_000.0)
+    retest = _file(roots.cache / "agent-klabauter-retest-exports" / "r.bin", 20 * MiB, 1_400_000_000.0)
     snap = _file(
         roots.huggingface / "models--org--embedder" / "snapshots" / "bbb" / "w.bin", 4 * MiB, 1_400_000_000.0
     )

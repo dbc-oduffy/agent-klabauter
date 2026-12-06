@@ -3,18 +3,18 @@ coordinator_core.plugin_health.tests.test_fleet_reachability
 
 Coverage for the fleet-reachability delete-safety gate (see
 fleet_reachability.py's own module docstring for the `c79e66cd` regression
-this closes: claude-klabauter deleted `lint-frontmatter.js` while a coordinator-content-repo skill
+this closes: agent-klabauter deleted `lint-frontmatter.js` while a coordinator-content-repo skill
 still cited `bin/lint-frontmatter`).
 
-Every scenario uses tmp_path fixtures standing in for claude-klabauter's
+Every scenario uses tmp_path fixtures standing in for agent-klabauter's
 coordinator/bin/ and coordinator-content-repo's coordinator/{skills,commands,hooks,
-pipelines} — never the operator's actual claude-klabauter/coordinator-content-repo checkouts (see
+pipelines} — never the operator's actual agent-klabauter/coordinator-content-repo checkouts (see
 `check_fleet_reachability`'s explicit-override params). The skip-masking
 guard tests use monkeypatch instead of the real machine-local registry, so
 this suite's outcome does not depend on whether `repos.content_root` happens
 to be registered on the machine running it.
 
-Spec backlink: pln-python-ize-claude-klabauter-bin-oracles--218413 D3
+Spec backlink: pln-python-ize-agent-klabauter-bin-oracles--218413 D3
 (original gate). 2026-07-27: `test_extra_oracle_dir_oracle_is_not_reported_missing` and
 `test_extra_oracle_dirs_not_auto_populated_when_agent_bin_overridden` cover the
 `<repo-root>/bin/` + `coordinator/lib/` scan-side widening (see commit 411f80ac
@@ -42,8 +42,8 @@ pytestmark = pytest.mark.complete
 from coordinator_core.plugin_health import fleet_reachability as fr
 
 
-def _write_claude_klabauter_oracle(agent_bin: Path, filename: str) -> None:
-    """A single file landing in claude-klabauter's coordinator/bin/ — the source
+def _write_agent_klabauter_oracle(agent_bin: Path, filename: str) -> None:
+    """A single file landing in agent-klabauter's coordinator/bin/ — the source
     `_derive_agent_helper_target_map` scans. `filename` carries whatever
     extension (or none) the real on-disk CLI would."""
     agent_bin.mkdir(parents=True, exist_ok=True)
@@ -63,11 +63,11 @@ def _write_doe_fence(content_root: Path, subdir: str, filename: str, body: str) 
 
 
 def test_clean_no_missing_qualified_and_extensioned(tmp_path: Path):
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
-    _write_claude_klabauter_oracle(agent_bin, "foo.py")
-    _write_claude_klabauter_oracle(agent_bin, "bar.py")
+    _write_agent_klabauter_oracle(agent_bin, "foo.py")
+    _write_agent_klabauter_oracle(agent_bin, "bar.py")
     _write_doe_fence(content_root, "skills", "SKILL.md", "Run `coordinator/bin/foo` then `coordinator/bin/bar.js`.")
 
     result = fr.check_fleet_reachability(agent_bin=agent_bin, content_root=content_root)
@@ -78,13 +78,13 @@ def test_clean_no_missing_qualified_and_extensioned(tmp_path: Path):
 
 
 def test_regression_fixture_c79e66cd_shape(tmp_path: Path):
-    """The exact break shape: claude-klabauter's coordinator/bin/ has no
+    """The exact break shape: agent-klabauter's coordinator/bin/ has no
     lint-frontmatter oracle in any form, but a coordinator-content-repo skill still cites
     `coordinator/bin/lint-frontmatter` — the gate MUST fail loud, not warn."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
-    _write_claude_klabauter_oracle(agent_bin, "query-records.py")
+    _write_agent_klabauter_oracle(agent_bin, "query-records.py")
     _write_doe_fence(
         content_root,
         "skills",
@@ -102,11 +102,11 @@ def test_regression_fixture_c79e66cd_shape(tmp_path: Path):
 
 def test_doe_self_supplied_oracle_is_not_a_demand_but_an_unsupplied_one_still_fails(tmp_path: Path):
     """An oracle DoE ships in its own coordinator/bin/ is served by DoE, not
-    demanded of claude-klabauter; one shipped by neither repo must still fail loud."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    demanded of agent-klabauter; one shipped by neither repo must still fail loud."""
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
-    _write_claude_klabauter_oracle(agent_bin, "query-records.py")
+    _write_agent_klabauter_oracle(agent_bin, "query-records.py")
     _write_doe_fence(content_root, "bin", "ported-oracle.py", "# DoE-owned oracle\n")
     _write_doe_fence(
         content_root,
@@ -121,10 +121,10 @@ def test_doe_self_supplied_oracle_is_not_a_demand_but_an_unsupplied_one_still_fa
     assert result.missing == ["nowhere-oracle"]
 
 def test_extension_normalization_qualified_citation_matches_py_oracle(tmp_path: Path):
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
-    _write_claude_klabauter_oracle(agent_bin, "query-records.py")
+    _write_agent_klabauter_oracle(agent_bin, "query-records.py")
     _write_doe_fence(content_root, "commands", "workday-start.md", "Run two `coordinator/bin/query-records` calls.")
 
     result = fr.check_fleet_reachability(agent_bin=agent_bin, content_root=content_root)
@@ -140,10 +140,10 @@ def test_non_oracle_subdir_and_placeholder_tokens_filtered(tmp_path: Path):
     test's actual subject); it would have passed identically with that
     filter deleted. Namespace-qualified to `coordinator/bin/lib/schema.js`
     so the "lib" subdir-name filter is the thing actually proven here."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
-    _write_claude_klabauter_oracle(agent_bin, "unrelated.py")
+    _write_agent_klabauter_oracle(agent_bin, "unrelated.py")
     _write_doe_fence(
         content_root,
         "skills",
@@ -162,10 +162,10 @@ def test_non_oracle_subdir_and_placeholder_tokens_filtered(tmp_path: Path):
 
 
 def test_hooks_and_pipelines_dirs_are_swept(tmp_path: Path):
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
-    _write_claude_klabauter_oracle(agent_bin, "present.py")
+    _write_agent_klabauter_oracle(agent_bin, "present.py")
     _write_doe_fence(content_root, "hooks", "pre-commit.md", "Invokes `coordinator/bin/hook-only-tool`.")
     _write_doe_fence(content_root, "pipelines", "deep-research.md", "Invokes `coordinator/bin/pipeline-only-tool`.")
 
@@ -182,10 +182,10 @@ def test_qualified_citation_trailing_period_does_not_swallow_punctuation(tmp_pat
     `_DOE_BIN_TOKEN_RE` did, producing a spurious "missing" false-positive
     for a real, reachable oracle. Namespace-qualified (2026-07-27) so this
     stays a genuine demand under `_is_namespace_qualified_citation`."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
-    _write_claude_klabauter_oracle(agent_bin, "query-records.py")
+    _write_agent_klabauter_oracle(agent_bin, "query-records.py")
     _write_doe_fence(content_root, "skills", "SKILL.md", "See coordinator/bin/query-records.")
 
     result = fr.check_fleet_reachability(agent_bin=agent_bin, content_root=content_root)
@@ -194,14 +194,14 @@ def test_qualified_citation_trailing_period_does_not_swallow_punctuation(tmp_pat
     assert result.missing == []
 
 
-def test_cmd_extension_normalizes_to_match_claude_klabauter_oracle(tmp_path: Path):
+def test_cmd_extension_normalizes_to_match_agent_klabauter_oracle(tmp_path: Path):
     """A Windows-launcher `.cmd`
-    citation must normalize to the same stem as the `.py` claude-klabauter oracle,
+    citation must normalize to the same stem as the `.py` agent-klabauter oracle,
     not false-positive as missing. Namespace-qualified (2026-07-27)."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
-    _write_claude_klabauter_oracle(agent_bin, "query-records.py")
+    _write_agent_klabauter_oracle(agent_bin, "query-records.py")
     _write_doe_fence(content_root, "skills", "SKILL.md", "Windows: `coordinator/bin/query-records.cmd`.")
 
     result = fr.check_fleet_reachability(agent_bin=agent_bin, content_root=content_root)
@@ -213,9 +213,9 @@ def test_cmd_extension_normalizes_to_match_claude_klabauter_oracle(tmp_path: Pat
 def test_missing_doe_subdir_is_not_an_error(tmp_path: Path):
     """A leaner DoE checkout missing e.g. pipelines/ entirely must not raise
     — the sweep skips absent subdirs rather than failing."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
-    _write_claude_klabauter_oracle(agent_bin, "present.py")
+    _write_agent_klabauter_oracle(agent_bin, "present.py")
     (content_root / "coordinator" / "skills").mkdir(parents=True)
 
     result = fr.check_fleet_reachability(agent_bin=agent_bin, content_root=content_root)
@@ -233,10 +233,10 @@ def test_reserved_name_on_disk_is_not_reported_missing(tmp_path: Path):
     `coordinator/bin/machine-local` yet was reported missing before this
     fix restored disk-existence visibility independent of the
     forwarder-installability question."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
-    _write_claude_klabauter_oracle(agent_bin, "machine-local")
+    _write_agent_klabauter_oracle(agent_bin, "machine-local")
     _write_doe_fence(content_root, "skills", "SKILL.md", "Run `coordinator/bin/machine-local get repos.foo`.")
 
     result = fr.check_fleet_reachability(agent_bin=agent_bin, content_root=content_root)
@@ -247,8 +247,8 @@ def test_reserved_name_on_disk_is_not_reported_missing(tmp_path: Path):
 
 def test_extra_oracle_dir_oracle_is_not_reported_missing(tmp_path: Path):
     """2026-07-27 scan-side widening: the live set was `coordinator/bin/`-only,
-    so a fleet-cited oracle living in claude-klabauter's `<repo-root>/bin/` or
-    `coordinator/lib/` (e.g. `bin/claude-klabauter-doctor-probe.py`, `coordinator/lib/
+    so a fleet-cited oracle living in agent-klabauter's `<repo-root>/bin/` or
+    `coordinator/lib/` (e.g. `bin/agent-klabauter-doctor-probe.py`, `coordinator/lib/
     resolve-coordinator-clone.py`) was reported missing despite genuinely
     existing on disk. `extra_oracle_dirs` closes that gap without touching
     `agent_bin`'s own resolution — see `check_fleet_reachability`'s own
@@ -257,18 +257,18 @@ def test_extra_oracle_dir_oracle_is_not_reported_missing(tmp_path: Path):
     Spec backlink: commit 411f80ac (scan-side miss this widening follows up
     on) + this dispatch's own fix.
     """
-    agent_bin = tmp_path / "claude-klabauter-bin" / "coordinator" / "bin"
-    repo_root_bin = tmp_path / "claude-klabauter-bin" / "bin"
-    coordinator_lib = tmp_path / "claude-klabauter-bin" / "coordinator" / "lib"
+    agent_bin = tmp_path / "agent-klabauter-bin" / "coordinator" / "bin"
+    repo_root_bin = tmp_path / "agent-klabauter-bin" / "bin"
+    coordinator_lib = tmp_path / "agent-klabauter-bin" / "coordinator" / "lib"
     content_root = tmp_path / "doe"
 
-    _write_claude_klabauter_oracle(repo_root_bin, "claude-klabauter-doctor-probe.py")
-    _write_claude_klabauter_oracle(coordinator_lib, "resolve-coordinator-clone.py")
+    _write_agent_klabauter_oracle(repo_root_bin, "agent-klabauter-doctor-probe.py")
+    _write_agent_klabauter_oracle(coordinator_lib, "resolve-coordinator-clone.py")
     _write_doe_fence(
         content_root,
         "commands",
         "workday-start.md",
-        "Written by claude-klabauter's `coordinator/bin/claude-klabauter-doctor-probe.py`; reached via "
+        "Written by agent-klabauter's `coordinator/bin/agent-klabauter-doctor-probe.py`; reached via "
         "`templates/bin/resolve-coordinator-clone`.",
     )
 
@@ -289,27 +289,27 @@ def test_extra_oracle_dirs_not_auto_populated_when_agent_bin_overridden(tmp_path
     every pre-2026-07-27 fixture in this file relies on that isolation. A
     name only present in a sibling dir the caller did not pass stays
     genuinely missing."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
-    _write_doe_fence(content_root, "skills", "SKILL.md", "Run `coordinator/bin/claude-klabauter-doctor-probe.py` first.")
+    _write_doe_fence(content_root, "skills", "SKILL.md", "Run `coordinator/bin/agent-klabauter-doctor-probe.py` first.")
 
     result = fr.check_fleet_reachability(agent_bin=agent_bin, content_root=content_root)
 
     assert result.ok is False
-    assert result.missing == ["claude-klabauter-doctor-probe"]
+    assert result.missing == ["agent-klabauter-doctor-probe"]
 
 
 def test_bare_citation_with_no_qualifier_is_not_demand(tmp_path: Path):
     """2026-07-27 fix (commit b1bc5789's own follow-up): a BARE `bin/<name>`
     citation -- no `coordinator/`, `templates/`, or settings-home-forwarder
-    -seam prefix -- is no longer treated as a demand on claude-klabauter's oracle
+    -seam prefix -- is no longer treated as a demand on agent-klabauter's oracle
     surface. This is the real DoE-tree shape of `check-fixture-sync`
     (`workday-start.md`'s "Repos ... ship a `bin/check-fixture-sync.sh`" --
-    a per-consumer-repo convention, never a claude-klabauter oracle): the oracle has
+    a per-consumer-repo convention, never a agent-klabauter oracle): the oracle has
     NO on-disk entry anywhere, yet the gate must NOT fail, because the
     citation was never namespace-qualified."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
     _write_doe_fence(
@@ -330,15 +330,15 @@ def test_qualified_citation_of_a_truly_absent_oracle_still_fails(tmp_path: Path)
     """Negative-spec companion to the test above -- proves the
     namespace-qualification narrowing did not turn the gate into a no-op.
     A genuinely NAMESPACE-QUALIFIED citation of an oracle with no live
-    claude-klabauter entry anywhere and no ledger explanation still fails loud."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent-klabauter entry anywhere and no ledger explanation still fails loud."""
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
     _write_doe_fence(
         content_root,
         "commands",
         "install.md",
-        "Per DR-047, claude-klabauter owns `coordinator/bin/shell-init-guard.py`, already ported.",
+        "Per DR-047, agent-klabauter owns `coordinator/bin/shell-init-guard.py`, already ported.",
     )
 
     result = fr.check_fleet_reachability(agent_bin=agent_bin, content_root=content_root)
@@ -357,7 +357,7 @@ def test_retired_artifact_backlink_bare_citation_is_not_demand(tmp_path: Path):
     namespace qualifier), so the namespace-qualification filter alone --
     without any prose interpretation of "no longer exists" / "formerly" --
     already excludes them from demand."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
     _write_doe_fence(
@@ -373,7 +373,7 @@ def test_retired_artifact_backlink_bare_citation_is_not_demand(tmp_path: Path):
         "handoff-archival.md",
         "the guarded native call, formerly `bin/coordinator-handoff-archive.sh "
         "<predecessor> --exclude <successor>`, runs only on an install whose "
-        "claude-klabauter seam is absent.",
+        "agent-klabauter seam is absent.",
     )
 
     result = fr.check_fleet_reachability(agent_bin=agent_bin, content_root=content_root)
@@ -391,7 +391,7 @@ def test_excluded_file_class_citations_are_not_demand(tmp_path: Path):
     DoE-tree instance this closes
     (`coordinator/hooks/tests/block-destructive-rm.security-review.md`, a
     code-review artifact, not a hook DoE ever tells an agent to invoke)."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
     _write_doe_fence(
@@ -419,7 +419,7 @@ def test_review_named_skill_file_is_not_excluded(tmp_path: Path):
     live skill/command entrypoints named exactly that shape
     (`commands/parallel-code-review.md`, `commands/enrich-and-review.md`).
     A citation inside one of those must still register as demand."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
     _write_doe_fence(
@@ -439,13 +439,13 @@ def test_shebang_and_system_path_citations_are_not_demand(tmp_path: Path):
     """2026-07-27 regex-precision defect: `#!/bin/bash`, `#!/usr/bin/env
     python3`, and a bare `/bin/sh` prose mention all match `\\bbin/<name>`
     structurally identically to a genuine `coordinator/bin/<name>` fence
-    citation -- but none of them cite a claude-klabauter oracle. Real DoE hits:
+    citation -- but none of them cite a agent-klabauter oracle. Real DoE hits:
     install.md's bash-version-probe prose ("`#!/usr/bin/env bash`",
     "`/bin/bash`") and hook test fixtures' "#!/bin/sh" shebang literals."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
-    _write_claude_klabauter_oracle(agent_bin, "unrelated.py")
+    _write_agent_klabauter_oracle(agent_bin, "unrelated.py")
     _write_doe_fence(
         content_root,
         "commands",
@@ -464,13 +464,13 @@ def test_home_dir_bin_citations_are_not_demand(tmp_path: Path):
     """2026-07-27 finding: `$HOME/bin/scc` and `~/bin/scc` cite a
     THIRD-PARTY tool installed into the user's generic PATH bin directory
     (real DoE hit: install.md/workday-start.md's `scc`/`shellcheck` PATH
-    probe), not a claude-klabauter `coordinator/bin/` oracle -- structurally
+    probe), not a agent-klabauter `coordinator/bin/` oracle -- structurally
     indistinguishable from a real citation without recognizing the
     canonical `$HOME`/`~` home-directory markers."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
-    _write_claude_klabauter_oracle(agent_bin, "unrelated.py")
+    _write_agent_klabauter_oracle(agent_bin, "unrelated.py")
     _write_doe_fence(
         content_root,
         "commands",
@@ -499,10 +499,10 @@ def test_glob_wildcard_family_reference_is_not_demand(tmp_path: Path):
     subject); it would have passed identically with that filter deleted.
     Namespace-qualified so the glob-truncation filter is the thing actually
     proven here."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
-    _write_claude_klabauter_oracle(agent_bin, "unrelated.py")
+    _write_agent_klabauter_oracle(agent_bin, "unrelated.py")
     _write_doe_fence(
         content_root,
         "commands",
@@ -523,10 +523,10 @@ def test_non_markdown_file_is_not_swept(tmp_path: Path):
     test_nudge_em_code_dispatch.py's own regression-guard docstring) is
     DoE-internal test scaffolding, never a fenced Markdown demand -- the
     sweep must not treat arbitrary Python source as a citation surface."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
 
-    _write_claude_klabauter_oracle(agent_bin, "unrelated.py")
+    _write_agent_klabauter_oracle(agent_bin, "unrelated.py")
     doe_hooks = content_root / "coordinator" / "hooks"
     doe_hooks.mkdir(parents=True)
     (doe_hooks / "test_something.py").write_text(
@@ -540,15 +540,15 @@ def test_non_markdown_file_is_not_swept(tmp_path: Path):
 
 
 def test_ledger_retired_entry_explains_a_missing_name(tmp_path: Path):
-    """2026-07-27: a name with no live claude-klabauter oracle but a `"retired"`
+    """2026-07-27: a name with no live agent-klabauter oracle but a `"retired"`
     relocation-ledger entry is deliberately gone, not a fleet-reachability
     failure -- the natural join this gate's dispatch brief named as the
     likely right fix for a DoE-side stale citation of a retired artifact."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
     ledger_path = tmp_path / "relocation-ledger.json"
 
-    _write_claude_klabauter_oracle(agent_bin, "unrelated.py")
+    _write_agent_klabauter_oracle(agent_bin, "unrelated.py")
     _write_doe_fence(content_root, "commands", "install.md", "Reached via `coordinator/bin/resolve-coordinator-clone`.")
     ledger_path.write_text(
         json.dumps(
@@ -556,9 +556,9 @@ def test_ledger_retired_entry_explains_a_missing_name(tmp_path: Path):
                 "entries": [
                     {
                         "disposition": "retired",
-                        "old_repo": "claude_klabauter",
+                        "old_repo": "agent_klabauter",
                         "old_path": "bin/resolve-coordinator-clone.sh",
-                        "reason": "dissolved into the resolve-claude-klabauter-bin contract",
+                        "reason": "dissolved into the resolve-agent-klabauter-bin contract",
                         "retired_at": "2026-07-22",
                     }
                 ]
@@ -578,11 +578,11 @@ def test_ledger_moved_entry_explains_a_missing_name(tmp_path: Path):
     likewise not a fleet-reachability failure -- see module docstring's
     residual-blind-spots note on what this gate does and does not verify
     about a `"moved"` entry's destination."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
     ledger_path = tmp_path / "relocation-ledger.json"
 
-    _write_claude_klabauter_oracle(agent_bin, "unrelated.py")
+    _write_agent_klabauter_oracle(agent_bin, "unrelated.py")
     _write_doe_fence(content_root, "commands", "install.md", "Reached via `coordinator/bin/old-name.sh`.")
     ledger_path.write_text(
         json.dumps(
@@ -592,7 +592,7 @@ def test_ledger_moved_entry_explains_a_missing_name(tmp_path: Path):
                         "disposition": "moved",
                         "old_repo": "coordinator-claude (coordinator-content-repo)",
                         "old_path": "bin/old-name.sh",
-                        "new_repo": "claude_klabauter",
+                        "new_repo": "agent_klabauter",
                         "new_path": "coordinator/bin/new-name.py",
                         "new_runtime": "python3.11+",
                         "forwarder": "none",
@@ -616,7 +616,7 @@ def test_ledger_silent_on_name_reports_genuine_missing(tmp_path: Path):
     """A name with no live oracle AND no ledger entry at all is a genuine
     unmet fleet demand -- the ledger must not manufacture coverage it
     was never given; this stays FAIL, exactly the pre-ledger contract."""
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     content_root = tmp_path / "doe"
     ledger_path = tmp_path / "relocation-ledger.json"
 
@@ -629,17 +629,17 @@ def test_ledger_silent_on_name_reports_genuine_missing(tmp_path: Path):
     assert result.missing == ["genuinely-gone-tool"]
 
 
-def test_skip_when_claude_klabauter_root_unresolvable(tmp_path: Path, monkeypatch):
-    """Claude-Klabauter-root resolution now lives in `plugin_health.oracle_surface`
+def test_skip_when_agent_klabauter_root_unresolvable(tmp_path: Path, monkeypatch):
+    """Agent-Klabauter-root resolution now lives in `plugin_health.oracle_surface`
     (see that module's own docstring — this is the single definition
     `bin_inventory_gate.py` also consumes), so the unresolvable-root case is
     patched at ITS `coordinator_engine_root` import, not on `fr` directly.
-    C14 renamed `coordinator_claude_klabauter_root` to `coordinator_engine_root`."""
+    C14 renamed `coordinator_agent_klabauter_root` to `coordinator_engine_root`."""
     content_root = tmp_path / "doe"
     content_root.mkdir()
 
     def _raise():
-        raise RuntimeError("no claude-klabauter root")
+        raise RuntimeError("no agent-klabauter root")
 
     import coordinator_core.plugin_health.oracle_surface as oracle_surface
 
@@ -672,7 +672,7 @@ def test_oracle_surface_prefers_registered_authoring_tree_over_published_mirror(
 
 
 def test_doe_template_forwarder_is_self_supplied_not_a_demand(tmp_path: Path):
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     agent_bin.mkdir()
     content_root = tmp_path / "doe"
     _write_doe_fence(
@@ -692,7 +692,7 @@ def test_doe_template_forwarder_is_self_supplied_not_a_demand(tmp_path: Path):
 
 
 def test_skip_when_content_root_unresolvable(tmp_path: Path, monkeypatch):
-    agent_bin = tmp_path / "claude-klabauter-bin"
+    agent_bin = tmp_path / "agent-klabauter-bin"
     agent_bin.mkdir()
 
     monkeypatch.setattr(fr, "read_content_root", lambda: "")
@@ -793,21 +793,21 @@ def _raw_bin_token_count(content_root: Path) -> int:
 # a per-consumer-repo convention (`workday-start.md`'s "Repos ... ship a
 # `bin/check-fixture-sync.sh`"), and ensure-coordinator-venv / coordinator-handoff-archive
 # are both bare, backtick-fenced "no longer exists" / "formerly" backlinks to already-
-# retired claude-klabauter artifacts. All three share one structural property that closes them
+# retired agent-klabauter artifacts. All three share one structural property that closes them
 # without interpreting any of that prose: none is ever cited in a NAMESPACE-QUALIFIED
 # form (`coordinator/bin/<name>`, `templates/bin/<name>`, or the settings-home-forwarder
 # -seam expansion) anywhere in DoE's swept surface -- see
 # `_is_namespace_qualified_citation`'s own docstring in fleet_reachability.py for the fix
 # and its accepted coverage trade (a real oracle cited ONLY in bare form is now invisible
-# to this gate; `claude-klabauter-doctor-probe` is the one live instance of that residual today).
+# to this gate; `agent-klabauter-doctor-probe` is the one live instance of that residual today).
 # Real-tree run at this pass: `python3 -m coordinator_core.plugin_health.fleet_reachability`
-# reports `[ok] fleet-reachability: 140 fleet-cited oracle(s) all have a surviving claude-klabauter
+# reports `[ok] fleet-reachability: 140 fleet-cited oracle(s) all have a surviving agent-klabauter
 # coordinator/bin/ entry`. See the run-report sidecar for the full per-name citing-line
 # breakdown this diagnosis is based on.
 @pytest.mark.real_home
 def test_live_tree_reachability_ok_on_this_machine_when_registered():
     """The ONLY test in this file that
-    asserts `result.ok` against REAL (unmocked) claude-klabauter + coordinator-content-repo disk
+    asserts `result.ok` against REAL (unmocked) agent-klabauter + coordinator-content-repo disk
     state, closing the gap where every content-asserting test above uses
     synthetic tmp_path fixtures and the pre-existing
     test_ci_no_silent_skip_on_this_machine_when_registered deliberately

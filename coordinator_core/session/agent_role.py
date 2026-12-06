@@ -190,6 +190,59 @@ def observed_grok_launch(argv):
     return {"native_main": role == "em", "exec_worker": False, "native_role": role}
 
 
+_VIBE_HEADLESS_FLAGS = frozenset({"-p", "--prompt", "--prompt-file"})
+_VIBE_NON_INTERACTIVE_SUBCOMMANDS = frozenset({"mcp", "config", "help", "exec"})
+_MUSE_NON_INTERACTIVE_SUBCOMMANDS = frozenset({"config", "export", "trace", "model-profile", "skills", "voice",
+    "plugins", "sandbox", "schema", "serve", "mxp", "acp", "session-message", "sessions", "mcp", "auth", "login",
+    "logout", "usage", "init", "help"})
+
+
+def _interactive_audience(argv, headless, subcommands):
+    """'em' for an interactive launch; any headless flag or utility subcommand before `--` is 'unknown', `exec` 'worker'."""
+    if not isinstance(argv, (list, tuple)) or not argv or not all(isinstance(arg, str) for arg in argv):
+        return "unknown"
+    args = list(argv[1:argv.index("--")] if "--" in argv else argv[1:])
+    if any(a.partition("=")[0] in headless or a in ("-h", "--help", "-v", "-V", "--version") for a in args):
+        return "unknown"
+    if any(a in subcommands for a in args):
+        return "unknown"
+    return "worker" if "exec" in args else "em"
+
+
+def observed_vibe_audience(argv):
+    return _interactive_audience(argv, _VIBE_HEADLESS_FLAGS, _VIBE_NON_INTERACTIVE_SUBCOMMANDS)
+
+
+def observed_vibe_launch(argv):
+    role = observed_vibe_audience(argv)
+    return {"native_main": role == "em", "exec_worker": role == "worker", "native_role": role}
+
+
+_MUSE_HEADLESS_FLAGS = frozenset({"-p", "--print", "--prompt"})
+
+
+def observed_muse_audience(argv) -> str:
+    """Classify observed Muse argv: interactive is 'em'; -p/--print, utility subcommands 'unknown', `exec` 'worker'.
+
+    The shim's `--contributor-mode <value>` pair is dropped first so its value is never read as a subcommand."""
+    if not isinstance(argv, (list, tuple)) or not argv or not all(isinstance(arg, str) for arg in argv):
+        return "unknown"
+    args, skip = [argv[0]], False
+    for arg in argv[1:]:
+        if skip:
+            skip = False
+        elif arg == "--contributor-mode":
+            skip = True
+        elif not arg.startswith("--contributor-mode="):
+            args.append(arg)
+    return _interactive_audience(args, _MUSE_HEADLESS_FLAGS, _MUSE_NON_INTERACTIVE_SUBCOMMANDS)
+
+
+def observed_muse_launch(argv) -> dict:
+    role = observed_muse_audience(argv)
+    return {"native_main": role == "em", "exec_worker": role == "worker", "native_role": role}
+
+
 def native_launch():
     """Observed native ancestry only; never infer a role from a PID alone."""
     try:
@@ -226,7 +279,7 @@ def role_for_caller(caller_env, session_id) -> str:
 
 
 def _harness_em_or_unknown(env, session_id) -> str:
-    """Claude-harness rung: `em` only for a live top-level harness session with no engine contract.
+    """Return `em` for a live top-level Claude or Mistral harness session with no engine contract.
 
     A subagent shares its parent's session id, so the registry cannot tell them
     apart; only the worker marker (stamped by the Bash hook) does, and it is
@@ -239,7 +292,7 @@ def _harness_em_or_unknown(env, session_id) -> str:
     try:
         from coordinator_core.session import core, harness_registry
         record = harness_registry.lookup(session_id)
-        if record is None or getattr(record, "provider", "claude") != "claude":
+        if record is None or getattr(record, "provider", "claude") not in ("claude", "mistral"):
             return "unknown"
         return "em" if core.stable_pid_alive(record.pid, stored_start_epoch=repr(record.start_epoch)) else "unknown"
     except (ImportError, AttributeError, OSError, ValueError, TypeError):

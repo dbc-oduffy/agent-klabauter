@@ -1,6 +1,6 @@
 """Bounded machine-local reads: run_bounded, dump, get, store.
 
-Every `_machine_local.py` spawn a claude-klabauter-owned caller makes goes through here: a hard kill
+Every `_machine_local.py` spawn a agent-klabauter-owned caller makes goes through here: a hard kill
 ceiling that reaps the child and never retries, an in-process read where the impl is a `.py`,
 a per-process mtime-keyed cache, and a box-wide single-flight on dump so concurrent callers
 consume one in-flight dump instead of starting another.

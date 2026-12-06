@@ -163,6 +163,10 @@ def live_agy(monkeypatch):
         @staticmethod
         def agy_session_state(conv, rec):
             return "alive"
+
+        @staticmethod
+        def agy_pending_owner_state(rec):
+            return None
     monkeypatch.setattr(router, "leg_record_live", lambda rec: True)
     monkeypatch.setattr(router, "lock_held", lambda path: True)
     monkeypatch.setattr(router, "_liveness", lambda: Liveness)
@@ -202,6 +206,32 @@ def test_a_config_home_cwd_never_names_a_face_agy_config(user, tmp_path, live_ag
     name = agy_names(found)[0]
     assert "config" not in name and name == router.readable_peer_name("agy", CONV)
     assert "cwd" not in found[name]
+
+
+@pytest.mark.parametrize("face_cwd", ["repo", None])
+def test_a_router_started_leg_reproduces_the_face_name_whatever_dir_the_launcher_runs_in(user, tmp_path, monkeypatch, face_cwd):
+    repo = user / "projrepo"
+    (repo / ".git").mkdir(parents=True)
+    launcher_dir = user / "otherrepo"
+    (launcher_dir / ".git").mkdir(parents=True)
+    monkeypatch.chdir(launcher_dir)
+    monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
+    cwd = str(repo) if face_cwd else None
+    face = router.readable_peer_name("agy", CONV, cwd)
+    launch = load("unimatrix-agy-hook-launch")
+
+    class Roster:
+        pid_alive = staticmethod(lambda pid: False)
+        local_endpoint = staticmethod(lambda name: str(tmp_path / name))
+        console_python = staticmethod(lambda: sys.executable)
+        proc_start = staticmethod(lambda pid: None)
+
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda *a, **k: type("P", (), {"pid": 4242, "poll": lambda self: None})())
+    launch.start({"conversationId": CONV, "cwd": cwd, "name": face, "pending": True, "routerStarted": True},
+                 Roster(), legs(tmp_path))
+    rec = json.loads((legs(tmp_path) / f"{CONV}.json").read_text())
+    assert rec["name"] == face == router.readable_peer_name("agy", CONV, rec["cwd"])
 
 
 def test_a_config_home_name_matches_the_no_cwd_name_so_no_second_face_appears(user, tmp_path, live_agy):

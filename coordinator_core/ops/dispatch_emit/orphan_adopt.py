@@ -20,6 +20,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
 
 OP_NAME = "dispatch.adopt_orphaned_run"
 HALTED_KIND = "orphaned"
+FOREIGN_ADOPTER = "adopter-in-another-repo"
 #: Halt kind of a gate fire that halted to hand over the adopt call; it never supersedes the orphan.
 ORPHAN_PENDING = "orphan_pending"
 
@@ -150,6 +151,23 @@ def _resume_point(repo_root: Path, run_dir: Path) -> tuple[str, str, Optional[st
     return HALTED_KIND, "plan", None
 
 
+def _foreign_adopter_repo(root: Path, session_id: str) -> Optional[str]:
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.repo_root import show_toplevel
+    from coordinator_core.session.liveness import session_verdict
+
+    verdict = session_verdict(session_id, str(root))
+    if not verdict or verdict[:2] != (True, "harness-registry-elsewhere"):
+        return None
+    cwd = verdict[2]
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+        return None
+    repo = show_toplevel(cwd)
+    if repo and resolve_git_common_dir(repo).resolve() != resolve_git_common_dir(root).resolve():
+        return repo
+    return None
+
+
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "dispatch.adopt_orphaned_run": adopt a dead session's run under the caller.
@@ -184,6 +202,9 @@ def adopt_orphaned_run(root: Path, run_id: str, session_id: str, *, dry_run: boo
     from coordinator_core.ops.dispatch_emit.ask_contract import adopt_run_stage_at
     from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
 
+    adopter_repo = _foreign_adopter_repo(root, session_id)
+    if adopter_repo is not None:
+        return {"ok": False, "run_id": run_id, "reason": FOREIGN_ADOPTER, "adopter_repo": adopter_repo}
     verdict = orphan_verdict(root, run_id, session_id)
     if not verdict["orphaned"]:
         out = {"ok": False, "run_id": run_id, "reason": verdict["reason"]}

@@ -63,6 +63,14 @@ def test_own_line_renders_model_effort_and_gauge(tmp_path):
     assert "Opus 5" in line and "high" in line and "%" in line
 
 
+def test_a_long_id_like_label_is_printed_whole(tmp_path):
+    folder = "wf-0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d"
+    payload = json.loads(_payload("sl-whole-id"))
+    payload["workspace"] = {"project_dir": f"/work/{folder}"}
+    result = _run(json.dumps(payload).encode("utf-8"), tmp_path)
+    assert folder in result.stdout.decode("utf-8")
+
+
 def test_sidecar_lands_under_the_settings_home(tmp_path):
     _run(_payload("sl-sidecar"), tmp_path)
     record = json.loads((tmp_path / "state" / "context-window" / "sl-sidecar.json").read_text())
@@ -117,7 +125,7 @@ def test_cost_segment_is_last_and_equals_the_fixture_total(tmp_path):
 
 def test_cost_segment_absent_without_transcript_path(tmp_path):
     line = _run(_payload(), tmp_path).stdout.decode("utf-8").strip()
-    assert "~$" not in line and line.endswith("%")
+    assert "~$" not in line and line.endswith("% · unknown")
 
 
 def test_cost_segment_absent_not_zero_when_session_is_unreadable(tmp_path):
@@ -241,3 +249,20 @@ def test_piped_stdout_survives_a_cp1252_default(tmp_path):
     assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
     assert b"UnicodeEncodeError" not in result.stderr
     assert "\u25b1" in result.stdout.decode("utf-8", "strict")
+
+
+def test_gauge_counts_current_usage_tokens_not_a_percentage_of_the_whole_window(tmp_path):
+    payload = json.loads(_payload("sl-gauge"))
+    payload["context_window"] = {
+        "total_input_tokens": 298654, "context_window_size": 1000000, "used_percentage": 75,
+        "current_usage": {"input_tokens": 4, "output_tokens": 364,
+                          "cache_creation_input_tokens": 530, "cache_read_input_tokens": 298120}}
+    line = _run(json.dumps(payload).encode("utf-8"), tmp_path).stdout.decode("utf-8")
+    assert "30%" in line  # 298654 / (1000000 - 13000); the percentage route reads 76%
+
+
+
+def test_an_unknown_host_argument_prints_an_unknown_line_not_the_claude_path(capsys):
+    mod = _load_statusline()
+    assert mod.main(["grk"]) == 0
+    assert capsys.readouterr().out.strip() == mod.canonical_line(None, None, None, None, None)

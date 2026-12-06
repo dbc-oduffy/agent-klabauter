@@ -52,7 +52,7 @@ def _scaffold_spinoff(title: str) -> str:
     with mock.patch.object(
         _cli, "_resolve_session_id", return_value=_A_UUID
     ), mock.patch.object(
-        _cli, "_resolve_session_display_name", return_value="claude-klabauter-51"
+        _cli, "_resolve_session_display_name", return_value="agent-klabauter-51"
     ), mock.patch.object(
         _cli, "_resolve_spinoff_origin",
         return_value=_cli.SpinoffOrigin(None, None, None),

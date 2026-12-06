@@ -53,6 +53,10 @@ __all__ = [
     "IndexV4Unsupported",
     "parse_index_stat",
     "parse_index_identity",
+    "scoped_index_identity",
+    "locate_identities",
+    "locate_entries",
+    "locate_selective",
     "scoped_status",
 ]
 
@@ -118,6 +122,7 @@ def parse_index_identity(
     prefixes: Optional[Collection[str]] = None,
     with_flags: bool = False,
     unmerged_out: Optional[set] = None,
+    _uncached: bool = False,
 ) -> Dict[str, Union[IndexIdentity, IndexFlaggedIdentity]]:
     """ONE walk of `.git/index` yielding the UNION of what the two
     clean/modified axes need per path -- `(mode, sha, size, mtime,
@@ -188,9 +193,23 @@ def parse_index_identity(
     each returned unmerged name is added to the set and left out of the
     result.
     """
-    gitdir = resolve_git_dir(repo)
-    index_path = gitdir / "index"
+    if not _uncached:
+        index_path = resolve_git_dir(repo) / "index"
+        scoped = _scoped_identity(repo, index_path, wanted, prefixes, with_flags, unmerged_out)
+        if scoped is not None:
+            return scoped
+    return _walk_identity(repo, wanted, prefixes, with_flags, unmerged_out)
 
+
+def _walk_identity(
+    repo: Union[str, Path],
+    wanted: Optional[Collection[str]],
+    prefixes: Optional[Collection[str]],
+    with_flags: bool,
+    unmerged_out: Optional[set],
+) -> Dict[str, Union[IndexIdentity, IndexFlaggedIdentity]]:
+    """The uncached walk behind `parse_index_identity`, same filters and refusals."""
+    index_path = resolve_git_dir(repo) / "index"
     raw = _read_index_bytes_with_retry(index_path)
     if raw is None:
         return {}
@@ -203,6 +222,133 @@ def parse_index_identity(
         with_flags=with_flags,
         unmerged_out=unmerged_out,
     )
+
+
+def scoped_index_identity(
+    repo: Union[str, Path],
+    wanted: Optional[Collection[str]] = None,
+    *,
+    prefixes: Optional[Collection[str]] = None,
+    with_flags: bool = False,
+    unmerged_out: Optional[set] = None,
+) -> Dict[str, Union[IndexIdentity, IndexFlaggedIdentity]]:
+    """`parse_index_identity(repo, wanted, ...)` answered from the open `index_read_cache_scope()`'s
+    memoised walk, so a hit never enters `parse_index_identity`; outside a scope it is one uncached
+    `parse_index_identity` call. Same result, refusals and `unmerged_out` contract."""
+    index_path = resolve_git_dir(repo) / "index"
+    scoped = _scoped_identity(repo, index_path, wanted, prefixes, with_flags, unmerged_out, via_public=True)
+    if scoped is not None:
+        return scoped
+    return parse_index_identity(
+        repo, wanted, prefixes=prefixes, with_flags=with_flags, unmerged_out=unmerged_out, _uncached=True
+    )
+
+
+def _scoped_identity(
+    repo: Union[str, Path],
+    index_path: Path,
+    wanted: Optional[Collection[str]],
+    prefixes: Optional[Collection[str]],
+    with_flags: bool,
+    unmerged_out: Optional[set],
+    via_public: bool = False,
+) -> Optional[Dict[str, Union[IndexIdentity, IndexFlaggedIdentity]]]:
+    """Inside an `index_read_cache_scope()`,`parse_index_identity`'s answer filtered from ONE full
+    flagged walk per index stat identity (the walk, with its unmerged names, is memoised under
+    kind `walk`); `None` when no scope is open or the index is absent or unstat-able, so the caller
+    parses as it always did. Trap: the filtered answer comes from a whole-file walk, so a
+    truncation past where an early-exiting `wanted` call would have stopped now raises."""
+    from coordinator_core.git import git_state
+
+    if git_state._INDEX_CALL_CACHE.get() is None:
+        return None
+    key = git_state.index_scope_stat_key(index_path)
+    if key is None:
+        return None
+    walk = git_state.index_scope_get("walk", index_path, key)
+    if walk is None:
+        unmerged: set = set()
+        if via_public:
+            entries = parse_index_identity(repo, with_flags=True, unmerged_out=unmerged, _uncached=True)
+        else:
+            entries = _walk_identity(repo, None, None, True, unmerged)
+        walk = (entries, frozenset(unmerged))
+        git_state.index_scope_put("walk", index_path, key, walk)
+    return _select_identities(walk, index_path, wanted, prefixes, with_flags, unmerged_out)
+
+
+_SELECTIVE_MAX_NAMES = 256
+
+
+def locate_selective(
+    repo: Union[str, Path],
+    wanted: Optional[Collection[str]] = None,
+    prefixes: Optional[Collection[str]] = None,
+    *,
+    with_flags: bool = False,
+    unmerged_out: Optional[set] = None,
+) -> Optional[Dict[str, Union[IndexIdentity, IndexFlaggedIdentity]]]:
+    """`locate_entries` when the request names at most `_SELECTIVE_MAX_NAMES` paths and prefixes in all,
+    else `None` (the caller walks). Reads the index fresh on every call; nothing is cached."""
+    if wanted is None and prefixes is None:
+        return None
+    if len(wanted or ()) + len(prefixes or ()) > _SELECTIVE_MAX_NAMES:
+        return None
+    return locate_entries(repo, wanted, prefixes, with_flags=with_flags, unmerged_out=unmerged_out)
+
+
+def _select_identities(
+    walk: tuple,
+    index_path: Path,
+    wanted: Optional[Collection[str]],
+    prefixes: Optional[Collection[str]],
+    with_flags: bool,
+    unmerged_out: Optional[set],
+) -> Dict[str, Union[IndexIdentity, IndexFlaggedIdentity]]:
+    """What `_parse_index_bytes` returns for these filters, taken from the full ``walk``
+    `(entries, unmerged names)`: the same `wanted`/`prefixes` union, the same unmerged refusal or
+    collection into ``unmerged_out``."""
+    entries, unmerged = walk
+    wanted_set = set(wanted) if wanted is not None else None
+    if wanted_set is not None and not wanted_set and not prefixes:
+        return {}
+    if prefixes is None:
+        if wanted_set is None:
+            names = list(entries)
+            hit_unmerged = sorted(unmerged)
+        else:
+            names = [n for n in wanted_set if n in entries]
+            hit_unmerged = sorted(n for n in wanted_set if n in unmerged)
+    else:
+        trimmed = [p.rstrip("/") for p in prefixes]
+        if not trimmed and not wanted_set:
+            return {}
+        if "" in trimmed:
+            names = list(entries)
+            hit_unmerged = sorted(unmerged)
+        else:
+            exact = set(trimmed)
+            under = tuple(p + "/" for p in trimmed)
+
+            def chosen(n: str) -> bool:
+                return n in exact or n.startswith(under) or (wanted_set is not None and n in wanted_set)
+
+            names = [n for n in entries if chosen(n)]
+            hit_unmerged = sorted(n for n in unmerged if chosen(n))
+    if hit_unmerged:
+        if unmerged_out is None:
+            raise IndexParseError(
+                f"{index_path}: entry {hit_unmerged[0].encode('utf-8', 'surrogateescape')!r} is unmerged; "
+                "a conflicted path must never read as staged"
+            )
+        unmerged_out.update(hit_unmerged)
+    if with_flags:
+        return {n: entries[n] for n in names}
+    return {
+        n: IndexIdentity(e.mode, e.sha, e.size, e.mtime, e.mtime_nsec)
+        for n in names
+        for e in (entries[n],)
+    }
 
 
 def _read_index_bytes_with_retry(index_path: Path) -> Optional[bytes]:
@@ -223,15 +369,8 @@ def _read_index_bytes_with_retry(index_path: Path) -> Optional[bytes]:
         raise IndexParseError(f"could not read {index_path}: {exc}") from exc
 
 
-def _parse_index_bytes(
-    raw: bytes,
-    *,
-    index_path: Path,
-    wanted: Optional[Collection[str]] = None,
-    prefixes: Optional[Collection[str]] = None,
-    with_flags: bool = False,
-    unmerged_out: Optional[set] = None,
-) -> Dict[str, Union[IndexIdentity, IndexFlaggedIdentity]]:
+def _check_header(raw: bytes, index_path: Path) -> tuple:
+    """``(version, entry_count)`` of a supported index header; raises `IndexParseError` otherwise."""
     if len(raw) < 12:
         raise IndexParseError(f"{index_path}: truncated header ({len(raw)} bytes)")
 
@@ -252,6 +391,147 @@ def _parse_index_bytes(
             f"{index_path}: unsupported index version {version} "
             f"(supported: {_SUPPORTED_VERSIONS})"
         )
+    return version, entry_count
+
+
+def locate_identities(repo: Union[str, Path], paths: Collection[str]) -> Dict[str, IndexIdentity]:
+    """`IndexIdentity` of each of ``paths`` that the index tracks, found by a byte search of the raw
+    index per path (cost O(len(paths) x index bytes) in C, no per-entry Python walk), so a handful
+    of lookups on a 200k-entry index does not pay the full parse. Same refusals as
+    `parse_index_identity`: `IndexParseError` for a bad header or an unmerged match, `{}` for an
+    absent index; a v4 index (names are prefix-compressed, so not searchable) is parsed instead.
+    Trap: the search is not a structural walk, so a truncation elsewhere in the file goes unseen."""
+    found = locate_entries(repo, paths)
+    if found is None:
+        return _walk_identity(repo, paths, None, False, None)
+    return found
+
+
+#: Raw needle hits `locate_entries` examines before it answers `None` and leaves the request to a full walk.
+_LOCATE_MAX_HITS = 20_000
+_LOCATE_MODES = frozenset({0o100000, 0o120000, 0o160000})
+
+
+def locate_entries(
+    repo: Union[str, Path],
+    wanted: Optional[Collection[str]] = None,
+    prefixes: Optional[Collection[str]] = None,
+    *,
+    with_flags: bool = False,
+    unmerged_out: Optional[set] = None,
+) -> Optional[Dict[str, Union[IndexIdentity, IndexFlaggedIdentity]]]:
+    """The entries `parse_index_identity(repo, wanted, prefixes=..., with_flags=..., unmerged_out=...)`
+    returns, found by byte search of the raw index instead of a walk of every entry; `None` when the
+    request is not one a search answers (a v4 index, the root prefix, or more than `_LOCATE_MAX_HITS`
+    raw hits), so the caller walks. A hit counts only at an entry boundary: 8-byte aligned from the
+    header, name-length flags equal to the NUL-terminated name's length, a regular/link/gitlink mode,
+    and a NUL before the entry. Same refusals and `unmerged_out` contract as the walk. Trap: not a
+    structural walk, so a truncation elsewhere in the file goes unseen."""
+    index_path = resolve_git_dir(repo) / "index"
+    needles: list = []
+    exact_names: set = set()
+    under: tuple = ()
+    for path in wanted or ():
+        name = path.encode("utf-8", "surrogateescape")
+        exact_names.add(name)
+        needles.append(name + b"\x00")
+    if prefixes is not None:
+        trimmed = {p.encode("utf-8", "surrogateescape").rstrip(b"/") for p in prefixes}
+        if b"" in trimmed:
+            return None
+        ordered = sorted(trimmed)
+        kept: list = []
+        for p in ordered:
+            if not any(p.startswith(k + b"/") for k in kept):
+                kept.append(p)
+        for p in kept:
+            exact_names.add(p)
+            needles.append(p)
+        under = tuple(p + b"/" for p in trimmed)
+    if not needles:
+        return {}
+    raw = _read_index_bytes_with_retry(index_path)
+    if raw is None:
+        return {}
+    version, _ = _check_header(raw, index_path)
+    if version >= 4:
+        return None
+    out: Dict[str, Union[IndexIdentity, IndexFlaggedIdentity]] = {}
+    hits = 0
+    for needle in needles:
+        pos = raw.find(needle, 12)
+        while pos != -1:
+            hits += 1
+            if hits > _LOCATE_MAX_HITS:
+                return None
+            entry = _entry_at(raw, pos, version)
+            if entry is not None:
+                name, start, xlen, flags = entry
+                if name in exact_names or (under and name.startswith(under)):
+                    path = name.decode("utf-8", "surrogateescape")
+                    if path not in out and (unmerged_out is None or path not in unmerged_out):
+                        if (flags >> 12) & 0x3:
+                            if unmerged_out is None:
+                                raise IndexParseError(
+                                    f"{index_path}: entry {name!r} is unmerged (stage {(flags >> 12) & 0x3}); "
+                                    "a conflicted path must never read as staged"
+                                )
+                            unmerged_out.add(path)
+                        else:
+                            out[path] = _identity_at(raw, start, xlen, flags, with_flags)
+            pos = raw.find(needle, pos + 1)
+    return out
+
+
+def _entry_at(raw: bytes, pos: int, version: int) -> Optional[tuple]:
+    """``(name, entry start, extended-flags length, flags)`` when ``pos`` is where an index entry's
+    name begins, else `None`."""
+    nul = raw.find(b"\x00", pos)
+    if nul == -1:
+        return None
+    name = raw[pos:nul]
+    for xlen in (0, 2):
+        start = pos - _ENTRY_FIXED_LEN - xlen
+        if start < 12 or (start - 12) % 8 or (start > 12 and raw[start - 1] != 0):
+            continue
+        flags = struct.unpack(">H", raw[start + 60 : start + 62])[0]
+        if bool(flags & 0x4000) != bool(xlen) or (xlen and version < 3):
+            continue
+        if (flags & 0x0FFF) != min(len(name), 0x0FFF):
+            continue
+        if struct.unpack(">I", raw[start + 24 : start + 28])[0] & 0o170000 not in _LOCATE_MODES:
+            continue
+        return name, start, xlen, flags
+    return None
+
+
+def _identity_at(
+    raw: bytes, start: int, xlen: int, flags: int, with_flags: bool
+) -> Union[IndexIdentity, IndexFlaggedIdentity]:
+    mtime_sec, mtime_nsec = struct.unpack(">II", raw[start + 8 : start + 16])
+    mode = struct.unpack(">I", raw[start + 24 : start + 28])[0]
+    size = struct.unpack(">I", raw[start + 36 : start + 40])[0]
+    sha = raw[start + 40 : start + 60].hex()
+    if not with_flags:
+        return IndexIdentity(mode=mode, sha=sha, size=size, mtime=mtime_sec, mtime_nsec=mtime_nsec)
+    xflags = struct.unpack(">H", raw[start + 62 : start + 64])[0] if xlen else 0
+    return IndexFlaggedIdentity(
+        mode=mode, sha=sha, size=size, mtime=mtime_sec, mtime_nsec=mtime_nsec,
+        assume_valid=bool(flags & 0x8000), skip_worktree=bool(xflags & 0x4000),
+        intent_to_add=bool(xflags & 0x2000),
+    )
+
+
+def _parse_index_bytes(
+    raw: bytes,
+    *,
+    index_path: Path,
+    wanted: Optional[Collection[str]] = None,
+    prefixes: Optional[Collection[str]] = None,
+    with_flags: bool = False,
+    unmerged_out: Optional[set] = None,
+) -> Dict[str, Union[IndexIdentity, IndexFlaggedIdentity]]:
+    version, entry_count = _check_header(raw, index_path)
 
     entries: Dict[str, Union[IndexIdentity, IndexFlaggedIdentity]] = {}
     offset = 12

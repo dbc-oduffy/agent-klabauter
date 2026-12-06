@@ -83,7 +83,7 @@ The AMBIGUOUS collision sentinel is UNAFFECTED by this narrowing — it is
 an identity-resolution failure, not a scope call, and stays the
 guard's unconditional fail-closed branch.
 
-Repaired 2026-08-18 (docs/plans/2026-08-18-claude-klabauter-fires-the-workflows-it-
+Repaired 2026-08-18 (docs/plans/2026-08-18-agent-klabauter-fires-the-workflows-it-
 emits.md § C3): the C16 narrowing above made the invented-kind deny leg
 (AC6/C3 of docs/plans/2026-08-10-deny-unenumerated-agent-types-at-
 dispatch.md) structurally unreachable for anything but
@@ -643,7 +643,7 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     is_ambiguous = subagent_type == _AMBIGUOUS_SENTINEL
 
-    # C3 (docs/plans/2026-08-18-claude-klabauter-fires-the-workflows-it-emits.md):
+    # C3 (docs/plans/2026-08-18-agent-klabauter-fires-the-workflows-it-emits.md):
     # PLACEHOLDER_TYPE is a manufactured-absent-field identity, the same
     # "never resolved" event as an empty string (see ``_PLACEHOLDER_TYPE``
     # above) — NOT a resolved, enumerable kind. Folding it into

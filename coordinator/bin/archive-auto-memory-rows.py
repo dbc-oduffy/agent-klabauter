@@ -19,7 +19,7 @@ def main(argv: "list[str] | None" = None) -> int:
     try:
         run_op_main = _import_main()
     except RuntimeError as exc:
-        print(f"archive-auto-memory-rows: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"archive-auto-memory-rows: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 1
     except ImportError as exc:
         print(

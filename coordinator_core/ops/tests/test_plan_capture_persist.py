@@ -2,7 +2,7 @@
 Tests for coordinator_core.ops.plan_capture_persist.
 
 Spec backlink: state/handoffs/2026-08-13-vanilla-plan-mode-capture-safety-net.md
-    § Part 2 -- the claude-klabauter-side seam a plan-persistence hook should call.
+    § Part 2 -- the agent-klabauter-side seam a plan-persistence hook should call.
 """
 from __future__ import annotations
 

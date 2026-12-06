@@ -479,7 +479,7 @@ def test_queue_eligible_set_equals_improvement_queue_schema_enum(harvest_mod) ->
     Failure means a `verification`-shaped half-sync: either the harvest routes
     a value the write target rejects, or the write target accepts a value the
     harvest calls unroutable. Fix by re-vendoring
-    (`python3 bin/claude-klabauter-revendor-schema.py improvement-queue --reason ...`)
+    (`python3 bin/agent-klabauter-revendor-schema.py improvement-queue --reason ...`)
     and mirroring the member into the frozenset — both, not either.
     """
     assert harvest_mod._QUEUE_ELIGIBLE_CHANGE_KINDS == _vendored_enum("improvement-queue")

@@ -181,3 +181,90 @@ def test_completion_never_doubles_a_running_drain(tmp_path, monkeypatch):
     _spool(tmp_path, "late", server.time.time() + 5)
     trigger.maybe_drain(tmp_path, spooled_after_last_drain=True)
     assert len(held) == 1
+
+
+def _continuation_record(root, stamp="20261130T010101Z", **marker):
+    from coordinator_core.bug_blitz import continuation_fire
+    from coordinator_core.bug_blitz.contract import SCRATCH_ROOT
+
+    run_dir = root / SCRATCH_ROOT / stamp
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "continuation.json").write_text(json.dumps({"parent_stamp": stamp}), encoding="utf-8")
+    if marker:
+        (run_dir / continuation_fire.FIRE_MARKER_FILE).write_text(json.dumps(marker), encoding="utf-8")
+
+
+def _idle_trigger(tmp_path, monkeypatch):
+    held: list = []
+    monkeypatch.setattr(server, "_spawn_background", lambda fn, *a: held.append((fn, a)))
+    monkeypatch.setattr(server, "_run_ask_spool_drain", lambda root: None)
+    clock = _Clock()
+    trigger = server._DrainTrigger(clock=clock)
+    trigger.maybe_drain(tmp_path)
+    held[0][0](*held[0][1])
+    return trigger, clock, held
+
+
+def test_an_idle_spool_with_an_unfired_continuation_drains_once_the_sweep_interval_passed(tmp_path, monkeypatch):
+    trigger, clock, held = _idle_trigger(tmp_path, monkeypatch)
+    _continuation_record(tmp_path)
+    clock.now += 1
+    trigger.maybe_drain(tmp_path)
+    assert len(held) == 1
+    clock.now += server.CONTINUATION_SWEEP_INTERVAL_S
+    trigger.maybe_drain(tmp_path)
+    assert len(held) == 2
+
+
+def test_an_idle_spool_with_no_unfired_continuation_starts_no_drain(tmp_path, monkeypatch):
+    trigger, clock, held = _idle_trigger(tmp_path, monkeypatch)
+    _continuation_record(tmp_path, child_stamp="20261130T010102Z", attempts=1, fired="f1")
+    clock.now += server.CONTINUATION_SWEEP_INTERVAL_S + 1
+    trigger.maybe_drain(tmp_path)
+    clock.now += 2 * server.CONTINUATION_SWEEP_INTERVAL_S
+    trigger.maybe_drain(tmp_path)
+    assert len(held) == 1
+
+
+def test_the_continuation_arm_does_not_touch_the_disk_inside_the_interval(tmp_path, monkeypatch):
+    from coordinator_core.bug_blitz import continuation_fire
+
+    trigger, clock, held = _idle_trigger(tmp_path, monkeypatch)
+    scans: list = []
+    monkeypatch.setattr(continuation_fire, "has_owed", lambda root, now=None: scans.append(root) or False)
+    clock.now += server.CONTINUATION_SWEEP_INTERVAL_S - 1
+    trigger.maybe_drain(tmp_path)
+    assert scans == []
+    clock.now += 2
+    trigger.maybe_drain(tmp_path)
+    trigger.maybe_drain(tmp_path)
+    assert len(scans) == 1
+
+
+def test_the_continuation_arm_is_a_request_start_arm_not_a_completion_arm(tmp_path, monkeypatch):
+    trigger, clock, held = _idle_trigger(tmp_path, monkeypatch)
+    _continuation_record(tmp_path)
+    clock.now += server.CONTINUATION_SWEEP_INTERVAL_S + 1
+    trigger.maybe_drain(tmp_path, spooled_after_last_drain=True)
+    assert len(held) == 1
+
+
+def test_watchdog_owner_index_maintenance_retries_without_an_ask_spool_drain(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    queued = []
+    prepared = []
+    trigger = server._DrainTrigger()
+
+    def queue(fn, *args):
+        queued.append((fn, args))
+
+    monkeypatch.setattr(server, "_spawn_background", queue)
+    monkeypatch.setattr(server, "_prepare_fire_owners", prepared.append)
+    trigger.maintain_fire_owners([repo])
+    trigger.maintain_fire_owners([repo])
+    assert len(queued) == 1
+    fn, args = queued.pop()
+    fn(*args)
+    assert prepared == [repo]
+    trigger.maintain_fire_owners([repo])
+    assert len(queued) == 1

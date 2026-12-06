@@ -252,6 +252,44 @@ def test_a_second_builder_waits_for_the_first_and_then_reloads(tmp_path: Path, m
     other.release()
 
 
+def _orphan(owner: str, age: float = 0.0):
+    import os
+    import time
+
+    lock = idx._BuildLock("k")
+    lock.path.parent.mkdir(parents=True, exist_ok=True)
+    lock.path.write_text(owner, encoding="ascii")
+    stamp = time.time() - age
+    os.utime(lock.path, (stamp, stamp))
+    return lock
+
+
+@pytest.mark.parametrize("owner, age, alive", [("", 61.0, True), ("41", 61.0, True), ("41", 0.0, False)])
+def test_an_orphaned_lock_is_taken_over_without_waiting(
+    owner: str, age: float, alive: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.group_em import session_registry
+
+    monkeypatch.setattr(session_registry, "pid_alive", lambda pid: alive)
+    monkeypatch.setattr(idx.time, "sleep", lambda secs: pytest.fail("waited on an orphaned lock"))
+    lock = _orphan(owner, age)
+    assert lock.acquire() is True and lock.held
+    lock.release()
+    assert not lock.path.exists()
+
+
+def test_a_live_lock_is_waited_on_inside_the_op_budget_and_left_to_its_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.group_em import session_registry
+
+    assert 2 * idx._LOCK_WAIT_SECS < 30.0
+    monkeypatch.setattr(session_registry, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(idx, "_LOCK_WAIT_SECS", 0.1)
+    lock = _orphan("41")
+    assert lock.acquire() is True and not lock.held
+    lock.release()
+    assert lock.path.exists()
+
+
 def test_warm_index_builds_so_the_op_scan_reads_only_admitted_modules(tmp_path: Path, reads: list) -> None:
     repo = _repo(tmp_path, FILES)
     rt.warm_index(repo)

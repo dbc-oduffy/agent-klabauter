@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_compose, emit
+from coordinator_core.ops.dispatch_emit import ask_compose, emit, script_minify, script_rename
 from coordinator_core.subagent_sandbox.provision_report import resolve_plugin_root
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -39,7 +39,8 @@ _LOCAL = "const local = async () => 'LOCAL';\n"
 
 def test_a_placed_reply_is_the_leg_result_and_the_local_agent_never_runs():
     out = _node_run(
-        _ROW + _LOCAL + "reply = { placed: true, reply: 'DONE: C5', box_id: 'gipsy' };\n"
+        _ROW + _LOCAL + "reply = { placed: true, leg: 'executor', out: '/fixture/repo/state/run/ask-x-1/executor-C5.result.json', "
+        "reply: 'DONE: C5', box_id: 'gipsy' };\n"
         "const res = await _placeLeg('executor', '', local);\n"
         "console.log(JSON.stringify({ res, n: prompts.length, label: prompts[0][1].label, schema: prompts[0][1].schema.required, "
         "prompt: prompts[0][0] }));"
@@ -72,7 +73,8 @@ def test_a_placing_leg_failure_runs_the_local_agent_but_a_limit_error_rethrows()
 
 def test_a_review_leg_names_its_schema_and_takes_no_writes():
     out = _node_run(
-        _ROW + _LOCAL + "reply = { placed: true, reply: { verdict: 'ok' } };\n"
+        _ROW + _LOCAL + "reply = { placed: true, leg: 'review', out: '/fixture/repo/state/run/ask-x-1/review-C5.result.json', "
+        "reply: { verdict: 'ok' } };\n"
         "const res = await _placeLeg('review', ' --schema-name falsifier_integrity_result', local);\n"
         "console.log(JSON.stringify({ res, prompt: prompts[0][0] }));"
     )[0]
@@ -81,12 +83,48 @@ def test_a_review_leg_names_its_schema_and_takes_no_writes():
     assert out["prompt"].count("--schema-name falsifier_integrity_result") == 1
 
 
+def _placed_opts(leg: str, row: str) -> dict:
+    return _node_run(
+        row + _LOCAL + "reply = { placed: true, reply: 'DONE' };\n"
+        f"await _placeLeg({json.dumps(leg)}, '', local);\n"
+        "console.log(JSON.stringify({ opts: prompts[0][1], prompt: prompts[0][0] }));"
+    )[0]
+
+
+def test_an_executor_leg_carrying_writes_is_the_executor_agent_never_the_test_runner():
+    out = _placed_opts("executor", _ROW)
+    assert out["opts"]["agentType"] == emit._EXECUTOR_AGENT_TYPE
+    assert out["opts"]["model"] == emit.resolve_agent_model(emit._EXECUTOR_AGENT_TYPE) == "sonnet"
+    assert "--leg executor" in out["prompt"] and "--writes" in out["prompt"]
+    assert out["opts"]["agentType"] != emit._TEST_AGENT_TYPE
+
+
+@pytest.mark.parametrize("change_kind", ["config-edit", "script-edit", "code-edit"])
+def test_an_executor_leg_is_the_executor_agent_whatever_the_rows_change_kind(change_kind):
+    row = (
+        f"const r = {{ id: 'C2', brief_path: 'scratch/b.md', model: 'sonnet', writes: ['x.cfg'], "
+        f"change_kind: {json.dumps(change_kind)}, agent_type: {json.dumps(emit._EXECUTOR_AGENT_TYPE)} }};\n"
+    )
+    opts = _placed_opts("executor", row)["opts"]
+    assert opts["agentType"] == emit._EXECUTOR_AGENT_TYPE
+    assert opts["model"] == "sonnet"
+
+
+def test_a_review_leg_keeps_the_test_runner_agent():
+    opts = _placed_opts("review", _ROW)["opts"]
+    assert opts["agentType"] == emit._TEST_AGENT_TYPE
+    assert opts["model"] == emit.resolve_agent_model(emit._TEST_AGENT_TYPE)
+
+
 @pytest.fixture(scope="module")
 def script() -> str:
     assert _PLUGIN_ROOT, "plugin root did not resolve at import; plan-blitz.mjs is unreachable"
     mp = pytest.MonkeyPatch()
     mp.setenv("CLAUDE_PLUGIN_ROOT", _PLUGIN_ROOT)
     mp.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    # The oracle reads the script by its source spelling.
+    mp.setattr(script_rename, "shorten_identifiers", lambda script, _reserved: script)
+    mp.setattr(script_minify, "minify_code", lambda script, _protected: script)
     try:
         return ask_compose.compose_ask_script(
             repo_root=str(_REPO_ROOT), prompt="probe ask", sizing_rel=None, run_id="ask-probe-000000", session_id="probe"

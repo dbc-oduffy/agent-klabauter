@@ -133,7 +133,7 @@ ABSENT-tool_input FALLBACK (D8):
 
 # UNDOCUMENTED-DENY: deny over mcp_tool is spike-verified on harness 2.1.193 but NOT a
 # documented Claude Code hooks contract. See _envelope.deny() and
-# docs/plans/2026-07-04-pcore-04-advisory-hook-ops-claude-klabauter-engine.md § Known-risk.
+# docs/plans/2026-07-04-pcore-04-advisory-hook-ops-agent-klabauter-engine.md § Known-risk.
 # (updatedInput, by contrast, IS documented and is verified present in 2.1.220 — and, as of
 # the 2026-07-31 re-land, verified BINDING when it is the sole emitter on its matcher.)
 

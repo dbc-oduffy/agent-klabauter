@@ -46,9 +46,9 @@ Negative-spec: does NOT reimplement discover-working-repos.sh's tier-gating logi
 calls the canonical native port (coordinator_core.ops.discover_working_repos.main, an
 in-process import, not a subprocess) so there is exactly one implementation of the
 tier-gating logic. Retired the `bash discover-working-repos.sh` subprocess bridge
-(2026-07-21, sh_argv-class retirement, docs/plans/2026-07-21-claude-klabauter-pure-python-shop-
+(2026-07-21, sh_argv-class retirement, docs/plans/2026-07-21-agent-klabauter-pure-python-shop-
 retire-all-bash.md C18): the DoE-side `.sh` this used to shell out to is itself only a
-polyglot trampoline back onto this exact same claude-klabauter module (see that file's own
+polyglot trampoline back onto this exact same agent-klabauter module (see that file's own
 header), so the subprocess hop was pure indirection with no logic on the other end to
 preserve. Registry reads/writes are in-process (machine_resolver), never a
 `machine-local` CLI spawn: process count is independent of repo count.

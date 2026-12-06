@@ -660,9 +660,9 @@ PUBLISH_SEQUENCE = [
     "python3 -m pytest coordinator_core/ops/dispatch_emit/tests/test_land_run.py -q",
     "t=$(git merge-tree --write-tree aaa bbb) && c=$(git commit-tree $t -p aaa -m x)",
     "git push candidate-source-b abc123:refs/heads/x",
-    "cd scratch/claude-klabauter-pub && git fetch origin && git checkout -q abc123",
+    "cd scratch/agent-klabauter-pub && git fetch origin && git checkout -q abc123",
 ]
-PERCOLATE = "python3 coordinator/bin/percolate-round.py claude-klabauter --source-ref abc123 --invocation-authorized"
+PERCOLATE = "python3 coordinator/bin/percolate-round.py agent-klabauter --source-ref abc123 --invocation-authorized"
 
 
 def test_publish_sequence_after_landing_is_allowed(env, monkeypatch: pytest.MonkeyPatch) -> None:

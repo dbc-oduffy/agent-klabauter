@@ -12,10 +12,10 @@ Purpose: pin each oracle's observable contract with a DETERMINISTIC synthetic fi
 independent of the live-tree golden fixture used by ``test_emit_parity.py`` (that golden is
 a frozen point-in-time capture and drifts against these sites' genuinely time-varying inputs
 — git commit counts, wall-clock "today", real archive/wiki content — so it cannot serve as
-the observable-contract lock the plan review demanded; see docs/plans/2026-07-21-claude-klabauter-
+the observable-contract lock the plan review demanded; see docs/plans/2026-07-21-agent-klabauter-
 pure-python-shop-retire-all-bash.md § C9 review note).
 
-Spec backlink: pln-claude-klabauter-pure-python-shop-retire-0f8aee § C9
+Spec backlink: pln-agent-klabauter-pure-python-shop-retire-0f8aee § C9
 Port of: count-distill-backlog.sh (DoE 721a71f4, 2026-07-21).
 """
 
@@ -382,16 +382,16 @@ class TestResolveCoordinatorStateRoot:
         monkeypatch.setattr(routine_signals, "_cws_claude_home", lambda: "/nonexistent/claude/home")
         assert _resolve_coordinator_state_root(tmp_path) == str(tmp_path / "state")
 
-    def test_meta_repo_routes_to_claude_klabauter_root(self, monkeypatch, tmp_path: Path) -> None:
+    def test_meta_repo_routes_to_agent_klabauter_root(self, monkeypatch, tmp_path: Path) -> None:
         monkeypatch.setattr(routine_signals, "_cws_git_root", lambda cwd=None: str(tmp_path))
         monkeypatch.setattr(routine_signals, "_cws_claude_home", lambda: str(tmp_path))
-        monkeypatch.setattr(routine_signals, "_cws_claude_klabauter_root", lambda: "/claude-klabauter/root")
-        assert _resolve_coordinator_state_root(tmp_path) == str(Path("/claude-klabauter/root") / "state")
+        monkeypatch.setattr(routine_signals, "_cws_agent_klabauter_root", lambda: "/agent-klabauter/root")
+        assert _resolve_coordinator_state_root(tmp_path) == str(Path("/agent-klabauter/root") / "state")
 
-    def test_meta_repo_unresolvable_claude_klabauter_returns_none(self, monkeypatch, tmp_path: Path) -> None:
+    def test_meta_repo_unresolvable_agent_klabauter_returns_none(self, monkeypatch, tmp_path: Path) -> None:
         monkeypatch.setattr(routine_signals, "_cws_git_root", lambda cwd=None: str(tmp_path))
         monkeypatch.setattr(routine_signals, "_cws_claude_home", lambda: str(tmp_path))
-        monkeypatch.setattr(routine_signals, "_cws_claude_klabauter_root", lambda: None)
+        monkeypatch.setattr(routine_signals, "_cws_agent_klabauter_root", lambda: None)
         assert _resolve_coordinator_state_root(tmp_path) is None
 
 

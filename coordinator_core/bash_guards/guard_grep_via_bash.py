@@ -38,7 +38,7 @@ second hand-written copy that could silently diverge from it.
 Explicitly NOT a rewrite target: the ``Grep`` tool (confirmed unreachable
 at every layer under this project's control on build 2.1.220 --
 permissions, launcher, agent frontmatter with ``Tools: *``, and tool
-deferral were all eliminated as live options) and any claude-klabauter-owned op
+deferral were all eliminated as live options) and any agent-klabauter-owned op
 (out of scope for this plan; the coordinator-owned op transport and its
 outlets are deferred to Plan B). The ONLY thing this guard's deny message
 ever points at is the Bash-to-Bash ``python3 -c`` rewrite BX-16 already
@@ -415,7 +415,7 @@ def _composed_advisory(
         guard_name="grep-via-bash-guard",
         summary="BASH-SPAWN ADVISORY: %s" % lede,
         em_text=_em_stamped(
-            "BASH-SPAWN ADVISORY: %s Else, Explore or general-purpose "
+            "BASH-SPAWN ADVISORY: %s Else, Explore "
             "subagent. %s%s"
             % (
                 lede,
@@ -425,7 +425,7 @@ def _composed_advisory(
         ),
         members=(
             AdaptableOffer(
-                template="have an Explore or general-purpose subagent run the search",
+                template="have an Explore subagent run the search",
                 what_to_adapt="the search request",
             ),
             EscalationRoute(

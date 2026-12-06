@@ -1,7 +1,7 @@
 """A run's own declared, executor-written paths back its shipped claims on landing; a foreign hold still refuses.
 
 Fixture shape follows experiments run 758294 (XS, one row X1, refused `shipped-claim-unbacked` for every
-path it wrote) and claude-klabauter run 8a265d (a refire whose own earlier halt recorded the paths), synthesised
+path it wrote) and agent-klabauter run 8a265d (a refire whose own earlier halt recorded the paths), synthesised
 under tmp_path. Measured source of the 758294 refusal: `land_run._peer_held` -> `live_run_write_claims`
 reads a senior run that already landed (halted.json `landed`, a different sizing) but still holds a
 fresh token and declares the same paths; the landing stamps them `peer-held` in `withhold_reason`

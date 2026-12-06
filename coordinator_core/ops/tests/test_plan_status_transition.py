@@ -907,8 +907,8 @@ def test_stamp_implemented_closes_cited_sizing_through_production_caller(tmp_pat
 
     ``real_home`` (2026-08-20): `_load_doc_new_cli()`'s production caller
     mints `deliverable_id` by shelling out to `mint-deliverable-id.py`,
-    which resolves `CLAUDE_KLABAUTER_ROOT` via the real `~/.coordinator-claude-
-    settings` pointer file (`cc_invoke._resolve_claude_klabauter_root`). The suite's
+    which resolves `AGENT_KLABAUTER_ROOT` via the real `~/.coordinator-claude-
+    settings` pointer file (`cc_invoke._resolve_agent_klabauter_root`). The suite's
     autouse `_quarantine_real_home` fixture (coordinator_core/conftest.py)
     redirects `HOME`/`USERPROFILE` to a throwaway dir with no such pointer,
     so the mint subprocess fails closed and `_mint_deliverable_id_from_title`

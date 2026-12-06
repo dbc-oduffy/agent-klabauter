@@ -33,6 +33,8 @@ from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_objects import read_object
 from coordinator_core.git.git_state import _parse_tree_entries, read_commit
 from coordinator_core.git.run import run_git
+from coordinator_core.install.engine_repo_name import ENGINE_REPO_NAME
+from coordinator_core.install.repo_discovery import remote_repo_name
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.locked_write import locked_rmw
@@ -63,6 +65,11 @@ def _version_key(tag: str) -> tuple[int, int, int]:
     m = _VERSION_TAIL.search(tag)
     assert m is not None
     return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+
+def _series(tag: str) -> str:
+    m = _VERSION_TAIL.search(tag)
+    return tag[: m.start()] if m else tag
 
 
 def _bad_tag(tag: str) -> bool:
@@ -193,7 +200,12 @@ def write_release_index(worktree_root: Path, *, tag_prefix: str = "", report: bo
         if name in existing and existing[name][0] != sha:
             raise ReleaseIndexError("retargeted", f"{name}: index {existing[name][0]} != ref {sha}")
 
-    covered = {p.rpartition("/")[2] for _sha, entries in existing.values() for p in entries}
+    covered = {
+        p.rpartition("/")[2]
+        for tag, (_sha, entries) in existing.items()
+        if _series(tag) == tag_prefix
+        for p in entries
+    }
     common_dir = resolve_git_common_dir(worktree_root)
     month_cache: dict[str, list[str]] = {}
     written: list[dict] = []
@@ -225,14 +237,17 @@ def _write_one(worktree_root: Path, rel: str, text: str) -> None:
     declare_write(target)
 
 
-def released_names(worktree_root: Path) -> dict[str, str]:
+def released_names(worktree_root: Path, tag_prefix: Optional[str] = None) -> dict[str, str]:
     """Map each entry file name to the tag whose index lists it.
 
     Contract: one read per index file under ``archive/releases/``; opens no entry file; a missing
     index directory yields ``{}``. "Not yet in a release" is the complement of this mapping. A
-    name listed by several indices maps to the earliest version tag.
+    name listed by several indices maps to the earliest version tag. ``tag_prefix`` limits the
+    mapping to that target's series (``""`` is the legacy ``v`` series); ``None`` reads every series.
     """
     indices = _read_indices(Path(worktree_root))
+    if tag_prefix is not None:
+        indices = {t: v for t, v in indices.items() if _series(t) == tag_prefix}
     out: dict[str, str] = {}
     for tag in sorted(indices, key=lambda t: _version_key(t) if _VERSION_TAIL.search(t) else (-1, 0, 0)):
         for path in indices[tag][1]:
@@ -248,16 +263,21 @@ def _refusal(reason: str, detail: str) -> dict:
 async def _write_index_handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC ``release.write_index`` handler (MUTATING).
 
-    params: {tag_prefix: str = "", report: bool = False, repo_root: str (optional; wins over the
-    IPC-injected root)}
+    params: {tag_prefix: str (optional), report: bool = False, repo_root: str (optional; wins over
+    the IPC-injected root)}
+    An omitted tag_prefix uses the origin repository's series. An explicit "" selects legacy v tags.
     -> the ``write_release_index`` result, or ``{error, no_op: True, reason}`` on refusal.
     """
-    tag_prefix = params.get("tag_prefix", "")
     report = params.get("report", False)
     target = params.get("repo_root") or repo_root
     if target is None:
         return _refusal("bad-params", "no repo_root")
     worktree = main_worktree_root(Path(target))
+    if "tag_prefix" in params:
+        tag_prefix = params["tag_prefix"]
+    else:
+        origin_name = remote_repo_name(worktree)
+        tag_prefix = f"{ENGINE_REPO_NAME}-" if (origin_name or "").lower() == ENGINE_REPO_NAME else ""
     try:
         return await asyncio.to_thread(write_release_index, worktree, tag_prefix=tag_prefix, report=report)
     except ReleaseIndexError as exc:

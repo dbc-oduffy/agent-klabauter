@@ -22,14 +22,14 @@ TWO INDEPENDENT LEGS, and the path leg is the load-bearing one.
      to 95 MB leaves margin.
 
 Ported from example-retrieval-repo-ue-addon's ``bin/pre-commit-oversized-blob-guard.sh`` per the
-fleet's standing ruling that structural bash is a defect (claude-klabauter CLAUDE.md §
+fleet's standing ruling that structural bash is a defect (agent-klabauter CLAUDE.md §
 Runtime conventions). Not a translation — the path leg is new, and the LFS-pointer
 reasoning is dropped because git-LFS is ruled out for this artifact class on the merits,
 so an over-threshold staged blob here has no legitimate pointer form to be confused with.
 
 No DoE-relative paths: every path this guard touches is staged-index state in the caller's
 own repo, read via `git` subprocess calls -- nothing here is `Path(__file__)`-derived, so no
-adaptation was needed for its move from coordinator-content-repo into claude-klabauter
+adaptation was needed for its move from coordinator-content-repo into agent-klabauter
 (docs/plans/2026-09-18-doe-holds-no-scripts.md § Path resolution).
 
 Windows-first: no shell, no bash, no ``find``. Every git call goes through

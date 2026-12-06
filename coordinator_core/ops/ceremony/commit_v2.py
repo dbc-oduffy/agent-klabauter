@@ -97,6 +97,7 @@ from coordinator_core.ops.ceremony.commit_gates import (
     claude_md_budget_gate,
     declared_deletion_gate,
     files_present,
+    GateOutcome,
     import_closure_gate,
     landed_names_gate,
     machine_path_leak_gate,
@@ -484,6 +485,42 @@ def _worktree_landed_text(
     return read
 
 
+def state_blob_gate(
+    worktree_root: Path,
+    gate_paths: Sequence[str],
+    read_source: Callable[[str], Optional[bytes]],
+    deleted_paths: Sequence[str] = (),
+    grandfathered: Optional[list] = None,
+) -> GateOutcome:
+    """Refuse a commit landing a binary or oversize `state/` blob; `deleted_paths` are excluded. In-process, no spawn.
+
+    An oversize blob no larger than the blob tracked at HEAD is admitted and its path appended to `grandfathered`.
+    """
+    from coordinator_core.git.git_objects import read_object_header
+    from coordinator_core.git.git_state import head_blobs
+    from coordinator_core.ops.state_commit_policy import STATE_PREFIX, state_blob_violations
+
+    gone = {p.replace("\\", "/") for p in deleted_paths}
+    landed = [
+        p for p in gate_paths
+        if p.replace("\\", "/") not in gone and p.replace("\\", "/").lstrip("/").startswith(STATE_PREFIX)
+    ]
+    if not landed:
+        return GateOutcome(passed=True, skipped=True, diagnostics=[])
+    def head_size(rel: str) -> Optional[int]:
+        try:
+            entry = head_blobs(worktree_root, [rel]).get(rel)
+            if entry is None:
+                return None
+            header = read_object_header(resolve_git_common_dir(worktree_root), entry[1])
+        except Exception:  # noqa: BLE001 -- an unreadable HEAD blob grandfathers nothing
+            return None
+        return header[1] if header is not None and header[0] == "blob" else None
+
+    found = state_blob_violations(landed, read_source, head_size=head_size, grandfathered=grandfathered)
+    return GateOutcome(passed=not found, skipped=False, diagnostics=found)
+
+
 def _pre_commit_gates(
     worktree_root: Path,
     paths: list,
@@ -494,13 +531,15 @@ def _pre_commit_gates(
     advisories: Optional[list] = None,
     known_present: Optional[set] = None,
     fast_worktree_read: bool = False,
+    supplied_blobs: Sequence[str] = (),
+    grandfathered: Optional[list] = None,
 ) -> Optional[str]:
     """Run the gates `run_commit_pipeline` ran before landing, returning a
     refusal string or None. TWO of its four, and the omissions are the point.
 
     Runs now, in order: `declared_deletion_gate`, `carry_gate`, `residue_gate`,
     `op_scope_coverage_gate`, `leak_gate`, `registration_quad_gate`,
-    `claude_md_budget_gate`, `machine_path_leak_gate`, `abs_path_citation_gate`, `import_closure_gate`, `landed_names_gate`, `attribution_gate`.
+    `claude_md_budget_gate`, `machine_path_leak_gate`, `abs_path_citation_gate`, `state_blob_gate`, `import_closure_gate`, `landed_names_gate`, `attribution_gate`.
     `read_source` is the post-commit reader (`commit_source.post_commit_reader`): the last
     five and `op_scope_coverage_gate` judge the tree this commit lands, never the
     worktree or the index.
@@ -612,7 +651,7 @@ def _pre_commit_gates(
     source = read_source
     worktree_landed = None if deliberate_stage or not fast_worktree_read else {
         p.replace("\\", "/") for p in paths
-    } - {p.replace("\\", "/") for p in (*deleted_paths, *prefer_staged)}
+    } - {p.replace("\\", "/") for p in (*deleted_paths, *prefer_staged, *supplied_blobs)}
     root_str = os.fspath(worktree_root)
 
     def read_source(rel: str) -> Optional[bytes]:
@@ -639,6 +678,10 @@ def _pre_commit_gates(
         ("claude_md_budget_gate", partial(claude_md_budget_gate, read_source=read_source)),
         ("machine_path_leak_gate", partial(machine_path_leak_gate, read_source=read_source)),
         ("abs_path_citation_gate", partial(abs_path_citation_gate, read_source=read_source)),
+        ("state_blob_gate", partial(
+            state_blob_gate, read_source=read_source, deleted_paths=deleted_paths,
+            grandfathered=grandfathered,
+        )),
         ("reparse_advisory_gate", reparse_advisory_gate),
         ("import_closure_gate", partial(import_closure_gate, read_source=read_source)),
         ("landed_names_gate", partial(landed_names_gate, read_source=read_source)),
@@ -756,6 +799,31 @@ def _checkpoint_symbol_refusal(
     return removed_symbol_refusal(worktree_root, staged, head)
 
 
+def _paths_equal_to_head(worktree_root: Path, paths: Sequence[str]) -> set:
+    """The `paths` whose worktree bytes are HEAD's own blob: nothing for a checkpoint to land or hold there.
+
+    Fail-safe: a sha256 object-format repo, a clean/autocrlf filter or an unreadable HEAD makes a
+    path read as changed, so the caller withholds it rather than landing it."""
+    import hashlib
+
+    from coordinator_core.git.git_state import head_blobs
+
+    try:
+        head = head_blobs(Path(worktree_root), [p.replace("\\", "/") for p in paths])
+    except Exception:  # noqa: BLE001 -- unreadable HEAD: every path counts as changed
+        return set()
+    same: set = set()
+    for p in paths:
+        entry = head.get(p.replace("\\", "/"))
+        try:
+            data = (Path(worktree_root) / p).read_bytes()
+        except OSError:
+            continue
+        if entry and hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == entry[1]:
+            same.add(p)
+    return same
+
+
 def _checkpoint_import_refusal(
     worktree_root: Path, paths: list, deleted: list, untracked: list, blobs: dict
 ) -> Optional[str]:
@@ -816,6 +884,29 @@ def _checkpoint_import_refusal(
         f"checkpoint would land an import absent from the committed tree: {listed}. "
         "Stage the defining file or hunk in the same checkpoint."
     )
+
+
+def _merge_side_paths(worktree_root: Path, declared: Sequence[str]) -> tuple:
+    """`(present, gone)` merge-moved paths the caller did not declare and git resolved cleanly (not unmerged).
+
+    Land them with the declared resolution; the pre-commit gates never see them. `([], [])` when no
+    merge is in progress or its state is unreadable (the landing refuses on its own)."""
+    from coordinator_core.git import merge_state
+
+    try:
+        state = merge_state.read_merge_state(worktree_root)
+    except merge_state.MergeStateError:
+        return [], []
+    if state is None:
+        return [], []
+    named = {p.replace("\\", "/") for p in declared} | set(state.unmerged)
+    present: list = []
+    gone: list = []
+    for p in state.merge_paths:
+        if p in named:
+            continue
+        (present if (worktree_root / p).exists() else gone).append(p)
+    return present, gone
 
 
 def _split_gone_tracked(worktree_root: Path, paths: list) -> tuple:
@@ -1616,6 +1707,39 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
         )
 
     reparse_advisories: list = []
+    grandfathered_state_blobs: list = []
+    checkpoint_withheld: list = []
+    checkpoint_reasons: dict = {}
+    checkpoint_run: Optional[str] = None
+    is_checkpoint = checkpoint_guard.is_checkpoint_commit(message)
+    if is_checkpoint:
+        from coordinator_core.git import checkpoint_hunks
+
+        with ledger.phase("checkpoint_own_hunks"):
+            checkpoint_run = checkpoint_hunks.checkpoint_run_id(worktree_root, message, own_sid)
+            own_blobs, checkpoint_withheld = checkpoint_hunks.checkpoint_own_blobs(
+                worktree_root, checkpoint_run, raw_paths, message, checkpoint_reasons
+            )
+            own_blobs, reduced = checkpoint_hunks.withhold_head_equal(
+                worktree_root, own_blobs, checkpoint_reasons
+            )
+            checkpoint_withheld = sorted({*checkpoint_withheld, *reduced})
+            for path, sha in own_blobs.items():
+                expectations["supplied_blobs"].setdefault(path, sha)
+            early = checkpoint_hunks.tests_exercising_withheld_code(
+                worktree_root, [*raw_paths, *raw_untracked], checkpoint_withheld, expectations["supplied_blobs"],
+            ) if own_blobs else {}
+            if early:
+                gone_early = {p.replace("\\", "/") for p in early}
+                raw_paths = [p for p in raw_paths if p.replace("\\", "/") not in gone_early]
+                raw_untracked = [p for p in raw_untracked if p.replace("\\", "/") not in gone_early]
+                raw_removed = list(raw_deleted) + list(raw_untracked)
+                for p in list(expectations["supplied_blobs"]):
+                    if p.replace("\\", "/") in gone_early:
+                        del expectations["supplied_blobs"][p]
+                checkpoint_withheld = sorted({*checkpoint_withheld, *gone_early})
+                for p, why in early.items():
+                    checkpoint_reasons.setdefault(p.replace("\\", "/"), f"test exercises withheld code: {why}")
     # Gates run BEFORE the commit lands -- they are refusals, and a refusal after the fact is not one.
     with ledger.phase("pre_commit_gates"):
         read_source = post_commit_reader(
@@ -1625,6 +1749,7 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
             deleted_paths=raw_removed,
             prefer_staged=raw_prefer_staged,
             prefer_deliberate_stage=raw_prefer_deliberate_stage,
+            supplied_blobs=dict(expectations["supplied_blobs"]),
         )
         gate_refusal = _pre_commit_gates(
             worktree_root, raw_paths, raw_removed, read_source,
@@ -1633,6 +1758,8 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
             advisories=reparse_advisories,
             known_present=stat_present,
             fast_worktree_read=True,
+            supplied_blobs=list(expectations["supplied_blobs"]),
+            grandfathered=grandfathered_state_blobs,
         )
     if gate_refusal is not None:
         return _error(gate_refusal)
@@ -1682,11 +1809,7 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
         return _error(allowlist_drift)
 
     # A wave checkpoint lands the run's own hunks only and never removes a symbol an outside caller uses.
-    checkpoint_withheld: list = []
-    checkpoint_reasons: dict = {}
-    if checkpoint_guard.is_checkpoint_commit(message):
-        from coordinator_core.git import checkpoint_hunks
-
+    if is_checkpoint:
         with ledger.phase("checkpoint_refusal"):
             # Judged over the declared set first: a withheld path must not hide a closed or moved one.
             declared_refusal = checkpoint_guard.checkpoint_refusal(
@@ -1703,20 +1826,11 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
             checkpoint_reasons.setdefault(
                 p.replace("\\", "/"), "gitignored and untracked: dropped before the checkpoint"
             )
-        with ledger.phase("checkpoint_own_hunks"):
-            run_id = checkpoint_hunks.checkpoint_run_id(worktree_root, message, own_sid)
-            own_blobs, checkpoint_withheld = checkpoint_hunks.checkpoint_own_blobs(
-                worktree_root, run_id, raw_paths, message, checkpoint_reasons
-            )
-            own_blobs, reduced = checkpoint_hunks.withhold_head_equal(
-                worktree_root, own_blobs, checkpoint_reasons
-            )
-            checkpoint_withheld = sorted({*checkpoint_withheld, *reduced})
+        with ledger.phase("checkpoint_own_hunks_apply"):
+            run_id = checkpoint_run
             if checkpoint_withheld:
                 held = {p.replace("\\", "/") for p in checkpoint_withheld}
                 raw_paths = [p for p in raw_paths if p.replace("\\", "/") not in held]
-            for path, sha in own_blobs.items():
-                expectations["supplied_blobs"].setdefault(path, sha)
             from coordinator_core.ops.dispatch_emit import halted_hunk_attribution
 
             if run_id and halted_hunk_attribution._baseline(worktree_root, run_id) is not None:
@@ -1769,7 +1883,7 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
             # A staged or untracked test that imports or names withheld code waits with it.
             exercising = checkpoint_hunks.tests_exercising_withheld_code(
                 worktree_root, [*raw_paths, *raw_untracked], checkpoint_withheld, expectations["supplied_blobs"],
-            ) if checkpoint_withheld else {}
+            ) if checkpoint_withheld or expectations["supplied_blobs"] else {}
             if exercising:
                 gone = {p.replace("\\", "/") for p in exercising}
                 raw_paths = [p for p in raw_paths if p.replace("\\", "/") not in gone]
@@ -1798,17 +1912,46 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
                 checkpoint_withheld_paths=checkpoint_withheld,
                 checkpoint_withheld_reasons=checkpoint_reasons,
             )
+        from coordinator_core.ops.dispatch_emit.checkpoint_stamp import (
+            checkpoint_message_naming_carried_rows,
+            checkpoint_withheld_trailer_lines,
+        )
+
         if checkpoint_withheld:
             # Same `message` reaches stamp_checkpoint, which skips rows declaring a withheld path.
-            from coordinator_core.ops.dispatch_emit.checkpoint_stamp import (
-                checkpoint_message_naming_carried_rows,
-                checkpoint_withheld_trailer_lines,
-            )
-
             message = checkpoint_message_naming_carried_rows(worktree_root, message, checkpoint_withheld)
             message = f"{message.rstrip(chr(10))}\n" + "\n".join(
                 checkpoint_withheld_trailer_lines(checkpoint_withheld)
             ) + "\n"
+        from coordinator_core.ops.dispatch_emit.checkpoint_stamp import parse_checkpoint as _parse_checkpoint
+
+        _parsed = _parse_checkpoint(message)
+        if _parsed is not None and not _parsed.row_ids:
+            _prod_paths, _proc_paths = split_process_paths(worktree_root, raw_paths)
+            _unchanged = _paths_equal_to_head(worktree_root, _prod_paths)
+            _prod_paths = [p for p in _prod_paths if p not in _unchanged]
+            raw_paths = [*_proc_paths, *_unchanged]
+            _prod_deleted, raw_deleted = split_process_paths(worktree_root, raw_deleted)
+            _prod_untracked, raw_untracked = split_process_paths(worktree_root, raw_untracked)
+            _gone = {p.replace("\\", "/") for p in [*_prod_paths, *_prod_deleted, *_prod_untracked]}
+            if _gone:
+                for p in list(expectations["supplied_blobs"]):
+                    if p.replace("\\", "/") in _gone:
+                        del expectations["supplied_blobs"][p]
+                checkpoint_withheld = sorted({*checkpoint_withheld, *_gone})
+                for p in sorted(_gone):
+                    checkpoint_reasons.setdefault(p, "0-row checkpoint lands no product code")
+                _new_lines = [ln for ln in checkpoint_withheld_trailer_lines(sorted(_gone)) if ln not in message]
+                if _new_lines:
+                    message = f"{message.rstrip(chr(10))}\n" + "\n".join(_new_lines) + "\n"
+                if not (raw_paths or raw_deleted or raw_untracked):
+                    return _error(
+                        "a 0-row checkpoint lands no product code, nothing to commit: "
+                        + "; ".join(f"{p}: {checkpoint_reasons.get(p, 'withheld')}" for p in checkpoint_withheld),
+                        nothing_to_commit=True,
+                        checkpoint_withheld_paths=checkpoint_withheld,
+                        checkpoint_withheld_reasons=checkpoint_reasons,
+                    )
         with ledger.phase("checkpoint_symbols"):
             symbol_refusal = _checkpoint_symbol_refusal(
                 worktree_root, raw_paths, raw_deleted, expectations["supplied_blobs"]
@@ -1844,7 +1987,14 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
             ]
         else:
             proc_set = set()
-            halves = [(raw_paths, raw_deleted, raw_untracked, message)]
+            land_paths, land_deleted = raw_paths, raw_deleted
+            if raw_finish_merge:
+                side_paths, side_deleted = _merge_side_paths(
+                    worktree_root, [*raw_paths, *raw_deleted, *raw_untracked]
+                )
+                land_paths = [*raw_paths, *side_paths]
+                land_deleted = [*raw_deleted, *side_deleted]
+            halves = [(land_paths, land_deleted, raw_untracked, message)]
     if mixed:
         # Each half is checkpoint-checked inside its own landing; judged here over the whole
         # set so a refusal in the second half cannot follow a landed first.
@@ -1958,6 +2108,11 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
         )
     warnings.extend(peer_claim_warnings)
     warnings.extend(reparse_advisories)
+    if grandfathered_state_blobs:
+        warnings.append(
+            "state_blob_gate grandfathered oversize state blob(s) no larger than HEAD, pending migration: "
+            + ", ".join(grandfathered_state_blobs)
+        )
     if skill_weight_note is not None:
         warnings.append(skill_weight_note)
     staged_preferred = [p for o in outcomes for p in o.staged_preferred]
@@ -2058,6 +2213,8 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
         "dropped_ignored": dropped_ignored,
         "skipped_missing": skipped_missing,
     }
+    if grandfathered_state_blobs:
+        result["grandfathered_state_blobs"] = list(grandfathered_state_blobs)
     if checkpoint_stamp:
         result["checkpoint_stamp"] = checkpoint_stamp
     if checkpoint_withheld:

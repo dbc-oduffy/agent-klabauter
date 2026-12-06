@@ -67,11 +67,11 @@ def _rendered_guard_messages():
     yield "deny._memo_offer_message", deny._memo_offer_message()
     yield (
         "deny._own_inbox_deny_message",
-        deny._own_inbox_deny_message("claude-klabauter-em", "coordinator-content-repo-em"),
+        deny._own_inbox_deny_message("agent-klabauter-em", "coordinator-content-repo-em"),
     )
     yield (
         "deny._own_inbox_deny_message(no-to)",
-        deny._own_inbox_deny_message("claude-klabauter-em", None),
+        deny._own_inbox_deny_message("agent-klabauter-em", None),
     )
     yield (
         "deny._memo_routing_offer_message",

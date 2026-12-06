@@ -56,7 +56,7 @@ def _popens(monkeypatch):
 
 def _serve(tmp_path, agent):
     if sys.platform == "win32":
-        name = "\\\\.\\pipe\\claude-klabauter-test-agent-" + uuid.uuid4().hex
+        name = "\\\\.\\pipe\\agent-klabauter-test-agent-" + uuid.uuid4().hex
         return name, PipeServer(name, agent)
     if not _HAS_UNIX:
         pytest.skip("no AF_UNIX in this Python")

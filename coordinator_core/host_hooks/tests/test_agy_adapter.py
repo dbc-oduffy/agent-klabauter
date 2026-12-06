@@ -311,3 +311,15 @@ def test_a_readable_or_absent_store_records_nothing(tmp_path: Path, monkeypatch:
     monkeypatch.setattr(agy_adapter, "conversations_dir", lambda: tmp_path / "absent")
     assert agy_adapter.is_subagent_conversation("1efd6565-4b6a-434a-989d-f7814c28bdd8") is False
     assert not agy_adapter.read_failure_log().exists()
+
+
+def test_engine_event_names_the_agy_host_for_the_advisory_routing() -> None:
+    adapter = AgyAdapter()
+    assert adapter.engine_event(adapter.adapt_event(PAYLOAD))["host"] == "agy"
+
+
+def test_a_shell_advisory_from_the_policy_route_is_an_allow_carrying_context_never_a_deny() -> None:
+    adapter = AgyAdapter()
+    out = adapter.render(adapter.adapt_event(PAYLOAD), {"additionalContext": "route through the engine"})
+    assert out == _visible("route through the engine") and out["decision"] != "deny"
+    assert _stashed() == ["route through the engine"]

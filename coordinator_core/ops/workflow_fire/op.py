@@ -12,7 +12,7 @@ mapping library exceptions to the JSON-RPC error contract other ops in
 this family use (``ValueError`` for a missing/invalid param, matching
 ``dispatch_emit.op``'s convention).
 
-Spec backlink: docs/plans/2026-08-18-claude-klabauter-fires-the-workflows-it-emits.md
+Spec backlink: docs/plans/2026-08-18-agent-klabauter-fires-the-workflows-it-emits.md
 § C4
 
 Wire params -- workflow.fire:
@@ -54,8 +54,7 @@ Wire params -- workflow.fire:
                                       defaults to ``"claude"`` (resolved via
                                       PATH, same as the interactive shim).
     concurrency_cap (int, optional) -- live-fire refusal threshold;
-                                      defaults to
-                                      ``fire.DEFAULT_CONCURRENCY_CAP``.
+                                      omitting it admits any number of fires.
     run_id (str, optional)        -- the run this fire drives; stored on the
                                       record so ``workflow.fire_status``
                                       reports ``outcome: not_landed`` for a
@@ -172,6 +171,39 @@ def _workflow_fire(params: dict, repo_root: Optional[Path] = None) -> dict:
         dispatch_emit.op.FiredDriftError -- if ``expected`` is supplied and
             differs from the on-disk bytes at ``script_path``.
     """
+    plan = _fire_plan(params)
+    refusal = _off_family_refusal(params, repo_root)
+    if refusal is not None:
+        return refusal
+    from coordinator_core.ops.workflow_fire.authority import require_fire_authority
+
+    principal = require_fire_authority(
+        plan["script_path"], plan["expected"], cwd=str(repo_root) if repo_root is not None else None,
+        native=plan["executor"] == "headless",
+        backend=plan["backend"] or ("codex" if plan["executor"] == "headless" else "claude"),
+        submitted_session_id=params.get("caller_session_id"),
+    )
+    return _fire_authorized(params, repo_root, principal, _plan=plan)
+
+
+def _off_family_refusal(params: dict, repo_root: Optional[Path]) -> Optional[dict]:
+    """`{refused: bad-request}` for an explicit backend or claude executor off `em_family`; None when none resolves."""
+    from coordinator_core.ops.dispatch_emit.em_family import em_family
+
+    family = em_family(repo_root)
+    if family is None:
+        return None
+    if params.get("backend") is not None and params["backend"] != family:
+        return {"refused": "bad-request",
+                "reason": f"backend {params['backend']!r} is not this EM's family ({family}); drop backend, the engine sets it."}
+    if params.get("executor") == "claude" and family != "claude":
+        return {"refused": "bad-request",
+                "reason": f"executor 'claude' is not this EM's family ({family}); drop executor, the engine sets it."}
+    return None
+
+
+def _fire_plan(params: dict) -> dict:
+    """Validate `params` and resolve the fire's derived values; the checks `_workflow_fire` runs before authority."""
     notify_to = params.get("notify_to")
     if notify_to is not None and (not isinstance(notify_to, str) or not notify_to.strip()):
         raise ValueError("notify_to must be a non-empty peer name")
@@ -202,6 +234,12 @@ def _workflow_fire(params: dict, repo_root: Optional[Path] = None) -> dict:
             if run_id is not None and run_id != issued_id:
                 raise ValueError("refire run_id differs from the issued ask script")
             run_id = issued_id
+    elif run_id is None and script.match("scratch/warp/ask-*.workflow.mjs"):
+        from coordinator_core.ops.dispatch_emit.run_token import is_ask_run_id
+
+        issued_id = script.name.removesuffix(".workflow.mjs")
+        if is_ask_run_id(issued_id):
+            run_id = issued_id
     backend = params.get("backend")
     if backend is not None:
         check_backend(backend)
@@ -210,33 +248,61 @@ def _workflow_fire(params: dict, repo_root: Optional[Path] = None) -> dict:
         raise ValueError(f"a {backend} backend cannot use the Claude executor")
     if params.get("private_engine") is not None and (backend != "codex" or executor != "headless"):
         raise ValueError("a private native engine requires an explicit Codex headless executor")
-    from coordinator_core.ops.workflow_fire.authority import fire_record_caller_session_id, require_fire_authority
+    return {
+        "notify_to": notify_to, "script_path": script_path, "expected": expected, "run_id": run_id,
+        "backend": backend, "executor": executor,
+    }
 
-    principal = require_fire_authority(
-        script_path, expected, cwd=str(repo_root) if repo_root is not None else None,
-        native=executor == "headless", backend=backend or ("codex" if executor == "headless" else "claude"),
-        submitted_session_id=params.get("caller_session_id"),
+
+def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _plan: Optional[dict] = None) -> dict:
+    """The body of `_workflow_fire` after `require_fire_authority`: validate `params` (unless `_plan` carries the
+    result), then fire as `principal`. The caller owns the authority decision; the sessionless engine drain passes
+    the principal a queued submission recorded."""
+    from coordinator_core.ops.workflow_fire.authority import fire_record_caller_session_id
+
+    plan = _plan or _fire_plan(params)
+    notify_to, script_path, expected = plan["notify_to"], plan["script_path"], plan["expected"]
+    run_id, backend, executor = plan["run_id"], plan["backend"], plan["executor"]
+    if executor not in ("headless", "claude"):
+        raise ValueError("executor must be headless or claude")
+    from coordinator_core.ops.workflow_fire.issued_deadline import (
+        DeadlineRefused, current_issued_deadline, issued_run_binding, parse_issued_deadline,
     )
-    if executor == "headless":
-        from coordinator_core.ops.workflow_fire.headless import start, validate_private_engine_config
 
-        private_spec = validate_private_engine_config(params.get("private_engine"), backend=backend or "codex")
-        if private_spec is not None and principal.role != "em":
-            raise PermissionError("only the EM may select a private native engine build")
-        private_args = {'private_engine': private_spec} if private_spec is not None else {}
+    context_bound = current_issued_deadline()
+    durable_bound = issued_run_binding(repo_root, run_id=run_id, script_path=script_path)
+    param_bound = parse_issued_deadline(params["issued_deadline"]) if "issued_deadline" in params else None
+    if param_bound is not None and durable_bound is None and context_bound is None:
+        raise DeadlineRefused("binding-mismatch")
+    present_bounds = [b for b in (context_bound, durable_bound, param_bound) if b is not None]
+    if any(b != present_bounds[0] for b in present_bounds[1:]):
+        raise DeadlineRefused("binding-mismatch")
+    issued_bound = present_bounds[0] if present_bounds else None
+    if issued_bound is not None and executor != "headless":
+        raise DeadlineRefused("invalid-fire-binding")
 
-        record = start(
-            script_path, cwd=str(repo_root) if repo_root is not None else None,
-            notify_to=notify_to, backend=params.get("backend", "codex"),
-            concurrency_cap=params.get("concurrency_cap", fire.DEFAULT_CONCURRENCY_CAP),
-            timeout_s=params.get("timeout_s", DEFAULT_TIMEOUT_S),
-            args=params.get("args"), run_id=run_id,
-            caller_session_id=fire_record_caller_session_id(principal),
-            expected=expected, refire=params.get("refire") is True,
-            **private_args,
-        )
-    elif executor == "claude":
-        record = fire.fire_workflow(
+    def _spawn(refire: bool) -> dict:
+        if executor == "headless":
+            from coordinator_core.ops.workflow_fire.headless import start, validate_private_engine_config
+
+            private_spec = validate_private_engine_config(params.get("private_engine"), backend=backend or "codex")
+            if private_spec is not None and principal.role != "em":
+                raise PermissionError("only the EM may select a private native engine build")
+            private_args = {'private_engine': private_spec} if private_spec is not None else {}
+            if issued_bound is not None:
+                private_args['issued_deadline'] = issued_bound
+
+            return start(
+                script_path, cwd=str(repo_root) if repo_root is not None else None,
+                notify_to=notify_to, backend=params.get("backend", "codex"),
+                concurrency_cap=params.get("concurrency_cap", fire.DEFAULT_CONCURRENCY_CAP),
+                timeout_s=params.get("timeout_s", DEFAULT_TIMEOUT_S),
+                args=params.get("args"), run_id=run_id,
+                caller_session_id=fire_record_caller_session_id(principal),
+                expected=expected, refire=refire,
+                **private_args,
+            )
+        return fire.fire_workflow(
             script_path,
             cwd=str(repo_root) if repo_root is not None else None,
             claude_bin=params.get("claude_bin", "claude"),
@@ -246,10 +312,20 @@ def _workflow_fire(params: dict, repo_root: Optional[Path] = None) -> dict:
             expected=expected,
             notify_to=notify_to.strip() if notify_to else None,
             run_id=run_id,
-            refire=params.get("refire") is True,
+            refire=refire,
         )
-    else:
-        raise ValueError("executor must be headless or claude")
+
+    record = _spawn(params.get("refire") is True)
+    if (issued_bound is None and record.get("already_fired") and params.get("refire") is not True
+            and Path(script_path).match("scratch/warp/ask-*.workflow.mjs")
+            and record.get("state") == "exited" and record.get("exit_code") not in (0, None)):
+        record = _spawn(True)
+    if record.get("already_fired"):
+        record = {**record, "started": False,
+                  "not_started": "no new fire started: this script's earlier fire is the one returned "
+                                 "(already_fired); repeat workflow.fire with refire: true to start a new one"
+                                 if record.get("state") == "exited" else
+                                 "no new fire started: this script's earlier fire is still live (already_fired)"}
     if notify_to is not None and not record.get("notify_to"):
         already_fired = record.get("already_fired")
         record = {**record, "notify_to": notify_to.strip()}

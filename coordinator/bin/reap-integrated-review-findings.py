@@ -5,7 +5,7 @@ DR-215 strangler-facade for leg (a) of the review-findings sidecar auto-sweep:
 enumerates state/review-trail/findings/*.md, and reaps (via git rm, preserving
 history) every sidecar the review-integrator has already marked consumed via
 a trailing '## Integrator Dispositions' heading. Routes to the native
-coordinator_core fleet.reap_integrated_findings op when the claude-klabauter seam is
+coordinator_core fleet.reap_integrated_findings op when the agent-klabauter seam is
 present on disk, falling back to the legacy self-contained reap body
 otherwise.
 """
@@ -86,9 +86,9 @@ otherwise.
 #   (## Integrator Dispositions) findings sidecars; PM-directed 2026-07-14
 #   docs/plans/2026-07-06-dr215-fleet-ops-ceremony-wiring.md (DR-215: this
 #   facade's own DoE-resident sanction)
-#   claude-klabauter tree: docs/decisions/DR-218-review-trail-aged-unintegrated-reap-boundary.md
+#   agent-klabauter tree: docs/decisions/DR-218-review-trail-aged-unintegrated-reap-boundary.md
 #   (C0-amended entry sanctioning fleet.reap_integrated_findings op-side;
-#   lives ONLY in claude-klabauter's docs/decisions/, not in this repo — context
+#   lives ONLY in agent-klabauter's docs/decisions/, not in this repo — context
 #   for why the underlying native op is allowed to delete, not this facade's
 #   own sanction, which is DR-215 above)
 #   tasks/2026-07-16-clean-slate-recon/r1-doe-port-template.md (polyglot
@@ -122,12 +122,12 @@ otherwise.
 #     _seam_present), not modified, not re-derived. resolve_engine_root adds
 #     a self-location rung ahead of the pointer-file/registry ladder (Review:
 #     code-reviewer — comment previously undersold this as a bare rename from
-#     _resolve_claude_klabauter_root; the rung order changed too), but the site here is
+#     _resolve_agent_klabauter_root; the rung order changed too), but the site here is
 #     still wrapped by `except RuntimeError`, so bash-oracle failure-mode
 #     parity is unaffected.
 #
 # DR-218 is a
-# claude-klabauter-tree citation, not a DoE-relative path; qualified above per
+# agent-klabauter-tree citation, not a DoE-relative path; qualified above per
 # cross-repo-citation-conventions.md.
 # Portability (DR-148): pure Python + subprocess git calls; no shell-only
 # constructs. sys.executable used for the CC_INVOKE spawn (via cc_invoke.py),
@@ -476,7 +476,7 @@ def _reap_integrated_legacy(
 
 
 def _reap_seam_present() -> Tuple[bool, str]:
-    """Returns (seam_present, claude_klabauter_root). claude_klabauter_root is '' if unresolvable.
+    """Returns (seam_present, agent_klabauter_root). agent_klabauter_root is '' if unresolvable.
 
     Two resolvers answer "which engine" on this path and they do NOT agree on
     one input: an engine-root env var that is SET but names no valid checkout.
@@ -497,7 +497,7 @@ def _reap_seam_present() -> Tuple[bool, str]:
     docs/plans/2026-08-20-a-refusal-cannot-exit-zero.md).
 
     C23: the override check reads through the C10/C14 accessor instead of the
-    two engine-root env var names directly -- the retired ``CLAUDE_KLABAUTER_ROOT`` no
+    two engine-root env var names directly -- the retired ``AGENT_KLABAUTER_ROOT`` no
     longer answers there (C14 closed the dual-read window), so a second,
     separate check of it here would only ever screen a value the transport's
     own resolution (``cc_invoke``'s rung 1) already ignores.
@@ -509,12 +509,12 @@ def _reap_seam_present() -> Tuple[bool, str]:
     if _override and not cc_invoke._seam_present(_override):
         return False, ""
     try:
-        claude_klabauter_root = cc_invoke.resolve_engine_root(__file__)
+        agent_klabauter_root = cc_invoke.resolve_engine_root(__file__)
     except RuntimeError:
         return False, ""
-    if not cc_invoke._seam_present(claude_klabauter_root):
+    if not cc_invoke._seam_present(agent_klabauter_root):
         return False, ""
-    return True, claude_klabauter_root
+    return True, agent_klabauter_root
 
 
 # ---------------------------------------------------------------------------
@@ -566,7 +566,7 @@ def _reap_native(
     summary_limit: int = _DEFAULT_SUMMARY_LIMIT,
 ) -> int:
     _bootstrap_imports()
-    # No `claude_klabauter_root` parameter: C28 dropped the reserved `_engine_root=` kwarg from
+    # No `agent_klabauter_root` parameter: C28 dropped the reserved `_engine_root=` kwarg from
     # the cc_invoke call below, which was its only reader, and a parameter nothing
     # reads is a standing invitation to re-wire the transport through it. The engine
     # this dispatches to is resolved by cc_invoke itself; `_reap_seam_present` still
@@ -636,7 +636,7 @@ def _reap_native(
     elif op_exit == 2:
         print(
             f"{_PROG}: WARN: fleet.reap_integrated_findings partial (exit_code=2, "
-            f"reaped={reaped_count}, failed={failed_count}) — check claude-klabauter logs",
+            f"reaped={reaped_count}, failed={failed_count}) — check agent-klabauter logs",
             file=sys.stderr,
         )
     else:
@@ -700,7 +700,7 @@ def main(argv: List[str]) -> int:
 
     commit_prefix = "distill: " if os.environ.get("DISTILL_RUN_ID") else ""
 
-    seam_present, claude_klabauter_root = _reap_seam_present()
+    seam_present, agent_klabauter_root = _reap_seam_present()
 
     if not seam_present:
         # State 1 — legacy path. rc IS the reap's real business-logic exit

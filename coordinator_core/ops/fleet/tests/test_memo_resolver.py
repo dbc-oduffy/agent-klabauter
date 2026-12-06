@@ -126,8 +126,8 @@ class TestReadRegistryReposNestedTable:
         monkeypatch.delenv("MACHINE_LOCAL_IMPL", raising=False)
 
     def test_nested_repos_table_is_flattened(self, tmp_path, monkeypatch):
-        self._home(tmp_path, monkeypatch, "[repos]\nclaude_klabauter = '/abs/claude-klabauter'\nempty = ''\n")
-        assert read_registry_repos() == {"repos.claude_klabauter": "/abs/claude-klabauter"}
+        self._home(tmp_path, monkeypatch, "[repos]\nagent_klabauter = '/abs/agent-klabauter'\nempty = ''\n")
+        assert read_registry_repos() == {"repos.agent_klabauter": "/abs/agent-klabauter"}
 
     def test_flat_and_nested_merge(self, tmp_path, monkeypatch):
         self._home(
@@ -141,13 +141,13 @@ class TestReadRegistryReposNestedTable:
 
         repo = tmp_path / "mk"
         (repo / ".git").mkdir(parents=True)
-        self._home(tmp_path, monkeypatch, f"[repos]\nclaude_klabauter = '{repo}'\n")
-        inbox, path, repos = resolve_receiver_inbox("claude-klabauter-em")
-        assert path == repo and inbox is not None and "repos.claude_klabauter" in repos
+        self._home(tmp_path, monkeypatch, f"[repos]\nagent_klabauter = '{repo}'\n")
+        inbox, path, repos = resolve_receiver_inbox("agent-klabauter-em")
+        assert path == repo and inbox is not None and "repos.agent_klabauter" in repos
         assert resolve_receiver_inbox("no-such-em")[0] is None
 
     def test_nonrepo_tables_not_swept_in(self, tmp_path, monkeypatch):
-        self._home(tmp_path, monkeypatch, "[engine]\nclaude_klabauter = '/abs/x'\n")
+        self._home(tmp_path, monkeypatch, "[engine]\nagent_klabauter = '/abs/x'\n")
         assert read_registry_repos() == {}
 
 
@@ -427,20 +427,20 @@ class TestConventionAndAliasMapping:
 
     def test_receiver_em_to_repo_key_convention_fallback(self, tmp_path, monkeypatch):
         monkeypatch.setenv("CLAUDE_HOME", str(tmp_path / "no-such-home"))
-        assert receiver_em_to_repo_key("claude-klabauter-em") == "repos.claude_klabauter"
+        assert receiver_em_to_repo_key("agent-klabauter-em") == "repos.agent_klabauter"
 
 
 class TestSuggestNearestReceiver:
 
-    def test_claude_klabauter_em_suggests_claude_klabauter_em(self):
+    def test_agent_klabauter_em_suggests_agent_klabauter_em(self):
         all_repos = {
-            "repos.claude_klabauter": "/abs/path/to/claude-klabauter",
+            "repos.agent_klabauter": "/abs/path/to/agent-klabauter",
             "repos.project_rag": "/abs/path/to/example-retrieval-repo",
         }
 
-        suggestion = suggest_nearest_receiver("claude-klabauter-em", all_repos)
+        suggestion = suggest_nearest_receiver("agent-klabauter-em", all_repos)
 
-        assert suggestion == "claude-klabauter-em"
+        assert suggestion == "agent-klabauter-em"
 
     def test_no_candidates_returns_none(self):
         assert suggest_nearest_receiver("anything-em", {}) is None
@@ -608,15 +608,15 @@ class TestResolveSelfEmId:
         )
 
     def test_matches_non_aliased_registered_repo(self, tmp_path, monkeypatch):
-        self_repo = tmp_path / "claude-klabauter"
+        self_repo = tmp_path / "agent-klabauter"
         self_repo.mkdir()
-        claude_home = _make_claude_home(tmp_path, {"claude_klabauter": self_repo})
+        claude_home = _make_claude_home(tmp_path, {"agent_klabauter": self_repo})
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
 
-        assert resolve_self_em_id(self_repo) == "claude-klabauter-em"
+        assert resolve_self_em_id(self_repo) == "agent-klabauter-em"
 
     def test_matches_aliased_registered_repo(self, tmp_path, monkeypatch):
-        self_repo = tmp_path / "example-game-workbench-repo"
+        self_repo = tmp_path / "claude-unreal-holodeck"
         self_repo.mkdir()
         claude_home = _make_claude_home(tmp_path, {"claude_unreal_holodeck": self_repo})
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
@@ -751,9 +751,9 @@ class TestPublishMirrorReroute:
         assert same_repo_path(repo, owner_repo)
 
     def test_ownerless_mirror_path_is_never_a_receiver(self, tmp_path, monkeypatch):
-        mirror = tmp_path / "claude-klabauter"
-        claude_home = _make_claude_home(tmp_path, {"claude_klabauter": mirror})
-        _add_mirrors(claude_home, {"claude_klabauter": {"path": str(mirror)}})
+        mirror = tmp_path / "agent-klabauter"
+        claude_home = _make_claude_home(tmp_path, {"agent_klabauter": mirror})
+        _add_mirrors(claude_home, {"agent_klabauter": {"path": str(mirror)}})
         gem = tmp_path / "gem-box"
         (gem / ".git").mkdir(parents=True)
         local = (
@@ -766,37 +766,37 @@ class TestPublishMirrorReroute:
         )
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
 
-        assert reroute_owner("claude-klabauter-em") is None
-        inbox, repo, _all = resolve_receiver_inbox("claude-klabauter-em")
+        assert reroute_owner("agent-klabauter-em") is None
+        inbox, repo, _all = resolve_receiver_inbox("agent-klabauter-em")
         assert inbox == gem / "state" / "cross-repo" / "inbox"
         assert same_repo_path(repo, gem)
         assert not same_repo_path(repo, mirror)
 
-    def test_owned_klabauter_mirror_and_its_owner_both_resolve_to_claude_klabauter(self, tmp_path, monkeypatch):
-        mirror = tmp_path / "claude-klabauter"
+    def test_owned_klabauter_mirror_and_its_owner_both_resolve_to_agent_klabauter(self, tmp_path, monkeypatch):
+        mirror = tmp_path / "agent-klabauter"
         engine_tree = tmp_path / "gadget-owner"
         claude_home = _make_claude_home(
-            tmp_path, {"claude_klabauter": mirror, "gadget_owner": engine_tree},
+            tmp_path, {"agent_klabauter": mirror, "gadget_owner": engine_tree},
         )
         _add_mirrors(claude_home, {
-            "claude_klabauter": {"owner": "gadget-owner-em", "path": str(mirror)},
+            "agent_klabauter": {"owner": "gadget-owner-em", "path": str(mirror)},
         })
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
 
-        for receiver in ("claude-klabauter-em", "gadget-owner-em"):
+        for receiver in ("agent-klabauter-em", "gadget-owner-em"):
             inbox, repo, _all = resolve_receiver_inbox(receiver)
             assert inbox is not None, receiver
             assert same_repo_path(repo, engine_tree), receiver
 
     def test_mirror_only_box_declared_mirror_resolves_to_the_gem_home(self, tmp_path, monkeypatch):
-        mirror = tmp_path / "claude-klabauter"
+        mirror = tmp_path / "agent-klabauter"
         (mirror / ".git").mkdir(parents=True)
         (mirror / "PUBLISH_MIRROR").write_text("m\n", encoding="utf-8")
         gem = tmp_path / "gem-box"
         (gem / ".git").mkdir(parents=True)
-        claude_home = _make_claude_home(tmp_path, {"claude_klabauter": mirror})
+        claude_home = _make_claude_home(tmp_path, {"agent_klabauter": mirror})
         _add_mirrors(claude_home, {
-            "claude_klabauter": {"owner": "gadget-owner-em", "path": str(mirror)},
+            "agent_klabauter": {"owner": "gadget-owner-em", "path": str(mirror)},
         })
         local = (
             claude_home / ".coordinator-claude-settings" / "machine-local" / "registry.local.toml"
@@ -808,10 +808,10 @@ class TestPublishMirrorReroute:
         )
         monkeypatch.setenv("CLAUDE_HOME", str(claude_home))
 
-        inbox, repo, _all = resolve_receiver_inbox("claude-klabauter-em")
+        inbox, repo, _all = resolve_receiver_inbox("agent-klabauter-em")
         assert inbox == gem / "state" / "cross-repo" / "inbox"
         assert same_repo_path(repo, gem)
-        assert never_inbox_mirror_refusal("claude-klabauter-em", repo) is None
+        assert never_inbox_mirror_refusal("agent-klabauter-em", repo) is None
 
     def test_redirect_alias_routes_to_the_central_receiver(self, tmp_path, monkeypatch):
         doe = tmp_path / _DOE_REPO
@@ -1074,11 +1074,11 @@ class TestNonGitRegisteredReceiverRefused:
     def test_never_inbox_mirror_basename_is_left_to_the_mirror_refusal(
         self, tmp_path, monkeypatch
     ):
-        mirror = tmp_path / "claude-klabauter"
+        mirror = tmp_path / "agent-klabauter"
         mirror.mkdir()
-        home = _make_claude_home(tmp_path, {"claude_klabauter": mirror}, make_checkouts=False)
+        home = _make_claude_home(tmp_path, {"agent_klabauter": mirror}, make_checkouts=False)
         monkeypatch.setenv("CLAUDE_HOME", str(home))
 
-        _inbox, repo, _all = resolve_receiver_inbox("claude-klabauter-em")
+        _inbox, repo, _all = resolve_receiver_inbox("agent-klabauter-em")
 
-        assert never_inbox_mirror_refusal("claude-klabauter-em", repo) is not None
+        assert never_inbox_mirror_refusal("agent-klabauter-em", repo) is not None

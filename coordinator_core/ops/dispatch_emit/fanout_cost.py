@@ -13,8 +13,9 @@ Constants:
 - `GROUP_MIN_UNITS` 3: under three units there is nothing to batch.
 - `LARGE_UNIT_BYTES` 16000 (about 4k tokens of prompt): a unit past this does enough work on its
   own to amortise its startup and stays solo.
-- `GROUP_CONTEXT_CAP_BYTES` 30000 (about 7.5k tokens; a row brief's fixed prompt is ~12k bytes, so a
-  pair must clear 2x that): a pair of mid-size units past this stays split
+- `GROUP_CONTEXT_CAP_BYTES` 31000 (about 7.75k tokens; an ask row brief's fixed prompt measures ~15.3k
+  bytes (preamble 5.6k, row excerpts 4.0k, stop rules 2.5k, write scope 3.2k) and a group prompt
+  embeds each member's whole prompt, so a pair must clear 2x that): a pair of mid-size units past this stays split
   so one agent's prompt context stays well under its own startup load.
 - `STARTUP_TOKENS_PER_AGENT` 54000: tokens per agent call of the post-a722ba grind receipt, run
   20261118T182350Z (example-market-data-repo one-row lessons grind, triage + verify with a scripted
@@ -41,7 +42,10 @@ UNITS_PER_AGENT = 2
 RUNTIME_GROUP_MAX_ITEMS = 8
 GROUP_MIN_UNITS = 3
 LARGE_UNIT_BYTES = 16_000
-GROUP_CONTEXT_CAP_BYTES = 30_000
+GROUP_CONTEXT_CAP_BYTES = 31_000
+ASK_UNITS_PER_AGENT = 4
+ASK_SMALL_UNIT_BYTES = 6_000
+ASK_BRIEF_BASE_BYTES = 4_000
 STARTUP_TOKENS_PER_AGENT = 54_000
 
 BASES = ("exact", "lower-bound", "expected")
@@ -68,12 +72,16 @@ class Unit:
     size_bytes: int
 
 
-def propose_groups(units: "list[Unit] | tuple[Unit, ...]", mode: str = "auto") -> tuple[tuple[str, ...], ...]:
+def propose_groups(
+    units: "list[Unit] | tuple[Unit, ...]", mode: str = "auto", per_agent: int = UNITS_PER_AGENT
+) -> tuple[tuple[str, ...], ...]:
     """Contiguous, order-preserving groups of unit ids; every unit lands in exactly one group.
 
     `mode="split"` or fewer than `GROUP_MIN_UNITS` units: one group per unit. Otherwise a unit joins
     its predecessor's group only when keys match, neither is over `LARGE_UNIT_BYTES`, the group has
-    fewer than `UNITS_PER_AGENT` members and the pair stays within `GROUP_CONTEXT_CAP_BYTES`.
+    fewer than `UNITS_PER_AGENT` members and the pair stays within `GROUP_CONTEXT_CAP_BYTES`. A group
+    grows past `UNITS_PER_AGENT` up to `per_agent` only while every member, the joiner included, is
+    at most `ASK_SMALL_UNIT_BYTES`; `GROUP_CONTEXT_CAP_BYTES` bounds the sum either way.
     """
     if mode not in FANOUT_GROUP_MODES:
         raise ValueError(f"fanout_group must be one of {FANOUT_GROUP_MODES}, got {mode!r}")
@@ -84,7 +92,14 @@ def propose_groups(units: "list[Unit] | tuple[Unit, ...]", mode: str = "auto") -
         open_group = groups[-1] if groups else None
         if (
             open_group is not None
-            and len(open_group) < UNITS_PER_AGENT
+            and (
+                len(open_group) < UNITS_PER_AGENT
+                or (
+                    len(open_group) < per_agent
+                    and unit.size_bytes <= ASK_SMALL_UNIT_BYTES
+                    and all(m.size_bytes <= ASK_SMALL_UNIT_BYTES for m in open_group)
+                )
+            )
             and open_group[0].key == unit.key
             and unit.size_bytes <= LARGE_UNIT_BYTES
             and open_group[0].size_bytes <= LARGE_UNIT_BYTES

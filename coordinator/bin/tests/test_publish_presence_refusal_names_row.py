@@ -35,7 +35,7 @@ def _load_publish_module():
 
 publish = _load_publish_module()
 
-_ROW = "claude-klabauter-publish-repo-toplevel"
+_ROW = "agent-klabauter-publish-repo-toplevel"
 
 
 def _target(tmp_path: Path, name: str = _ROW):
@@ -48,7 +48,7 @@ def _target(tmp_path: Path, name: str = _ROW):
 def _assert_names_row(err: str) -> None:
     assert f"Skipping {_ROW}." in err
     assert f"governing row: {_ROW}" in err
-    assert "publish-mirror:claude_klabauter/" in err
+    assert "publish-mirror:agent_klabauter/" in err
     assert "publish-targets.portable" in err
 
 

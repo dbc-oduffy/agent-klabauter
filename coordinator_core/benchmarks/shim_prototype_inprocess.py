@@ -5,7 +5,7 @@ measurement. NOT the C8 production shim; discard when C8 lands its own.
 Why this exists: the FIRST stage-2 measurement (`shim_prototype_measure.py`
 / `shim_prototype_forwarder.py` / `shim_prototype_dispatcher.py`) measured a
 forwarder that `subprocess.run`s a dispatcher child -- two process starts
-chained. But `coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py::exec_cli`
+chained. But `coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py::exec_cli`
 -- the SHIPPED forwarder pattern the plan's C8 body says to follow -- does
 NOT spawn a second interpreter on Windows: its own docstring documents
 rejecting "spawning a second Python interpreter and subprocess.run-ing the
@@ -50,8 +50,8 @@ def run_in_process() -> int:
     """Runs `coordinator/bin/plan-assemble.py` (bare, no subcommand token --
     same target work the baseline arm performs) IN-PROCESS via
     `runpy.run_path`, mirroring `exec_cli`'s Windows leg
-    (`_run_target_in_process` in `coordinator/lib/resolve-claude-klabauter/
-    _resolve_claude_klabauter.py`) -- no child process, no second interpreter, the
+    (`_run_target_in_process` in `coordinator/lib/resolve-agent-klabauter/
+    _resolve_agent_klabauter.py`) -- no child process, no second interpreter, the
     process image stays the caller's own throughout.
 
     `sys.argv` and `sys.path` are swapped for the duration of the call and

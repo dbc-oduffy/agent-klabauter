@@ -39,6 +39,13 @@ def sessions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def _no_epochs(monkeypatch: pytest.MonkeyPatch):
+    """A tmp checkout and fake session dirs are born now, after the aged runs."""
+    monkeypatch.setattr(staged_stall, "checkout_epoch", lambda root: None)
+    monkeypatch.setattr(staged_stall, "session_epoch", lambda stage: None)
+
+
+@pytest.fixture(autouse=True)
 def _index(monkeypatch: pytest.MonkeyPatch):
     runs: set[str] = set()
     monkeypatch.setattr(staged_stall.live_run_index, "read", lambda root, ms, **kw: {r: frozenset() for r in runs})

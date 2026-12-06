@@ -157,10 +157,12 @@ from coordinator_core.frontmatter.body_blocks import LocateStatus, locate_fenced
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.frontmatter.schema_validate import check_plan_tasks_source
 from coordinator_core.frontmatter.yaml_load import SAFE_LOADER
-from coordinator_core.ops.dispatch_emit import stage_family
+from coordinator_core.ops.dispatch_emit import box_requirements, stage_family
+from coordinator_core.ops.dispatch_emit.live_leg import LIVE_MEASURE_REASON, classify_live_leg
 from coordinator_core.ops.dispatch_emit.em_only_act import (
     code_deliverable,
     em_only_capability,
+    em_run_acceptance_half,
     forbidden_sole_act,
     row_is_em_performed,
 )
@@ -250,7 +252,7 @@ KNOWN_ROW_KEYS = frozenset({
     "memo_kind", "delivered_via", "case_against", "kind", "pm_approved", "pm_approved_by",
     "pm_disposition", "receipt", "blocked_on", "host", "appends", "falsifier_review_of",
     "satisfies", "verification_runs", "done_when", "disjoint_parallel", "premise_close",
-    "em_run", "family", "stage_role", "leg",
+    "em_run", "family", "stage_role", "leg", "expect_partial", "box_requires",
 })
 
 def _premise_close_for(raw: dict, rows_by_id: dict, verdicts: dict, opted_in: bool) -> Optional[dict]:
@@ -268,6 +270,20 @@ def _premise_close_for(raw: dict, rows_by_id: dict, verdicts: dict, opted_in: bo
             raw.get("id"), outcome.cite.get("chunk"), outcome.cite.get("reason"),
         )
     return outcome.cite if outcome.action in ("close_wont_do", "halt_em") else None
+
+
+def _apply_derived_writes(rows: list, raw: dict, rows_by_id: dict, verdicts: dict) -> None:
+    """Give the ``EmitterRow`` for ``raw`` the writes its recorded-yes premises derive, in place.
+
+    Only a row whose ``writes`` is UNDECLARED is touched; a declared row keeps its own."""
+    from coordinator_core.ops.dispatch_emit.premise_gate import derived_writes
+
+    for index, row in enumerate(rows):
+        if row.id == raw.get("id") and row.writes is UNDECLARED:
+            derived = derived_writes(raw, rows_by_id, verdicts)
+            if derived is not None:
+                rows[index] = row._replace(writes=derived)
+            return
 
 
 #: Plan-row key spellings read as another key: ``model`` is ``agent_model``.
@@ -1412,8 +1428,8 @@ def em_owned_rows(exclusions: Optional[list]) -> list[str]:
 
 def _drop_mirror_only_gates(raw: dict) -> dict:
     """`raw` with each publish-target `external_gate` entry dropped, and its writes rewritten to the
-    claude-klabauter source path, when every declared write lies under a publish-row destination of that
-    owner (the files are claude-klabauter's published mirror). Any other write keeps the gate."""
+    agent-klabauter source path, when every declared write lies under a publish-row destination of that
+    owner (the files are agent-klabauter's published mirror). Any other write keeps the gate."""
     gates = raw.get("external_gate")
     writes = raw.get("writes")
     under = raw.get("writes_under")
@@ -1802,6 +1818,8 @@ def read_spine(
     discharges: Optional[dict] = None
     premise_state: Optional[tuple] = None
     source_memo_resolved: Optional[str] = None
+    box_flat: Optional[dict] = None
+    box_flat_read = False
     for raw in raw_rows:
         disposition = raw.get("disposition")
         deferred = raw.get("deferred") is True or bool(raw.get("deferred_until"))
@@ -1895,6 +1913,8 @@ def read_spine(
                 }
                 premise_state = (verdicts, by_id, plan_opted_in(Path(plan_path)))
             premise_close = _premise_close_for(raw, premise_state[1], premise_state[0], premise_state[2])
+            if premise_close is None:
+                _apply_derived_writes(rows, raw, premise_state[1], premise_state[0])
         plan_hold = None
         if not (
             disposition in NON_DISPATCHABLE_DISPOSITIONS
@@ -1916,6 +1936,18 @@ def read_spine(
                 f"{', '.join(sorted(KNOWN_DISPOSITIONS))}). A row that shipped in "
                 "a commit is 'coded'."
             )
+        box_withhold = None
+        if box_requirements.parse(raw) is not None:
+            if not box_flat_read:
+                box_flat_read = True
+                try:
+                    box_flat = box_requirements._read_strict()
+                except Exception:  # noqa: BLE001 - check() re-reads and reports the advisory
+                    box_flat = None
+            box = box_requirements.check(raw, box_flat)
+            box_withhold = box.withhold
+            if box.advisory:
+                _LOGGER.warning("read_spine: row %r: %s", raw.get("id"), box.advisory)
         if exclusions is not None:
             _reason = None
             if disposition in NON_DISPATCHABLE_DISPOSITIONS:
@@ -1926,6 +1958,11 @@ def read_spine(
                 # Ahead of deferred/em-performed/operator: a gated row of any
                 # mode must reach the gate ledger (StageManifest.gated).
                 _reason = ("external_gate", "uncleared external_gate blocking execution")
+            elif box_withhold is not None:
+                _reason = (
+                    box_withhold[0],
+                    box_withhold[1].replace("EM STEP:", "EM STEP (%s):" % box_withhold[0], 1),
+                )
             elif deferred is True:
                 _reason = (
                     "deferred",
@@ -2005,6 +2042,12 @@ def read_spine(
                     "release it with `coordinator-invoke plan.tasks.mutate` "
                     "(verb resolve, plan_path, id, disposition coded, disposition_ref <sha>)",
                 )
+            elif em_performed and classify_live_leg(raw) is not None:
+                _reason = (
+                    LIVE_MEASURE_REASON,
+                    "live-measure leg: the run's live-measure stage restarts the serve and runs the "
+                    "measure command; it is not an EM-owned row",
+                )
             elif em_performed:
                 if raw.get("performer") == "em":
                     _lead = "EM: perform it"
@@ -2021,6 +2064,12 @@ def read_spine(
                 )
             elif plan_hold is not None:
                 _reason = ("depends_on_plan", plan_hold)
+            elif (em_half := em_run_acceptance_half(raw)) is not None:
+                _reason = (
+                    "em-performed",
+                    f"EM: run {em_half} after the code lands; then "
+                    "plan.tasks.mutate em-discharge " + str(raw.get("id")),
+                )
             if _reason is not None:
                 entry = {"id": raw.get("id"), "reason": _reason[0], "detail": _reason[1]}
                 if _reason[0] == "premise-false":
@@ -2046,6 +2095,7 @@ def read_spine(
         elif (
             _has_uncleared_execution_gate(raw, tuple(frontmatter_gates.get(raw.get("id"), ())))
             or _is_operator_row(raw)
+            or box_withhold is not None
             or plan_hold is not None
         ):
             blocked_ids.add(raw.get("id"))

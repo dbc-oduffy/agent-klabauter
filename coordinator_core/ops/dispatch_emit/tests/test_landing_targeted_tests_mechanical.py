@@ -250,3 +250,20 @@ def test_a_zero_collected_verdict_is_typed_and_its_cause_names_argv_cwd_and_inte
     cause = ltt.zero_collected_cause(verdict)
     assert "-rfE t/test_a.py" in cause and "interpreter: py-x" in cause and "cwd: wd-y" in cause
     assert not ltt.is_zero_collected({**verdict, "tests_run": 3})
+
+
+def test_forced_rc_floor_finding_records_its_cause_as_a_field():
+    verdict = {"status": "fail", "tests_failed": 1, "tests_run": 23,
+               "summary": "[forced-exit] rc=1: guard killed the leg | y"}
+    assert ltt.is_forced_rc_floor(verdict)
+    findings, check = ltt.failed_targeted_tests(verdict)
+    assert check == ltt.ZERO_FAIL_CHECK and findings[0].forced_exit_cause == "guard killed the leg"
+    unnamed, _ = ltt.failed_targeted_tests({**verdict, "summary": ""})
+    assert unnamed[0].forced_exit_cause.startswith("unrecorded (no [forced-exit] line")
+
+
+@pytest.mark.parametrize("patch", [
+    {"tests_failed": 2}, {"tests_run": 0}, {"failed_tests": ["t.py::a"]}, {"baseline": {"caused": []}}, {"status": "error"},
+])
+def test_is_forced_rc_floor_is_false_off_the_synthetic_shape(patch):
+    assert not ltt.is_forced_rc_floor({"status": "fail", "tests_failed": 1, "tests_run": 23, **patch})

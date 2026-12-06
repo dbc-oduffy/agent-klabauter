@@ -41,7 +41,7 @@ BASE_SPAWN_COUNT = 16.0
 SPAWN_COUNT_HEADROOM = 0.5
 """Spawn counts are near-deterministic; headroom covers one retry-shaped variance, never a spawn."""
 
-_CLAUDE_KLABAUTER_ROOT = str(Path(__file__).resolve().parents[2].parent)
+_AGENT_KLABAUTER_ROOT = str(Path(__file__).resolve().parents[2].parent)
 _NO_WINDOW = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
@@ -116,7 +116,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, r"{_CLAUDE_KLABAUTER_ROOT}")
+sys.path.insert(0, r"{_AGENT_KLABAUTER_ROOT}")
 from coordinator_core.ops.fleet.authoring_checkout_freshness import run
 from coordinator_core.install import authoring_checkout_freshness_apply  # noqa: F401
 from coordinator_core.ops.fleet import _memo_resolver  # noqa: F401
@@ -137,7 +137,7 @@ def _env(home: Path) -> dict:
     env.pop("MACHINE_LOCAL_IMPL", None)
     env["COORDINATOR_SETTINGS_HOME"] = str(home)
     env["CLAUDE_HOME"] = str(home)
-    env.setdefault("COORDINATOR_ENGINE_ROOT", _CLAUDE_KLABAUTER_ROOT)
+    env.setdefault("COORDINATOR_ENGINE_ROOT", _AGENT_KLABAUTER_ROOT)
     return env
 
 

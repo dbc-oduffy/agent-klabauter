@@ -3,12 +3,11 @@ from __future__ import annotations
 
 import functools
 import re
-import subprocess
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
 from coordinator_core.git.provider_attribution import ATTRIBUTIONS
-from coordinator_core.win_portability import no_console_creationflags
+from coordinator_core.git.run import run_git
 
 from .added_types import SUFFIXES, AddedComment
 
@@ -16,7 +15,7 @@ GitRunner = Callable[[list[str], Path, Optional[bytes]], Optional[bytes]]
 
 _SESSION_ID_TRAILER_RE = re.compile(r"(?m)^Session-Id:[ \t]*(\S+)[ \t]*$")
 _CO_AUTHOR_RE = re.compile(r"(?mi)^Co-Authored-By:[^\n<]*<([^>\s]+)>[ \t]*$")
-_NON_SESSION_IDS = frozenset({"claude-klabauter-engine"})
+_NON_SESSION_IDS = frozenset({"agent-klabauter-engine"})
 _AGENT_ADDRESSES = frozenset(
     a[a.index("<") + 1 : a.rindex(">")].lower() for a in ATTRIBUTIONS.values()
 )
@@ -42,15 +41,8 @@ def _ends_at_boundary(line: str, tail: str) -> bool:
 
 
 def default_runner(args: list[str], cwd: Path, stdin: Optional[bytes]) -> Optional[bytes]:
-    proc = subprocess.run(
-        ["git", "-c", "core.quotepath=off", *args],
-        cwd=str(cwd),
-        input=stdin,
-        capture_output=True,
-        check=False,
-        **no_console_creationflags(),
-    )
-    return proc.stdout if proc.returncode == 0 else None
+    done = run_git(["-c", "core.quotepath=off", *args], cwd=str(cwd), input=stdin, binary=True)
+    return done.stdout_bytes if done.returncode == 0 else None
 
 
 @functools.lru_cache(maxsize=4)

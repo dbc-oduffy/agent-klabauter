@@ -44,7 +44,7 @@ def _clean_cache():
     ht._gate_evidence_leg_cache.clear()
 
 
-def _leg(leg_id, kind: str = "frontmatter-field", repo: str = "claude_klabauter", ref: str = "a/b.md#field"):
+def _leg(leg_id, kind: str = "frontmatter-field", repo: str = "agent_klabauter", ref: str = "a/b.md#field"):
     return {"leg_id": leg_id, "kind": kind, "repo": repo, "ref": ref}
 
 
@@ -110,7 +110,7 @@ class TestSweepMemoization:
                 "  legs:\n"
                 f"    - leg_id: {leg_id}\n"
                 "      kind: frontmatter-field\n"
-                "      repo: claude_klabauter\n"
+                "      repo: agent_klabauter\n"
                 "      ref: shared/path.md#field\n"
                 "---\n\nbody\n",
                 encoding="utf-8",

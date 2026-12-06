@@ -23,10 +23,10 @@ Spec backlink: pln-tc-3-emission-stack-python-por-c9595b § P09
 
 The frozen
 producer has since been fixed at source to relativize its own provenance path (see
-``cross-repo/archive/2026-07-21-claude-klabauter-em-lessons-producer-absolute-provenance-
+``cross-repo/archive/2026-07-21-agent-klabauter-em-lessons-producer-absolute-provenance-
 path-relativize-at-source.md``), so the leak this finding named is closed upstream.
 ``collect()`` additionally relativizes ``provenance.path``/``source_path`` defensively
-below, belt-and-suspenders with that source fix — claude-klabauter's own real emissions stay
+below, belt-and-suspenders with that source fix — agent-klabauter's own real emissions stay
 clean regardless of whether a future producer change regresses the upstream fix.
 """
 

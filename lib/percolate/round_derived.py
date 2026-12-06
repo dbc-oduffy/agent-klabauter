@@ -12,7 +12,7 @@ import json
 from typing import Mapping, Optional
 
 EXPECTED_MANIFEST_REL = ".coordinator/expected-manifest.json"
-REGENERATED_BASENAMES = frozenset({"_engine_stamp", "_engine_published_at"})
+REGENERATED_BASENAMES = frozenset({"_engine_stamp", "_engine_published_at", "_engine_source_head"})
 
 
 def is_peer_merge_derived(rel: str) -> bool:

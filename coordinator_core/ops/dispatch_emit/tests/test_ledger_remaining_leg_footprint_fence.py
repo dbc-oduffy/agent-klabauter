@@ -5,6 +5,7 @@ with no footprint artifact it reports `footprint: "unrecorded"` and withholds no
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -77,7 +78,9 @@ def _record_footprint(root, writes) -> None:
     target.write_text(json.dumps({"action": "dispatch", "writes": list(writes)}), encoding="utf-8")
 
 
-def test_out_of_footprint_path_is_withheld_and_named_while_the_in_footprint_path_lands(halted) -> None:  # noqa: F811
+def test_unguarded_out_of_footprint_path_lands_and_records_the_widen(halted) -> None:  # noqa: F811
+    from coordinator_core.ops.dispatch_emit import in_run_widen
+
     resume = _composed(halted)
     token = _stage_refire(halted, change_in=True, change_out=True)
     _record_footprint(halted, ["a.py"])
@@ -85,11 +88,11 @@ def test_out_of_footprint_path_is_withheld_and_named_while_the_in_footprint_path
     out = _terminal(halted, token, resume)
 
     assert out["committed"] is True, out
-    assert out["footprint_breach"] == [B]
+    assert "footprint_breach" not in out
     landed = set(_git(halted, "show", "--name-only", "--format=", out["sha"]).split())
-    assert "a.py" in landed and B not in landed
-    assert f"{B} {OUTSIDE_ROW_FOOTPRINT}" in _git(halted, "show", "-s", "--format=%B", out["sha"])
-    assert (halted / B).read_text(encoding="utf-8") == "b = 2\n"
+    assert {"a.py", B} <= landed
+    assert OUTSIDE_ROW_FOOTPRINT not in _git(halted, "show", "-s", "--format=%B", out["sha"])
+    assert B in in_run_widen.widened_paths(halted / RUN_DIR_ROOT / RUN2)
 
 
 def test_out_of_footprint_change_alone_is_not_work_since_the_halt(halted) -> None:  # noqa: F811
@@ -142,8 +145,10 @@ def test_row_appended_to_the_plan_after_the_footprint_was_recorded_lands(halted)
     token = _stage_refire(halted, change_in=True, change_out=True)
     _record_footprint(halted, ["a.py"])
     _append_serving_row(halted)
+    ran = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
+    verdict = {"items": [{"id": "R1", "status": "met", "wired": True, "evidence": "refire lands a.py", "tests_ran_at": ran}]}
 
-    out = _terminal(halted, token, resume)
+    out = _terminal_with(halted, token, resume, verdict)
 
     assert out["committed"] is True, out
     assert "footprint_breach" not in out

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-reconcile-merge-conclude.py — CLI trampoline over claude-klabauter
+reconcile-merge-conclude.py — CLI trampoline over agent-klabauter
 coordinator_core.ops.reconcile_merge_conclude.
 
 Concludes a Step 0 reconcile merge that workday-start-step0-reconcile left
 open (`RECONCILE-CONFLICT-OPEN`): refuses while conflict markers, unmerged
 paths or foreign-staged paths remain, otherwise commits the merge. Thin
-DoE-side (contract) trampoline over the claude-klabauter (engine) module, per DR-047.
+DoE-side (contract) trampoline over the agent-klabauter (engine) module, per DR-047.
 
 Callers must invoke via the extensionless name or a resolved-interpreter
 prefix, never a bareword `.py` through git-bash (see coordinator-content-repo's

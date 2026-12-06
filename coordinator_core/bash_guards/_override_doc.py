@@ -7,7 +7,7 @@ subsystem") so a caller needing only these two constants -- originally
 pre-commit hook path -- would not have to import ``_helpers.py`` and, through
 it, the wider ``bash_guards``/``subagent_sandbox`` import graph. That caller
 is gone (deleted 2026-08-25, "the staged rollback gate dies without blocking
-a commit"; claude-klabauter ends with no pre-commit hook), but the leaf split still
+a commit"; agent-klabauter ends with no pre-commit hook), but the leaf split still
 stands: this module holds ONLY the two constants below, verbatim from
 ``_helpers.py``, and imports nothing itself so importing it can never pull in
 anything beyond the Python standard library.
@@ -40,7 +40,7 @@ OVERRIDE_KEYS_DOC = "docs/reference/guard-override-keys.md"
 #: constant is the file-resolution form a caller joins to a repo root, this
 #: is what a reader of a guard MESSAGE sees.
 #:
-#: These guards are not claude-klabauter-local: DoE's PreToolUse shim resolves this
+#: These guards are not agent-klabauter-local: DoE's PreToolUse shim resolves this
 #: engine and runs the guard logic in-process for EVERY repo on the machine,
 #: so the reader of this pointer is usually sitting in some other repo's
 #: tree, where a bare `docs/reference/...` resolves to nothing, and where a
@@ -52,7 +52,7 @@ OVERRIDE_KEYS_DOC = "docs/reference/guard-override-keys.md"
 #: with none of our repos checked out, because it points at the one
 #: location every coordinator install populates regardless of which repo a
 #: session happens to be working in: `coordinator_core/install/substrate.py
-#: :: _install_seed_wikis`'s claude-klabauter-sourced sibling leg copies this file's
+#: :: _install_seed_wikis`'s agent-klabauter-sourced sibling leg copies this file's
 #: named page (`docs/reference/guard-override-keys.md`) to
 #: `<settings-home>/coordinator-claude/docs/wiki/guard-override-keys.md` at
 #: install time, so the pointer below resolves post-install without naming
@@ -82,10 +82,10 @@ OVERRIDE_KEYS_DOC = "docs/reference/guard-override-keys.md"
 #: 2026-08-30 (DR-290 form 1 -> form 2, `the engine stops naming its own
 #: repo` plan, C2): the repo-qualified relative form above was itself still
 #: a foreign-repo-identity leak for a session working in neither
-#: claude-klabauter nor its publish mirror -- it named `claude-klabauter`
+#: agent-klabauter nor its publish mirror -- it named `agent-klabauter`
 #: unconditionally. Moved to DR-290 form 2 (the literal settings-root
 #: pointer) instead, with the install leg (`_install_seed_wikis`'s
-#: claude-klabauter-sourced sibling) landing in the same commit so the pointer
+#: agent-klabauter-sourced sibling) landing in the same commit so the pointer
 #: resolves rather than trading one broken pointer for another.
 OVERRIDE_KEYS_DOC_DISPLAY = (
     "~/.coordinator-claude-settings/coordinator-claude/docs/wiki/guard-override-keys.md"

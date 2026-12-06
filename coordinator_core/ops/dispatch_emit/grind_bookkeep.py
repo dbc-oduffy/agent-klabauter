@@ -137,6 +137,26 @@ def _land(root: Path, run_id: str, profile: str, closed: Sequence[Mapping[str, A
     return land_run_grind.commit_grind_rows(root, resolve_git_common_dir(root), params)
 
 
+def _landed_row_ids(root: Path, landed: Mapping[str, Any]) -> set[str]:
+    """Row ids whose landing receipt is verified: the commit exists and carries that row's closed trailer."""
+    from coordinator_core.git.git_state import read_commit
+    from coordinator_core.ops.dispatch_emit.grind_commit_contract import render_row_trailer
+
+    sha = landed.get("sha")
+    if landed.get("committed") is not True or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return set()
+    commit = read_commit(root, sha)
+    if commit is None:
+        return set()
+    lines = set(commit.message.splitlines())
+    return {
+        row["row_id"] for row in landed.get("rows") or ()
+        if isinstance(row, Mapping) and isinstance(row.get("row_id"), str)
+        and row.get("sha") == sha and row.get("outcome") == "closed"
+        and render_row_trailer(row["row_id"], "closed") in lines
+    }
+
+
 def _record_flags(flag: str, payload: Any) -> list[str]:
     from coordinator_core.ops.dispatch_emit.grind_commit_contract import relay_digest
 
@@ -188,7 +208,9 @@ def bookkeep(
     `rows` are the run's settled rows, each carrying `row_id`, `path`, `digest`, `evidence`,
     `verdict` and `touchedFiles`. Returns `{closed, committed, sha, swept, error}` plus `refused`
     when nothing was written: a row with a product path is refused (`product-path`, row and path named),
-    never landed. A row whose close is refused stays open and is named in `error`; the rest still land.
+    never landed. Only rows with a verified landing receipt (the commit exists and carries the row's
+    closed trailer) appear in `closed`; a row whose close is refused or whose receipt is unverified is
+    reopened from HEAD and named in `error`; the rest still land.
     With `record` the run's ledgers are swept and its run record written and committed whatever the
     close and land did; without it the sweep is skipped (`swept` False, `sweep_skipped` set).
     """
@@ -218,17 +240,33 @@ def bookkeep(
         return _reply(error="refused: profile_dir is required", refused=REFUSED_PARAMS)
     queue_dirs = list(queue) or sorted({PurePosixPath(r["path"].replace("\\", "/")).parent.as_posix() for r in rows})
 
-    closed, errors = _close_rows(root, run_id, rows, profile, profile_dir, stamp)
-    out = _reply(closed=[c["row_id"] for c in closed])
-    if closed:
+    prepared, errors = _close_rows(root, run_id, rows, profile, profile_dir, stamp)
+    out = _reply()
+    if prepared:
         extra = {k: v for k, v in (("deliverable_id", deliverable_id), ("run_token", run_token), ("script_path", script_path)) if v is not None}
-        landed = _land(root, run_id, profile, closed, extra)
-        out.update(committed=bool(landed.get("committed")), sha=landed.get("sha"))
+        landed = _land(root, run_id, profile, prepared, extra)
+        verified_ids = _landed_row_ids(root, landed)
+        closed = [row["row_id"] for row in prepared if row["row_id"] in verified_ids]
+        if closed:
+            out.update(closed=closed, committed=True, sha=landed["sha"])
         for key in ("dropped", "unlanded", "refused"):
             if landed.get(key):
                 out[key] = landed[key]
         if landed.get("error"):
             errors.append(f"land: {landed['error']}")
+        unverified = [row for row in prepared if row["row_id"] not in verified_ids]
+        if unverified:
+            from coordinator_core.git.git_dir import resolve_git_common_dir
+            from coordinator_core.ops.dispatch_emit.land_run_grind import _reopen_held_rows
+
+            errors.extend(f"{row['row_id']}: no verified close receipt" for row in unverified)
+            try:
+                _reopen_held_rows(
+                    root, resolve_git_common_dir(root),
+                    [(row, [row["new"]], [row["path"]]) for row in unverified],
+                )
+            except OSError as exc:
+                errors.append(f"reopen: {exc}")
     if record is not None:
         swept, why, printed = _sweep_and_record(root, run_id, profile, profile_dir, queue_dirs, record, declared)
         out["swept"] = swept

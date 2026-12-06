@@ -193,11 +193,11 @@ def test_delta_over_read_cap_jumps_to_tail(tmp_path: Path, monkeypatch: pytest.M
 def test_publish_mechanics_exempt_and_survey_git_counts() -> None:
     ok = [
         "git push origin abc:refs/heads/x",
-        "git -C scratch/claude-klabauter-pub fetch origin",
-        "cd scratch/claude-klabauter-pub && git fetch origin && git checkout -q abc",
-        "git -C scratch/claude-klabauter-pub checkout abc",
+        "git -C scratch/agent-klabauter-pub fetch origin",
+        "cd scratch/agent-klabauter-pub && git fetch origin && git checkout -q abc",
+        "git -C scratch/agent-klabauter-pub checkout abc",
         "t=$(git merge-tree --write-tree a b)",
-        "python3 coordinator/bin/percolate-round.py claude-klabauter --source-ref a",
+        "python3 coordinator/bin/percolate-round.py agent-klabauter --source-ref a",
         "cd /e/example-game-workbench-repo && git push origin work/machine-a/x 2>&1 | tail -5",
         "git fetch origin 2>&1 | head -n 3",
     ]

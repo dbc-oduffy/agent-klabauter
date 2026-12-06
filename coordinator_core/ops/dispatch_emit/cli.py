@@ -445,6 +445,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "then `review-stamp.py rejudge --plan <plan>` (unmet stamp) or `review-stamp.py mint --plan <plan>` (no stamp)",
     )
     parser.add_argument(
+        "--review-record", help="exact bookkeeping record to bind a final-tree --rejudge verdict",
+    )
+    parser.add_argument(
         "--as-agent-brief",
         action="store_true",
         help="with --rejudge: print the criterion judge as {agent_type, model, prompt, schema, ident} "
@@ -1626,6 +1629,7 @@ def _main(argv: "list[str]") -> int:
             brief = emit_rejudge_brief(
                 repo_root=Path(args.repo_root).resolve() if args.repo_root else Path.cwd(),
                 plan_path=args.plan,
+                review_record=args.review_record,
                 agent_type_host=resolve_agent_type_host(
                     coordinator_agent_type_host=os.environ.get("COORDINATOR_AGENT_TYPE_HOST"),
                     claude_plugin_root=os.environ.get("CLAUDE_PLUGIN_ROOT") or _installed_plugin_root(),
@@ -1655,6 +1659,7 @@ def _main(argv: "list[str]") -> int:
             result = emit_rejudge(
                 repo_root=Path(args.repo_root).resolve() if args.repo_root else Path.cwd(),
                 plan_path=args.plan,
+                review_record=args.review_record,
                 out_path=args.out_path,
                 agent_type_host=resolve_agent_type_host(
                     coordinator_agent_type_host=os.environ.get("COORDINATOR_AGENT_TYPE_HOST"),

@@ -1,7 +1,7 @@
 """Enumerate and classify this repo's live peer sessions for the Group EM read pass.
 
 PURPOSE. This is the in-plane port of the Group EM read pass: it lists the
-other sessions running against this repo, classifies each with claude-klabauter's own
+other sessions running against this repo, classifies each with agent-klabauter's own
 `coordinator_core.session.receiver_state.read_receiver_state` reader where a
 stored record exists, falls back to the live in-engine peer roster's status
 plus a bounded transcript-tail read otherwise, and returns a bounded
@@ -13,7 +13,7 @@ C1, layered over the already-live `session.peer_roster` read (chunk C6) in
 place of a second `claude agents --json` enumeration. The one required
 behaviour change from the source: the reader leg no longer imports
 `coordinator.lib.receiver_state_reader` (a cross-plane import into
-Coordinator-content-repo) — it calls claude-klabauter's own `read_receiver_state(sid, cwd)` instead.
+Coordinator-content-repo) — it calls agent-klabauter's own `read_receiver_state(sid, cwd)` instead.
 
 ENUMERATION SOURCE (chunk C6). `fetch_live_agents` used to spawn `claude
 agents --json` as a child process on every call — measured 856-1536ms wall,
@@ -38,14 +38,14 @@ registry-read failure would restore the exact cost this chunk removes.
 READER SHAPE DIFFERENCE (the substance of this port). The source's reader
 returns a dict with an explicit `verdict` of `"UNAVAILABLE"` when it has no
 record for a peer, distinguishing "checked, nothing there" from "checked,
-found PAUSED/PRODUCING/UNKNOWN". Claude-Klabauter's `read_receiver_state` instead
+found PAUSED/PRODUCING/UNKNOWN". Agent-Klabauter's `read_receiver_state` instead
 returns `None` for that same "nothing there" case (absent, unreadable, or
 malformed record) and a raw stored record — `{"verdict": ..., "reason": ...,
 ...}`, with `verdict` always a bare `"PAUSED"` / `"PRODUCING"` / `"UNKNOWN"`
 tag (never a compound "PAUSED:turn-ended" spelling) — otherwise. This module
 maps `None` to the fallback leg identically to how the source mapped
 `UNAVAILABLE` to it: the two are the same outcome under different spellings,
-not a behaviour change. Claude-Klabauter's reader also takes no `now` parameter;
+not a behaviour change. Agent-Klabauter's reader also takes no `now` parameter;
 nothing in the classification ladder read that value.
 
 NEGATIVE SPEC -- what this module deliberately does NOT do:
@@ -146,6 +146,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 
 from coordinator_core import timestamps
 from coordinator_core.group_em import box_registry
+from coordinator_core.group_em import human_entry
 from coordinator_core.group_em import remote_identity
 from coordinator_core.group_em import remote_roster
 from coordinator_core.session import peer_roster
@@ -167,7 +168,7 @@ STATE_PRODUCING = "PRODUCING"
 #: sampling that surface cannot see the arm is missing.
 #:
 #: Measured 2026-09-02 on this box: 5 of 28 live sessions sat in `shell`,
-#: including two of three claude-klabauter peers, and every one of them fell
+#: including two of three agent-klabauter peers, and every one of them fell
 #: through to `unrecognized-status:shell` -> `STATE_UNKNOWN`. Plain UNKNOWN
 #: rows are invisible to the parked derivation, so ~18% of the fleet was in a
 #: status the ladder had no rung for -- not misclassified, unclassifiable.
@@ -213,7 +214,10 @@ def _staleness_seconds(stamped_at: Any, now: Optional[datetime]) -> Optional[flo
 
 
 def caller_session_id(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
-    env = os.environ if env is None else env
+    if env is None:
+        from coordinator_core.session import core
+
+        return os.environ.get("CLAUDE_CODE_SESSION_ID") or core.attributable_session_id() or None
     return env.get("CLAUDE_CODE_SESSION_ID")
 
 
@@ -241,6 +245,55 @@ def fetch_live_agents(
     ]
 
 
+def box_wide_sessions() -> list[dict[str, Any]]:
+    """The box-wide live roster as `PeerRow` dicts, refusing an unreadable or empty snapshot (raises).
+
+    One build serves a tick's publish and its poll: pass the result as `sessions=` to
+    `remote_roster.publish_due` and `live_peers`.
+    """
+    import dataclasses
+
+    return [
+        dataclasses.asdict(row)
+        for row in peer_roster.build_roster(
+            box_wide=True, raise_on_failure=True, raise_on_empty_snapshot=True
+        )
+    ]
+
+
+def _cwd_within_repo(cwd: Optional[str], repo_root: str) -> bool:
+    """True when ``cwd`` is ``repo_root`` or beneath it, compared on realpath-normalised paths."""
+    if not cwd:
+        return False
+
+    def norm(path: str) -> str:
+        return os.path.normcase(os.path.normpath(os.path.realpath(path)))
+
+    norm_cwd, norm_root = norm(cwd), norm(repo_root)
+    return norm_cwd == norm_root or norm_cwd.startswith(norm_root + os.sep)
+
+
+def agents_from_sessions(
+    sessions: Iterable[Mapping[str, Any]], repo_root: str, box_wide: bool = False
+) -> list[dict[str, Any]]:
+    """`fetch_live_agents`' row shape from already-built box-wide rows, repo-filtered by the same cwd predicate as `peer_roster` unless `box_wide`."""
+    agents = []
+    for row in sessions:
+        if not (box_wide or _cwd_within_repo(row.get("cwd"), repo_root)):
+            continue
+        agent = {
+            "sessionId": row.get("session_id"),
+            "status": row.get("status"),
+            "cwd": row.get("cwd"),
+            "name": row.get("name"),
+        }
+        for field in ("role", "parentSessionId"):
+            if row.get(field):
+                agent[field] = row[field]
+        agents.append(agent)
+    return agents
+
+
 def read_remote_snapshot(directory: Optional[Path] = None) -> dict[str, dict[str, Any]]:
     """``remote_roster.read_snapshot`` over the primary ``state/group-em``; ``{}`` on any failure.
 
@@ -257,6 +310,41 @@ def read_remote_snapshot(directory: Optional[Path] = None) -> dict[str, dict[str
 def unreachable_boxes(snapshot: Mapping[str, Mapping[str, Any]]) -> frozenset:
     """Box ids whose snapshot is present but not ``reachable``."""
     return frozenset(box for box, entry in snapshot.items() if not entry.get("reachable"))
+
+
+def ended_keys(snapshot: Mapping[str, Mapping[str, Any]]) -> frozenset:
+    """Peer keys each reachable box of ``snapshot`` lists in its own ``ended`` entries.
+
+    The owning box's positive end signal; an unreachable box contributes none and a malformed
+    entry is skipped.
+    """
+    return _ended_key_set(snapshot, headless_only=False)
+
+
+def ended_worker_keys(snapshot: Mapping[str, Mapping[str, Any]]) -> frozenset:
+    """The subset of ``ended_keys`` whose owning box marked the departed session ``headless``.
+
+    A worker's departure is not a GONE event; the mark is the owning box's own transcript
+    evidence, so no transcript is read here.
+    """
+    return _ended_key_set(snapshot, headless_only=True)
+
+
+def _ended_key_set(snapshot: Mapping[str, Mapping[str, Any]], headless_only: bool) -> frozenset:
+    keys = set()
+    for box_id, entry in snapshot.items():
+        if not entry.get("reachable"):
+            continue
+        for ended in entry.get("ended") or []:
+            if not isinstance(ended, Mapping):
+                continue
+            if headless_only and ended.get("headless") is not True:
+                continue
+            try:
+                keys.add(remote_identity.peer_key(box_id, ended.get("session_id")))
+            except ValueError:
+                continue
+    return frozenset(keys)
 
 
 def _box_labelled_name(name: Any, box_id: str) -> Optional[str]:
@@ -279,24 +367,27 @@ def remote_peer_rows(snapshot: Mapping[str, Mapping[str, Any]]) -> list[dict[str
         if not entry.get("reachable"):
             continue
         for session in entry.get("sessions") or []:
+            if not remote_roster.is_top_level_row(session):
+                continue
             sid = session.get("session_id")
             try:
                 key = remote_identity.peer_key(box_id, sid)
             except ValueError:
                 continue
-            rows.append(
-                {
-                    "sessionId": sid,
-                    "status": session.get("status"),
-                    "cwd": session.get("cwd"),
-                    "name": session.get("name"),
-                    "nameAtBox": _box_labelled_name(session.get("name"), box_id),
-                    "address": session.get("address"),
-                    "box_id": box_id,
-                    "peerKey": key,
-                    "remote": True,
-                }
-            )
+            row = {
+                "sessionId": sid,
+                "status": session.get("status"),
+                "cwd": session.get("cwd"),
+                "name": session.get("name"),
+                "nameAtBox": _box_labelled_name(session.get("name"), box_id),
+                "address": session.get("address"),
+                "box_id": box_id,
+                "peerKey": key,
+                "remote": True,
+            }
+            if session.get("headless") is True:
+                row["headless"] = True
+            rows.append(row)
     return rows
 
 
@@ -306,6 +397,7 @@ def live_peers(
     box_wide: bool = False,
     include_remote: bool = True,
     snapshot: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    sessions: Optional[Iterable[Mapping[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     """The live roster both `watch` and `idle_report` enumerate peers from.
 
@@ -318,17 +410,24 @@ def live_peers(
     `read_remote_snapshot()`) their own box id and `remote: True`. The local-registry
     refusals above guard the local read only; an unreachable remote box contributes no
     rows, and a caller diffing ticks must hold its sessions (see `unreachable_boxes`).
+
+    `sessions` is the caller's already-built `box_wide_sessions()` rows, used in place of a
+    roster build (never refetched); the refusals above were the caller's at build time.
     """
-    agents = fetch_live_agents(
-        repo_root,
-        raise_on_failure=True,
-        raise_on_empty_snapshot=True,
-        **({"box_wide": True} if box_wide else {}),
-    )
+    if sessions is not None:
+        agents = agents_from_sessions(sessions, repo_root, box_wide)
+    else:
+        agents = fetch_live_agents(
+            repo_root,
+            raise_on_failure=True,
+            raise_on_empty_snapshot=True,
+            **({"box_wide": True} if box_wide else {}),
+        )
     local_id = box_registry.local_box_id()
     agents = [
         dict(agent, box_id=local_id, nameAtBox=_box_labelled_name(agent.get("name"), local_id))
         for agent in agents
+        if remote_roster.is_top_level_row(agent)
     ]
     for agent in agents:
         sid = agent.get("sessionId")
@@ -338,7 +437,9 @@ def live_peers(
         agents = agents + remote_peer_rows(
             snapshot if snapshot is not None else read_remote_snapshot()
         )
-    peers = [a for a in agents if not is_eval_sandbox_peer(a)]
+    peers = [
+        a for a in agents if not is_eval_sandbox_peer(a) and not is_headless_worker_peer(a)
+    ]
     for session_id in exclude_session_ids:
         if session_id is not None:
             peers = enumerate_repo_peers(peers, session_id)
@@ -362,6 +463,56 @@ def is_eval_sandbox_peer(agent: Mapping[str, Any]) -> bool:
     return any(
         _EVAL_SANDBOX_DIR_RE.match(part.lower()) for part in re.split(r"[/\\]", cwd)
     )
+
+
+_HEADLESS_VERDICTS: dict[str, bool] = {}
+
+
+def is_headless_worker_peer(
+    agent: Any,
+    projects_root: Optional[Path] = None,
+    codex_root: Optional[Path] = None,
+) -> bool:
+    """True when the local session's first transcript entry records a non-interactive launch.
+
+    ``agent`` is a roster row or a bare/box-prefixed session id. True only for an entry with no
+    ``contradiction`` whose ``entrypoint`` is a non-empty string other than ``cli`` (``sdk-cli``,
+    ``codex:...``). A local row whose own record carries a worker role (``remote_roster.NON_SESSION_ROLES``)
+    or a ``parentSessionId`` is a worker without a transcript read. A remote row is a worker only when its
+    publishing box marked it ``headless``. A missing or
+    unreadable transcript, a ``None`` entrypoint or a contradiction is False: a row is dropped on positive headless evidence only. Only a definite
+    verdict is cached by session id; a missing transcript is re-read on the next call.
+    """
+    local_id = box_registry.local_box_id()
+    if isinstance(agent, Mapping):
+        row_box = agent.get("box_id")
+        if isinstance(row_box, str) and row_box and row_box != local_id:
+            return agent.get("headless") is True
+        if agent.get("role") in remote_roster.NON_SESSION_ROLES or agent.get("parentSessionId"):
+            return True
+        raw = agent.get("sessionId")
+    else:
+        raw = agent
+    if not isinstance(raw, str) or not raw:
+        return False
+    box, session_id = remote_identity.parse_key(raw, local_id)
+    if box != local_id or not session_id:
+        return False
+    cached = _HEADLESS_VERDICTS.get(session_id)
+    if cached is not None:
+        return cached
+    try:
+        entry = human_entry.earliest_cwd_entry(session_id, projects_root, codex_root)
+    except Exception:
+        return False
+    if not entry or entry.get("contradiction"):
+        return False
+    entrypoint = entry.get("entrypoint")
+    if not isinstance(entrypoint, str) or not entrypoint:
+        return False
+    verdict = entrypoint != "cli"
+    _HEADLESS_VERDICTS[session_id] = verdict
+    return verdict
 
 
 def enumerate_repo_peers(

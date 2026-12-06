@@ -39,21 +39,21 @@ def test_every_static_family_member_is_byte_identical_to_its_source(monkeypatch:
         src = ch_bin / f
         _write(src, f"ch-source-content::{f}\n")
         src_by_name[f] = src
-    # _resolve_claude_klabauter.py's source is fixed by _install_bin_resolvers to the
-    # REAL repo tree (coordinator/lib/resolve-claude-klabauter/), not a synthetic
-    # fixture — resolved via CLAUDE_KLABAUTER_ROOT below, exactly like a real install.
+    # _resolve_agent_klabauter.py's source is fixed by _install_bin_resolvers to the
+    # REAL repo tree (coordinator/lib/resolve-agent-klabauter/), not a synthetic
+    # fixture — resolved via AGENT_KLABAUTER_ROOT below, exactly like a real install.
     for f in _RM_FAMILY_FILES:
-        src_by_name[f] = _REPO_ROOT / "coordinator" / "lib" / "resolve-claude-klabauter" / f
+        src_by_name[f] = _REPO_ROOT / "coordinator" / "lib" / "resolve-agent-klabauter" / f
 
-    # coordinator_claude_klabauter_root() Rung 1 short-circuits on COORDINATOR_ENGINE_ROOT
-    # being set — this repo checkout IS the claude-klabauter root, so this is a
+    # coordinator_agent_klabauter_root() Rung 1 short-circuits on COORDINATOR_ENGINE_ROOT
+    # being set — this repo checkout IS the agent-klabauter root, so this is a
     # same-repo self-reference, not a cross-repo dependency. C14 retired the
-    # CLAUDE_KLABAUTER_ROOT name from Rung 1; it is deleted rather than left alone so an
+    # AGENT_KLABAUTER_ROOT name from Rung 1; it is deleted rather than left alone so an
     # inherited ancestor-process value cannot reintroduce the retired-name
     # advisory.
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(_REPO_ROOT))
-    # The env var only answers for a stamped published engine; a claude-klabauter checkout
+    # The env var only answers for a stamped published engine; a agent-klabauter checkout
     # carries no stamp, so resolve the root directly for this same-repo test.
     monkeypatch.setattr(substrate, "_engine_root_or_raise", lambda: (str(_REPO_ROOT), "test"))
 

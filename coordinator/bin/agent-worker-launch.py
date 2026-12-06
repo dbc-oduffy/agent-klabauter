@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Launch codex, grok, agy or mistral as an autonomous worker on its own branch.
+"""Launch codex, grok, agy, mistral or muse as an autonomous worker on its own branch.
 
-Usage: agent-worker-launch.py <codex|grok|agy|mistral> [--session-id ID] [--run RUN] [--allow-engine-repo] [-- cli args...]
+Usage: agent-worker-launch.py <codex|grok|agy|mistral|muse> [--session-id ID] [--run RUN] [--allow-engine-repo] [-- cli args...]
        (--help prints this text)
 
 Order: preflight (box load + G-EM slot, see coordinator_core.agent_pipe.worker_mode), refuse a
@@ -9,7 +9,7 @@ protected current branch and a dirty working tree (the checkout is shared; switc
 a peer's uncommitted work is the collision a quiet box rules out), check out the worker branch
 (created from HEAD when absent; never a worktree), set the worker env marker, exec the CLI with
 WORKER_ARGV. Exit 2 on a refusal, 127 when the CLI is not on PATH.
-The claude-klabauter engine repo is declined as a worker target unless the PM passes --allow-engine-repo.
+The agent-klabauter engine repo is declined as a worker target unless the PM passes --allow-engine-repo.
 """
 import argparse
 import datetime
@@ -57,7 +57,7 @@ def launch(agent, extra, *, session_id=None, run=None, cwd=None, wm=None, which=
            prepare_only=False, platform=None, native_executable=None):
     """Run the worker launch sequence; returns an exit code on refusal, else does not return.
 
-    A claude-klabauter engine checkout is declined by default (preflight); `allow_engine_repo` is the PM's explicit override.
+    A agent-klabauter engine checkout is declined by default (preflight); `allow_engine_repo` is the PM's explicit override.
     """
     if wm is None:
         _place_engine_on_path()
@@ -126,7 +126,7 @@ def main(argv=None, **kw):
     else:
         extra = []
     ap = argparse.ArgumentParser(prog="agent-worker-launch", add_help=False)
-    ap.add_argument("agent", choices=("codex", "grok", "agy", "mistral"))
+    ap.add_argument("agent", choices=("codex", "grok", "agy", "mistral", "muse"))
     ap.add_argument("--session-id")
     ap.add_argument("--run")
     ap.add_argument("--allow-engine-repo", action="store_true")

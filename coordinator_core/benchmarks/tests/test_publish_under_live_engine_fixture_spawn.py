@@ -16,7 +16,7 @@ REPO = Path(__file__).resolve().parents[3]
 def _settings_home_naming_foreign_root(tmp_path: Path) -> Path:
     home = tmp_path / "settings-home"
     (home / "machine-local").mkdir(parents=True)
-    (home / "machine-local" / ".claude-klabauter-root").write_text(str(tmp_path / "real-engine"), encoding="utf-8")
+    (home / "machine-local" / ".agent-klabauter-root").write_text(str(tmp_path / "real-engine"), encoding="utf-8")
     return home
 
 

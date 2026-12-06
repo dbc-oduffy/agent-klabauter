@@ -313,22 +313,34 @@ def run_selected(
         with managed_temp_dir("source-edit-gate-pytest-", repo_root, strict=True) as tmp_dir:
             junit_path = Path(tmp_dir) / "source-edit-gate-report.xml"
             basetemp_path = Path(tmp_dir) / "basetemp"
+            from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect, is_foreign
+
+            foreign = is_foreign(repo_root)
+            if foreign:
+                from coordinator_core.pyresolve import pytest_python
+
+                try:
+                    python = pytest_python(repo_root)
+                except InterpreterPinDefect:
+                    return None
+            else:
+                python = sys.executable
             argv = [
-                sys.executable,
+                python,
                 "-m",
                 "pytest",
                 *test_files,
                 f"--junitxml={junit_path}",
                 f"--basetemp={basetemp_path}",
             ]
-            if importlib.util.find_spec("pytest_timeout") is not None:
+            if not foreign and importlib.util.find_spec("pytest_timeout") is not None:
                 # `pytest_timeout` auto-registers itself as an installed
                 # plugin the moment it's importable -- an explicit
                 # `-p pytest_timeout` double-registers it and pytest refuses
                 # to start (`ValueError: Plugin already registered`), so only
                 # the `--timeout=` flag is passed, never a `-p` for it.
                 argv += [f"--timeout={pytest_timeout_s}"]
-            if parallel and importlib.util.find_spec("xdist") is not None:
+            if parallel and not foreign and importlib.util.find_spec("xdist") is not None:
                 argv += ["-n", str(_xdist_worker_count()), "-p", "no:cacheprovider"]
             completed = _run_with_group_cleanup(argv, cwd=repo_root, timeout_s=group_timeout_s)
             if completed is None:

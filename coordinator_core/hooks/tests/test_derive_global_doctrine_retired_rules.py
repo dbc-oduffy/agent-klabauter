@@ -11,6 +11,16 @@ from coordinator_core.hooks import derive_global_doctrine_live_copy as mod
 RETIRED = ("context7.md", "fleet-friction-reporting.md")
 
 
+@pytest.fixture(autouse=True)
+def _isolated_hosts(tmp_path: Path, monkeypatch):
+    for var in ("CODEX_HOME", "GROK_HOME", "VIBE_HOME", "XDG_CONFIG_HOME", "CLAUDE_HOME",
+                "COORDINATOR_DISABLE_MACHINE_MUTATION"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "hosthome"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "hosthome"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+
+
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch):
     repo = tmp_path / "repo"

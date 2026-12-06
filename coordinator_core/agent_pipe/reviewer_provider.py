@@ -9,19 +9,22 @@ from __future__ import annotations
 import os
 from typing import NamedTuple, Optional
 
-from coordinator_core.agent_pipe.model_tiers import model_for_role
+from coordinator_core.agent_pipe.model_tiers import model_for_agent
 
 PROVIDER_ENV = "COORDINATOR_REVIEWER_PROVIDER"
 WILDCARD = "*"
 
-OPUS_EQUIVALENT_MODELS: dict[str, str] = {
-    provider: model_for_role(provider, "reviewer")
-    for provider in ("codex", "agy", "grok", "mistral")
+# Resolved once at import from the code-reviewer definition's tier; with no readable definition
+# (the doctrine asset absent) every provider gets its FALLBACK_TIER model, not its reviewer tier.
+REVIEWER_MODELS: dict[str, str] = {
+    provider: model_for_agent(provider, "coordinator:code-reviewer")
+    for provider in ("codex", "agy", "grok", "mistral", "muse")
 }
+OPUS_EQUIVALENT_MODELS = REVIEWER_MODELS
 
 
 class ProviderChoice(NamedTuple):
-    """A provider and its configured frontier reviewer routing model."""
+    """A provider and the model its table tier gives the code-reviewer agent."""
 
     provider: str
     model: str
@@ -47,9 +50,9 @@ def resolve_reviewer_provider(agent_type: str) -> Optional[ProviderChoice]:
     provider = entries.get(agent_type) or entries.get(WILDCARD)
     if not provider:
         return None
-    model = OPUS_EQUIVALENT_MODELS.get(provider)
+    model = REVIEWER_MODELS.get(provider)
     if model is None:
         raise ValueError(
-            f"{PROVIDER_ENV}: unknown provider {provider!r}; known: {sorted(OPUS_EQUIVALENT_MODELS)}"
+            f"{PROVIDER_ENV}: unknown provider {provider!r}; known: {sorted(REVIEWER_MODELS)}"
         )
     return ProviderChoice(provider, model)

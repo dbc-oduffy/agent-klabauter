@@ -112,3 +112,21 @@ def test_the_judge_receives_the_landing_set_and_the_withheld_keys(repo, monkeypa
     assert set(_TREE) <= set(seen["landing_paths"])
     assert list(seen["deleted_paths"]) == []
     assert set(seen["withheld_paths"]).isdisjoint(_TREE)
+
+
+def test_a_sidecar_probe_claim_is_advisory_and_lands(repo):  # noqa: F811
+    _stage(repo, "the X1 worker's `Write` reaches `probe-ok.txt`\n")
+
+    out = prod._land(repo)
+
+    assert out["committed"] is True, out
+    assert out["reach_claims"]["advisory"] and not out["reach_claims"]["unreachable"], out
+
+
+def test_an_advisory_claim_does_not_shield_a_genuine_unreachable_one(repo):  # noqa: F811
+    _stage(repo, "the X1 worker's `Write` reaches `probe-ok.txt`\n`project_trace` reaches `load_hookimpl`.\n")
+
+    out = prod._land(repo)
+
+    assert out["committed"] is False and out["refused"] == REACH_CLAIM_REFUSED, out
+    assert out["reach_claims"]["advisory"] and out["reach_claims"]["unreachable"], out

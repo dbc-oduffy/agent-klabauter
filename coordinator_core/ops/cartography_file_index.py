@@ -34,7 +34,7 @@ Consumption status: registered and reachable via dispatch (see
 Coordinator-content-repo's frozen contract (`coordinator/docs/contracts/arch-engine-scripts.md`) names
 this op under its `arch-callgraph` lane, but the survey's Workflow script
 does not call it; only `cartography.chunk_table` and `cartography.churn`
-have call sites (docs/plans/2026-08-06-claude-klabauter-ize-the-survey-census.md §
+have call sites (docs/plans/2026-08-06-agent-klabauter-ize-the-survey-census.md §
 "The survey calls two of nine cartography op names"). The 149-file, 0-unmapped
 dogfood run cited above validated correctness, not live consumption.
 
@@ -73,7 +73,7 @@ checklist — carried into authz/classification.py, which now holds the
        wire param (any repo), no implicit repo-specific state (mirrors "ping" /
        "percolate.run" / "cartography.tree" scope="none" precedent).
 
-Spec backlink: pln-claude-klabauter-cartography-substrate-a-26eb2e § C2
+Spec backlink: pln-agent-klabauter-cartography-substrate-a-26eb2e § C2
 """
 
 from __future__ import annotations

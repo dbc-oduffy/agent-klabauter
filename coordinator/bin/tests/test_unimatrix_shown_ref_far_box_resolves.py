@@ -28,7 +28,7 @@ def relay(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "_router_resolve", lambda name: None)
     monkeypatch.setattr(mod, "entries", lambda: iter(
         [(11, {"name": "example-game-repo-19", "sessionId": SID, "messagingSocketPath": PIPE}, "11.key"),
-         (12, {"name": "claude-klabauter-c6", "sessionId": "sid-other", "messagingSocketPath": PIPE + "2"}, "12.key")]))
+         (12, {"name": "agent-klabauter-c6", "sessionId": "sid-other", "messagingSocketPath": PIPE + "2"}, "12.key")]))
     return mod
 
 
@@ -41,7 +41,7 @@ def test_relay_still_resolves_the_bare_name(relay):
     assert relay._session_path(11, expected_name_digest=relay.name_digest("example-game-repo-19")) == PIPE
 
 
-@pytest.mark.parametrize("ref", ["example-game-repo-19.mini", "claude-klabauter-c6.machine-a", "example-game-repo-19.machine-a.machine-a"])
+@pytest.mark.parametrize("ref", ["example-game-repo-19.mini", "agent-klabauter-c6.machine-a", "example-game-repo-19.machine-a.machine-a"])
 def test_relay_refuses_a_ref_that_is_not_this_sessions_own_box_address(relay, ref):
     with pytest.raises(SystemExit) as refused:
         relay._session_path(11, expected_name_digest=relay.name_digest(ref))

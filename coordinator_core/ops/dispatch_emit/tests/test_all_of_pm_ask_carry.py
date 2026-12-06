@@ -213,13 +213,16 @@ def test_out_of_scope_on_a_pm_row_without_a_pm_ruling_is_refused_naming_the_row(
     _bound_pm_run(repo)
     out = rl._handler({"run_id": WARP, "verbatim": RULING, "out_of_scope": ["R1"]}, repo_root=repo)
     assert not out.get("ok")
-    assert "R1" in str(out) and "no PM verbatim ruling" in str(out)
+    assert "R1" in str(out) and rr.PM_DISPOSITION_REASON in str(out)
     row = next(r for r in rr.read_register((repo / REL).read_text(encoding="utf-8")).rows if r["id"] == "R1")
     assert row["status"] != rr.STATUS_DEFERRED
 
 
-def test_out_of_scope_on_a_pm_row_with_a_pm_ruling_verbatim_is_accepted(repo: Path) -> None:
+def test_out_of_scope_on_a_pm_row_is_refused_even_with_a_pm_ruling_verbatim_held(repo: Path) -> None:
     _bound_pm_run(repo)
     rl._mutate_register(repo, REL, lambda rows: [*rows, _ruling_row()])
     out = rl._handler({"run_id": WARP, "verbatim": RULING, "out_of_scope": ["R1"]}, repo_root=repo)
-    assert out["ok"] and out["withheld"] == ["R1"]
+    assert not out.get("ok")
+    assert "R1" in str(out) and rr.PM_DISPOSITION_REASON in str(out)
+    row = next(r for r in rr.read_register((repo / REL).read_text(encoding="utf-8")).rows if r["id"] == "R1")
+    assert row["status"] != rr.STATUS_DEFERRED

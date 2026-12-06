@@ -14,6 +14,7 @@ import base64
 import json
 import os
 import queue
+import socket
 import struct
 import subprocess
 import threading
@@ -69,13 +70,22 @@ def _frame(payload: bytes, opcode: int = 0x1) -> bytes:
 
 
 def _read_exact(stream, n: int) -> bytes:
-    buf = b""
-    while len(buf) < n:
-        chunk = stream.read(n - len(buf))
+    if n <= 0:
+        return b""
+    first = stream.read(n)
+    if not first:
+        raise EOFError("proxy closed")
+    if len(first) == n:
+        return first
+    chunks = [first]
+    remaining = n - len(first)
+    while remaining > 0:
+        chunk = stream.read(remaining)
         if not chunk:
             raise EOFError("proxy closed")
-        buf += chunk
-    return buf
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
 
 
 def _read_upgrade_reply(stream) -> bytes:
@@ -113,8 +123,9 @@ def _read_message(stream) -> tuple[int, bytes]:
 class _Conn:
     """An initialized JSON-RPC connection; a reader thread feeds `inbox` so waits can time out."""
 
-    def __init__(self, proc: subprocess.Popen) -> None:
-        self.proc = proc
+    def __init__(self, reader, send_bytes: Callable[[bytes], None]) -> None:
+        self.reader = reader
+        self.send_bytes = send_bytes
         self.inbox: "queue.Queue[Any]" = queue.Queue()
         self._next_id = 0
         self.upgraded = threading.Event()
@@ -122,12 +133,12 @@ class _Conn:
 
     def _pump(self) -> None:
         try:
-            reply = _read_upgrade_reply(self.proc.stdout)
+            reply = _read_upgrade_reply(self.reader)
             if b" 101 " not in reply.split(b"\r\n", 1)[0]:
                 raise EOFError("upgrade refused")
             self.upgraded.set()
             while True:
-                opcode, payload = _read_message(self.proc.stdout)
+                opcode, payload = _read_message(self.reader)
                 if opcode == 0x8:
                     raise EOFError("ws close")
                 if opcode == 0x9:
@@ -142,15 +153,14 @@ class _Conn:
 
     def _write(self, data: bytes) -> None:
         try:
-            self.proc.stdin.write(data)
-            self.proc.stdin.flush()
+            self.send_bytes(data)
         except (OSError, ValueError) as exc:
             raise AppServerError(-1, f"proxy write failed: {exc}") from exc
 
-    def upgrade(self) -> None:
+    def upgrade(self, host: str = "localhost") -> None:
         key = base64.b64encode(os.urandom(16)).decode()
         self._write(
-            ("GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            (f"GET / HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
              f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode()
         )
 
@@ -202,20 +212,12 @@ def _connect(argv: list[str], *, experimental: bool = False, timeout: float = _H
     except (OSError, SandboxSetupRefused) as exc:
         raise AppServerUnreachable(-1, f"cannot spawn proxy: {exc}") from exc
     try:
-        conn = _Conn(proc)
-        conn.upgrade()
-        # TRAP: the daemon drops frames written before it answers 101; wait for the reply.
-        deadline = time.monotonic() + timeout
-        while not conn.upgraded.wait(0.05):
-            if time.monotonic() > deadline or not conn.inbox.empty():
-                break
-        if not conn.upgraded.is_set():
-            raise AppServerUnreachable(-1, "no upgrade reply from the app-server")
-        init = {"clientInfo": _CLIENT_INFO}
-        if experimental:
-            init["capabilities"] = {"experimentalApi": True}
-        conn.request("initialize", init, deadline, unreachable=True)
-        conn.send({"jsonrpc": "2.0", "method": "initialized"})
+        def write(data: bytes) -> None:
+            proc.stdin.write(data)
+            proc.stdin.flush()
+
+        conn = _Conn(proc.stdout, write)
+        _initialize(conn, timeout, experimental=experimental)
         yield conn
     finally:
         proc.kill()
@@ -223,6 +225,58 @@ def _connect(argv: list[str], *, experimental: bool = False, timeout: float = _H
             proc.wait(timeout=min(5, timeout))
         except subprocess.TimeoutExpired:
             pass
+
+
+def _initialize(conn: _Conn, timeout: float, *, host: str = "localhost", experimental: bool = False) -> None:
+    conn.upgrade(host)
+    # trap: sending frames before the daemon answers 101 drops the initialize request.
+    deadline = time.monotonic() + timeout
+    while not conn.upgraded.wait(min(0.05, max(0, deadline - time.monotonic()))):
+        if time.monotonic() >= deadline or not conn.inbox.empty():
+            raise AppServerUnreachable(-1, "no upgrade reply from the app-server")
+    init = {"clientInfo": _CLIENT_INFO}
+    if experimental:
+        init["capabilities"] = {"experimentalApi": True}
+    conn.request("initialize", init, deadline, unreachable=True)
+    conn.send({"jsonrpc": "2.0", "method": "initialized"})
+
+
+@contextmanager
+def connect_loopback(port: int, *, timeout: float) -> Iterator[_Conn]:
+    """Connect to a directory's existing loopback app-server without launching a proxy."""
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    except OSError as exc:
+        raise AppServerUnreachable(-1, f"cannot connect to the local app-server: {exc}") from exc
+    with _connect_socket(sock, f"127.0.0.1:{port}", timeout) as conn:
+        yield conn
+
+
+@contextmanager
+def connect_unix(path: str, *, timeout: float) -> Iterator[_Conn]:
+    """Connect directly to the session's existing Unix app-server socket."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        try:
+            sock.settimeout(timeout)
+            sock.connect(path)
+        except OSError as exc:
+            raise AppServerUnreachable(-1, f"cannot connect to the local app-server: {exc}") from exc
+        with _connect_socket(sock, "localhost", timeout) as conn:
+            yield conn
+
+
+@contextmanager
+def _connect_socket(sock: socket.socket, host: str, timeout: float) -> Iterator[_Conn]:
+    with sock, sock.makefile("rb") as reader:
+        try:
+            conn = _Conn(reader, sock.sendall)
+            _initialize(conn, timeout, host=host)
+            yield conn
+        finally:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
 
 def enqueue(argv: list[str], thread_id: str, text: str, message_id: str) -> str:
@@ -242,6 +296,52 @@ def enqueue(argv: list[str], thread_id: str, text: str, message_id: str) -> str:
         if not submission.get("id"):
             raise AppServerError(-1, "thread/queue/add returned no submission id")
         return submission["id"]
+
+
+_NO_HISTORY_CODE = -32600
+_NO_HISTORY_TEXT = ("no rollout", "not materialized")
+
+
+def submission_state(argv: list[str], thread_id: str, message_id: str) -> bool:
+    """True when `enqueue(..., message_id)` was accepted: still queued, or already a recorded user message.
+
+    Read-only: never thread/resume, turn/start or turn/steer. Only a `thread/turns/list` -32600
+    error saying "no rollout" or "not materialized" means the thread has no history (False);
+    every other RPC error, timeout, EOF and unreachable daemon raises.
+    """
+    deadline = time.monotonic() + 0.2
+    with _connect(argv, experimental=True, timeout=0.2) as conn:
+        cursor: Optional[str] = None
+        seen: set[str] = set()
+        while True:
+            params: dict = {"threadId": thread_id}
+            if cursor:
+                params["cursor"] = cursor
+            result = conn.request("thread/queue/list", params, deadline) or {}
+            for sub in result.get("data") or []:
+                if isinstance(sub, dict) and sub.get("clientUserMessageId") == message_id:
+                    return True
+            cursor = result.get("nextCursor")
+            if not cursor or cursor in seen:
+                break
+            seen.add(cursor)
+        try:
+            listed = conn.request(
+                "thread/turns/list",
+                {"threadId": thread_id, "limit": 20, "sortDirection": "desc", "itemsView": "full"},
+                deadline,
+            ) or {}
+        except AppServerError as exc:
+            text = exc.message.lower()
+            if exc.code == _NO_HISTORY_CODE and any(t in text for t in _NO_HISTORY_TEXT):
+                return False
+            raise
+        for turn in listed.get("data") or []:
+            for item in (turn or {}).get("items") or []:
+                if (isinstance(item, dict) and item.get("type") == "userMessage"
+                        and item.get("clientId") == message_id):
+                    return True
+        return False
 
 
 def loaded_threads(argv: list[str]) -> list[str]:

@@ -24,6 +24,7 @@ from glob import escape as glob_escape
 from coordinator_core.ops.dispatch_emit import halt_product_gates
 from coordinator_core.ops.dispatch_emit.ask_contract import delivery_note_locate
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR
+from coordinator_core.ops.state_commit_policy import is_cross_box_record
 from coordinator_core.session.output_tree_layout import _MONTH_DIR, locate
 from coordinator_core.session.record_homes import home_dir
 
@@ -111,7 +112,7 @@ class RunArtifacts:
                 continue
             dirs.append(rel_dir)
             if self.root is not None:
-                by_class.setdefault("superseded-record", []).extend(_tree_files(self.root, rel_dir))
+                by_class.setdefault("superseded-record", []).extend(_cross_box_files(self.root, rel_dir))
         return RunArtifacts(
             run_id=self.run_id,
             by_class={k: tuple(sorted(set(v))) for k, v in by_class.items()},
@@ -196,6 +197,12 @@ def _tree_files(root: Path, dir_rel: str) -> list[str]:
     return sorted(out)
 
 
+def _cross_box_files(root: Path, dir_rel: str) -> list[str]:
+    """The files under run dir ``dir_rel`` another box needs (``is_cross_box_record``); every other
+    record file stays in the ignored local store and is never a landing candidate."""
+    return [rel for rel in _tree_files(root, dir_rel) if is_cross_box_record(rel)]
+
+
 def _glob_files(root: Path, dir_rel: str, pattern: str) -> list[str]:
     try:
         return sorted(f"{dir_rel}/{p.name}" for p in (root / dir_rel).glob(pattern) if p.is_file())
@@ -242,7 +249,8 @@ def candidate_paths(
     contain_cache: Optional[dict[str, bool]] = None,
 ) -> RunArtifacts:
     """Read ``run_id``'s record graph into a per-class candidate set. Zero spawns; a missing or
-    unreadable file contributes nothing and never raises. A caller reading many runs passes one
+    unreadable file contributes nothing and never raises. The record-dir, ask-dir and superseded-record
+    classes carry only ``is_cross_box_record`` files. A caller reading many runs passes one
     ``contain_cache`` dict so each parent directory is resolved once."""
     root = Path(worktree_root)
     classes: dict[str, list[str]] = {}
@@ -261,7 +269,7 @@ def candidate_paths(
         return RunArtifacts(run_id=str(run_id), by_class={}, record_dirs=(), root=root)
 
     record_dir = f"{_RECORD_ROOT}/{run_id}"
-    for rel in _tree_files(root, record_dir):
+    for rel in _cross_box_files(root, record_dir):
         add("record-dir", rel)
 
     run_json = _read_json(root, f"{record_dir}/{_RUN_FILE}") or {}
@@ -275,7 +283,7 @@ def candidate_paths(
 
         ask_id = halted_ask_run_for(root, sizing)
     if ask_id and ask_id != run_id and _safe_run_id(ask_id):
-        for rel in _tree_files(root, f"{_RECORD_ROOT}/{ask_id}"):
+        for rel in _cross_box_files(root, f"{_RECORD_ROOT}/{ask_id}"):
             add("ask-dir", rel)
     elif ask_id is None:
         notes.append("ask-dir: no ask dir resolved (run.json has no ask field and no halted ask run names the sizing)")

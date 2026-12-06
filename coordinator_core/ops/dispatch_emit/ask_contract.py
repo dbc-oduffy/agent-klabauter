@@ -27,6 +27,7 @@ Signatures implemented in their own modules:
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 import re
@@ -35,6 +36,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, NamedTuple, Optional
+
+from coordinator_core._settings_home import settings_home_basename
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -94,6 +97,36 @@ HALT_SPLIT = "split"
 #: The docs-checker cited a example-retrieval-repo or live-editor call the run's transcripts do not show.
 HALT_CITATION_UNBACKED = "citation_unbacked"
 HALT_RESEARCH = "research"
+#: A plugin-declared research-belt agent (pre-planning or end-of-run) matched the run and could not do its job.
+HALT_RESEARCH_BELT = "research_belt"
+#: `HALT_RESEARCH_BELT` causes: the selected agent is not installed; it started and did not finish; it
+#: finished without its output file; the output fails the plugin's validator; the corpus cannot answer.
+BELT_CAUSE_AGENT_MISSING = "agent_missing"
+BELT_CAUSE_AGENT_FAILED = "agent_failed"
+BELT_CAUSE_OUTPUT_MISSING = "output_missing"
+BELT_CAUSE_OUTPUT_MALFORMED = "output_malformed"
+BELT_CAUSE_KNOWLEDGE_GAP = "knowledge_gap"
+#: A UE-repo run at M or above owes both belts and no installed plugin declares (or size-passes) a provider for the slot.
+BELT_CAUSE_DECLARATION_MISSING = "declaration_missing"
+#: A mandatory end-of-run aligner reported a FINDING or MISS line; at M or above in a UE repo that halts the run.
+BELT_CAUSE_ALIGNMENT_FINDING = "alignment_finding"
+#: A UE-repo thin or knowledge_gap halt whose research-found envelope does not prove the UE bands were searched.
+BELT_CAUSE_UE_BANDS_UNSEARCHED = "ue_bands_unsearched"
+#: A skip, not a halt cause (so not in `BELT_CAUSES`): a provider's example-retrieval-repo index was degraded, its owed basis is waived and a thin row stands in.
+BELT_SKIP_RAG_DEGRADED = "rag_degraded"
+#: Skips, not halt causes: a provider wrote no found file (a thin row stands in), and open commissions over a thin corpus became thin rows.
+BELT_SKIP_FOUND_MISSING = "found_missing"
+BELT_SKIP_COMMISSION_UNANSWERED = "commission_unanswered"
+BELT_CAUSES = (
+    BELT_CAUSE_AGENT_MISSING,
+    BELT_CAUSE_AGENT_FAILED,
+    BELT_CAUSE_OUTPUT_MISSING,
+    BELT_CAUSE_OUTPUT_MALFORMED,
+    BELT_CAUSE_KNOWLEDGE_GAP,
+    BELT_CAUSE_DECLARATION_MISSING,
+    BELT_CAUSE_ALIGNMENT_FINDING,
+    BELT_CAUSE_UE_BANDS_UNSEARCHED,
+)
 #: Raised by the ask script when an ask_stage refusal starts with design_route.STAGE_REFUSAL_PREFIX;
 #: the PM's recorded design_approval clears it.
 HALT_DESIGN_REVIEW = "design-review"
@@ -104,13 +137,33 @@ STOP_AFTER_PLAN = "plan"
 #: and the slice sizing's `em_analysis` key. Only `STOP_AFTER_PLAN` is a legal value.
 STOP_AFTER_KEY = "stop_after"
 _PARKED_NEXT_ACTION_HEAD = "Plan landed: "
-_PARKED_NEXT_ACTION_TAIL = "; re-fire the sizing to stage and run it, no baton needed."
+_PARKED_NEXT_ACTION_TAIL = "; the sizing stages and runs it, no baton needed."
 _PARKED_NEXT_ACTION_NO_PLAN = "the run's plan"
 
 
 def parked_next_action(plan_rel: str | None) -> str:
     """The `next_action` of a parked halt: the sizing refire that stages the landed plan (certified or not, the stage gates decide)."""
     return f"{_PARKED_NEXT_ACTION_HEAD}{plan_rel or _PARKED_NEXT_ACTION_NO_PLAN}{_PARKED_NEXT_ACTION_TAIL}"
+
+
+#: Halt-record field of a parked halt: the blocker run ids a stage-wait park waits on (a list), or
+#: `{stop_after: plan}` for a PM-requested stop that nothing resumes by itself.
+HALT_WAITS_ON_FIELD = "waits_on"
+_STAGE_WAIT_DETAIL = "The engine resumes this run when {blockers} ends (run_token._wake_stage_waiters spools the refire); no manual refire."
+
+
+def parked_waits_on_reason(waits_on: object) -> str:
+    """The `reason` of a parked halt whose marker was written without one, named by what it waits on."""
+    if isinstance(waits_on, list) and waits_on:
+        return "parked: stage-wait: writes overlap live run " + ", ".join(str(b) for b in waits_on) + "; parked until it lands"
+    return "parked after plan: stop_after=plan"
+
+
+def parked_waits_on_detail(waits_on: object, plan_rel: str | None) -> str:
+    """The human `detail` of a parked refire envelope: a stage-wait names its blockers, a stop-after park names the plan."""
+    if isinstance(waits_on, list) and waits_on:
+        return _STAGE_WAIT_DETAIL.format(blockers=", ".join(str(b) for b in waits_on))
+    return parked_next_action(plan_rel)
 
 
 def parked_next_action_js(plan_expr: str) -> str:
@@ -149,12 +202,111 @@ def parked_refire_next_action(plan_rel: str | None, *, run_id: str, sizing_rel: 
 ACCEPT_PARTIAL_FORM = "workflow.revise run_id={run_id} accept_partial=[{{chunk, reason}}]"
 
 
-def dependents_unstarted_refire_next_action(reason: str, *, run_id: str, sizing_rel: str) -> dict:
+#: The halt-record key carrying the holder fingerprint a refire compares against.
+HOLDER_FINGERPRINT_FIELD = "holder_fingerprint"
+
+
+def holder_fingerprint(row: Mapping[str, Any], discharged: Mapping[str, Any] | None, landed_sha: str | None) -> str:
+    """sha256 hex of a holding row's release state: status, em-discharge entry, landed commit and sorted writes.
+
+    The evidence count is deliberately not an input: an evidence-append releases no hold, so counting it
+    would re-admit the refire that halts the same way."""
+    writes = row.get("writes")
+    state = {
+        "status": row.get("status", row.get("disposition")),
+        "em_discharge": dict(discharged) if isinstance(discharged, Mapping) else discharged,
+        "landed": landed_sha or None,
+        "writes": sorted(str(w) for w in writes) if isinstance(writes, (list, tuple)) else [],
+    }
+    return hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def dependents_unstarted_refire_next_action(
+    reason: str, *, run_id: str, sizing_rel: str, owed: Mapping[str, str] = {}
+) -> dict:
     """The refire envelope of a held-dependents halt: the refire starts the dependents the hold left unstarted.
 
-    The detail names `ACCEPT_PARTIAL_FORM`: a PARTIAL holder the EM accepts through it stops holding."""
+    The detail names `ACCEPT_PARTIAL_FORM`: a PARTIAL holder the EM accepts through it stops holding.
+    `owed` maps each holding chunk to the act the EM owes; the detail names each act and its em-discharge call."""
     detail = f"{reason}; to start them over a PARTIAL holder: {ACCEPT_PARTIAL_FORM.format(run_id=run_id)}, then re-fire"
+    if owed:
+        acts = "; ".join(f"{cid}: {act} then plan.tasks.mutate em-discharge {cid}" for cid, act in sorted(owed.items()))
+        detail = f"{reason}; owed: {acts}; then re-fire (a re-fire before the holder changes is refused)"
     return refire_next_action_for(HALT_DEPENDENTS_UNSTARTED, run_id=run_id, sizing_rel=sizing_rel, detail=detail)
+
+
+#: A row reply line saying its writes were already in the tree and it made no edit; matched per line.
+ALREADY_SATISFIED_LINE_RE = re.compile(
+    r"^[\s>*_`#-]*(?:already[ -]satisfied\b|(?:writes|hunks|edits|changes)\b[^\n]{0,60}\balready (?:in|present in|landed in) (?:the )?(?:tree|worktree|head)\b"
+    r"|no edits?\b[^\n]{0,40}\b(?:needed|made|required)\b|nothing to (?:change|edit|do)\b[^\n]{0,60}\balready\b)",
+    re.IGNORECASE,
+)
+#: A line that voids an already-satisfied claim: the row still owes an edit or a check is red.
+ALREADY_SATISFIED_REFUSAL_RE = re.compile(r"\b(?:still (?:owed|red|failing)|failing test|FAILED?\b|not satisfied)")
+#: Reason the engine records when it releases the dependents of an already-satisfied holder.
+ALREADY_SATISFIED_REASON = "writes already satisfied in the tree; no edit was needed"
+
+
+def row_already_satisfied(report: object) -> bool:
+    """True when a non-DONE row reply says its declared writes were already in the tree with no edit made.
+
+    Such a holder delivered its row; it never holds its dependents. A reply that names edits it still
+    owes, or a failing check, is not satisfied: any line reading BLOCKED/FAIL beyond the status word refuses."""
+    if not isinstance(report, str) or not report.strip():
+        return False
+    lines = report.splitlines()
+    if not any(ALREADY_SATISFIED_LINE_RE.match(line) for line in lines):
+        return False
+    return not any(ALREADY_SATISFIED_REFUSAL_RE.search(line) for line in lines)
+
+
+def already_satisfied_js_regexes() -> tuple[str, str]:
+    """`(claim, refusal)` JS regex literals of the already-satisfied predicate, so the composed script
+    judges a holder reply by the same patterns `row_already_satisfied` does; flags `im` match per line."""
+    def lit(rx: "re.Pattern[str]") -> str:
+        return "/" + rx.pattern.replace("/", "\\/") + "/im"
+
+    return lit(ALREADY_SATISFIED_LINE_RE), lit(ALREADY_SATISFIED_REFUSAL_RE)
+
+
+def satisfied_holders_accepted(replies: Mapping[str, object]) -> dict[str, str]:
+    """`{chunk: reason}` for each holder in `replies` whose reply `row_already_satisfied`; the engine's own
+    `accept_partial` seed, so its dependents start without an EM `workflow.revise`."""
+    return {str(cid): ALREADY_SATISFIED_REASON for cid, reply in replies.items() if row_already_satisfied(reply)}
+
+
+#: A requirements.md row heading (`## <id> (<origin>)`) or revise-note head (`<run> N<k> at <time>:`).
+_REQ_ROW_HEAD_RES = (re.compile(r"^## (\S+) \("), re.compile(r"^\S+ (N\d+) at \S+:\s*$"))
+#: Characters of a requirement's first line a halt names.
+REQUIREMENT_LINE_CHARS = 200
+
+
+def requirement_first_lines(repo_root: Path, run_id: str) -> dict[str, str]:
+    """`{row id: first line of its quoted text}` read from the run's own `requirements.md`; `{}` when the file
+    is absent, unreadable or the run id unsafe. Never raises: the ledger leg falls back to the register's text."""
+    try:
+        text = (record_dir(Path(repo_root), run_id) / "requirements.md").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, str] = {}
+    row_id: Optional[str] = None
+    for line in text.splitlines():
+        head = next((m for m in (rx.match(line) for rx in _REQ_ROW_HEAD_RES) if m), None)
+        if head:
+            row_id = head.group(1)
+        elif row_id and line.startswith(">"):
+            out.setdefault(row_id, line[1:].strip()[:REQUIREMENT_LINE_CHARS])
+            row_id = None
+    return out
+
+
+def requirement_line(repo_root: Path, run_id: str, row_id: str, item_text: object = "") -> str:
+    """The requirement text a ledger halt names for `row_id`: the verify item's own text, else the run's
+    `requirements.md`; '' only when neither carries it."""
+    own = str(item_text or "").strip().splitlines()
+    if own and own[0].strip():
+        return own[0].strip()[:REQUIREMENT_LINE_CHARS]
+    return requirement_first_lines(repo_root, run_id).get(row_id, "")
 
 
 #: Record-dir file holding a run's revised stop-after phase.
@@ -454,8 +606,43 @@ SIZING_SCOUT_AGENT_TYPE = "coordinator:sizing-scout"
 NO_PLAN_HAND_OFF_FLAG = "--no-plan-hand-off"
 #: Marks a sizing-assemble write as a warp run's own; it takes no session XS lane.
 WARP_RUN_FLAG = "--warp-run"
-DOC_NEW_CMD = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-doc-new"'
-SIZING_ASSEMBLE_CMD = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/sizing-assemble"'
+#: Engine op that runs sizing-assemble in-process from the scout's fields.
+OP_SIZING_ASSEMBLE_SCOUTED = "sizing.assemble_scouted"
+#: Halt kind of a scout whose sizing-assemble exec the harness refused.
+HALT_EXEC_REFUSED = "exec_refused"
+#: JS regex literal matching sizing-assemble's refusal of a `--research-target` ref it cannot resolve.
+RESEARCH_TARGET_REFUSAL_RE = r"/--research-target [^\n]*not a registered research target/i"
+#: Next-action text of a halt whose sizing-assemble refused a research target.
+RESEARCH_TARGET_REFUSAL_REMEDY = (
+    "Correct the `repo=<ref>` research target the refusal names: a filesystem path, a research key "
+    "(`research_<name>`) or a repo name registered in the machine-local repos registry; then resume: "
+)
+#: Halt field and workflow arg carrying the scout's values, so a refire skips the scout.
+SCOUT_VALUES_ARG = "scout_values"
+#: Scout return keys describing the refused exec; kept scout values omit them so a resume re-runs the assemble.
+SCOUT_EXEC_RESULT_KEYS = ("exit_code", "exec_status", "exec_refusal", "stdout", "stderr", "arm", "halt", "sizing_path")
+#: Tail of the research-target halt's next_action: how the kept scout values resume the run.
+SCOUT_VALUES_RESUME_NOTE = (
+    " with args.scout_values set to this halt's scout_values, `research.targets` corrected, "
+    "so the scout is not re-run"
+)
+#: Scout `exec_status` values.
+EXEC_STATUSES = ("ran", "refused", "not_run")
+
+
+def settings_bin_cmd(cli: str) -> str:
+    """The quoted settings-home launcher spelling for `cli`, resolved at call time."""
+    return f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/{cli}"'
+
+
+def __getattr__(name: str) -> str:
+    if name == "DOC_NEW_CMD":
+        return settings_bin_cmd("coordinator-doc-new")
+    if name == "SIZING_ASSEMBLE_CMD":
+        return settings_bin_cmd("sizing-assemble")
+    raise AttributeError(name)
+
+
 #: The sizing scout's return fields; every scout prompt concatenates this one passage.
 SCOUT_RETURN_CLAUSE = (
     "Return its inputs: tshirt (XS|S|M|L|XL|XXL), intent (one sentence), "
@@ -501,7 +688,7 @@ SCOUT_SCHEMA = {
 #: dispatch.ask_gate). Separate so the grind scout's embedded schema stays byte-identical.
 ASK_SCOUT_SCHEMA = {
     **SCOUT_SCHEMA,
-    "required": [*SCOUT_SCHEMA["required"], "exit_code"],
+    "required": list(SCOUT_SCHEMA["required"]),
     "properties": {
         **SCOUT_SCHEMA["properties"],
         "scout_evidence": {
@@ -525,6 +712,12 @@ ASK_SCOUT_SCHEMA = {
             "description": "Scout's size probe: collapse toward smaller or raise toward larger; omit when none.",
         },
         "exit_code": {"type": "integer"},
+        "exec_status": {
+            "type": "string",
+            "enum": list(EXEC_STATUSES),
+            "description": "ran when sizing-assemble executed; refused when the harness denied the exec; not_run otherwise.",
+        },
+        "exec_refusal": {"type": "string", "description": "The harness's verbatim denial text when exec_status is refused."},
         "stdout": _STR,
         "stderr": _STR,
         "arm": {"type": ["string", "null"]},
@@ -558,6 +751,7 @@ ASK_SCOUT_SCHEMA = {
                     },
                 },
                 "questions": {"type": "array", "items": _STR},
+                "question_targets": {"type": "array", "items": _STR},
                 "then_build": {"type": "boolean"},
             },
         },
@@ -598,6 +792,13 @@ RESEARCH_CLASSIFY_CLAUSE = (
     "words \"deep research\" mean `depth: deep`, never a class. "
     "URLs the ask names to study go in `seeds` as `<kind>=<url>`, kind video, doc, repo or paper, "
     "and never in `targets`. "
+    "A `repo=<ref>` target's ref is a filesystem path, a research key (`research_<name>`), or a "
+    "repo name registered in the machine-local repos registry; never invent a repo name. "
+    "For live private fleet or box state, use local evidence or an SSH probe (fleet roster, "
+    "box probes, Unimatrix) and never use web. Use class `scouts` at small or medium appetite; "
+    "leave `sources`, `targets` and `seeds` empty. For each numbered `questions` entry, set a "
+    "`question_targets` entry `<n>=local:<probe>` using an allowlisted probe ref (with its "
+    "argument if required), and pass it as `--research-question-target` when assembling. "
     "An ask that declares one writes path and reads a bounded input set it names (files, "
     "transcripts, cells) is a change to files, not knowledge: return `research` null, even "
     "when it says census or classify or is read-only. A synthesis over the research outputs of "
@@ -697,6 +898,7 @@ def research_assemble_flags_js(scouted: str, quote: str) -> str:
         f" + {each('targets', '--research-target')}"
         f" + {each('seeds', '--research-seed')}"
         f" + {each('questions', '--research-question')}"
+        f" + {each('question_targets', '--research-question-target')}"
         f" : '')"
     )
 
@@ -721,6 +923,76 @@ def design_route_assemble_flags_js(scouted: str, quote: str) -> str:
     d = f"{scouted}.design_route"
     routes = ", ".join(f"'{r}'" for r in DESIGN_ROUTES)
     return f" + ([{routes}].includes({d}) ? ' --design-route ' + {quote}({d}) : '')"
+
+
+def scout_assemble_argv(
+    scouted: Mapping[str, Any],
+    *,
+    write_path: str,
+    run_id: str,
+    deliverable_id: str = "",
+    relayed_ask_file: str = "",
+) -> list[str]:
+    """The sizing-assemble argv (no program name) the scout's return fills.
+
+    Mirrors the JS flag builders flag for flag and in order: the scout, research,
+    design-route and acceptance-rows flags, then `--write`, `--warp-run`, `--json`,
+    `NO_PLAN_HAND_OFF_FLAG` and, when given, `--relayed-ask-file`.
+    """
+    g = scouted.get
+    argv = [
+        "--tshirt", str(g("tshirt")),
+        "--intent", str(g("intent")),
+        "--name", str(g("name")),
+        "--premise-provenance", str(g("premise_provenance")),
+        "--premise-evidence", str(g("premise_evidence")),
+        "--exit-criterion", str(g("exit_criterion")),
+    ]
+    if deliverable_id:
+        argv += ["--deliverable-id", deliverable_id]
+    if g("jtbd_unclear") is True:
+        argv.append("--jtbd-unclear")
+    if g("well_trodden_step_change") is True:
+        argv.append("--well-trodden-step-change")
+    for field_name, flag, values in (
+        ("precedent", "--precedent", ("shipped-before", "novel")),
+        ("boundary_in_notch", "--boundary-in-notch", ("yes", "no")),
+        ("probe_signal", "--probe-signal", ("collapse", "raise")),
+    ):
+        if g(field_name) in values:
+            argv += [flag, str(g(field_name))]
+    evidence = g("scout_evidence")
+    if isinstance(evidence, list):
+        for item in evidence:
+            if isinstance(item, str) and item.strip() != "":
+                argv += ["--scout-evidence", item]
+    research = g("research")
+    if isinstance(research, Mapping):
+        argv += ["--research-class", str(research.get("class"))]
+        if research.get("appetite"):
+            argv += ["--research-appetite", str(research["appetite"])]
+        for key, flag in (("sources", "--research-source"),):
+            for v in research.get(key) or []:
+                argv += [flag, str(v)]
+        if research.get("depth"):
+            argv += ["--research-depth", str(research["depth"])]
+        for key, flag in (
+            ("targets", "--research-target"),
+            ("seeds", "--research-seed"),
+            ("questions", "--research-question"),
+            ("question_targets", "--research-question-target"),
+        ):
+            for v in research.get(key) or []:
+                argv += [flag, str(v)]
+    if g("design_route") in DESIGN_ROUTES:
+        argv += ["--design-route", str(g("design_route"))]
+    rows = g("acceptance_rows")
+    if isinstance(rows, list) and rows:
+        argv += ["--acceptance-rows-json", json.dumps(rows, separators=(",", ":"))]
+    argv += ["--write", write_path, WARP_RUN_FLAG, run_id, "--json", NO_PLAN_HAND_OFF_FLAG]
+    if relayed_ask_file:
+        argv += ["--relayed-ask-file", relayed_ask_file]
+    return argv
 
 
 #: Scout prompt passage: when to return `design_route`. Appended to the ask scout's prompt.
@@ -942,6 +1214,9 @@ RESUME_LEDGER_SINCE_HALT_SHAS_FIELD = "since_halt_shas"
 #: `resume_ledger` verdict key carrying `{row_id: full sha}` from `dispatch.record_halted_run_landed`'s `met_by`:
 #: hand commits at or after the halt, which `since_halt_shas` (checkpoint commits only) never holds.
 RESUME_LEDGER_LANDED_MET_BY_FIELD = "landed_met_by"
+#: `resume_ledger` verdict key carrying `{row_id: {command, output}}` from the marker's `met_by_wired`: the live-run
+#: proof a hand credit recorded, which the verify retry carries onto the judge item as `wired`, `command`, `observed`.
+RESUME_LEDGER_LANDED_MET_BY_WIRED_FIELD = "landed_met_by_wired"
 #: `resume_ledger` verdict key carrying `{row_id: {remaining: [str], evidence: str}}` for blocking rows.
 RESUME_LEDGER_REMAINING_FIELD = "remaining"
 #: `resume_ledger` verdict key carrying the revise note texts, oldest first.
@@ -1219,6 +1494,8 @@ RESUME_LEDGER_KEY = "resume_ledger"
 LEDGER_HALT_KIND = "ledger-check"
 #: `LedgerHalt.halted` of a resume synthesised at gate time from an all-landed plan; never a pointer on disk.
 ALL_LANDED_HALT_KIND = "all-landed"
+#: Halt kind of a refire whose lineage already halted twice on the same blocking ids and remaining lines.
+SAME_REASON_REHALT = "same_reason_rehalt"
 #: `LedgerHalt.halted` of a resume for a plan that leaves register rows unclaimed.
 UNCLAIMED_ROWS_HALT_KIND = "unclaimed-rows"
 #: Stage refusal code for a plan whose claims omit register rows.
@@ -1245,7 +1522,7 @@ EMPTY_REGISTER_REASON = "the register holds no requirement row: nothing was judg
 #: `empty_register_refusal(path)` is `EMPTY_REGISTER_REASON + head + path + tail`; the composed ask
 #: script splices its runtime sizing path between the two.
 EMPTY_REGISTER_REFUSAL_HEAD = " -- the requirement_register of "
-EMPTY_REGISTER_REFUSAL_TAIL = " has no row; record the requirement with workflow.revise verbatim, then re-fire"
+EMPTY_REGISTER_REFUSAL_TAIL = " has no row; record the requirement with workflow.revise verbatim, which resumes the run"
 _EMPTY_REGISTER_UNNAMED_SIZING = "this run's sizing"
 
 
@@ -1433,7 +1710,7 @@ def write_run_outcome(repo_root: Path, run_id: str, outcome: dict[str, Any]) -> 
     kept = {k: outcome[k] for k in RUN_OUTCOME_KEYS if k in outcome}
     if _criterion_status(kept["inline_review"]) not in _JUDGE_VERDICTS:
         stored = _criterion_of(_read_json_object(path) or {})
-        if stored.get("authored_by") == ENGINE_JUDGE_AUTHOR and stored.get("status") in _JUDGE_VERDICTS:
+        if stored.get("authored_by") == ENGINE_JUDGE_AUTHOR and stored.get("status") in _ENGINE_RECORDED_STATUSES:
             kept["inline_review"] = {**kept["inline_review"], "criterion": stored}
     atomic_write_bytes(path, (json.dumps(kept, indent=2) + "\n").encode("utf-8"))
     return path
@@ -1443,6 +1720,11 @@ def write_run_outcome(repo_root: Path, run_id: str, outcome: dict[str, Any]) -> 
 #: `completion_gate.JUDGE_AGENT` so `completion_blockers` still blocks it.
 ENGINE_JUDGE_AUTHOR = "engine:judge-coverage"
 _JUDGE_VERDICTS = ("met", "not_met")
+#: Criterion status of a run that concluded with no judge verdict: an engine gap, never a refusal of the ask.
+JUDGE_MISSING_STATUS = "engine_judge_missing"
+#: Halt kind of a conclusion that stopped for `JUDGE_MISSING_STATUS`; its refire re-runs the judge leg.
+HALT_JUDGE_MISSING = "judge_missing"
+_ENGINE_RECORDED_STATUSES = (*_JUDGE_VERDICTS, JUDGE_MISSING_STATUS)
 
 
 def _criterion_of(outcome: Mapping) -> dict[str, Any]:
@@ -1455,19 +1737,31 @@ def _criterion_status(review: Any) -> Any:
     return _criterion_of({"inline_review": review}).get("status")
 
 
+def judge_missing_refire_next_action(*, run_id: str, sizing_rel: str) -> dict:
+    """The refire envelope of a `HALT_JUDGE_MISSING` halt: one engine-ask refire that re-runs the judge leg, work kept."""
+    return refire_next_action_for(
+        HALT_JUDGE_MISSING, run_id=run_id, sizing_rel=sizing_rel,
+        detail="no exit-criterion judge verdict at conclusion (engine gap, not a refusal of the ask); "
+        "re-fire to re-run the judge leg, the work is kept",
+    )
+
+
 def record_terminal_judge_at(record_path: Path) -> bool:
-    """Record `inline_review.criterion.status` not_met in `<record_path>/run-outcome.json` when it is
-    not already met or not_met; True when written. One read, at most one write, no subprocess."""
+    """Record `inline_review.criterion.status` `JUDGE_MISSING_STATUS` in `<record_path>/run-outcome.json`
+    when it is not already met, not_met or that status; True when written. One read, at most one write,
+    no subprocess."""
     path = Path(record_path) / RUN_OUTCOME_FILE
     data = _read_json_object(path) or {}
     old = _criterion_of(data)
-    if old.get("status") in _JUDGE_VERDICTS:
+    if old.get("status") in _JUDGE_VERDICTS or (
+        old.get("status") == JUDGE_MISSING_STATUS and old.get("authored_by") == ENGINE_JUDGE_AUTHOR
+    ):
         return False
     kept = {k: data[k] for k in RUN_OUTCOME_KEYS if k in data}
     review = dict(kept["inline_review"]) if isinstance(kept.get("inline_review"), dict) else {}
     review["criterion"] = {
         **old,
-        "status": "not_met",
+        "status": JUDGE_MISSING_STATUS,
         "authored_by": ENGINE_JUDGE_AUTHOR,
         "reason": "no exit-criterion judge verdict at conclusion",
         "prior_status": old.get("status"),
@@ -1594,6 +1888,8 @@ def write_run_stage_at(
             data[SUBMITTER_FIELD] = data["session_id"]
     if rearms_run_wall(prior, stage):
         data[WALL_START_FIELD] = stamp
+        data.pop("fire_id", None)
+        data.pop("registration_generation", None)
     stage = _stage_after_mint_stamp(stage, prior)
     data["stage"] = stage
     data["last_activity_at"] = stamp
@@ -1803,6 +2099,31 @@ def read_run_stage(repo_root: Path, run_id: str) -> dict[str, Any] | None:
         return _read_json_object(record_dir(repo_root, run_id) / RUN_STAGE_FILE)
     except ValueError:
         return None
+
+
+def stamp_run_fire(
+    repo_root: Path, run_id: str, fire_id: str, registration_generation: str | None = None,
+) -> bool:
+    """Bind the run's stage record to the headless fire that just reserved it.
+
+    Sets `fire_id` and `registration_generation` (dropped when None, so a prior owner's token never
+    labels this fire). True when it wrote. False, nothing written, for an unsafe run id, an absent or
+    malformed record, or a halted/landed one: a terminal stage belongs to a superseded attempt.
+    Never raises."""
+    try:
+        path = record_dir(repo_root, run_id) / RUN_STAGE_FILE
+        data = _read_json_object(path)
+        if not data or data.get("stage") in _HEARTBEAT_TERMINAL or not fire_id:
+            return False
+        data["fire_id"] = fire_id
+        if registration_generation:
+            data["registration_generation"] = registration_generation
+        else:
+            data.pop("registration_generation", None)
+        atomic_write_bytes(path, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+    except (ValueError, OSError):
+        return False
+    return True
 
 
 def stamp_run_stage(
@@ -2189,6 +2510,9 @@ class StageManifest:
     #: another run left, which no kept blob of this run may credit as its own. Serialised only when
     #: non-empty; an absent key reads as ``{}``.
     foreign_at_baseline: dict[str, str] = field(default_factory=dict)
+    #: Declared write paths dirty at baseline that belong to the submitting session (uncontested by live peers)
+    #: and were adopted out of `write_baseline` and `foreign_at_baseline`. Serialised only when non-empty.
+    session_adopted: tuple[str, ...] = ()
     #: Plan chunk ids a ledger resume holds unrun; serialised only when non-empty, an absent
     #: key (a pre-change manifest) reads as ``()``.
     held_ids: tuple[str, ...] = ()
@@ -2220,6 +2544,8 @@ class StageManifest:
             out["write_baseline"] = dict(self.write_baseline)
         if self.foreign_at_baseline:
             out["foreign_at_baseline"] = dict(self.foreign_at_baseline)
+        if self.session_adopted:
+            out["session_adopted"] = list(self.session_adopted)
         if self.wave_test_targets:
             out["wave_test_targets"] = {k: list(v) for k, v in self.wave_test_targets.items()}
         if self.memo_close:
@@ -2291,4 +2617,5 @@ class StageManifest:
             foreign_at_baseline={
                 str(k): str(v) for k, v in (data.get("foreign_at_baseline") or {}).items() if isinstance(v, str)
             },
+            session_adopted=tuple(str(i) for i in data.get("session_adopted") or ()),
         )

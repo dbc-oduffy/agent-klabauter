@@ -40,7 +40,7 @@ Optional 5th field (change_kind — gates the candidate-restatement push, see be
   text), and injects the result into the executor's dispatch block as
   `candidate_restatements: [{line, excerpt}]` — computed and pushed, never a field the
   executor must run something to obtain. Any other change_kind value (or an absent 5th
-  field) emits no such field and makes no call. Generator failure (unresolvable claude-klabauter
+  field) emits no such field and makes no call. Generator failure (unresolvable agent-klabauter
   root, import error, or an exception from the call) degrades to an empty list rather
   than blocking the row — see `_generate_candidate_restatements`. The "first file is the
   wiki target" convention is advisory-checked, not silently trusted: a non-`.md` first
@@ -84,7 +84,7 @@ def _resolve_plugin_root() -> str:
 
     Historical: PLUGIN_ROOT used to be a bare `os.path.dirname(SCRIPT_DIR)` walk, which
     broke once the 2026-07-22 executable-surface migration split snippets/ (DoE-resident)
-    away from this script (claude-klabauter-resident) — see coordinator_data_root.py's
+    away from this script (agent-klabauter-resident) — see coordinator_data_root.py's
     module docstring. Resolved via the shared two-rung resolver instead of reimplementing
     the content-root chain here (negative-spec in that module).
     """
@@ -168,7 +168,7 @@ def _usage() -> "int":
         "Options:\n"
         "  --plan <path>   Path to the plan document driving this wave. When provided,\n"
         "                  fan-out-dispatch provisions a per-chunk run-report sidecar\n"
-        "                  via claude-klabauter's universal subagent-sandbox provisioner\n"
+        "                  via agent-klabauter's universal subagent-sandbox provisioner\n"
         "                  (deterministic provision_key=<plan-slug>.<chunk-id>, DEC-6)\n"
         "                  and emits sidecar_path: in each executor brief. Fails open\n"
         "                  (no sidecar_path: line) if the provisioner is unresolvable.\n"
@@ -208,7 +208,7 @@ def _strip_html_comment_header(template: str) -> str:
     return "\n".join(body_lines)
 
 
-def _resolve_claude_klabauter_root_silent() -> Optional[str]:
+def _resolve_agent_klabauter_root_silent() -> Optional[str]:
     try:
         sys.path.insert(0, os.path.join(SCRIPT_DIR, "lib"))
         import cc_invoke  # noqa: E402  (path injected above)
@@ -220,9 +220,9 @@ def _resolve_claude_klabauter_root_silent() -> Optional[str]:
 
 def _no_console_kw() -> Dict[str, Any]:
     try:
-        claude_klabauter_root = _resolve_claude_klabauter_root_silent()
-        if claude_klabauter_root and claude_klabauter_root not in sys.path:
-            sys.path.insert(0, claude_klabauter_root)
+        agent_klabauter_root = _resolve_agent_klabauter_root_silent()
+        if agent_klabauter_root and agent_klabauter_root not in sys.path:
+            sys.path.insert(0, agent_klabauter_root)
         from coordinator_core.win_portability import no_console_creationflags
 
         return no_console_creationflags()
@@ -237,11 +237,11 @@ def _generate_candidate_restatements(
     target_path: str, incoming_text: str
 ) -> "List[Dict[str, Any]]":
     try:
-        claude_klabauter_root = _resolve_claude_klabauter_root_silent()
-        if not claude_klabauter_root or not os.path.isdir(claude_klabauter_root):
-            raise RuntimeError(f"claude-klabauter root unresolved (got {claude_klabauter_root!r})")
-        if claude_klabauter_root not in sys.path:
-            sys.path.insert(0, claude_klabauter_root)
+        agent_klabauter_root = _resolve_agent_klabauter_root_silent()
+        if not agent_klabauter_root or not os.path.isdir(agent_klabauter_root):
+            raise RuntimeError(f"agent-klabauter root unresolved (got {agent_klabauter_root!r})")
+        if agent_klabauter_root not in sys.path:
+            sys.path.insert(0, agent_klabauter_root)
         from coordinator_core.learn_lessons_assemble import generate_candidates
 
         candidates, _meta = generate_candidates(target_path, incoming_text, repo_root=None)
@@ -285,17 +285,17 @@ def _provision_sidecars(
 
     sidecar_paths = ["" for _ in chunk_ids]
 
-    claude_klabauter_root = _resolve_claude_klabauter_root_silent()
-    if not claude_klabauter_root or not os.path.isdir(claude_klabauter_root):
+    agent_klabauter_root = _resolve_agent_klabauter_root_silent()
+    if not agent_klabauter_root or not os.path.isdir(agent_klabauter_root):
         return plan_slug, sidecar_paths
-    module_dir = os.path.join(claude_klabauter_root, "coordinator_core", "subagent_sandbox")
+    module_dir = os.path.join(agent_klabauter_root, "coordinator_core", "subagent_sandbox")
     if not os.path.isdir(module_dir):
         return plan_slug, sidecar_paths
 
     target_git_root = ""
     try:
-        if claude_klabauter_root not in sys.path:
-            sys.path.insert(0, claude_klabauter_root)
+        if agent_klabauter_root not in sys.path:
+            sys.path.insert(0, agent_klabauter_root)
         from coordinator_core.git.repo_root import show_toplevel
 
         target_git_root = show_toplevel() or ""
@@ -305,8 +305,8 @@ def _provision_sidecars(
         return plan_slug, sidecar_paths
 
     try:
-        if claude_klabauter_root not in sys.path:
-            sys.path.insert(0, claude_klabauter_root)
+        if agent_klabauter_root not in sys.path:
+            sys.path.insert(0, agent_klabauter_root)
         from coordinator_core.subagent_sandbox import provision_report
     except Exception:
         return plan_slug, sidecar_paths
@@ -343,9 +343,9 @@ def _machine_local_get(key: str) -> str:
     exception is reported on stderr so a crash stays distinguishable from an unset key.
     """
     try:
-        claude_klabauter_root = _resolve_claude_klabauter_root_silent()
-        if claude_klabauter_root and claude_klabauter_root not in sys.path:
-            sys.path.insert(0, claude_klabauter_root)
+        agent_klabauter_root = _resolve_agent_klabauter_root_silent()
+        if agent_klabauter_root and agent_klabauter_root not in sys.path:
+            sys.path.insert(0, agent_klabauter_root)
         from coordinator_core import machine_local_spawn
 
         value, ok = machine_local_spawn.get(machine_local_spawn.kernel_path(), key)

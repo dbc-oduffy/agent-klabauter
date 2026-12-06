@@ -82,7 +82,8 @@ def test_fresh_root_returns_four_arrays_and_creates_files(tmp_path, sandbox):
     repo = _git_init(tmp_path / "repo")
     verdict = mod.handle({"root": str(repo)})
     assert set(verdict) == VERDICT_KEYS
-    assert (repo / "CLAUDE.md").read_text(encoding="utf-8").startswith("# repo")
+    assert (repo / "AGENTS.md").read_text(encoding="utf-8").startswith("# repo")
+    assert not (repo / "CLAUDE.md").exists()
     assert (repo / "docs" / "README.md").is_file()
     assert (repo / "docs" / "plans").is_dir()
     assert ".coordinator-local/" in (repo / ".gitignore").read_text(encoding="utf-8")
@@ -101,12 +102,66 @@ def test_rerun_on_onboarded_repo_creates_nothing(tmp_path, sandbox):
     assert _snapshot(repo) == before
 
 
-def test_existing_claude_md_is_not_clobbered(tmp_path, sandbox):
+def test_existing_claude_md_becomes_agents_md_byte_for_byte(tmp_path, sandbox):
     repo = _git_init(tmp_path / "repo")
-    (repo / "CLAUDE.md").write_text("mine\n", encoding="utf-8")
+    body = b"mine\r\n\xff\xfe tail"
+    (repo / "CLAUDE.md").write_bytes(body)
     verdict = mod.handle({"root": str(repo)})
-    assert (repo / "CLAUDE.md").read_text(encoding="utf-8") == "mine\n"
-    assert any(i["step"] == "render" and i["path"] == "CLAUDE.md" for i in verdict["already_existed"])
+    assert (repo / "AGENTS.md").read_bytes() == body
+    assert not (repo / "CLAUDE.md").exists()
+    assert any(i["step"] == "render" and i["path"] == "AGENTS.md" for i in verdict["created"])
+    assert not any("rendered" in i["detail"] and i["step"] == "render" and i["path"] == "AGENTS.md" for i in verdict["created"])
+
+
+def test_claude_md_migrates_when_no_template_resolves(tmp_path, sandbox, monkeypatch):
+    repo = _git_init(tmp_path / "repo")
+    (repo / "CLAUDE.md").write_bytes(b"mine\n")
+    monkeypatch.setattr(mod, "_plugin_root", lambda: None)
+    mod.handle({"root": str(repo)})
+    assert (repo / "AGENTS.md").read_bytes() == b"mine\n"
+    assert not (repo / "CLAUDE.md").exists()
+
+
+def test_both_files_survive_verbatim_and_a_rerun_appends_nothing(tmp_path, sandbox):
+    repo = _git_init(tmp_path / "repo")
+    (repo / "AGENTS.md").write_bytes(b"agents\n")
+    (repo / "CLAUDE.md").write_bytes(b"claude\n")
+    mod.handle({"root": str(repo)})
+    merged = (repo / "AGENTS.md").read_bytes()
+    assert b"agents\n" in merged and b"claude\n" in merged
+    assert not (repo / "CLAUDE.md").exists()
+    mod.handle({"root": str(repo)})
+    assert (repo / "AGENTS.md").read_bytes() == merged
+
+
+def test_existing_agents_md_is_not_clobbered(tmp_path, sandbox):
+    repo = _git_init(tmp_path / "repo")
+    (repo / "AGENTS.md").write_text("mine\n", encoding="utf-8")
+    verdict = mod.handle({"root": str(repo)})
+    assert (repo / "AGENTS.md").read_text(encoding="utf-8") == "mine\n"
+    assert any(i["step"] == "render" and i["path"] == "AGENTS.md" for i in verdict["already_existed"])
+
+
+def test_blocked_migration_is_needs_attention_and_readme_still_renders(tmp_path, sandbox):
+    repo = _git_init(tmp_path / "repo")
+    (repo / "CLAUDE.md").mkdir()
+    verdict = mod.handle({"root": str(repo)})
+    assert not (repo / "AGENTS.md").exists()
+    assert (repo / "CLAUDE.md").is_dir()
+    assert any(i["step"] == "render" and i["path"] == "AGENTS.md" for i in verdict["needs_attention"])
+    assert (repo / "docs" / "README.md").is_file()
+
+
+@pytest.mark.parametrize("profile", ["consumer", "author"])
+def test_repo_is_classified_worktree_after_setup(tmp_path, sandbox, monkeypatch, profile):
+    monkeypatch.setattr(mod, "_machine_profile", lambda: profile)
+    for seeded in (False, True):
+        repo = _git_init(tmp_path / f"repo-{seeded}")
+        if seeded:
+            (repo / "CLAUDE.md").write_bytes(b"mine\n")
+        mod.handle({"root": str(repo)})
+        assert not (repo / "CLAUDE.md").exists()
+        assert sandbox["ghi"]._classify_target(str(repo)) == "worktree"
 
 
 def test_gitignore_appends_only_missing_lines(tmp_path, sandbox):
@@ -142,7 +197,7 @@ def test_bad_answers_refuse_and_write_nothing(tmp_path, sandbox, answers, bad_ke
 def test_good_answers_drive_the_render(tmp_path, sandbox):
     repo = _git_init(tmp_path / "repo")
     mod.handle({"root": str(repo), "answers": {"project_name": "Zed", "project_type": "web-dev"}})
-    assert (repo / "CLAUDE.md").read_text(encoding="utf-8").startswith("# Zed")
+    assert (repo / "AGENTS.md").read_text(encoding="utf-8").startswith("# Zed")
     assert "project_type: web-dev" in (repo / "coordinator.local.md").read_text(encoding="utf-8")
 
 
@@ -317,7 +372,7 @@ def test_seedable_dry_run_reports_and_writes_nothing(tmp_path, sandbox):
 
 def test_conflict_repo_is_needs_attention_and_not_rewritten(tmp_path, sandbox):
     repo = _git_init(tmp_path / "repo")
-    body = "---\nproject_type: web-dev\n---\n"
+    body = "---\nproject_type: meta\n---\n"
     (repo / "coordinator.local.md").write_text(body, encoding="utf-8")
     (repo / "Game.uproject").write_text("{}", encoding="utf-8")
     verdict = mod.handle({"root": str(repo)})

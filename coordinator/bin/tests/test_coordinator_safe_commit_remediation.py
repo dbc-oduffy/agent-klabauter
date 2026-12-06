@@ -25,7 +25,7 @@ passed was independently rejected by DR-279 for a `scope="none"` op.
 the correct retry command is THIS SAME script invoked with `-- <paths>`:
 no tempfile, no `PYTHONPATH`, no engine-root resolution, and therefore
 nothing left for a killed-op class of drift to attach to.
-`_resolve_claude_klabauter_root` is no longer a name on the module at all.
+`_resolve_agent_klabauter_root` is no longer a name on the module at all.
 
 This suite pins the shape that survived: the printed suggestion (1) never
 names the killed `ceremony.scoped_git_commit` method, (2) reproduces the
@@ -110,7 +110,7 @@ def test_retry_command_resolves_no_engine_root_on_any_axis() -> None:
     choice."""
     mod = _load_cli_module()
 
-    assert not hasattr(mod, "_resolve_claude_klabauter_root")
+    assert not hasattr(mod, "_resolve_agent_klabauter_root")
     assert not hasattr(mod, "resolve_engine_root")
 
 

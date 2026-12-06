@@ -43,19 +43,19 @@ def test_quarantine_sets_override_above_real_home_return():
 def test_env_override_wins_over_registry(_cold, tmp_path):
     _write_registry(_cold, str(tmp_path / "reg-root"))
     env = {_data_root.ENV_OVERRIDE: str(tmp_path / "env-root")}
-    assert _data_root.engine_data_root(env) == tmp_path / "env-root" / "claude-klabauter"
+    assert _data_root.engine_data_root(env) == tmp_path / "env-root" / "agent-klabauter"
 
 
 def test_registry_wins_over_default(_cold, tmp_path):
     _write_registry(_cold, str(tmp_path / "reg-root"))
-    assert _data_root.engine_data_root({}) == tmp_path / "reg-root" / "claude-klabauter"
+    assert _data_root.engine_data_root({}) == tmp_path / "reg-root" / "agent-klabauter"
 
 
 def test_relative_and_empty_env_skip_to_registry(_cold, tmp_path):
     _write_registry(_cold, str(tmp_path / "reg-root"))
     for bad in ("", "relative/dir"):
         got = _data_root.engine_data_root({_data_root.ENV_OVERRIDE: bad})
-        assert got == tmp_path / "reg-root" / "claude-klabauter"
+        assert got == tmp_path / "reg-root" / "agent-klabauter"
 
 
 def test_relative_registry_skips_to_default(_cold, tmp_path, monkeypatch):
@@ -63,7 +63,7 @@ def test_relative_registry_skips_to_default(_cold, tmp_path, monkeypatch):
     monkeypatch.setattr(_data_root, "_platform", lambda: "linux")
     base = tmp_path / "xdg"
     got = _data_root.engine_data_root({"XDG_DATA_HOME": str(base)})
-    assert got == base / "coordinator" / "claude-klabauter"
+    assert got == base / "coordinator" / "agent-klabauter"
 
 
 @pytest.fixture
@@ -78,25 +78,25 @@ def test_default_win32(tmp_path, monkeypatch, fake_home):
     monkeypatch.setattr(_data_root, "_platform", lambda: "win32")
     base = tmp_path / "local"
     got = _data_root.engine_data_root({"LOCALAPPDATA": str(base)})
-    assert got == base / "coordinator" / "claude-klabauter"
+    assert got == base / "coordinator" / "agent-klabauter"
     got = _data_root.engine_data_root({})
-    assert got == fake_home / "AppData" / "Local" / "coordinator" / "claude-klabauter"
+    assert got == fake_home / "AppData" / "Local" / "coordinator" / "agent-klabauter"
 
 
 def test_default_darwin(monkeypatch, fake_home):
     monkeypatch.setattr(_data_root, "_platform", lambda: "darwin")
     got = _data_root.engine_data_root({})
-    assert got == fake_home / "Library" / "Application Support" / "coordinator" / "claude-klabauter"
+    assert got == fake_home / "Library" / "Application Support" / "coordinator" / "agent-klabauter"
 
 
 def test_default_linux(tmp_path, monkeypatch, fake_home):
     monkeypatch.setattr(_data_root, "_platform", lambda: "linux")
     base = tmp_path / "xdg"
     assert _data_root.engine_data_root({"XDG_DATA_HOME": str(base)}) == (
-        base / "coordinator" / "claude-klabauter"
+        base / "coordinator" / "agent-klabauter"
     )
     assert _data_root.engine_data_root({"XDG_DATA_HOME": "relative"}) == (
-        fake_home / ".local" / "share" / "coordinator" / "claude-klabauter"
+        fake_home / ".local" / "share" / "coordinator" / "agent-klabauter"
     )
 
 
@@ -117,14 +117,14 @@ def test_registry_memo_and_mtime_invalidation(_cold, tmp_path, monkeypatch):
         return real(key)
 
     monkeypatch.setattr(machine_resolver, "registry_get", counting)
-    assert _data_root.engine_data_root({}) == tmp_path / "one" / "claude-klabauter"
-    assert _data_root.engine_data_root({}) == tmp_path / "one" / "claude-klabauter"
+    assert _data_root.engine_data_root({}) == tmp_path / "one" / "agent-klabauter"
+    assert _data_root.engine_data_root({}) == tmp_path / "one" / "agent-klabauter"
     assert len(calls) == 1
 
     _write_registry(_cold, str(tmp_path / "two"))
     st = path.stat()
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
-    assert _data_root.engine_data_root({}) == tmp_path / "two" / "claude-klabauter"
+    assert _data_root.engine_data_root({}) == tmp_path / "two" / "agent-klabauter"
     assert len(calls) == 2
 
     _data_root.reset_cache()

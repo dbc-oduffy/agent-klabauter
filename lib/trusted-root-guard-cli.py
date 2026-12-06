@@ -1,4 +1,4 @@
-"""trusted-root-guard-cli.py — Python-native CLI trampoline over claude-klabauter
+"""trusted-root-guard-cli.py — Python-native CLI trampoline over agent-klabauter
 coordinator_core.trusted_root_guard.coordinator_trusted_root_guard_or_exit.
 
 Purpose: gives a bash call site that has NOT yet resolved PYTHON_BIN (the
@@ -12,7 +12,7 @@ directly where the call site is already Python).
 
 Trust-core + mode semantics are NOT reimplemented here — this is a thin argv
 passthrough to coordinator_core.trusted_root_guard (DR-047: DoE owns
-contract, claude-klabauter owns engine).
+contract, agent-klabauter owns engine).
 
 This CLI is now the sole non-Python entrypoint for the trust-core check.
 
@@ -32,14 +32,14 @@ Exit codes (parity with the former bash sourced-lib function's contract):
   2 — transport failure: the engine root could not be resolved, or
       coordinator_core.trusted_root_guard is not importable. Distinct from
       the business-rejection code above (porter addendum §3/3b) — a
-      claude-klabauter-link failure must not read as "untrusted root".
+      agent-klabauter-link failure must not read as "untrusted root".
 
 Spec backlink: docs/plans/2026-07-19-bash-clean-slate-residual-migration.md [DEAD-CITATION: plan file never committed to this repo]
                § unit-coordinator-session-family
-Canonical trust-core: coordinator_core.trusted_root_guard (claude-klabauter) —
+Canonical trust-core: coordinator_core.trusted_root_guard (agent-klabauter) —
                        prose/trust-core doc-of-record remains
                        coordinator/snippets/cc-root-source-guard.md
-Native module: claude-klabauter coordinator_core/trusted_root_guard.py
+Native module: agent-klabauter coordinator_core/trusted_root_guard.py
 """
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ import os
 import sys
 
 
-def _resolve_claude_klabauter_root() -> str:
+def _resolve_agent_klabauter_root() -> str:
     _this_dir = os.path.dirname(os.path.abspath(__file__))
     _coordinator_root = os.path.dirname(_this_dir)
     _bin_lib_dir = os.path.join(_coordinator_root, "bin", "lib")
@@ -82,10 +82,10 @@ def main() -> None:
     mode, root, site = _parse_args(sys.argv[1:])
 
     try:
-        claude_klabauter_root = _resolve_claude_klabauter_root()
+        agent_klabauter_root = _resolve_agent_klabauter_root()
     except RuntimeError as exc:
         print(
-            f"trusted-root-guard-cli.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}",
+            f"trusted-root-guard-cli.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
             file=sys.stderr,
         )
         sys.exit(2)

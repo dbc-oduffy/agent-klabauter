@@ -1,0 +1,1415 @@
+"""Refire the sizing of an ask or warp run that ended without landing, or say why it cannot be refired.
+
+`tick(root, now)` is the clock the drain sweeps lack: at most once per `TICK_INTERVAL_S` per repo it examines every
+run record, whatever its age, kind or phase, and takes the newest run of each sizing that ended without landing:
+halt marker `halted`, a run-stage `halted` with no marker, or a non-terminal run-stage quiet past
+`abandoned_runs.TOKENLESS_QUIET_SECONDS` with no active token, `run_stage_live` and `run_owner_holds` both false.
+
+A candidate is refired through the held queue (`pending_oracle.spool_refire(queued=True)`).
+An uncleared `external_gate` on the plan or a run bound to no sizing is
+messaged once per (sizing, run, cause) to the submitting session, the baton's chain owner (`authoring_session`) and
+the live Group EM; a plan whose gate then clears is refired. A refire is itself noticed
+(cause `refired`). The submitter and chain owner are woken through the bridge mailbox (entry stamps `wake`, `own_at`);
+the Group EM leg is best-effort.
+
+Typed halts wait for durable cause clearance. A quota-only launch also requires positive driver release.
+
+A status notice repeats every `REMIND_EVERY_S` after its last send, through the mailbox again, until the run is landed or
+closed, its sizing stops, or a later run of the sizing is live; a spool entry or a later ended run does not stop it,
+and the stop checks run again before each repeat. A run held by an un-started `stage_wait` record or an open `pending_oracle`
+flag for longer than `REMIND_EVERY_S` is reminded under cause `stage-wait` or `flag`, never refired. The
+recipient of a repeat is the submitting session (else the newest earlier run's of the sizing). A gone or
+non-reading submitter's notice is held by a same-repo EM; the holder gets it once while it remains unchanged.
+A halted run whose work is landed at HEAD and whose open non-`em_run` rows are all delivered
+is reminded under cause `landed-not-closed`, never refired
+(`landed_work`, shared with `stranded_wait`).
+
+State lives under `.coordinator-local/unlanded-ask/`: `runs.json` (stat-cached run summaries) and `state.json`
+(per-sizing refire stamps, gate waits, settled runs, landed ask stems, notice stamps). File reads only, except one
+bounded `git log` per tick when HEAD or the set of notified stems changed (`_settle_landed_stems`); at most
+`SCAN_BUDGET` uncached run dirs are read per tick.
+
+Negative-spec:
+  - Never reverses a stop state: closed, superseded, retracted, landed and shipped runs and sizings stay put.
+    The one stop state it writes is `superseded`, only on a halted `ask-*` run whose run-stage `warp_run` names a
+    warp run whose own run-stage has left `minted` (engine-attested succession, DR-242 § 7; never a name match).
+  - Never refires a run with a later run on its sizing, an outstanding spool entry for the sizing, an un-started
+    `stage_wait` record or an open `pending_oracle` flag.
+  - Does NOT edit `ask_spool/drain.py`, the plan or the sizing.
+  - Reads no EM prose. A wait an EM wrote only in prose ("parked: refire once X lands") is covered when its run
+    ended unlanded, because the run's records are read, not the prose. Not covered: a prose wait about a run
+    whose record is landed, closed or superseded, or about an ask never submitted.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+from coordinator_core.atomic_replace import atomic_write_bytes
+from coordinator_core.git.run import run_git
+from coordinator_core.lifecycle import main_worktree_root
+from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run
+from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_DIR
+from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_FILE as _STATE_FILE
+
+SOURCE = "unlanded-ask"
+
+#: Minimum seconds between ticks per repo.
+TICK_INTERVAL_S = 60.0
+
+#: Uncached run dirs read per tick.
+SCAN_BUDGET = 64
+
+#: Run dirs examined (live checks, refire or message) per tick.
+EVAL_BUDGET = 64
+
+#: A run ended longer ago than this refires oldest first, one outstanding per repo.
+OLD_AFTER_S = 24 * 3600.0
+
+#: Group EM message lines per tick, of which at most `OLD_LINES_PER_TICK` name a run past `OLD_AFTER_S`.
+GEM_LINES_PER_TICK = 20
+OLD_LINES_PER_TICK = 3
+
+#: Seconds after a notice's last send before it is due again.
+REMIND_EVERY_S = 1800.0
+
+#: Bridge mailbox sends per tick, of which at most `OLD_LINES_PER_TICK` name a run past `OLD_AFTER_S`.
+WAKES_PER_TICK = 20
+
+_RUNS_FILE = "runs.json"
+_WAKE_OK = frozenset({"delivered", "handed-off", "queued"})
+_SESSION_TOKEN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_AUTHORING = re.compile(r"^authoring_session:\s*[\"']?([^\"'\s#]+)", re.MULTILINE)
+
+_STAGE_FILE = "run-stage.json"
+_HALTED_FILE = "halted.json"
+_RUN_FILE = "run.json"
+_TERMINAL_STAGES = frozenset({"halted", "complete", "landed"})
+_LANDED_STAGES = frozenset({"complete", "landed"})
+_STOP_MARKERS = frozenset({"closed", "superseded", "landed"})
+_STOP_SIZINGS = frozenset({"shipped", "declined", "superseded", "closed", "retracted", "landed"})
+_ABANDONED = "abandoned"
+_STOP_OUTCOMES = frozenset({"landed", "shipped", "closed", "superseded", _ABANDONED})
+_ENGINE_SESSIONS = frozenset({"pending-oracle", "stranded-wait", SOURCE})
+_STAMP = re.compile(r"\d{8}T\d{6}-[0-9a-f]{6}")
+_SIZING_STATUS = re.compile(r"^status:\s*([A-Za-z_-]+)", re.MULTILINE)
+_SIZING_PLAN = re.compile(r"""^plan:\s*["']?([^"'\s#]+)""", re.MULTILINE)
+_SIZING_DELIVERY = re.compile(r"""^deliverable_id:\s*["']?([^"'\s#]+)""", re.MULTILINE)
+_YOUNG_S = 24 * 3600.0
+_REASON_MAX = 300
+_NO_REASON = "no reason recorded"
+
+_last_tick: dict = {}
+_repos: dict = {}
+_sizing_cache: dict = {}
+_entry_cache: dict = {}
+
+
+def reset() -> None:
+    """Drop every in-memory cache and tick stamp; the next tick reloads state from disk."""
+    _last_tick.clear()
+    _repos.clear()
+    _sizing_cache.clear()
+    _entry_cache.clear()
+    _landed_cache.clear()
+    new_landed_window()
+
+
+def _read_json(path) -> dict:
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _epoch(stamp: object) -> Optional[float]:
+    try:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _norm(rel: str) -> str:
+    return rel.replace("\\", "/")
+
+
+def _stamp_of(run_id: str) -> str:
+    found = _STAMP.findall(run_id)
+    return found[-1] if found else ""
+
+
+def _mtime_ns(path) -> int:
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return 0
+
+
+class _Repo:
+    """One repo's on-disk state, loaded once and written atomically when it changes."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.dir = root / STATE_DIR
+        self.runs: dict = _read_json(self.dir / _RUNS_FILE).get("runs") or {}
+        state = _read_json(self.dir / _STATE_FILE)
+        self.sizings: dict = state.get("sizings") or {}
+        self.notified: dict = state.get("notified") or {}
+        self.settled: dict = state.get("settled") or {}
+        self.landed: dict = state.get("landed") or {}
+        self.landed_scan: dict = state.get("landed_scan") or {}
+        self._dirty_runs = False
+        self._dirty_state = False
+        for entry in self.notified.values():
+            if not isinstance(entry, dict):
+                continue
+            for field in ("line", "base"):
+                if isinstance(entry.get(field), str) and _NO_REASON in entry[field]:
+                    entry[field] = _fill_reason(self, entry, entry[field])
+                    self._dirty_state = True
+
+    def touch_runs(self) -> None:
+        self._dirty_runs = True
+
+    def touch_state(self) -> None:
+        self._dirty_state = True
+
+    def save(self) -> None:
+        try:
+            if self._dirty_runs:
+                atomic_write_bytes(
+                    self.dir / _RUNS_FILE,
+                    json.dumps({"runs": self.runs}, separators=(",", ":")).encode("utf-8"),
+                    preserve_mode=False,
+                )
+            if self._dirty_state:
+                atomic_write_bytes(
+                    self.dir / _STATE_FILE,
+                    json.dumps(
+                        {
+                            "sizings": self.sizings,
+                            "notified": self.notified,
+                            "settled": self.settled,
+                            "landed": self.landed,
+                            "landed_scan": self.landed_scan,
+                        },
+                        separators=(",", ":"),
+                    ).encode("utf-8"),
+                    preserve_mode=False,
+                )
+        except OSError:
+            return
+        self._dirty_runs = self._dirty_state = False
+
+
+def _halt_kind_of(marker: dict) -> Optional[str]:
+    """The marker's `HALT_REMEDY` key: `review_blocked` blocked only by failing tests reads as
+    `review_blocked-failing_test`."""
+    from coordinator_core.ops.dispatch_emit.halt_remedy_class import review_blocked_kind
+
+    kind = marker.get("halted")
+    if not isinstance(kind, str):
+        return None
+    return review_blocked_kind(marker) if kind == "review_blocked" else kind
+
+
+def _summarise(state_dir: Path, scratch_dir: Path) -> dict:
+    """The fields of one run's records the sweep decides on; three small reads, no spawn."""
+    base = state_dir if any((state_dir / name).exists() for name in (_STAGE_FILE, _RUN_FILE, _HALTED_FILE)) else scratch_dir
+    stage_path = base / _STAGE_FILE
+    stage = _read_json(stage_path)
+    marker = _read_json(base / _HALTED_FILE)
+    run = _read_json(base / _RUN_FILE)
+    rs = _mtime_ns(stage_path)
+    act = _epoch(stage.get("last_activity_at")) or _epoch(stage.get("started_at")) or (rs / 1e9 if rs else 0.0)
+    sizing = marker.get("sizing_rel") or run.get("sizing_rel")
+    session = stage.get("submitter_session_id") or stage.get("session_id")
+    summary: dict = {
+        "rs": rs,
+        "st": stage.get("stage") if isinstance(stage.get("stage"), str) else None,
+        "act": act,
+        "sz": _norm(sizing) if isinstance(sizing, str) and sizing else None,
+        "hs": marker.get("status") if isinstance(marker.get("status"), str) else None,
+        "hk": _halt_kind_of(marker),
+        "hr": str(marker.get("reason") or "")[:_REASON_MAX],
+        "hat": _mtime_ns(base / _HALTED_FILE) / 1e9 if marker else 0.0,
+        "ret": bool(marker.get("retracted_at")),
+        "ses": session if isinstance(session, str) and session and session not in _ENGINE_SESSIONS else None,
+        "par": run.get("chain_parent") if isinstance(run.get("chain_parent"), str) else None,
+        "wr": stage.get("warp_run").strip() if isinstance(stage.get("warp_run"), str) else None,
+        "fire": stage.get("fire_id"),
+    }
+    return summary
+
+
+def _scan(repo: _Repo, now: float) -> None:
+    """Refresh `repo.runs` for run dirs whose directory stat changed (newest stamp first, `SCAN_BUDGET` per tick),
+    for young non-terminal runs whose run-stage stat changed, and drop vanished dirs with their sent notices and settled stamps."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
+
+    seen: dict = {}
+    for base, slot in ((repo.root / RECORD_DIR_ROOT, "m"), (repo.root / RUN_DIR_ROOT, "sm")):
+        try:
+            with os.scandir(base) as it:
+                for entry in it:
+                    try:
+                        if not entry.is_dir() or not safe_id(entry.name):
+                            continue
+                        seen.setdefault(entry.name, {})[slot] = entry.stat().st_mtime_ns
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    stale = [name for name in repo.runs if name not in seen]
+    for name in stale:
+        del repo.runs[name]
+        repo.touch_runs()
+    gone_notices = [k for k, e in repo.notified.items() if e.get("run") not in seen and e.get("gem") is not None]
+    gone_settled = [run for run in repo.settled if run not in seen]
+    for key in gone_notices:
+        del repo.notified[key]
+    for run in gone_settled:
+        del repo.settled[run]
+    if gone_notices or gone_settled:
+        repo.touch_state()
+    todo = []
+    for name, stats in seen.items():
+        cached = repo.runs.get(name)
+        if cached is None or "fire" not in cached or cached.get("m", 0) != stats.get("m", 0) or cached.get("sm", 0) != stats.get("sm", 0):
+            todo.append(name)
+        elif cached.get("st") not in _TERMINAL_STAGES and now - float(cached.get("act") or 0.0) < _YOUNG_S:
+            stage_path = repo.root / RECORD_DIR_ROOT / name / _STAGE_FILE
+            if not stage_path.exists():
+                stage_path = repo.root / RUN_DIR_ROOT / name / _STAGE_FILE
+            if _mtime_ns(stage_path) != cached.get("rs"):
+                todo.append(name)
+    todo.sort(key=lambda n: (_stamp_of(n), n), reverse=True)
+    for name in todo[:SCAN_BUDGET]:
+        stats = seen[name]
+        summary = _summarise(repo.root / RECORD_DIR_ROOT / name, repo.root / RUN_DIR_ROOT / name)
+        summary["m"], summary["sm"] = stats.get("m", 0), stats.get("sm", 0)
+        repo.runs[name] = summary
+        repo.touch_runs()
+
+
+def _ended_kind(summary: dict) -> Optional[str]:
+    """`halted` for a run ended by a halt, `quiet` for a non-terminal run-stage, None for a landed, stopped or
+    stage-less run. Quietness is the caller's age test."""
+    if summary.get("ret") or summary.get("hs") in _STOP_MARKERS or summary.get("hk") == _ABANDONED:
+        return None
+    if summary.get("st") in _LANDED_STAGES:
+        return None
+    if summary.get("hs") == "resumed":
+        return None
+    if summary.get("hs") == "halted" or summary.get("st") == "halted":
+        return "halted"
+    if summary.get("st") is None:
+        return None
+    return "quiet"
+
+
+def _ended_at(summary: dict) -> float:
+    return max(float(summary.get("act") or 0.0), float(summary.get("hat") or 0.0))
+
+
+def _group(repo: _Repo) -> tuple:
+    """`(newest, earlier)`: the newest run id per sizing key (the sizing, else the run itself) and the count of
+    earlier runs on that sizing, a chain parent not counted."""
+    parents = {s["par"] for s in repo.runs.values() if s.get("par")}
+    newest: dict = {}
+    counts: dict = {}
+    for run_id, summary in repo.runs.items():
+        key = summary.get("sz") or f"run:{run_id}"
+        counts[key] = counts.get(key, 0) + (0 if run_id in parents else 1)
+        held = newest.get(key)
+        if held is None or (_stamp_of(run_id), run_id) > (_stamp_of(held), held):
+            newest[key] = run_id
+    earlier = {key: max(counts[key] - (0 if newest[key] in parents else 1), 0) for key in newest}
+    return newest, earlier
+
+
+def _sizing_info(root: Path, sizing: str) -> Optional[dict]:
+    """Live sizing information or the status of its terminal, dated archive copy."""
+    from coordinator_core.session.output_tree_layout import locate, month_for
+
+    path = root / sizing
+    archived = False
+    try:
+        st = os.stat(path)
+    except OSError:
+        path = root / locate(str(root), sizing)
+        try:
+            st = os.stat(path)
+        except OSError:
+            month = month_for("state/sizings", path.name)
+            if not sizing.startswith("state/sizings/") or month is None:
+                return None
+            path = root / "archive" / "sizings" / month / path.name
+            try:
+                st = os.stat(path)
+            except OSError:
+                return None
+            archived = True
+    sig = (st.st_mtime_ns, st.st_size)
+    held = _sizing_cache.get(str(path))
+    if held is not None and held[0] == sig:
+        return held[1] if not archived or held[1]["status"] in _STOP_SIZINGS else None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    status, plan, delivery = _SIZING_STATUS.search(text), _SIZING_PLAN.search(text), _SIZING_DELIVERY.search(text)
+    info = {
+        "status": status.group(1) if status else None,
+        "plan": _norm(plan.group(1)) if plan else None,
+        "delivery": delivery.group(1) if delivery else sizing,
+    }
+    _sizing_cache[str(path)] = (sig, info)
+    return info if not archived or info["status"] in _STOP_SIZINGS else None
+
+
+def _gate_entries(root: Path, plan_rel: Optional[str], *, cleared: bool = False) -> list:
+    """Return recorded open-row gates matching the requested clearance state."""
+    if not plan_rel:
+        return []
+    try:
+        text = (root / plan_rel).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return []
+    from coordinator_core.execute_plan_assemble.row_spans import _row_disposition
+    from coordinator_core.frontmatter.body_blocks import LocateStatus
+    from coordinator_core.ops.plan_tasks_render import load_rows
+
+    loaded = load_rows(text)
+    if loaded.status is not LocateStatus.LOCATED:
+        return []
+    out = []
+    for row in loaded.rows:
+        if _row_disposition(row) != "open":
+            continue
+        gates = row.get("external_gate")
+        if gates is None:
+            continue
+        for gate in gates if isinstance(gates, list) else [gates]:
+            is_cleared = isinstance(gate, dict) and gate.get("cleared") is True
+            if is_cleared != cleared:
+                continue
+            owner = gate.get("owner_repo") if isinstance(gate, dict) else None
+            condition = gate.get("condition") if isinstance(gate, dict) else None
+            out.append(f"{owner or 'unnamed'}: {condition or 'uncleared'}")
+    return out
+
+
+def _spooled(root: Path, *, include_minted: bool = False) -> tuple:
+    """Return spooled sizings, whether any entry is ours, and predecessors with a published recovery."""
+    from coordinator_core.ask_spool import record as spool
+
+    directory = spool.spool_dir(str(root))
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return set(), False, set()
+    sizings: set = set()
+    recovering: set = set()
+    ours = False
+    for name in names:
+        minted = name.endswith(spool.MINTED_SUFFIX)
+        if minted and not include_minted:
+            continue
+        if not minted and not name.endswith((spool.PENDING_SUFFIX, spool.CLAIMED_SUFFIX)):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            sig = os.stat(path).st_mtime_ns
+        except OSError:
+            continue
+        held = _entry_cache.get(path)
+        if held is None or held[0] != sig:
+            try:
+                header, payload = spool.read_entry(path)
+                body = json.loads(payload)
+                args = (body.get("tool_input") or {}).get("args") or {}
+                our_entry = str(header.get("reason") or "").startswith(SOURCE + ":")
+                our_entry = our_entry or str(body.get("tool_use_id") or "").startswith(SOURCE + "-")
+                predecessor = args.get("resume_run_id") if header.get("recovery_event") else None
+                held = (sig, _norm(str(args.get("sizing") or "")), our_entry, predecessor)
+            except (OSError, ValueError, AttributeError):
+                held = (sig, "", False, None)
+            _entry_cache[path] = held
+        if isinstance(held[3], str):
+            recovering.add(held[3])
+        if not minted and held[1]:
+            sizings.add(held[1])
+        if not minted and held[2]:
+            ours = True
+    return sizings, ours, recovering
+
+
+def _live_token(root: Path, run_id: str, summary: dict, now: float, held: list) -> bool:
+    from coordinator_core.ops.dispatch_emit import abandoned_runs
+
+    newest = {run_id: float(summary.get("act") or 0.0)}
+    return any(
+        r.get("run_id") == run_id and abandoned_runs._token_active(root, r, newest, now) for r in held
+    )
+
+
+def _held_reason(root: Path, run_id: str, flags: dict, summary: dict) -> Optional[tuple]:
+    """Return cause, detail, onset, owner and evidence when a typed wait owns the run: an open oracle flag
+    (`flag`, the flag to resolve) or an un-started `stage_wait` record (`stage-wait`, its typed blockers)."""
+    flag = flags.get(run_id)
+    if flag is not None:
+        from coordinator_core.ops.dispatch_emit import pending_oracle
+
+        path = pending_oracle.flag_path(root, run_id, str(flag.get("row")))
+        try:
+            since = path.stat().st_mtime
+        except (OSError, ValueError):
+            since = _ended_at(summary)
+        detail = f"open pending_oracle flag {run_id}.{flag.get('row')}; resolve it by removing that flag"
+        return "flag", detail, since, flag.get("owner") or "pending oracle", path.as_posix()
+    from coordinator_core.ops.dispatch_emit import stage_wait
+
+    record = stage_wait.read(root, run_id)
+    if record is None or record.get("started"):
+        return None
+    typed = stage_wait.typed_blockers(record)
+    blockers = ", ".join(f"{b['kind']} {b['ref']}" for b in typed) or "none typed"
+    owners = ", ".join(dict.fromkeys(b["ref"] for b in typed)) or "stage wait"
+    return (
+        "stage-wait",
+        f"un-started stage wait on {blockers}; the engine resumes it when they clear",
+        float(record.get("parked_at") or _ended_at(summary)),
+        owners,
+        stage_wait._path(root, run_id).as_posix(),
+    )
+
+
+_landed_cache: dict = {}
+_landed_window = [1]
+
+
+def new_landed_window() -> None:
+    """Allow one more uncached `landed_work` verdict; called once per tick or sweep."""
+    _landed_window[0] = 1
+
+
+def _head(root: Path) -> Optional[str]:
+    from coordinator_core.git.git_state import head_sha
+
+    return head_sha(root)
+
+
+_STEM_TAG = re.compile(r"(?:^|-)([0-9a-f]{6})(?=-|$)")
+_HEX6 = re.compile(r"(?<![0-9a-f])[0-9a-f]{6}(?![0-9a-f])")
+
+
+def _landed_log(root: Path, since: Optional[float], after: Optional[str] = None) -> Optional[list]:
+    """`(sha, subject, body)` for every commit since epoch `since`, or reachable from HEAD and not from `after`,
+    newest first; None when git cannot answer."""
+    window = [f"{after}..HEAD"] if after else [f"--since=@{int(since or 0)}"]
+    done = run_git(
+        ["-C", str(root), "--no-optional-locks", "log", *window, "--format=%x1e%H%x1f%s%x1f%b"],
+    )
+    if done.returncode != 0:
+        return None
+    rows = []
+    for chunk in done.stdout.split("\x1e"):
+        parts = chunk.split("\x1f", 2)
+        if len(parts) == 3:
+            rows.append((parts[0].strip(), parts[1], parts[2]))
+    return rows
+
+
+def _settle_landed_stems(repo: _Repo) -> None:
+    """Record in `repo.landed` every notified ask stem whose 6-hex tag a landed commit names: in its subject (a
+    hand-landed commit) or anywhere in a body carrying `Lands-Chunks:`. 'checkpoint' and 'warp: record halted'
+    commits never count. One `git log` per tick, skipped while HEAD and the stem set match the last scan.
+
+    invariant: only commits since the last scanned HEAD are read unless a stem is new to the scan; a full
+    window back to the oldest open ask costs ~600ms process time on this repo's history (the 500ms brightline)."""
+    tags: dict = {}
+    ended_of: dict = {}
+    for key, entry in repo.notified.items():
+        stem = key.split("|", 1)[0]
+        if stem not in repo.landed:
+            for tag in _STEM_TAG.findall(stem):
+                tags.setdefault(tag, set()).add(stem)
+            if isinstance(entry, dict) and isinstance(entry.get("ended"), (int, float)) and not isinstance(entry.get("ended"), bool):
+                ended_of[stem] = min(float(entry["ended"]), ended_of.get(stem, float("inf")))
+    head = _head(repo.root)
+    if not tags or not head:
+        return
+    scan = {"head": head, "stems": sorted(s for group in tags.values() for s in group)}
+    if repo.landed_scan == scan:
+        return
+    prev_head = repo.landed_scan.get("head") if isinstance(repo.landed_scan.get("head"), str) else None
+    fresh = set(scan["stems"]) - set(repo.landed_scan.get("stems") or ())
+    if prev_head and not fresh:
+        if prev_head == head:
+            repo.landed_scan = scan
+            repo.touch_state()
+            return
+        rows = _landed_log(repo.root, None, after=prev_head)
+    else:
+        ended = [ended_of[s] for s in (fresh if prev_head else scan["stems"]) if s in ended_of]
+        if not ended and not prev_head:
+            return
+        rows = _landed_log(repo.root, min(ended) - 86400.0) if ended else []
+        if rows is not None and prev_head and prev_head != head:
+            since_prev = _landed_log(repo.root, None, after=prev_head)
+            seen = {r[0] for r in rows}
+            rows = None if since_prev is None else rows + [r for r in since_prev if r[0] not in seen]
+    if rows is None:
+        return
+    for sha, subject, body in rows:
+        if "checkpoint" in subject.lower() or subject.lstrip().lower().startswith("warp: record halted"):
+            continue
+        text = subject + "\n" + body if "Lands-Chunks:" in body else subject
+        for tag in set(_HEX6.findall(text)) & tags.keys():
+            for stem in tags[tag]:
+                repo.landed.setdefault(stem, sha[:12])
+    repo.landed_scan = scan
+    repo.touch_state()
+
+
+def _open_plan_rows(root: Path, plan_rel: str) -> Optional[list]:
+    """The plan's open rows that are not `em_run`, None when the plan or its task spine is unreadable."""
+    try:
+        text = (root / plan_rel).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    from coordinator_core.execute_plan_assemble.row_spans import _row_disposition
+    from coordinator_core.frontmatter.body_blocks import LocateStatus
+    from coordinator_core.ops.plan_tasks_render import load_rows
+
+    loaded = load_rows(text)
+    if loaded.status is not LocateStatus.LOCATED:
+        return None
+    return [
+        r for r in loaded.rows
+        if isinstance(r.get("id"), str) and _row_disposition(r) == "open" and r.get("em_run") is not True
+    ]
+
+
+def _landed_verdict(root: Path, run_id: str, plan_rel: str) -> bool:
+    try:
+        from coordinator_core.ops.dispatch_emit import checkpoint_stamp, co_tenant_owner
+
+        if not co_tenant_owner.work_landed_at_head(root, run_id):
+            return False
+        rows = _open_plan_rows(root, plan_rel)
+        if rows is None:
+            return False
+        ids = frozenset(r["id"] for r in rows)
+        if not ids:
+            return True
+        landed = checkpoint_stamp.rows_landed_at_head(root, plan_rel, ids)
+        rest = {r["id"]: r.get("writes") if isinstance(r.get("writes"), list) else () for r in rows if r["id"] not in landed}
+        return ids <= (landed | checkpoint_stamp.rows_delivered_at_head(root, plan_rel, rest))
+    except Exception:  # noqa: BLE001 -- an unreadable record proves nothing landed
+        return False
+
+
+def landed_work(root: Path, run_id: str, plan_rel: Optional[str]) -> Optional[bool]:
+    """True when the run's work is landed at HEAD and every open non-`em_run` row of its plan is delivered, so it must
+    not be refired; False otherwise; None when this window's one uncached verdict is spent (retry next tick).
+    Cached per (run, HEAD, plan stat); a run with no manifest or plan is False without a read."""
+    if not plan_rel:
+        return False
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        if not (record_dir(root, run_id) / "manifest.json").is_file():
+            return False
+    except ValueError:
+        return False
+    head = _head(root)
+    if not head:
+        return False
+    key = (str(root), run_id, head, plan_rel, tuple(_plan_sig(root, plan_rel) or ()))
+    held = _landed_cache.get(key)
+    if held is not None:
+        return held
+    if _landed_window[0] <= 0:
+        return None
+    _landed_window[0] -= 1
+    if len(_landed_cache) > 256:
+        _landed_cache.clear()
+    _landed_cache[key] = _landed_verdict(root, run_id, plan_rel)
+    return _landed_cache[key]
+
+
+def _fresh_stop(root: Path, run_id: str, summary: dict) -> Optional[str]:
+    """The stop state a re-read of the run's own records finds that the cached summary lacks, else None."""
+    from coordinator_core.ops.dispatch_emit import run_artifacts, run_cancel
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        rd = record_dir(root, run_id)
+    except ValueError:
+        return "unsafe-run-id"
+    marker = _read_json(rd / _HALTED_FILE)
+    if marker.get("retracted_at"):
+        return "retracted"
+    if marker.get("status") in _STOP_MARKERS:
+        return str(marker["status"])
+    if marker.get("halted") == run_cancel.CANCELLED or summary.get("hk") == run_cancel.CANCELLED:
+        return run_cancel.CANCELLED
+    if marker.get("halted") == _ABANDONED or summary.get("hk") == _ABANDONED:
+        return _ABANDONED
+    stage = _read_json(rd / _STAGE_FILE).get("stage")
+    if stage in _LANDED_STAGES:
+        return "landed"
+    state = run_artifacts.read_tracked_outcome(root, run_id).get("state")
+    if state in _STOP_OUTCOMES:
+        return str(state)
+    return None
+
+
+def _reconcile_unlinked_notices(repo: _Repo, now: float, flags: dict, tokens: list, spooled: set) -> None:
+    from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import recover_sizing
+
+    remaining = 4
+    for key, entry in list(repo.notified.items()):
+        if entry.get("cause") != "no-sizing":
+            continue
+        run_id = entry["run"]
+        summary = repo.runs.get(run_id) or {}
+        if not summary or summary.get("sz") or _ended_kind(summary) != "halted":
+            continue
+        sizing = entry.get("recovered_sizing")
+        if not sizing and now >= entry.get("recovery_checked_at", 0) + REMIND_EVERY_S and remaining:
+            remaining -= 1
+            sizing = recover_sizing(repo.root, run_id)
+            entry["recovery_checked_at"] = now
+            repo.touch_state()
+        if not sizing:
+            continue
+        info = _sizing_info(repo.root, sizing)
+        if (info and info["status"] in _STOP_SIZINGS) or sizing in spooled or _held_reason(
+            repo.root, run_id, flags, summary
+        ) or _successor_live(
+            repo, repo.root, run_id, {**summary, "sz": sizing}, now, tokens
+        ):
+            del repo.notified[key]
+            repo.touch_state()
+            continue
+        recovered = sizing if info and info["status"] == "routed" else None
+        if entry.get("recovered_sizing") == recovered:
+            continue
+        _, text = _kind_text(summary, "halted", now)
+        line = f"ask {run_id} ended without landing ({text})"
+        if recovered:
+            call = "Workflow coordinator:engine-ask " + json.dumps({"sizing": sizing})
+            line += f"; refire existing sizing with {call}."
+        else:
+            call = _resume_call(None, run_id)
+            line += f" and names no readable sizing. Instead: {call}."
+        sent = entry.get("wake") is not None and _last_sent(entry) > 0
+        entry.update(line=line, base=line, call=call, recovered_sizing=recovered)
+        if sent:
+            entry.pop("holder", None)
+            _rearm(repo, entry, now)
+        repo.touch_state()
+
+
+def _notify(repo: _Repo, now: float) -> list:
+    """Hand each unsent notice to its recipient and stamp the recipient that took it. The submitter gets a halt
+    notice and a wake, the chain owner a wake; when neither takes it, one live session in the run's repo is woken
+    (`em_at`). invariant: the Group EM gets a line only once every EM wake was tried and no live session took one (PM: an EM's undone work is that EM's notice, never the Group EM's). invariant: a "holding for" reminder (`hold`) never reaches the box-wide Group EM; with no live session in the run's repo it stays pending and is retried each tick. Returns the actions."""
+    from coordinator_core.ask_spool import notice
+    from coordinator_core.ops.dispatch_emit.halt_split_tree import send_live_gem
+
+    actions: list = []
+    live_ems: "Optional[list]" = None
+    pending_gem = []
+    old_taken = 0
+    wakes = old_wakes = 0
+    for key, entry in sorted(repo.notified.items(), key=lambda kv: (_last_sent(kv[1]), kv[1].get("ended", 0.0))):
+        if entry.get("cause") == "budget-spent" or now <= entry.get("send_after", 0):
+            continue
+        if entry.get("sub") is None:
+            session = entry.get("ses")
+            if not session or (entry.get("rem") and notice.halt_notice_unread(str(repo.root), session, entry["run"])):
+                entry["sub"] = -1.0
+                repo.touch_state()
+            elif notice.append_halt_notice(str(repo.root), session, entry["run"], entry["halted"], entry["line"]):
+                entry["sub"] = now
+                repo.touch_state()
+        old = now - float(entry.get("ended", now)) > OLD_AFTER_S
+        legs = [("wake", None if entry.get("hold") else entry.get("ses"))]
+        if entry.get("own"):
+            legs.append(("own_at", entry["own"] if entry["own"] != entry.get("ses") else None))
+        for stamp, target in legs:
+            if entry.get(stamp) is not None:
+                continue
+            if not target:
+                entry[stamp] = -1.0
+                repo.touch_state()
+            elif wakes < WAKES_PER_TICK and not (old and old_wakes >= OLD_LINES_PER_TICK):
+                wakes += 1
+                old_wakes += 1 if old else 0
+                sent = _wake(str(target), entry)
+                if sent is not None:
+                    entry[stamp] = now if sent else -1.0
+                    if sent and stamp == "own_at":
+                        entry["holder"] = target
+                    repo.touch_state()
+        if entry.get("gem") is None:
+            em_legs = [entry.get("wake")] + ([entry.get("own_at")] if entry.get("own") else [])
+            if any(v is None for v in em_legs):
+                continue
+            if not any(v > 0 for v in em_legs) and entry.get("em_at") is None:
+                if live_ems is None:
+                    live_ems = _live_repo_ems(repo.root)
+                skip = {entry.get("ses"), entry.get("own")}
+                sent: Optional[bool] = False
+                for target in (sid for sid in live_ems if sid not in skip):
+                    sent = _wake(target, entry)
+                    if sent:
+                        entry["holder"] = target
+                    if sent is not False:
+                        break
+                if sent is None:
+                    continue
+                if not sent and entry.get("hold"):
+                    continue
+                entry["em_at"] = now if sent else -1.0
+                repo.touch_state()
+            if any(v > 0 for v in em_legs + [entry.get("em_at") or -1.0]):
+                entry["gem"] = -1.0
+                repo.touch_state()
+                continue
+            if entry.get("hold"):
+                continue
+            if len(pending_gem) < GEM_LINES_PER_TICK and not (old and old_taken >= OLD_LINES_PER_TICK):
+                old_taken += 1 if old else 0
+                pending_gem.append(key)
+    if pending_gem and send_live_gem(repo.root, "\n".join(repo.notified[k]["line"] for k in pending_gem)):
+        for key in pending_gem:
+            repo.notified[key]["gem"] = now
+            actions.append({"action": "message", "run_id": repo.notified[key]["run"], "cause": repo.notified[key]["cause"]})
+        repo.touch_state()
+    return actions
+
+
+def _wake(target: str, entry: dict) -> Optional[bool]:
+    """One bridge mailbox message to `target` naming the run and its resume call. True when delivered, False when the
+    session has ended (nothing to wake), None when delivery failed and the next tick retries. Never raises."""
+    try:
+        from coordinator_core.agent_pipe import bridge
+        from coordinator_core.ops.workflow_fire import completion, notify
+
+        if completion.recipient_ended(target):
+            return False
+        line = str(entry["line"])
+        text = line if "Resume:" in line else f"{line}\nResume: {entry.get('call')}"
+        return True if bridge.route(bridge.make_message(notify.FROM_IDENTITY, target, text)).status in _WAKE_OK else None
+    except Exception:  # noqa: BLE001 -- the ledger entry is the truth; an undelivered wake is retried next tick
+        return None
+
+
+def _last_sent(entry: dict) -> float:
+    return max(
+        0.0, float(entry.get("sub") or 0.0), float(entry.get("gem") or 0.0), float(entry.get("last") or 0.0),
+        float(entry.get("wake") or 0.0), float(entry.get("own_at") or 0.0), float(entry.get("em_at") or 0.0),
+    )
+
+
+def _last_reminder_check(entry: dict) -> float:
+    return max(_last_sent(entry), float(entry.get("holder_checked_at") or 0.0))
+
+
+def _due(entry: dict, now: float) -> bool:
+    """True when the submitter's spool notice and mailbox wake (and the chain owner's, when one is recorded) of the
+    entry's last round were handled and `REMIND_EVERY_S` has passed. The Group EM leg is best-effort and never gates."""
+    if entry.get("cause") in ("refired", "budget-spent") or entry.get("sub") is None or entry.get("wake") is None:
+        return False
+    if entry.get("own") and entry.get("own_at") is None:
+        return False
+    if entry.get("hold") and entry.get("gem") is None:
+        return False
+    last = _last_reminder_check(entry)
+    return last > 0.0 and now - last >= REMIND_EVERY_S
+
+
+def _ago(seconds: float) -> str:
+    minutes = int(max(seconds, 0.0) // 60)
+    return f"{minutes // 60}h{minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
+
+
+def _submitter(repo: _Repo, run_id: str) -> Optional[str]:
+    """The session that submitted `run_id`; for an engine-fired run, the newest earlier run of its sizing with one."""
+    summary = repo.runs.get(run_id) or {}
+    if summary.get("ses"):
+        return summary["ses"]
+    sizing = summary.get("sz")
+    if not sizing:
+        return None
+    mine = (_stamp_of(run_id), run_id)
+    earlier = [
+        (_stamp_of(rid), rid, s["ses"]) for rid, s in repo.runs.items()
+        if rid != run_id and s.get("sz") == sizing and s.get("ses") and (_stamp_of(rid), rid) < mine
+    ]
+    return max(earlier)[2] if earlier else None
+
+
+def _cwd_key(path: object) -> str:
+    """`path` as a comparable key: forward slashes, no trailing slash, case-folded when it opens with a drive letter."""
+    text = str(path or "").replace("\\", "/").rstrip("/")
+    return text.casefold() if re.match(r"^[A-Za-z]:", text) else text
+
+
+def _in_repo(cwd: object, root: Path) -> bool:
+    """True when `cwd` is `root` or under it; a Windows drive-letter and a posix spelling of one repo compare alike."""
+    key = _cwd_key(cwd)
+    if not key:
+        return False
+    bases = {_cwd_key(root)}
+    try:
+        bases.add(_cwd_key(Path(root).resolve()))
+    except OSError:
+        pass
+    return any(base and (key == base or key.startswith(base + "/")) for base in bases)
+
+
+def _live_repo_ems(root: Path) -> list:
+    """Session ids of the live sessions whose cwd is in `root`'s repo, sorted; `[]` when the roster cannot be read."""
+    try:
+        from coordinator_core.group_em.read_pass import fetch_live_agents
+
+        return sorted(
+            {str(r["sessionId"]) for r in fetch_live_agents(str(root)) if r.get("sessionId") and _in_repo(r.get("cwd"), root)}
+        )
+    except Exception:  # noqa: BLE001 -- an unreadable roster leaves the Group EM as the fallback
+        return []
+
+
+def _session_live(root: Path, session: str) -> bool:
+    from coordinator_core.session import liveness
+
+    try:
+        return bool(liveness.session_live(session, str(root)))
+    except Exception:  # noqa: BLE001 -- an unreadable session record reads as gone, so the Group EM is told
+        return False
+
+
+def _resume_call(sizing: Optional[str], run_id: str, kind: Optional[str] = None) -> str:
+    """The `Resume:` clause of a notice. A run bound to no sizing names re-submit; a paused kind that waits on a
+    human answer names the revise call that answers it; every other run resumes by itself."""
+    from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
+
+    if not sizing:
+        return "re-submit the ask"
+    if kind and CAUSE_CLEARED.get(kind) == "human-answer-recorded":
+        return f"answer it with workflow.revise run_id={run_id}; the engine resumes it on the answer"
+    return "none needed; dispatch.paused_runs lists it"
+
+
+def _pause_line(stem: str, run_id: str, kind: str, text: str, cause: str) -> str:
+    """The notice of a pause the engine holds: its halt kind, the predicate it waits on, and that the engine resumes it."""
+    return f"ask {stem} run {run_id} paused: {kind}, waiting on {cause}. ({text})"
+
+
+def _enqueue_notice(
+    repo: _Repo, key: str, stem: str, run_id: str, cause: str, halted: str, line: str, summary: dict,
+    since: Optional[float] = None,
+) -> None:
+    if key in repo.notified:
+        return
+    submitter = _submitter(repo, run_id)
+    owner = _chain_owner(repo.root, summary.get("sz"))
+    repo.notified[key] = {
+        "run": run_id, "cause": cause, "halted": halted, "line": line, "ses": submitter,
+        "own": owner if owner != submitter else None, "wake": None, "own_at": None,
+        "ended": _ended_at(summary), "sub": None, "gem": None, "since": since or _ended_at(summary),
+        "call": _resume_call(None if cause == "no-sizing" else summary.get("sz"), run_id, summary.get("hk")), "rem": 0,
+    }
+    repo.touch_state()
+
+
+def _record_wait_status(repo: _Repo, key: str, kind: str, sizing: Optional[str], cause: str, owner: str, evidence: str) -> None:
+    status = {"halt_kind": kind, "sizing_rel": sizing, "cause": cause, "owner": owner, "evidence": evidence}
+    if repo.notified[key].get("status") != status:
+        repo.notified[key]["status"] = status
+        repo.touch_state()
+
+
+def _chain_owner(root: Path, sizing: Optional[str]) -> Optional[str]:
+    """The `authoring_session` of the newest handoff whose `sizing_object` is `sizing`, None when there is none, it
+    names no session, or the baton index is unreadable."""
+    if not sizing:
+        return None
+    try:
+        from coordinator_core import baton_index
+
+        rows = sorted(
+            ((row.created, rel) for rel, row in baton_index.load(root).handoffs.items() if _norm(row.sizing_object or "") == sizing),
+            reverse=True,
+        )
+        for _, rel in rows:
+            head = (Path(root) / rel).read_text(encoding="utf-8")[:4096]
+            found = _AUTHORING.search(head)
+            if found and _SESSION_TOKEN.match(found.group(1)) and found.group(1) not in _ENGINE_SESSIONS:
+                return found.group(1)
+    except Exception:  # noqa: BLE001 -- an unreadable baton leaves the submitter leg as the only wake
+        return None
+    return None
+
+
+def _fill_reason(repo: _Repo, entry: dict, text: str) -> str:
+    """`text` with "no reason recorded" replaced by the reason for the run's halt kind.
+
+    trap: the halt kind is the run summary's `hk`; `entry["halted"]` is the notice kind."""
+
+    summary = repo.runs.get(entry.get("run"))
+    named = re.search(r"\(halted ([^\s:()]+): " + re.escape(_NO_REASON), text)
+    kind = (summary.get("hk") if isinstance(summary, dict) else None) or (named.group(1) if named else "halted")
+    return text.replace(_NO_REASON, halted_run.halt_reason_for(str(kind)))
+
+
+def _rearm(repo: _Repo, entry: dict, now: float) -> None:
+    """Re-arm for a reading submitter, or let a same-repo EM take custody of an unchanged notice once."""
+    from coordinator_core.ask_spool import notice
+
+    count = int(entry.get("rem") or 0) + 1
+    session = entry.get("ses")
+    live = bool(session) and _session_live(repo.root, session)
+    unread = live and notice.halt_notice_unread(str(repo.root), session, entry["run"])
+    to_submitter = live and not unread
+    holder_session = entry.get("holder")
+    if not to_submitter and holder_session and _session_live(repo.root, holder_session):
+        entry["holder_checked_at"] = now
+        repo.touch_state()
+        return
+    base = entry.setdefault("base", entry["line"])
+    if _NO_REASON in base:
+        base = entry["base"] = _fill_reason(repo, entry, base)
+    holder = ""
+    if not to_submitter:
+        state = "has not read its last reminder" if unread else ("is gone" if session else "was not recorded")
+        holder = f"[holding for session {session or 'unknown'}, which {state}] "
+    waited = _ago(now - float(entry.get("since") or entry.get("ended") or now))
+    entry["line"] = f"{holder}Reminder {count}, unresolved for {waited}: {base} Resume: {entry.get('call')}"
+    entry["rem"] = count
+    entry["hold"] = not to_submitter
+    entry.pop("holder", None)
+    entry.pop("holder_checked_at", None)
+    entry["last"] = _last_sent(entry)
+    entry["wake"] = entry["own_at"] = entry["em_at"] = None
+    entry["sub"], entry["gem"] = (None, -1.0) if to_submitter else (-1.0, None)
+    repo.touch_state()
+
+
+def _kind_text(summary: dict, kind: str, now: float) -> tuple:
+    if kind == "halted":
+        halted = summary.get("hk") or "halted"
+        reason = summary.get("hr") or halted_run.halt_reason_for(str(halted))
+        return str(halted), f"halted {halted}: {reason}"
+    age = int(now - float(summary.get("act") or now))
+    return "quiet", f"quiet {age}s at stage {summary.get('st')} with no live token or worker"
+
+
+def _cause_open(main: Path, entry: dict, summary: dict, flags: dict) -> Optional[bool]:
+    """Whether the entry's own cause still holds for its run; None when it cannot be told this tick."""
+    cause, sizing, run_id = entry.get("cause"), summary.get("sz"), entry["run"]
+    if cause == "no-sizing":
+        return not sizing or _sizing_info(main, sizing) is None
+    info = _sizing_info(main, sizing) if sizing else None
+    if info is None:
+        return False
+    if cause == "pause":
+        return True
+    if cause == "gate":
+        return bool(_gate_entries(main, info.get("plan")))
+    if cause in ("flag", "stage-wait"):
+        held = _held_reason(main, run_id, flags, summary)
+        return held is not None and held[0] == cause
+    if cause == "landed-not-closed":
+        return landed_work(main, run_id, info.get("plan"))
+    return False
+
+
+def _successor_live(repo: _Repo, main: Path, run_id: str, summary: dict, now: float, tokens: list) -> bool:
+    """True when a later run of the sizing is live (a token, a live stage or owner, or activity inside the quiet
+    window) or has landed; an outstanding spool entry or a later ended run does not count."""
+    from coordinator_core.warm.live_runs import run_owner_holds, run_stage_live
+
+    sizing = summary.get("sz")
+    if not sizing:
+        return False
+    mine = (_stamp_of(run_id), run_id)
+    for rid, other in repo.runs.items():
+        if rid == run_id or other.get("sz") != sizing or (_stamp_of(rid), rid) <= mine:
+            continue
+        if other.get("st") in _LANDED_STAGES:
+            return True
+        if other.get("st") is None or _ended_kind(other) is None:
+            continue
+        if now - float(other.get("act") or 0.0) <= _quiet_after() and other.get("hs") != "halted" and other.get("st") != "halted":
+            return True
+        if _live_token(main, rid, other, now, tokens) or run_stage_live(main, rid) or run_owner_holds(main, rid):
+            return True
+    return False
+
+
+def _started_successor(root: Path, run_id: str, summary: dict) -> Optional[str]:
+    """The warp run an `ask-*` run's own run-stage stamped as `warp_run`, when that run's run-stage `stage` is present
+    and past `minted`; None for any other run, an absent or unsafe name, or a minted-only or unreadable successor."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    wr = summary.get("wr")
+    if not run_id.startswith("ask-") or not isinstance(wr, str) or not safe_id(wr):
+        return None
+    try:
+        stage = _read_json(record_dir(root, wr) / _STAGE_FILE).get("stage")
+    except ValueError:
+        return None
+    return wr if isinstance(stage, str) and stage and stage != "minted" else None
+
+
+def _supersede(root: Path, run_id: str, successor: str, now: float) -> bool:
+    """Stamp `run_id`'s halt marker superseded by `successor`; False when the marker is absent, changed or not halted."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    rd = record_dir(root, run_id)
+    expected = _read_json(rd / _HALTED_FILE)
+    if not expected:
+        return False
+    at = datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds")
+    evidence = {"kind": halted_run.SUPERSEDED_BY_SUCCESSOR, "successor": successor, "at": at, "kept_credit": False}
+    return halted_run.mark_superseded(rd, expected=expected, evidence=evidence)
+
+
+def _remind(repo: _Repo, main: Path, now: float, flags: dict, tokens: list) -> None:
+    """Re-arm each sent notice that is due until its run is refired, landed, closed or live again, or a later run of
+    its sizing is live; the entry's own cause is checked again before each repeat. A spool entry or a later ended
+    run does not stop the repeat."""
+    from coordinator_core.warm.live_runs import run_owner_holds, run_stage_live
+
+    due = sorted(
+        ((k, e) for k, e in repo.notified.items() if _due(e, now)),
+        key=lambda kv: _last_reminder_check(kv[1]),
+    )
+    for key, entry in due[:EVAL_BUDGET]:
+        run_id = entry["run"]
+        summary = repo.runs.get(run_id)
+        if summary is None:
+            continue
+        sizing = summary.get("sz")
+        keep = _ended_kind(summary) is not None
+        if keep and repo.settled.get(run_id):
+            keep = False
+        stop = _fresh_stop(main, run_id, summary) if keep else None
+        if stop:
+            repo.settled[run_id] = stop
+            keep = False
+        if keep and sizing:
+            info = _sizing_info(main, sizing)
+            if info is not None and info["status"] in _STOP_SIZINGS:
+                repo.settled[run_id] = f"sizing-{info['status']}"
+                keep = False
+        if keep and _successor_live(repo, main, run_id, summary, now, tokens):
+            keep = False
+        if keep and _live_token(main, run_id, summary, now, tokens):
+            keep = False
+        if keep and _ended_kind(summary) == "quiet" and (run_stage_live(main, run_id) or run_owner_holds(main, run_id)):
+            keep = False
+        if keep:
+            holds = _cause_open(main, entry, summary, flags)
+            if holds is None:
+                continue
+            keep = holds
+        if keep:
+            if entry.get("cause") == "no-sizing" and not entry.get("recovered_sizing"):
+                entry["call"] = _resume_call(None, run_id)
+            else:
+                entry.setdefault("call", _resume_call(sizing, run_id, summary.get("hk")))
+            _rearm(repo, entry, now)
+        else:
+            del repo.notified[key]
+            repo.touch_state()
+
+
+def tick(root: Path, now: Optional[float] = None) -> list:
+    """One sweep of `root`: refire or message each sizing whose newest run ended without landing.
+
+    Returns the actions taken (`refire`, `gate-refire`, `gate-wait`, `message`), each naming its `run_id`; `[]`
+    when the repo ticked less than `TICK_INTERVAL_S` ago. Never raises."""
+    moment = time.time() if now is None else now
+    try:
+        return _tick(Path(root), moment)
+    except Exception:  # noqa: BLE001 -- the idle tick must survive a sweep failure; the next tick retries
+        return []
+
+
+def _tick(root: Path, now: float) -> list:
+    from coordinator_core.ops.dispatch_emit import pending_oracle, run_token, stage_wait, stranded_wait
+    from coordinator_core.ops.dispatch_emit.ask_contract import SAME_REASON_REHALT, record_dir
+    from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
+    from coordinator_core.warm.live_runs import run_owner_holds, run_stage_live
+
+    main = main_worktree_root(root)
+    key = str(main)
+    last = _last_tick.get(key)
+    if last is not None and 0 <= now - last < TICK_INTERVAL_S:
+        return []
+    _last_tick[key] = now
+    repo = _repos.get(key)
+    if repo is None:
+        repo = _repos[key] = _Repo(main)
+    new_landed_window()
+    actions: list = []
+    _scan(repo, now)
+    _settle_landed_stems(repo)
+    newest, earlier = _group(repo)
+
+    cands = []
+    for gkey, run_id in newest.items():
+        summary = repo.runs[run_id]
+        kind = _ended_kind(summary)
+        if kind is None or repo.settled.get(run_id):
+            continue
+        if kind == "quiet" and not summary.get("fire") and now - float(summary.get("act") or 0.0) <= _quiet_after():
+            continue
+        cands.append((_ended_at(summary), run_id, gkey, kind))
+    cands.sort()
+
+    sizings_spooled, ours_outstanding, recovering = _spooled(main)
+    flags = {f["run_id"]: f for f in pending_oracle.open_flags(main) if isinstance(f.get("run_id"), str)}
+    tokens = run_token.held_records(main)
+    _remind(repo, main, now, flags, tokens)
+    old_taken = False
+    evaluated = 0
+    for ended, run_id, gkey, kind in cands:
+        if evaluated >= EVAL_BUDGET:
+            break
+        summary = repo.runs[run_id]
+        sizing = summary.get("sz")
+        stem = Path(sizing).stem if sizing else run_id
+        sstate = repo.sizings.setdefault(stem, {}) if sizing else {}
+        halted, text = _kind_text(summary, kind, now)
+        missing_key = next((
+            key for key in (f"{stem}|{run_id}|no-sizing", f"{run_id}|{run_id}|no-sizing") if key in repo.notified
+        ), None)
+        if missing_key is not None:
+            if not sizing or _sizing_info(main, sizing) is None:
+                continue
+            del repo.notified[missing_key]
+            repo.touch_state()
+        gate_wait = sstate.get("gate")
+        if sizing and gate_wait and gate_wait.get("run") == run_id:
+            plan = gate_wait.get("plan")
+            sig = _plan_sig(main, plan)
+            if sig and sig == gate_wait.get("sig"):
+                if "gates" not in gate_wait:
+                    original = _gate_entries(main, plan)
+                    if original and _plan_sig(main, plan) == sig:
+                        gate_wait["gates"] = original
+                        repo.touch_state()
+                continue
+        evaluated += 1
+        stop = _fresh_stop(main, run_id, summary)
+        if stop:
+            repo.settled[run_id] = stop
+            repo.touch_state()
+            continue
+        if sizing:
+            info = _sizing_info(main, sizing)
+            if info is not None and info["status"] in _STOP_SIZINGS:
+                repo.settled[run_id] = f"sizing-{info['status']}"
+                repo.touch_state()
+                continue
+        successor = _started_successor(main, run_id, summary) if kind == "halted" else None
+        if successor:
+            if _supersede(main, run_id, successor, now):
+                repo.settled[run_id] = "superseded"
+                repo.touch_state()
+                line = f"ask {stem} run {run_id} superseded by warp run {successor}; no refire."
+                _enqueue_notice(repo, f"{stem}|{run_id}|superseded", stem, run_id, "superseded", "unlanded_ask_superseded", line, summary)
+                actions.append({"action": "message", "run_id": run_id, "cause": "superseded"})
+            continue
+        fire_id = summary.get("fire")
+        quota = halt_pauses.quota_wait(main, run_id, fire_id, marked=halted == "usage_limit", refresh=True) if (
+            fire_id or halted == "usage_limit"
+        ) else None
+        if not quota and kind == "quiet" and summary.get("fire"):
+            # A launch that has no journal may still own this work.
+            continue
+        if quota is None and (
+            _live_token(main, run_id, summary, now, tokens)
+            or (kind == "quiet" and (run_stage_live(main, run_id) or run_owner_holds(main, run_id)))
+        ):
+            continue
+        if quota and quota.witness and run_owner_holds(main, run_id):
+            continue
+        held = _held_reason(main, run_id, flags, summary)
+        if held is not None:
+            line = f"ask {stem} run {run_id} ended without landing ({text}); it is held by an {held[1]}."
+            notice_key = f"{stem}|{run_id}|{held[0]}"
+            _enqueue_notice(repo, notice_key, stem, run_id, held[0], f"unlanded_ask_{held[0].replace('-', '_')}", line, summary, held[2])
+            repo.notified[notice_key]["send_after"] = held[2] + REMIND_EVERY_S
+            _record_wait_status(repo, notice_key, halted, sizing, held[1], held[3], held[4])
+            continue
+        if not sizing or _sizing_info(main, sizing) is None:
+            line = (
+                f"ask {stem} run {run_id} ended without landing ({text}) and names no readable sizing. "
+                "Instead: re-submit the ask."
+            )
+            _enqueue_notice(repo, f"{stem}|{run_id}|no-sizing", stem, run_id, "no-sizing", "unlanded_ask_no_sizing", line, summary)
+            continue
+        if sizing in sizings_spooled:
+            continue
+        info = _sizing_info(main, sizing) or {}
+        if kind == "halted" or quota:
+            landed = landed_work(main, run_id, info.get("plan"))
+            if landed is None:
+                continue
+            if landed:
+                line = (
+                    f"ask {stem} run {run_id} ended without landing ({text}) but its work is landed at HEAD and its "
+                    "plan's open rows are delivered, so the engine does not refire it. Instead: close the run, "
+                    "or run its EM-owed rows."
+                )
+                _enqueue_notice(repo, f"{stem}|{run_id}|landed-not-closed", stem, run_id, "landed-not-closed", "unlanded_ask_landed_not_closed", line, summary)
+                continue
+        old = now - ended > OLD_AFTER_S
+        plan = info.get("plan")
+        notice_key = f"{stem}|{run_id}|gate"
+        required_gates = []
+        if gate_wait and gate_wait.get("run") == run_id:
+            required_gates = gate_wait.get("gates")
+            if gate_wait.get("plan") != plan or not required_gates:
+                cause = "original external gate identity unverified"
+                _enqueue_notice(repo, notice_key, stem, run_id, "gate", "unlanded_ask_gate_uncleared",
+                                _pause_line(stem, run_id, halted, text, cause), summary)
+                _record_wait_status(repo, notice_key, halted, sizing, cause, "dispatch",
+                                    (repo.dir / _STATE_FILE).as_posix())
+                continue
+        gates = _gate_entries(main, plan)
+        if gates:
+            sstate["gate"] = {"plan": plan, "sig": _plan_sig(main, plan), "run": run_id,
+                              "gates": list(dict.fromkeys([*required_gates, *gates]))}
+            repo.touch_state()
+            line = (
+                f"ask {stem} run {run_id} ended without landing ({text}); its plan waits on external gate "
+                f"{'; '.join(gates)}. The engine refires it when the gate clears."
+            )
+            _enqueue_notice(repo, notice_key, stem, run_id, "gate", "unlanded_ask_gate_uncleared", line, summary)
+            owners = ", ".join(dict.fromkeys(gate.split(": ", 1)[0] for gate in gates))
+            _record_wait_status(repo, notice_key, halted, sizing, "; ".join(gates), owners, (main / info["plan"]).as_posix())
+            actions.append({"action": "gate-wait", "run_id": run_id, "sizing": sizing})
+            continue
+        gate_cleared = False
+        if required_gates:
+            cleared = _gate_entries(main, plan, cleared=True)
+            gate_cleared = set(required_gates).issubset(cleared)
+            if not gate_cleared:
+                continue
+        prior = int(earlier.get(gkey, 0))
+        pause_cause = quota.cause if quota else CAUSE_CLEARED.get(halted)
+        if halted == SAME_REASON_REHALT:
+            pause_cause = "a new cause or remedy"
+        witness = None
+        if quota:
+            witness = quota.witness
+        elif pause_cause or not summary.get("hs"):
+            witness = halt_pauses.halt_clearance(main, run_id, summary.get("hk"))
+        if pause_cause and not witness:
+            pause_kind = "usage_limit" if quota else halted
+            line = _pause_line(stem, run_id, pause_kind, text, pause_cause)
+            notice_key = f"{stem}|{run_id}|pause"
+            previous = repo.notified.get(notice_key, {}).get("status") or {}
+            if quota and previous and previous.get("cause") != pause_cause:
+                del repo.notified[notice_key]
+            _enqueue_notice(repo, notice_key, stem, run_id, "pause", "unlanded_ask_pause", line, summary)
+            if quota:
+                _record_wait_status(repo, notice_key, pause_kind, sizing, quota.cause, quota.owner, quota.evidence)
+            else:
+                owner = "dispatch"
+                if pause_cause == "human-answer-recorded":
+                    owner = repo.notified[notice_key].get("own") or summary.get("ses") or "EM"
+                evidence = (record_dir(main, run_id) / _HALTED_FILE).as_posix()
+                _record_wait_status(repo, notice_key, pause_kind, sizing, pause_cause, owner, evidence)
+            continue
+        if (old and (old_taken or ours_outstanding)
+                or now - float(sstate.get("last_refire_at") or 0.0) < stranded_wait.REFIRE_COOLDOWN_S):
+            continue
+        if not witness and not gate_cleared and summary.get("hs") != "halted":
+            continue
+        if not quota and not gate_cleared and (not witness or witness["kind"] in ("run_ended", "host_gone")):
+            wait = stage_wait.read(main, run_id)
+            if wait is not None:
+                witness = stage_wait.recovery_witness(main, run_id, stage_wait.recovery_blockers(wait))
+                if witness is None:
+                    continue
+        attempt = int(sstate.get("attempts") or 0) + 1
+        witness = witness or ({"kind": "external_gate_cleared", "ref": info["plan"], "run_id": run_id,
+                               "gates": sorted(set(required_gates))} if gate_cleared
+                              else {"kind": "run_ended", "ref": run_id})
+        event = {"repo": str(main.resolve()), "delivery_id": info["delivery"], "clearing_witness": witness}
+        if sstate.get("published") == [run_id, witness]:
+            continue
+        reason = f"unlanded-ask: {halted}: {text}"[:400]
+        made = pending_oracle.spool_refire(
+            main, run_id, sizing, attempt, source=SOURCE, reason=reason, queued=True, prior=prior,
+            recovery_event=event,
+        )
+        if made:
+            sstate["attempts"] = attempt
+            sstate["last_refire_at"] = now
+            sstate["published"] = [run_id, witness]
+            sstate.pop("gate", None)
+            repo.touch_state()
+            for stale in [k for k, e in repo.notified.items() if e.get("run") == run_id]:
+                del repo.notified[stale]
+            line = (
+                f"ask {stem} run {run_id} ended without landing ({text}); the engine queued a refire (attempt {attempt}). "
+                "A successor fire is pending."
+            )
+            _enqueue_notice(repo, f"{stem}|{run_id}|refired", stem, run_id, "refired", "unlanded_ask_refired", line, summary)
+            repo.notified[f"{stem}|{run_id}|refired"]["gem"] = -1.0
+            sizings_spooled.add(sizing)
+            recovering.add(run_id)
+            old_taken = old_taken or old
+            ours_outstanding = ours_outstanding or old
+            action = "resume" if pause_cause else "gate-refire" if gate_cleared else "refire"
+            actions.append({"action": action, "run_id": run_id, "sizing": sizing, "attempt": attempt})
+    for notice_key, entry in list(repo.notified.items()):
+        run_id = entry["run"]
+        summary = repo.runs.get(run_id)
+        cause = entry.get("cause")
+        obsolete_refire = cause == "refired" and (entry.get("rem") or run_id not in recovering)
+        stopped = repo.settled.get(run_id) or (summary is not None and _ended_kind(summary) is None)
+        if obsolete_refire or (stopped and cause not in ("superseded", "budget-spent")):
+            del repo.notified[notice_key]
+            repo.touch_state()
+    _reconcile_unlinked_notices(repo, now, flags, tokens, sizings_spooled)
+    actions += _notify(repo, now) if repo.notified else []
+    repo.save()
+    return actions
+
+
+def _quiet_after() -> float:
+    from coordinator_core.ops.dispatch_emit import abandoned_runs
+
+    return float(abandoned_runs.TOKENLESS_QUIET_SECONDS)
+
+
+def _plan_sig(root: Path, plan_rel: Optional[str]) -> Optional[list]:
+    if not plan_rel:
+        return None
+    try:
+        st = os.stat(root / plan_rel)
+    except OSError:
+        return None
+    return [st.st_mtime_ns, st.st_size]

@@ -16,7 +16,7 @@ wall-clock-gated contract this plan's Anti-scope forbids reusing here).
 THE AC1 CEILING, AND WHY IT IS THE BRIGHTLINE ITSELF, NOT A TIGHTER NUMBER.
 `DISPATCH_PROCESS_TIME_CEILING_MS` is set at DR-344's own ratified 500ms
 brightline (`docs/decisions/DR-344-the-brightline-process-budget-for-
-Claude-klabauter.md`), not at a margin over the derived floor the way
+Agent-klabauter.md`), not at a margin over the derived floor the way
 `test_warm_door_process_time_gate.py`'s `PROCESS_TIME_CEILING_MS` is. AC1's
 own text is "a process-time gate ... exists and fails on regression" --
 this chunk changes no guard behaviour, so its gate must PASS today, before

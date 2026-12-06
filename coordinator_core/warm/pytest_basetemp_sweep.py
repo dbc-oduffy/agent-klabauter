@@ -39,6 +39,14 @@ from coordinator_core.temp_layout import (
     pytest_sweep_roots,
 )
 
+from coordinator_core.percolate.shadow_store import (
+    _DELETING_INFIX as _SHADOW_DELETING_INFIX,
+    COMPLETE_MARKER as SHADOW_COMPLETE_MARKER,
+    INCOMPLETE_MAX_AGE_S as SHADOW_INCOMPLETE_MAX_AGE_S,
+    STORE_DIRNAME as SHADOW_STORE_DIRNAME,
+    ShadowStore,
+)
+
 MAX_AGE_SECS = 6 * 3600
 INTERVAL_SECS = 3600
 BATCH_SIZE = 8
@@ -361,9 +369,40 @@ class _Reaper:
             if age is not None:
                 self.note(run, age, evictable=False)
 
+    def reap_shadow_store(self, store: Path, w: RootWriter) -> None:
+        """Reap a publish shadow store by its own in-use contract (marker lease, in-flight window, doomed pid).
+
+        Complete entries rank by marker mtime and go only past ``keep_latest`` and ``max_age_s`` (above the
+        lease); unmarked entries go once older than ``INCOMPLETE_MAX_AGE_S``; ``.deleting-<pid>`` trees go
+        when the pid is this process or dead.
+        """
+        complete: list[tuple[float, Path]] = []
+        for child in self.children(store, dirs_only=True):
+            if child.is_symlink():
+                continue
+            if _SHADOW_DELETING_INFIX in child.name:
+                pid = ShadowStore._doomed_pid(child)
+                if pid is not None and (pid == os.getpid() or not self.alive(pid)):
+                    self.remove(child)
+                continue
+            try:
+                marker_age = self.now - (child / SHADOW_COMPLETE_MARKER).stat().st_mtime
+            except OSError:
+                age = self.age(child)
+                if age is not None and age >= SHADOW_INCOMPLETE_MAX_AGE_S:
+                    self.remove(child)
+                continue
+            complete.append((marker_age, child))
+        complete.sort(key=lambda t: t[0])
+        for rank, (age, child) in enumerate(complete):
+            if w.keep_latest is not None and rank >= w.keep_latest and age >= w.max_age_s:
+                self.remove(child)
+
     def sweep_writer(self, owner_dir: Path, w: RootWriter) -> None:
         directory = w.directory(owner_dir)
-        if w.owner == OWNER_SIGNAL_PID and w.container == (RUN_TEMP_DIRNAME,):
+        if w.container == (SHADOW_STORE_DIRNAME,):
+            self.reap_shadow_store(directory, w)
+        elif w.owner == OWNER_SIGNAL_PID and w.container == (RUN_TEMP_DIRNAME,):
             self.reap_run_temp(directory)
         elif w.owner == OWNER_SIGNAL_PID:
             self.reap_pytest_runs(directory, w)

@@ -124,3 +124,39 @@ def test_conpty_child_not_in_supervisor_console_process_list():
     finally:
         k.TerminateProcess(relay._h_proc, 0)
         relay.wait()
+
+
+def _bare_relay(reserve):
+    relay = rw.ConPtyRelay.__new__(rw.ConPtyRelay)
+    relay._reserve = reserve
+    return relay
+
+
+def test_default_relay_passes_every_row_count_through_unchanged():
+    import inspect
+
+    params = inspect.signature(rw.ConPtyRelay).parameters
+    assert params["reserve_rows"].default == 0 and params["reserve_rows"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert params["output_sink"].default is None and params["on_drained"].default is None
+    relay = _bare_relay(0)
+    assert [relay._child_rows(n) for n in (0, 1, 2, 30, 200)] == [0, 1, 2, 30, 200]
+
+
+def test_reserved_rows_are_withheld_from_the_pseudoconsole_and_never_below_one():
+    relay = _bare_relay(1)
+    assert [relay._child_rows(n) for n in (1, 2, 24, 50)] == [1, 1, 23, 49]
+    assert _bare_relay(3)._child_rows(2) == 1
+
+
+@win32
+def test_conpty_with_reserved_row_gives_the_child_one_row_fewer_and_routes_output_to_the_sink():
+    got = bytearray()
+    drained = []
+    obs = _Obs()
+    code = "import os; print('ROWS', os.get_terminal_size().lines)"
+    relay = rw.ConPtyRelay(rw._get_api(), [sys.executable, "-c", code], dict(os.environ), obs,
+                           attach_console=False, reserve_rows=1, output_sink=got.extend,
+                           on_drained=lambda: drained.append(1))
+    assert relay.wait() == 0
+    assert f"ROWS {rw.DEFAULT_ROWS - 1}".encode() in bytes(got) and drained == [1] and relay.pid > 0
+    assert bytes(obs.out) == bytes(got)

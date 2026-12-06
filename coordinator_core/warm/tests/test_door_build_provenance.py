@@ -154,6 +154,6 @@ def test_no_door_c_or_h_source_names_the_authoring_engine() -> None:
     offenders = [
         p.name
         for p in [*door_dir.glob("*.c"), *door_dir.glob("*.h")]
-        if b"claude-klabauter" in p.read_bytes().lower()
+        if b"agent-klabauter" in p.read_bytes().lower()
     ]
     assert offenders == []

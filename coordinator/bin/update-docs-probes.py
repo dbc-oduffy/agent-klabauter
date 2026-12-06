@@ -29,7 +29,7 @@ verifiers were retired fleet-wide (coordinator-content-repo `dce9788bc` / `de23f
 superseded by the native `coordinator_core/snippet_sync/` verifier), and no
 caller passed a `--glob-root` pointing anywhere but the default `~/.claude`.
 Its Windows-side `sh`/`bash` interpreter resolution (added 2026-07-28) was
-Claude-klabauter's last unsanctioned bash dependency; removing the dead sweep removes
+Agent-klabauter's last unsanctioned bash dependency; removing the dead sweep removes
 the dependency rather than sanctioning it. See CLAUDE.md § Runtime
 conventions class (c) for the sibling retirement record.
 

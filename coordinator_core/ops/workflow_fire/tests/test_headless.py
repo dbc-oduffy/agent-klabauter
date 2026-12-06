@@ -10,6 +10,56 @@ from coordinator_core.ops.workflow_fire import headless
 pytestmark = pytest.mark.skipif(not shutil.which('node'), reason='node unavailable')
 
 
+def test_driver_checkpoint_cannot_overwrite_a_newer_owner_binding(tmp_path, monkeypatch):
+    import threading
+
+    from coordinator_core.ops.workflow_fire import fire, fire_owner_index
+
+    monkeypatch.setattr(fire_owner_index, "supports_coverage", lambda: False)
+    path = tmp_path / "receipt.json"
+    live = {"state": "running"}
+    checkpoint = headless._driver_checkpoint(path, live)
+    before_replace = threading.Event()
+    release_replace = threading.Event()
+    second_started = threading.Event()
+    second_done = threading.Event()
+    order = []
+
+    def publish(dest, data):
+        snapshot = json.loads(data)
+        if "emitted_root" not in snapshot:
+            before_replace.set()
+            if not release_replace.wait(3):
+                return data
+        dest.write_bytes(data)
+        order.append("new" if "emitted_root" in snapshot else "old")
+        return data
+
+    def save_newer():
+        second_started.set()
+        checkpoint()
+        second_done.set()
+
+    monkeypatch.setattr(fire, "_publish_receipt_bytes", publish)
+    first = threading.Thread(target=checkpoint)
+    second = threading.Thread(target=save_newer)
+    first.start()
+    try:
+        assert before_replace.wait(2)
+        live["emitted_root"] = {"run_id": "owned-run"}
+        second.start()
+        assert second_started.wait(2)
+        assert not second_done.wait(0.15)
+    finally:
+        release_replace.set()
+        first.join(3)
+        if second.ident is not None:
+            second.join(3)
+    assert not first.is_alive() and not second.is_alive()
+    assert order == ["old", "new"]
+    assert json.loads(path.read_bytes())["emitted_root"] == {"run_id": "owned-run"}
+
+
 def record(tmp_path, script):
     source = tmp_path / 'run.mjs'
     source.write_text(script if script.startswith('export') else 'export const meta={};\n' + script, encoding='utf-8')
@@ -117,7 +167,10 @@ def test_completion_delivery_is_durable(tmp_path: Path, monkeypatch: pytest.Monk
     assert json.loads(path.read_text())['notify_status'] == 'queued'
 
 
-def test_source_operation_retains_unstamped_guard(tmp_path: Path) -> None:
+def test_source_operation_retains_unstamped_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "unstamped-engine"
+    source.mkdir()
+    monkeypatch.setattr(headless, "_executor_root", lambda: source)
     with pytest.raises(RuntimeError, match='not a published engine'):
         headless._invoke_source('dispatch.emit', {'ask': 'unused'}, str(tmp_path), tmp_path / 'operation', 15)
 
@@ -129,6 +182,28 @@ def test_params_file_must_stay_inside_target_repo(tmp_path: Path) -> None:
     repo.mkdir()
     with pytest.raises(ValueError):
         headless._invoke_source('dispatch.emit', {'paramsFile': str(outside)}, str(repo), repo / 'operation', 15)
+
+
+@pytest.mark.parametrize('launcher_child', [False, True])
+def test_headless_emit_recovers_runner_context_for_legacy_launcher_child(tmp_path, monkeypatch, launcher_child):
+    from coordinator_core import ipc
+    from coordinator_core.warm import skew
+
+    params = {'ask': True, 'sizing_path': 'sizing.yaml', 'launcher_child': launcher_child}
+    packet = tmp_path / 'defer-params.json'
+    packet.write_text(json.dumps(params))
+
+    async def observe(message):
+        assert message['method'] == 'dispatch.emit'
+        expected = {**params, 'headless_runner': True} if launcher_child else params
+        assert message['params'] == expected
+        return {'result': {'fire_args': {'runToken': 'private', 'repoRoot': str(tmp_path)}}}
+
+    monkeypatch.setattr(skew, 'compute_client_token', lambda root: 'fixture')
+    monkeypatch.setattr(ipc, 'dispatch_message', observe)
+    reply = headless._invoke_source('dispatch.emit', {'paramsFile': str(packet)}, str(tmp_path), tmp_path / 'op', 15)
+    assert reply == {'fire_args': {'repoRoot': str(tmp_path)}}
+    assert json.loads(packet.read_text()) == params
 
 
 @pytest.mark.parametrize('value', [
@@ -454,3 +529,336 @@ def test_headless_gate_journals_tool_output_and_separates_diagnostics(
     assert result["exit_code"] == int(worker_failed)
     if worker_failed:
         assert "gate worker reply invalid" in result["error"]
+
+
+SESSION = '11111111-2222-4333-8444-555555555555'
+RUN = 'warp-fixture-run'
+
+
+@pytest.fixture
+def owned_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_worker_root):
+    """A reserved headless start that stops after the record, with a minted stage and a spying status store."""
+    from coordinator_core.ops.dispatch_emit import ask_contract
+    from coordinator_core.tui_status import session_status
+
+    source = tmp_path / 'workflow.mjs'
+    source.write_text('export const meta={}; return {};')
+    registry = tmp_path / 'registry'
+    monkeypatch.setattr(headless.fire, '_resolve_target_repo', lambda *a: str(tmp_path))
+    monkeypatch.setattr(headless.fire, '_assert_script_under_repo_root', lambda *a: None)
+    monkeypatch.setattr(headless.fire, '_registry_dir', lambda *a: registry)
+    monkeypatch.setattr(headless.fire, '_acquire_cap_lock', lambda *a: None)
+    monkeypatch.setattr(headless.fire, '_release_cap_lock', lambda *a: None)
+    monkeypatch.setattr(headless.fire, 'count_live_fires', lambda *a, **k: 0)
+
+    def stop(*a):
+        raise OSError('stop after record')
+
+    monkeypatch.setattr(headless, 'stamp_fire_ownership', stop)
+    ask_contract.write_run_stage_at(ask_contract.record_dir(tmp_path, RUN), 'minted', session_id=SESSION)
+    owner = session_status.SessionOwner(SESSION, 'gen-1', None, tmp_path)
+    binds: list = []
+    real_bind = session_status.SessionStatusStore.bind_run
+    monkeypatch.setattr(session_status, 'settings_home', lambda: tmp_path / 'home')
+
+    def spy(self, o, root, run_id, *, fire_id=None):
+        binds.append((o, Path(root), run_id, fire_id))
+        real_bind(self, o, root, run_id, fire_id=fire_id)
+
+    monkeypatch.setattr(session_status.SessionStatusStore, 'bind_run', spy)
+
+    class Fixture:
+        pass
+
+    fx = Fixture()
+    fx.tmp, fx.source, fx.registry, fx.owner, fx.binds = tmp_path, source, registry, owner, binds
+    fx.stage = lambda: ask_contract.read_run_stage(tmp_path, RUN)
+    fx.register = lambda value: monkeypatch.setattr(session_status, 'registered_session_owner', lambda sid: value)
+    return fx
+
+
+def _start(fx, **kw):
+    with pytest.raises(OSError, match='stop after record'):
+        headless.start(str(fx.source), run_id=RUN, **kw)
+    return json.loads(next(fx.registry.glob('*.json')).read_text())
+
+
+def test_registered_caller_stamps_stage_and_fire_record_and_binds_once(owned_start) -> None:
+    fx = owned_start
+    fx.register(fx.owner)
+    record = _start(fx, caller_session_id=SESSION)
+    stage = fx.stage()
+    assert record['registration_generation'] == 'gen-1'
+    assert (stage['fire_id'], stage['registration_generation']) == (record['fire_id'], 'gen-1')
+    assert fx.binds == [(fx.owner, fx.tmp, RUN, record["fire_id"])]
+
+
+def test_preflight_failure_after_reservation_shows_as_that_attempts_terminal_outcome(owned_start) -> None:
+    from coordinator_core.tui_status.session_status import SessionStatusStore
+
+    fx = owned_start
+    fx.register(fx.owner)
+    record = _start(fx, caller_session_id=SESSION)
+    assert record['state'] == 'exited' and record['outcome'] == 'failed'
+    seen = SessionStatusStore(fx.tmp / 'home' / 'session-status', resolve_owner=lambda sid: fx.owner).read(SESSION).run
+    assert (seen.run_id, seen.stage, seen.terminal_outcome, seen.fire_id) == (RUN, 'exited', 'failed', record['fire_id'])
+
+
+@pytest.mark.parametrize('caller', ['unregistered', 'absent'])
+def test_unregistered_or_absent_caller_binds_nothing_but_still_stamps_the_fire(owned_start, caller) -> None:
+    fx = owned_start
+    fx.register(None)
+    record = _start(fx, caller_session_id=SESSION if caller == 'unregistered' else None)
+    stage = fx.stage()
+    assert 'registration_generation' not in record and 'registration_generation' not in stage
+    assert stage['fire_id'] == record['fire_id']
+    assert fx.binds == []
+
+
+def test_status_write_failure_never_fails_the_fire(owned_start, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_contract
+    from coordinator_core.tui_status import session_status
+
+    fx = owned_start
+    fx.register(fx.owner)
+
+    def boom(*a, **k):
+        raise OSError('status store unwritable')
+
+    monkeypatch.setattr(ask_contract, 'stamp_run_fire', boom)
+    monkeypatch.setattr(session_status.SessionStatusStore, 'bind_run', boom)
+    record = _start(fx, caller_session_id=SESSION)
+    assert 'status store unwritable' not in record['error'] and 'stop after record' in record['error']
+
+
+def test_already_fired_return_never_restamps_or_rebinds(owned_start, monkeypatch: pytest.MonkeyPatch) -> None:
+    fx = owned_start
+    fx.register(fx.owner)
+    before = fx.stage()
+    path = fx.registry / 'old.json'
+    monkeypatch.setattr(headless.fire, 'reserve_fire',
+                        lambda *a, **k: (fx.registry, 'old', path, {'fire_id': 'old', 'already_fired': True}))
+    assert headless.start(str(fx.source), run_id=RUN, caller_session_id=SESSION)['already_fired'] is True
+    assert fx.stage() == before and fx.binds == []
+
+
+def test_two_simultaneous_owners_each_read_only_their_own_current_fire(owned_start, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_contract
+    from coordinator_core.ops.workflow_fire.session_runs import session_run_status
+    from coordinator_core.tui_status import session_status
+
+    fx = owned_start
+    other, other_run = '99999999-2222-4333-8444-555555555555', 'warp-other-run'
+    owners = {SESSION: fx.owner, other: session_status.SessionOwner(other, 'gen-2', None, fx.tmp)}
+    ask_contract.write_run_stage_at(ask_contract.record_dir(fx.tmp, other_run), 'minted', session_id=other)
+    monkeypatch.setattr(session_status, 'registered_session_owner', lambda sid: owners.get(sid))
+    for sid, run_id in ((SESSION, RUN), (other, other_run)):
+        with pytest.raises(OSError, match='stop after record'):
+            headless.start(str(fx.source), run_id=run_id, caller_session_id=sid)
+    store = session_status.SessionStatusStore(fx.tmp / 'home' / 'session-status', resolve_owner=owners.get)
+    seen = {sid: store.read(sid).run for sid in owners}
+    assert (seen[SESSION].run_id, seen[other].run_id) == (RUN, other_run)
+    assert seen[SESSION].fire_id != seen[other].fire_id
+    assert session_run_status(fx.tmp, SESSION, other_run, generation='gen-1') is None
+    assert session_run_status(fx.tmp, other, RUN, generation='gen-2') is None
+
+
+def test_forwarded_start_leaves_stamping_to_the_host(owned_start, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.warm import sandboxed_spawn
+
+    fx = owned_start
+    fx.register(fx.owner)
+    sent = []
+    monkeypatch.setattr(sandboxed_spawn, 'caller_is_sandboxed', lambda: True)
+    monkeypatch.setattr(sandboxed_spawn, 'forward_spawn_to_warm', lambda op, params, repo: sent.append(params) or {'forwarded': True})
+    before = fx.stage()
+    assert headless.start(str(fx.source), cwd=str(fx.tmp), run_id=RUN, caller_session_id=SESSION) == {'forwarded': True}
+    assert sent[0]['caller_session_id'] == SESSION and sent[0]['run_id'] == RUN
+    assert fx.stage() == before and fx.binds == []
+
+
+def test_headless_fire_status_reports_exit_one_without_harness_task_or_session_journal(owned_start) -> None:
+    fx = owned_start
+    fx.register(fx.owner)
+    record = _start(fx, caller_session_id=SESSION)
+    assert not (fx.tmp / 'coordinator-sessions.jsonl').exists()
+    assert 'harness_task_id' not in record
+    seen = headless.fire.fire_status(record['fire_id'], str(fx.tmp))
+    assert (seen['state'], seen['outcome'], seen['exit_code']) == ('exited', 'failed', 1)
+
+
+def test_headless_fire_status_stamps_live_reads_without_rewriting_the_record(owned_start, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import notify, op
+
+    root = owned_start.tmp
+    path = headless.fire._record_path(headless.fire._registry_dir(str(root)), 'a' * 32)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {'fire_id': path.stem, 'executor': 'headless', 'state': 'running', 'reserved_at': 10.0}
+    headless._save(path, record)
+    saved = path.read_bytes()
+    monkeypatch.setattr(notify, '_headless_owner_live', lambda current: current['state'] == 'running')
+    from coordinator_core import locked_write
+
+    def busy_notifier(*args, **kwargs):
+        raise locked_write.LockTimeout('notification lock held')
+
+    with monkeypatch.context() as context:
+        context.setattr(locked_write, 'held_lock', busy_notifier)
+        for observed in (50.0, 70.0):
+            context.setattr(headless.fire.time, 'time', lambda: observed)
+            reply = op._workflow_fire_status({'fire_id': path.stem}, root)
+            assert reply['status_checked_at'] == observed
+            assert reply['status_checked_at_iso'] == headless.fire._iso(observed)
+            assert path.read_bytes() == saved
+
+    terminal = {**record, 'state': 'exited', 'exit_code': 0, 'outcome': 'clean', 'status_checked_at': 60.0}
+    headless._save(path, terminal)
+    reply = op._workflow_fire_status({'fire_id': path.stem}, root)
+    assert (reply['status_checked_at'], reply['exit_code'], reply['outcome']) == (60.0, 0, 'clean')
+    assert headless.fire._read_record(path)['status_checked_at'] == 60.0
+
+
+def test_known_usage_survives_two_submissions_of_the_same_owner(owned_start, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_contract
+    from coordinator_core.tui_status import session_status
+
+    fx = owned_start
+    fx.register(fx.owner)
+    usage = (session_status.ModelUsage('provider', 'model-a', 7, 3),)
+    store = session_status.SessionStatusStore(fx.tmp / 'home' / 'session-status', resolve_owner=lambda sid: fx.owner)
+    store.publish(fx.owner, usage=usage)
+    second = 'warp-second-run'
+    ask_contract.write_run_stage_at(ask_contract.record_dir(fx.tmp, second), 'minted', session_id=SESSION)
+    with pytest.raises(OSError, match='stop after record'):
+        headless.start(str(fx.source), run_id=RUN, caller_session_id=SESSION)
+    assert store.read(SESSION).usage == usage
+    with pytest.raises(OSError, match='stop after record'):
+        headless.start(str(fx.source), run_id=second, caller_session_id=SESSION)
+    final = store.read(SESSION)
+    assert final.usage == usage and final.run.run_id == second
+
+
+def test_headless_terminal_records_persist_the_iso_twin_with_the_epoch(owned_start) -> None:
+    fx = owned_start
+    fx.register(fx.owner)
+    record = _start(fx, caller_session_id=SESSION)
+    assert record['state'] == 'exited'
+    assert record['status_checked_at_iso'] == headless.fire._iso(record['status_checked_at'])
+
+    path = headless.fire._record_path(fx.registry, 'b' * 32)
+    headless._save(path, {'fire_id': path.stem, 'executor': 'headless', 'state': 'exited', 'reserved_at': 10.0,
+                          'status_checked_at': 1796334387.247, 'status_checked_at_iso': '2026-12-03T21:28:59+00:00'})
+    saved = json.loads(path.read_text())
+    assert saved['status_checked_at_iso'] == '2026-12-03T21:46:27+00:00'
+
+
+def test_fire_status_derives_the_iso_twin_from_the_epoch_for_an_already_persisted_record(owned_start, monkeypatch) -> None:
+    root = owned_start.tmp
+    monkeypatch.chdir(root)
+    path = headless.fire._record_path(headless.fire._registry_dir(str(root)), 'c' * 32)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stale = {'fire_id': path.stem, 'executor': 'headless', 'state': 'exited', 'exit_code': 0, 'outcome': 'clean',
+             'reserved_at': 1796333339.0, 'ended_at': 1796334387.247, 'status_checked_at': 1796334387.247,
+             'status_checked_at_iso': '2026-12-03T21:28:59+00:00', '_annotation_version': headless.fire._ANNOTATION_VERSION}
+    path.write_text(json.dumps(stale), encoding='utf-8')
+    seen = headless.fire.fire_status(path.stem, str(root))
+    assert seen['status_checked_at_iso'] == '2026-12-03T21:46:27+00:00'
+    assert seen['status_checked_at_iso'] == headless.fire._iso(seen['status_checked_at'])
+def test_workflow_phase_and_terminal_wake_the_bound_codex_owner_without_a_proxy(tmp_path, monkeypatch):
+    from threading import Event
+    from types import SimpleNamespace
+    from coordinator_core.host_hooks import codex_lifecycle
+    from coordinator_core.session import external_registry
+    from coordinator_core.tui_status import session_status
+
+    path = record(tmp_path, "return {};")
+    sid = "00000000-0000-4000-8000-000000000002"
+    owner = session_status.SessionOwner(sid, "gen", repo_root=tmp_path)
+    data = json.loads(path.read_text())
+    data.update(state="running", caller_session_id=sid, run_id="run-a", registration_generation=owner.generation)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    trace = tmp_path / "rollout.jsonl"
+    monkeypatch.setattr(external_registry, "lookup", lambda sid: {"provider":"codex", "transcript_path":str(trace)})
+    store = session_status.SessionStatusStore(tmp_path / "status", resolve_owner=lambda sid: owner)
+    store.bind_run(owner, tmp_path, "run-a", fire_id="test")
+    monkeypatch.setattr(session_status, "SessionStatusStore", lambda: store)
+    seen = []
+    started, observed, release, followup = Event(), Event(), Event(), Event()
+
+    def refresh(payload, event):
+        state = json.loads(path.read_bytes())["state"]
+        journal = [json.loads(line) for line in Path(data["journal_path"]).read_text().splitlines()]
+        latest = headless.journal_phase_event(journal[-1]) or journal[-1]["type"]
+        seen.append((payload, event, state, latest))
+        if latest == "started":
+            started.set()
+        elif latest == "review":
+            observed.set()
+            assert release.wait(2)
+        else:
+            followup.set()
+
+    def stdout():
+        assert started.wait(1), "title did not refresh before the first phase"
+        event = {"type":"event", "event":"phase", "phase":"Review"}
+        yield json.dumps(event)
+        assert observed.wait(1)
+        yield json.dumps({**event, "phase":"Execution"})
+        yield json.dumps({"type":"event", "event":"agent-start", "phase":"plan", "label":"research-leg:game-dev/G1"})
+        release.set()
+        assert followup.wait(2)
+        yield json.dumps({"type":"result", "result":{}})
+
+    monkeypatch.setattr(codex_lifecycle, "refresh_status_warm", refresh)
+    monkeypatch.setattr(codex_lifecycle, "refresh_status_detached", lambda *a: pytest.fail("spawned a status proxy"))
+    monkeypatch.setattr(headless.subprocess, "Popen",
+                        lambda *a, **k: SimpleNamespace(pid=10, stdout=stdout(), wait=lambda:0, poll=lambda:0))
+    assert headless.execute(path, terminal_runner=lambda *args: None)["outcome"] == "clean"
+    payload = {"session_id":sid,"cwd":str(tmp_path),"transcript_path":str(trace)}
+    assert seen == [(payload,"WorkflowProgress","running","started"),
+                    (payload,"WorkflowProgress","running","review"),
+                    (payload,"WorkflowProgress","running","research-leg"),
+                    (payload,"WorkflowProgress","exited","completed")]
+    store.bind_run(owner, tmp_path, "run-a", fire_id="another-fire")
+    headless._refresh_owner_workflow(data)
+    assert len(seen) == 4
+
+
+def test_workflow_phase_refreshes_while_every_agent_slot_is_busy(tmp_path, monkeypatch):
+    from io import StringIO
+    from threading import Barrier, Event
+    from types import SimpleNamespace
+
+    path = record(tmp_path, "return {};")
+    entered, release, refreshed = Barrier(9), Event(), Event()
+    seen = []
+
+    def worker(*args, **kwargs):
+        entered.wait(timeout=3)
+        assert release.wait(3)
+        return {}
+
+    def refresh(current):
+        if current.get("state") != "exited":
+            seen.append(not release.is_set())
+            refreshed.set()
+
+    def stdout():
+        for i in range(8):
+            yield json.dumps({"type": "agent", "id": i, "prompt": "fixture", "options": {}})
+        entered.wait(timeout=3)
+        try:
+            yield json.dumps({"type": "event", "event": "phase", "phase": "Review"})
+            assert refreshed.wait(1), "title refresh waited for an agent slot"
+        finally:
+            release.set()
+        yield json.dumps({"type": "result", "result": {}})
+
+    monkeypatch.setattr(headless, "_refresh_owner_workflow", refresh)
+    monkeypatch.setattr(headless.subprocess, "Popen", lambda *a, **k: SimpleNamespace(
+        pid=10, stdin=StringIO(), stdout=stdout(), wait=lambda: 0,
+        poll=lambda: 0 if release.is_set() else None, kill=release.set,
+    ))
+    outcome = headless.execute(path, agent_runner=worker, terminal_runner=lambda *args: None)
+    assert outcome["outcome"] == "clean", outcome.get("error")
+    assert seen == [True]

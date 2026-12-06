@@ -147,7 +147,7 @@ def load_priority_ledger(state_root: Optional[str] = None) -> Dict[str, dict]:
     choice if it ever does.
 
     An unresolvable central state root (``StateRootError`` — e.g.
-    ``repos.claude_klabauter`` not configured on this machine, or the
+    ``repos.agent_klabauter`` not configured on this machine, or the
     sandboxed-test condition of a monkeypatched HOME/COORDINATOR_SETTINGS_HOME)
     is likewise treated as "no ledger entries", not a fatal condition: the
     ledger is new, most machines have none yet, and a machine without central
@@ -169,9 +169,9 @@ def load_priority_ledger(state_root: Optional[str] = None) -> Dict[str, dict]:
             warnings.warn(
                 f"load_priority_ledger(): central state root unresolvable "
                 f"({type(exc).__name__}: {exc}); treating the priority ledger as "
-                "empty. This usually means repos.claude_klabauter is unset in the "
+                "empty. This usually means repos.agent_klabauter is unset in the "
                 "machine-local registry, or a partially-installed machine — verify "
-                "`machine-local get repos.claude_klabauter` resolves before trusting "
+                "`machine-local get repos.agent_klabauter` resolves before trusting "
                 "an emission that omits priorities.",
                 stacklevel=2,
             )

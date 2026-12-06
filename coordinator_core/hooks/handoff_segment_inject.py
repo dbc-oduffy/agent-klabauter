@@ -33,7 +33,7 @@ change:
   (b) `REPO_ROOT`/`_RESIDUE_DIR`'s DoE-layout-specific `parents[3]` walk
       (`coordinator/hooks/scripts/handoff-segment-inject.py` -> content
       root) becomes `coordinator_core.subagent_sandbox.provision_report.
-      resolve_plugin_root()` -- the claude-klabauter-resident, already-load-bearing
+      resolve_plugin_root()` -- the agent-klabauter-resident, already-load-bearing
       resolver for "where does the coordinator-claude plugin's content
       live" (`cater_subagent_start.py`'s own sibling consumer), per this
       row's own instruction to resolve doctrine assets through the plugin

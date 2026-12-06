@@ -1,5 +1,6 @@
 """Six native routes, detached admission, durable truth, and completion push."""
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -9,10 +10,11 @@ from coordinator_core.ops import session_ceremonies as ops
 
 
 @pytest.fixture(autouse=True)
-def reset_retry_state(monkeypatch):
+def reset_retry_state(monkeypatch, tmp_path_factory):
     from types import SimpleNamespace
     from contextlib import nullcontext
     from coordinator_core.bash_guards import _heavy_command_class as capacity
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path_factory.mktemp("settings-home")))
     monkeypatch.setattr(capacity, "_load_box_memory_host", lambda: SimpleNamespace(
         admission_file=lambda: "fixture", admission_lock=lambda path: nullcontext()))
     monkeypatch.setattr(capacity, "admit_before_spawn", lambda *a, **k: SimpleNamespace(admitted=True, reason="admitted", peak_gib=0.25))
@@ -396,6 +398,66 @@ def test_registered_grok_em_completion_notice_selects_grok_leg(tmp_path, monkeyp
     assert [(b["kind"], b["id"]) for b in seen] == [("grok", sid)]
 
 
+def _notice_run(tmp_path, state="phase-done"):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(exist_ok=True)
+    (run_dir / "result.json").write_text(json.dumps({"state": state}), encoding="utf-8")
+    marker = tmp_path / "marker"
+    marker.write_text("{}", encoding="utf-8")
+    return run_dir, marker
+
+
+def test_unchanged_delivered_notice_is_silent_after_result_write_failure(tmp_path, monkeypatch):
+    from coordinator_core.agent_pipe import bridge
+    sent = []
+    monkeypatch.setattr(worker.bridge, "route", lambda msg: sent.append(msg.id) or bridge.Delivery("queued", None, msg))
+    run_dir, marker = _notice_run(tmp_path)
+    real_write = worker._write_json
+
+    def failing_write(path, value):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(worker, "_write_json", failing_write)
+    with pytest.raises(OSError):
+        worker._notify_claimed(run_dir, "codex-test", marker)
+    monkeypatch.setattr(worker, "_write_json", real_write)
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    result = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    assert len(sent) == 1
+    assert result["notify_status"] == "already-delivered" and result["notified_at"]
+    assert not marker.exists()
+
+
+def test_changed_ceremony_outcome_is_sent_again(tmp_path, monkeypatch):
+    from coordinator_core.agent_pipe import bridge
+    sent = []
+    monkeypatch.setattr(worker.bridge, "route", lambda msg: sent.append(msg.id) or bridge.Delivery("queued", None, msg))
+    run_dir, marker = _notice_run(tmp_path)
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    (run_dir / "result.json").write_text(json.dumps({"state": "phase-failed"}), encoding="utf-8")
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    assert len(sent) == 2 and sent[0] != sent[1]
+
+
+def test_refused_notice_stays_pending_and_resends_after_unpause(tmp_path, monkeypatch):
+    from coordinator_core.agent_pipe import bridge
+    status = ["refused"]
+    sent = []
+
+    def route(msg):
+        sent.append(msg.id)
+        return bridge.Delivery(status[0], "paused", msg)
+
+    monkeypatch.setattr(worker.bridge, "route", route)
+    run_dir, marker = _notice_run(tmp_path)
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    assert marker.exists()
+    assert "notified_at" not in json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    status[0] = "queued"
+    worker._notify_claimed(run_dir, "codex-test", marker)
+    assert len(sent) == 2 and not marker.exists()
+
+
 def test_unregistered_grok_name_stays_unroutable(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
     _register_live_grok(tmp_path / "home", "repo-grok-box-3")
@@ -406,3 +468,61 @@ def test_unregistered_grok_name_stays_unroutable(tmp_path, monkeypatch):
     result = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
     assert result["notify_status"] == "unroutable"
     assert "notified_at" not in result
+
+
+def test_result_answers_requested_run_when_newer_run_exists(tmp_path, monkeypatch):
+    from coordinator_core import ipc
+    runs = tmp_path / "runs"
+    older, newer = "a" * 32, "b" * 32
+    for rid in (older, newer):
+        (runs / rid).mkdir(parents=True)
+        (runs / rid / "result.json").write_text(
+            json.dumps({"run_id": rid, "state": "phase-done"}), encoding="utf-8")
+    os.utime(runs / older / "result.json", (1, 1))
+    monkeypatch.setattr(ops, "_runs", lambda: runs)
+    handler = ipc._REGISTRY["ceremony.result"]
+    assert handler({"run_id": older})["run_id"] == older
+    assert handler({"run_id": newer})["run_id"] == newer
+
+
+def test_persisted_result_names_its_own_run_not_the_one_perform_reports(ceremony_request, tmp_path, monkeypatch):
+    (tmp_path / "request.json").write_text(json.dumps(ceremony_request), encoding="utf-8")
+    monkeypatch.setattr(worker, "perform", lambda req: {"run_id": "f" * 32, "state": "phase-done", "ceremony_completed": False})
+    worker.run(tmp_path)
+    assert json.loads((tmp_path / "result.json").read_text())["run_id"] == tmp_path.name
+
+
+def test_result_refuses_a_result_file_naming_another_run(tmp_path, monkeypatch):
+    from coordinator_core import ipc
+    runs = tmp_path / "runs"
+    asked, other = "a" * 32, "b" * 32
+    (runs / asked).mkdir(parents=True)
+    (runs / asked / "result.json").write_text(
+        json.dumps({"run_id": other, "state": "phase-done"}), encoding="utf-8")
+    monkeypatch.setattr(ops, "_runs", lambda: runs)
+    with pytest.raises(ipc.CallerFacingValidationError, match="not the requested"):
+        ipc._REGISTRY["ceremony.result"]({"run_id": asked})
+
+
+def test_handoff_brief_result_carries_template_and_apply_line_as_fields(ceremony_request, tmp_path, monkeypatch):
+    home = tmp_path / "settings-home"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    from coordinator_core import baton_assemble as ba
+
+    decision = {"judgment_points": ba._build_judgment_points("handoff"), "directives": []}
+    monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 0, "stdout": json.dumps(decision), "stderr": ""})
+    ceremony_request.update(ceremony="handoff", phase="brief", title="handoff title")
+    result = worker.perform(ceremony_request)
+    template = tmp_path / ".coordinator-local" / "subagent-share" / ceremony_request["session_id"] / "handoff-decisions.json"
+    assert result["decisions_template"] == str(template)
+    assert str(home / "bin") in result["apply_command"]
+    assert str(template) in result["apply_command"]
+    assert template.is_file()
+
+
+def test_non_handoff_and_failed_brief_results_carry_no_apply_line_fields(ceremony_request, monkeypatch):
+    monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 0, "stdout": "{}", "stderr": ""})
+    assert "apply_command" not in worker.perform(ceremony_request)
+    ceremony_request.update(ceremony="handoff", phase="brief")
+    monkeypatch.setattr(worker, "_run_entrypoint", lambda *a: {"exit_code": 1, "stdout": "", "stderr": "x"})
+    assert "apply_command" not in worker.perform(ceremony_request)

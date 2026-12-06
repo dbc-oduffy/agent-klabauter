@@ -1,16 +1,16 @@
 """test_data_home_stamp_guard.py — regression net for the data-home /
 code-root split.
 
-Defect (2026-09-24): `cli_shared.claude_klabauter_root()` — the engine CODE-root
+Defect (2026-09-24): `cli_shared.agent_klabauter_root()` — the engine CODE-root
 resolver — answered `COORDINATOR_ENGINE_ROOT` (a published mirror on a
-resolved-engine box) before `machine-local get repos.claude_klabauter`. Two
+resolved-engine box) before `machine-local get repos.agent_klabauter`. Two
 callers used that same function as the DATA home for `state/` writes:
 `coordinator-queue-append`'s central-scope `_output_path()` and
-`coordinator-harvest-deferrals`'s `_resolved_claude_klabauter_root()` dedup scan. A
+`coordinator-harvest-deferrals`'s `_resolved_agent_klabauter_root()` dedup scan. A
 published mirror's `state/` is gitignored there, so an entry routed to it is
 accepted, printed as a success, and silently never persisted.
 
-`cli_shared.claude_klabauter_data_home()` closes this: registry (`repos.claude_klabauter`)
+`cli_shared.agent_klabauter_data_home()` closes this: registry (`repos.agent_klabauter`)
 first, and an env override is honoured only when it does NOT carry the engine
 build stamp (a stamped root is a published mirror, refused regardless of
 env-var precedence).
@@ -65,20 +65,20 @@ def _clear_env(monkeypatch):
 
 def test_data_home_prefers_registry_over_stamped_engine_root(monkeypatch, tmp_path):
     """AC: with COORDINATOR_ENGINE_ROOT pointing at a different (stamped)
-    root and repos.claude_klabauter registered, claude_klabauter_data_home() resolves
-    under repos.claude_klabauter — never the stamped mirror.
+    root and repos.agent_klabauter registered, agent_klabauter_data_home() resolves
+    under repos.agent_klabauter — never the stamped mirror.
     """
     _clear_env(monkeypatch)
-    stamped_root = tmp_path / "claude-klabauter"
+    stamped_root = tmp_path / "agent-klabauter"
     stamp_dir = stamped_root / "coordinator_core"
     stamp_dir.mkdir(parents=True)
     (stamp_dir / "_engine_stamp").write_text("stamped\n", encoding="utf-8")
 
-    authoring_root = str(tmp_path / "claude-klabauter")
+    authoring_root = str(tmp_path / "agent-klabauter")
     monkeypatch.setenv(cli_shared.COORDINATOR_ENGINE_ROOT_ENV, str(stamped_root))
-    _stub_registry(monkeypatch, {"repos.claude_klabauter": authoring_root})
+    _stub_registry(monkeypatch, {"repos.agent_klabauter": authoring_root})
 
-    resolved = cli_shared.claude_klabauter_data_home()
+    resolved = cli_shared.agent_klabauter_data_home()
 
     assert resolved == authoring_root
     assert resolved != str(stamped_root)
@@ -91,7 +91,7 @@ def test_data_home_falls_back_to_env_when_unstamped_and_unregistered(monkeypatch
     monkeypatch.setenv(cli_shared.COORDINATOR_ENGINE_ROOT_ENV, str(dev_root))
     _stub_registry(monkeypatch, {})
 
-    assert cli_shared.claude_klabauter_data_home() == str(dev_root)
+    assert cli_shared.agent_klabauter_data_home() == str(dev_root)
 
 
 def test_data_home_unstamped_env_wins_over_registry(monkeypatch, tmp_path):
@@ -99,28 +99,28 @@ def test_data_home_unstamped_env_wins_over_registry(monkeypatch, tmp_path):
     dev_root = tmp_path / "dev-checkout"
     dev_root.mkdir()
     monkeypatch.setenv(cli_shared.COORDINATOR_ENGINE_ROOT_ENV, str(dev_root))
-    _stub_registry(monkeypatch, {"repos.claude_klabauter": str(tmp_path / "claude-klabauter")})
+    _stub_registry(monkeypatch, {"repos.agent_klabauter": str(tmp_path / "agent-klabauter")})
 
-    assert cli_shared.claude_klabauter_data_home() == str(dev_root)
+    assert cli_shared.agent_klabauter_data_home() == str(dev_root)
 
 
 def test_data_home_refuses_stamped_env_when_unregistered(monkeypatch, tmp_path):
     _clear_env(monkeypatch)
-    stamped_root = tmp_path / "claude-klabauter"
+    stamped_root = tmp_path / "agent-klabauter"
     stamp_dir = stamped_root / "coordinator_core"
     stamp_dir.mkdir(parents=True)
     (stamp_dir / "_engine_stamp").write_text("stamped\n", encoding="utf-8")
     monkeypatch.setenv(cli_shared.COORDINATOR_ENGINE_ROOT_ENV, str(stamped_root))
     _stub_registry(monkeypatch, {})
 
-    assert cli_shared.claude_klabauter_data_home() is None
+    assert cli_shared.agent_klabauter_data_home() is None
 
 
-def test_claude_klabauter_root_code_root_resolver_unchanged_env_first(monkeypatch, tmp_path):
+def test_agent_klabauter_root_code_root_resolver_unchanged_env_first(monkeypatch, tmp_path):
     _clear_env(monkeypatch)
-    stamped_root = tmp_path / "claude-klabauter"
+    stamped_root = tmp_path / "agent-klabauter"
     stamped_root.mkdir()
     monkeypatch.setenv(cli_shared.COORDINATOR_ENGINE_ROOT_ENV, str(stamped_root))
-    _stub_registry(monkeypatch, {"repos.claude_klabauter": str(tmp_path / "claude-klabauter")})
+    _stub_registry(monkeypatch, {"repos.agent_klabauter": str(tmp_path / "agent-klabauter")})
 
-    assert cli_shared.claude_klabauter_root() == str(stamped_root)
+    assert cli_shared.agent_klabauter_root() == str(stamped_root)

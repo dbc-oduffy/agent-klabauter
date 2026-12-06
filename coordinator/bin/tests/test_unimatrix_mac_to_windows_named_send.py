@@ -24,7 +24,7 @@ def _load(filename, modname):
 router = _load("unimatrix-peer-router.py", "mac_to_windows_router")
 send_cli = _load("unimatrix-send.py", "mac_to_windows_send")
 
-GEM, TARGET, DECOY = "group-em-56", "machine-a-addon-83", "claude-klabauter-c6"
+GEM, TARGET, DECOY = "group-em-56", "machine-a-addon-83", "agent-klabauter-c6"
 SID = "sid-machine-a-83"
 PIPE = r"\\.\pipe\LOCAL\cc-msg-machine-a-83"
 MIRROR_EP = "/tmp/cc-mac/mirror-machine-a-83.sock"
@@ -54,6 +54,8 @@ def roster(base, with_mirror=True):
 def mac(monkeypatch):
     monkeypatch.setattr(router, "_off_windows", lambda: True)
     monkeypatch.setattr(send_cli, "_windows", lambda: False)
+    monkeypatch.setattr(send_cli, "own_target", lambda *a, **k: "")
+    monkeypatch.setattr(send_cli, "own_session_name", lambda *a, **k: "")
 
 
 def make_router(tmp_path, sessions):
@@ -116,6 +118,7 @@ def test_mac_name_plus_ref_or_unknown_name_never_reaches_the_gem_or_the_relay(tm
 
 def test_windows_sender_keeps_the_pipe_endpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(router, "_off_windows", lambda: False)
+    monkeypatch.setattr(router._transport(), "endpoint_exists", lambda endpoint: True)
     r, sent = make_router(tmp_path, roster(tmp_path, with_mirror=False))
     assert dispatch(r, TARGET)["ok"]
     assert sent == [PIPE]

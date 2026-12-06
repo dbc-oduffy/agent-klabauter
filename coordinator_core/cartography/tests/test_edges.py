@@ -29,7 +29,7 @@ Coverage:
       basename), not an empty string (Finding 3, 2026-07-12-codereview-
       slicecartography-substrate-b-wave)
 
-Spec backlink: pln-claude-klabauter-cartography-substrate-a-26eb2e
+Spec backlink: pln-agent-klabauter-cartography-substrate-a-26eb2e
 § chunk C4 (cartography.edges), AC7.
 """
 
@@ -616,7 +616,7 @@ def test_rule2_negative_module_alias_target_does_not_define_helper(tmp_path):
 # ---------------------------------------------------------------------------
 # C15 — additive relative-import normalization (`to_normalized`)
 #
-# Spec backlink: pln-claude-klabauter-ize-the-survey-census-c-2a0dfd § C15,
+# Spec backlink: pln-agent-klabauter-ize-the-survey-census-c-2a0dfd § C15,
 # docs/research/spike-verdicts/2026-08-06-cartography-cross-file-call-resolution.md
 # § "The count_references hazard". `to` MUST stay byte-identical on every
 # edge — normalization lands ONLY in the new `to_normalized` field.

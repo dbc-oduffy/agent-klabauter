@@ -2,7 +2,7 @@
 coordinator_core.ops.tracker.advance_status — tracker.advance_status op.
 
 Purpose: `coordinator/skills/enrich-and-review/SKILL.md` (Phase 2.5, 4.5, 6) names
-this op — "the advance-tracker-status op — claude-klabauter's `tracker.advance_status`
+this op — "the advance-tracker-status op — agent-klabauter's `tracker.advance_status`
 (`coordinator_core/ops/tracker/advance_status.py`, `register_op
 "tracker.advance_status"`)" — as the single call that flips a named set of stubs'
 status cells in a plan chunk directory's "tracker README" (a markdown status table,
@@ -49,7 +49,7 @@ Row-matching contract (the "conservative reading" — see Ambiguity note below):
     guessing at a shape this op has no on-disk example of.
 
 Ambiguity note (Bar: "implement the conservative reading and state the ambiguity"):
-  - No tracker README on disk anywhere in coordinator-content-repo or claude-klabauter was found
+  - No tracker README on disk anywhere in coordinator-content-repo or agent-klabauter was found
     at authoring time (both repos greped clean for `Pending enrichment` /
     `Enrichment in progress` table rows) — the table shape above is reconstructed
     from doctrine prose plus the ONE concrete row delegate-execution.md quotes, not

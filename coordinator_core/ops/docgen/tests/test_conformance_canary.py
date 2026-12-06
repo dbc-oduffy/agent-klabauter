@@ -56,13 +56,13 @@ def _environment_requires_doe_clone() -> bool:
     """True in any environment that has opted into the strict conformance gate.
 
     Recognizes the conventional ``CI`` flag most CI systems set (``CI=true``/
-    ``CI=1``) plus a dedicated ``CLAUDE_KLABAUTER_REQUIRE_DOE_CONFORMANCE`` override for a
+    ``CI=1``) plus a dedicated ``AGENT_KLABAUTER_REQUIRE_DOE_CONFORMANCE`` override for a
     dev machine that wants the loud check locally too. A machine/CI runner
     that sets NEITHER is the documented "sibling-clone-optional" lane and is
     free to skip — this is the one sanctioned, DOCUMENTED optional-skip case,
     not an ambient default that quietly swallows every install.
     """
-    if os.environ.get("CLAUDE_KLABAUTER_REQUIRE_DOE_CONFORMANCE", "").strip().lower() in _TRUTHY:
+    if os.environ.get("AGENT_KLABAUTER_REQUIRE_DOE_CONFORMANCE", "").strip().lower() in _TRUTHY:
         return True
     return os.environ.get("CI", "").strip().lower() in _TRUTHY
 
@@ -103,7 +103,7 @@ def test_doe_clone_conformance_lane_ran_or_environment_is_documented_optional(
 ) -> None:
     if not _environment_requires_doe_clone():
         pytest.skip(
-            "DOCUMENTED optional-skip lane: neither CLAUDE_KLABAUTER_REQUIRE_DOE_CONFORMANCE "
+            "DOCUMENTED optional-skip lane: neither AGENT_KLABAUTER_REQUIRE_DOE_CONFORMANCE "
             "nor CI is set truthy — this machine is not flagged as "
             "should-have-DoE-clone (see module docstring)"
         )
@@ -112,6 +112,6 @@ def test_doe_clone_conformance_lane_ran_or_environment_is_documented_optional(
     except Exception as exc:
         pytest.fail(
             f"{description} is SILENTLY SKIPPING in an environment flagged "
-            f"should-have-DoE-clone (CI or CLAUDE_KLABAUTER_REQUIRE_DOE_CONFORMANCE "
+            f"should-have-DoE-clone (CI or AGENT_KLABAUTER_REQUIRE_DOE_CONFORMANCE "
             f"truthy): {exc}"
         )

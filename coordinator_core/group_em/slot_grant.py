@@ -3,7 +3,7 @@ coordinator_core.group_em.slot_grant -- the live Group EM's memory-slot grant: r
 revoke, and the fail-closed reader a run's wait consults before a step over the slot threshold.
 
 Record: ``<settings-home>/state/group-em/slot-grants/<issuer_sid>/<grantee_sid>.<run>.json`` -- under
-the ISSUER's key, beside the suite grants. Claude-Klabauter-owned.
+the ISSUER's key, beside the suite grants. Agent-Klabauter-owned.
 
 NEGATIVE SPEC:
 

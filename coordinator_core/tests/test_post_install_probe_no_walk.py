@@ -1,7 +1,7 @@
 """
 coordinator_core.tests.test_post_install_probe_no_walk -- the post-install probe walks no filesystem.
 
-`scripts/setup.py :: run_health_probe` runs `bin/claude-klabauter-doctor-probe.py --step-zero --required-only`
+`scripts/setup.py :: run_health_probe` runs `bin/agent-klabauter-doctor-probe.py --step-zero --required-only`
 on the install path. This falsifier loads the probe module in-process, records every filesystem-walk
 call (os.walk, os.scandir, Path.rglob, Path.glob, glob.glob) with the probe id that made it and the
 call site, delegates to the real function so one run names every walking probe, and asserts none
@@ -21,14 +21,14 @@ from pathlib import Path
 import pytest
 
 _REPO_ROOT = Path(__file__).parent.parent.parent.resolve()
-_BIN_PROBE = _REPO_ROOT / "bin" / "claude-klabauter-doctor-probe.py"
+_BIN_PROBE = _REPO_ROOT / "bin" / "agent-klabauter-doctor-probe.py"
 
 _OUTSIDE_PROBE = "<outside-probe>"
 _PROBE_FN_PREFIX = "_run_probe_"
 
 
 def _load_probe_module():
-    spec = importlib.util.spec_from_file_location("claude_klabauter_doctor_probe_no_walk", _BIN_PROBE)
+    spec = importlib.util.spec_from_file_location("agent_klabauter_doctor_probe_no_walk", _BIN_PROBE)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
@@ -56,7 +56,7 @@ def test_step_zero_required_only_walks_no_filesystem(tmp_path, monkeypatch, caps
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
     monkeypatch.setenv("CLAUDE_HOME", str(settings_home))
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(_REPO_ROOT))
-    monkeypatch.setenv("CLAUDE_KLABAUTER_ROOT", str(_REPO_ROOT))
+    monkeypatch.setenv("AGENT_KLABAUTER_ROOT", str(_REPO_ROOT))
     monkeypatch.chdir(tmp_path)
 
     probe = _load_probe_module()
@@ -108,7 +108,7 @@ def test_step_zero_required_only_walks_no_filesystem(tmp_path, monkeypatch, caps
     monkeypatch.setattr(pathlib.Path, "rglob", rglob)
     monkeypatch.setattr(pathlib.Path, "glob", glob)
 
-    monkeypatch.setattr(sys, "argv", ["claude-klabauter-doctor-probe", "--step-zero", "--required-only"])
+    monkeypatch.setattr(sys, "argv", ["agent-klabauter-doctor-probe", "--step-zero", "--required-only"])
     probe.main()
     capsys.readouterr()
 

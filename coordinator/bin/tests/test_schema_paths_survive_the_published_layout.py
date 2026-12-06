@@ -1,6 +1,6 @@
 """The schema-reaching CLIs must resolve their schemas in the PUBLISHED layout.
 
-Claude-klabauter#30: `coordinator-doc-new --sizing-object` crashed in the
+claude-klabauter#30: `coordinator-doc-new --sizing-object` crashed in the
 published mirror, where `coordinator/bin/` lands one directory shallower as
 `bin/`. The schema path was a fixed `__file__.parent.parent.parent` walk that was
 correct only in the authoring tree, so every test run there passed.

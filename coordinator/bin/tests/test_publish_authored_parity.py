@@ -38,7 +38,7 @@ def _trees(tmp_path: Path, authored: bytes, shipped: bytes | None):
 
 
 def _target(doe: Path, source_map: str):
-    return publish.ResolvedTarget(name="coordinator-claude", mode="mirror", source_dir=doe,
+    return publish.ResolvedTarget(name=publish._PLUGIN_PAYLOAD_ROW, mode="mirror", source_dir=doe,
                                   dest_dir=doe.parent / "dest", source_map=source_map)
 
 
@@ -59,7 +59,7 @@ def test_missing_shipped_copy_refuses_the_row(tmp_path):
         publish.assert_authored_parity(_target(doe, f"{engine}=bin,lib"))
 
 
-_STUB = (b"# engine-owned statusline. Edit in claude-klabauter.\n"
+_STUB = (b"# engine-owned statusline. Edit in agent-klabauter.\n"
          b"from coordinator_core import _engine_forward\n")
 
 
@@ -130,3 +130,19 @@ def test_file_untracked_at_head_is_absent(tmp_path):
 def test_single_source_row_publishes_the_authored_file_itself(tmp_path):
     doe, _engine = _trees(tmp_path, b"rich\n", b"stripped\n")
     publish.assert_authored_parity(_target(doe, ""))
+
+
+def test_pinned_trees_decide_parity_not_live_trees_or_head(tmp_path):
+    engine = _git_engine(tmp_path, b"head bytes\n")
+    doe = tmp_path / "doe"
+    (doe / "bin").mkdir(parents=True)
+    (doe / "bin" / "statusline.py").write_bytes(b"live doe bytes\n")
+    pin_doe, pin_engine = _trees(tmp_path / "pins", b"pinned\r\n", b"pinned\n")
+    publish.assert_authored_parity(_target(doe, f"{engine}=bin,lib"), {doe: pin_doe, engine: pin_engine})
+
+
+def test_pinned_drift_refuses_even_when_live_trees_match(tmp_path):
+    doe, engine = _trees(tmp_path, b"same\n", b"same\n")
+    pin_doe, pin_engine = _trees(tmp_path / "pins", b"authored at pin\n", b"shipped at pin\n")
+    with pytest.raises(publish.EngineUnavailableError, match="pinned ref differs"):
+        publish.assert_authored_parity(_target(doe, f"{engine}=bin,lib"), {doe: pin_doe, engine: pin_engine})

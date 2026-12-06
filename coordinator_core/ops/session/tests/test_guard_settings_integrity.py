@@ -66,11 +66,11 @@ def test_declared_true_and_installed_is_silent(tmp_path):
 def test_declared_true_and_absent_bannered(tmp_path):
     config_dir = tmp_path / "config"
     config_dir.mkdir()
-    _write_settings(config_dir, {"example-game-repo@example-game-workbench-repo": True})
+    _write_settings(config_dir, {"holodeck@claude-unreal-holodeck": True})
     _write_installed(config_dir, {"other@marketplace": [{"scope": "user"}]})
 
     text = evaluate_settings_integrity(config_dir)
-    assert "example-game-repo@example-game-workbench-repo" in text
+    assert "holodeck@claude-unreal-holodeck" in text
     assert "claude plugin marketplace add <example-game-workbench-repo checkout dir>" in text
     assert "claude plugin install example-game-repo@example-game-workbench-repo" in text
 
@@ -80,11 +80,11 @@ def test_banner_resolves_declared_marketplace_dir_once(tmp_path):
     config_dir.mkdir()
     settings = {
         "enabledPlugins": {
-            "example-game-repo@example-game-workbench-repo": True,
-            "game-dev@example-game-workbench-repo": True,
+            "holodeck@claude-unreal-holodeck": True,
+            "game-dev@claude-unreal-holodeck": True,
         },
         "extraKnownMarketplaces": {
-            "example-game-workbench-repo": {
+            "claude-unreal-holodeck": {
                 "source": {"source": "directory", "path": "/X/example-game-workbench-repo/plugin"}
             }
         },
@@ -103,14 +103,14 @@ def test_malformed_extra_known_marketplaces_still_banners(tmp_path):
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     settings = {
-        "enabledPlugins": {"example-game-repo@example-game-workbench-repo": True},
-        "extraKnownMarketplaces": {"example-game-workbench-repo": "not-a-dict"},
+        "enabledPlugins": {"holodeck@claude-unreal-holodeck": True},
+        "extraKnownMarketplaces": {"claude-unreal-holodeck": "not-a-dict"},
     }
     (config_dir / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
     _write_installed(config_dir, {"other@marketplace": [{"scope": "user"}]})
 
     text = evaluate_settings_integrity(config_dir)
-    assert "example-game-repo@example-game-workbench-repo" in text
+    assert "holodeck@claude-unreal-holodeck" in text
     assert "<example-game-workbench-repo checkout dir>" in text
 
 
@@ -177,18 +177,18 @@ def test_multiple_unreachable_keys_all_named(tmp_path):
     _write_settings(
         config_dir,
         {
-            "example-game-repo@example-game-workbench-repo": True,
-            "example-game-repo-control@example-game-workbench-repo": True,
-            "game-dev@example-game-workbench-repo": True,
+            "holodeck@claude-unreal-holodeck": True,
+            "holodeck-control@claude-unreal-holodeck": True,
+            "game-dev@claude-unreal-holodeck": True,
             "context7@claude-plugins-official": True,
         },
     )
     _write_installed(config_dir, {"context7@claude-plugins-official": [{"scope": "user"}]})
 
     text = evaluate_settings_integrity(config_dir)
-    assert "example-game-repo@example-game-workbench-repo" in text
-    assert "example-game-repo-control@example-game-workbench-repo" in text
-    assert "game-dev@example-game-workbench-repo" in text
+    assert "holodeck@claude-unreal-holodeck" in text
+    assert "holodeck-control@claude-unreal-holodeck" in text
+    assert "game-dev@claude-unreal-holodeck" in text
     assert "context7@claude-plugins-official" not in text
 
 
@@ -198,15 +198,15 @@ def test_plugin_gating_drift_fires_on_drifted_fixture(tmp_path):
     _write_settings(
         config_dir,
         {
-            "game-dev@example-game-workbench-repo": True,
-            "example-game-repo@example-game-workbench-repo": False,
-            "example-game-repo-control@example-game-workbench-repo": False,
+            "game-dev@claude-unreal-holodeck": True,
+            "holodeck@claude-unreal-holodeck": False,
+            "holodeck-control@claude-unreal-holodeck": False,
         },
     )
 
     text = evaluate_plugin_gating_drift(config_dir)
-    assert "game-dev@example-game-workbench-repo" in text
-    assert "example-game-repo-control@example-game-workbench-repo" not in text
+    assert "game-dev@claude-unreal-holodeck" in text
+    assert "holodeck-control@claude-unreal-holodeck" not in text
     assert "expected" in text
     assert "False" in text
 
@@ -217,9 +217,9 @@ def test_plugin_gating_drift_silent_on_shipped_default(tmp_path):
     _write_settings(
         config_dir,
         {
-            "game-dev@example-game-workbench-repo": False,
-            "example-game-repo@example-game-workbench-repo": False,
-            "example-game-repo-control@example-game-workbench-repo": False,
+            "game-dev@claude-unreal-holodeck": False,
+            "holodeck@claude-unreal-holodeck": False,
+            "holodeck-control@claude-unreal-holodeck": False,
             "example-retrieval-repo@example-retrieval-repo": True,
         },
     )
@@ -263,7 +263,7 @@ def test_plugin_gating_drift_silent_on_non_dict_enabled_plugins(tmp_path):
 def test_plugin_gating_drift_silent_on_unreadable_contract(tmp_path, monkeypatch):
     config_dir = tmp_path / "config"
     config_dir.mkdir()
-    _write_settings(config_dir, {"game-dev@example-game-workbench-repo": True})
+    _write_settings(config_dir, {"game-dev@claude-unreal-holodeck": True})
     monkeypatch.setattr(
         _gsi, "_PLUGIN_GATING_CONTRACT_PATH", tmp_path / "does-not-exist.json"
     )
@@ -372,7 +372,7 @@ def test_evaluate_settings_integrity_own_config_banner_survives_guardless_compos
 ):
     config_dir = tmp_path / "config"
     config_dir.mkdir()
-    _write_settings(config_dir, {"example-game-repo@example-game-workbench-repo": True})
+    _write_settings(config_dir, {"holodeck@claude-unreal-holodeck": True})
     _write_installed(config_dir, {"other@marketplace": [{"scope": "user"}]})
 
     monkeypatch.setattr(
@@ -390,7 +390,7 @@ def test_evaluate_settings_integrity_own_config_banner_survives_guardless_compos
     )
 
     text = evaluate_settings_integrity(config_dir)
-    assert "example-game-repo@example-game-workbench-repo" in text
+    assert "holodeck@claude-unreal-holodeck" in text
     assert "17152" in text
 
 
@@ -423,7 +423,7 @@ def test_non_live_migrated_rung_does_not_shadow_live_legacy(tmp_path, monkeypatc
     (settings_home / "machine-local").mkdir(parents=True)
     (settings_home / "machine-local" / ".coordinator-content-root").write_text(migrated_body, encoding="utf-8")
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
-    doe = tmp_path / "coordinator-content-repo"
+    doe = tmp_path / "DoE-claude"
     (doe / "coordinator").mkdir(parents=True)
     (config_dir / ".coordinator-content-root").write_text(str(doe) + "\n", encoding="utf-8")
 

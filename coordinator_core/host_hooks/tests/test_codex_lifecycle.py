@@ -202,6 +202,11 @@ def test_payload_without_a_repository_never_dials_the_warm_door(monkeypatch: pyt
     assert warm_door.calls == [] and len(spawned) == 1
 
 
+def test_full_progress_queue_is_not_acknowledged_by_warm_client(warm_door) -> None:
+    warm_door.response = {**WARM_OK, 'result': {'accepted': False, 'skipped': 'progress queue full'}}
+    assert not life.refresh_status_warm({'session_id': SID, 'cwd': 'C:/r'}, 'WorkflowProgress')
+
+
 def test_warm_dial_never_outlasts_its_wall(monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
     from coordinator_core.warm import client
@@ -222,16 +227,17 @@ class _InlineThread:
         self.target(*self.args)
 
 
-def test_refresh_op_acks_and_runs_the_hook_refresh_with_the_consumed_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("event", ("Stop", "WorkflowProgress"))
+def test_refresh_op_acks_and_runs_the_hook_refresh_with_the_consumed_payload(monkeypatch: pytest.MonkeyPatch, event) -> None:
     import threading
     from coordinator_core.codex_status import hook
     from coordinator_core.ops import codex_status as op
     seen = []
     monkeypatch.setattr(hook, 'handle', lambda payload, event: seen.append((payload, event)) or {'updated': True})
     monkeypatch.setattr(threading, 'Thread', _InlineThread)
-    params = {'event': 'Stop', 'session_id': SID, 'cwd': 'C:/r', 'transcript_path': 'C:/t'}
+    params = {'event': event, 'session_id': SID, 'cwd': 'C:/r', 'transcript_path': 'C:/t'}
     assert op.refresh(params) == {'accepted': True}
-    assert seen == [({'session_id': SID, 'cwd': 'C:/r', 'transcript_path': 'C:/t'}, 'Stop')]
+    assert seen == [({'session_id': SID, 'cwd': 'C:/r', 'transcript_path': 'C:/t'}, event)]
 
 
 def test_refresh_op_reports_a_real_failure_and_stays_quiet_on_a_benign_skip(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
@@ -316,3 +322,87 @@ def test_refresh_op_over_its_concurrency_cap_acks_busy_and_starts_no_worker(monk
     finally:
         for _ in range(held):
             op._refresh_slots.release()
+
+
+def test_saturated_refresh_pool_drains_latest_progress_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    from coordinator_core.ops import codex_status as op
+
+    workers, observed = [], []
+    monkeypatch.setattr(op, '_refresh_slots', threading.BoundedSemaphore(4))
+    monkeypatch.setattr(op, '_active_sessions', set())
+    monkeypatch.setattr(op, '_pending_refreshes', [])
+    monkeypatch.setattr(op, 'MAX_PENDING_PROGRESS', 2)
+    monkeypatch.setattr(op, '_apply_refresh', lambda payload, event: observed.append((payload, event)))
+
+    class ScheduledThread(_InlineThread):
+        def start(self):
+            workers.append(lambda: self.target(*self.args))
+
+    monkeypatch.setattr(threading, 'Thread', ScheduledThread)
+
+    def progress(sid, transcript):
+        return op.refresh({'event': 'WorkflowProgress', 'session_id': sid, 'cwd': 'C:/r',
+                           'transcript_path': transcript})
+
+    assert progress(SID, 'C:/already-running') == {'accepted': True}
+    for index in range(3):
+        assert op.refresh({'event': 'Stop', 'session_id': f'other-{index}', 'cwd': 'C:/r'}) == {'accepted': True}
+    assert progress(SID, 'C:/review') == {'accepted': True, 'queued': True}
+    assert progress('another', 'C:/unrelated') == {'accepted': True, 'queued': True}
+    assert progress('overflow', 'C:/ignored') == {'accepted': False, 'skipped': 'progress queue full'}
+    assert progress(SID, 'C:/terminal') == {'accepted': True, 'queued': True}
+    assert len(workers) == 4
+
+    workers[1]()
+    assert progress(SID, 'C:/terminal-after-slot-freed') == {'accepted': True, 'queued': True}
+    assert len(workers) == 4
+    workers[0]()
+    workers[2]()
+    workers[3]()
+    assert [payload['transcript_path'] for payload, event in observed if event == 'WorkflowProgress'] == [
+        'C:/unrelated', 'C:/already-running', 'C:/terminal-after-slot-freed',
+    ]
+    assert not op._pending_refreshes and not op._active_sessions
+    for _ in range(4):
+        assert op._refresh_slots.acquire(blocking=False)
+
+
+
+def test_lifecycle_cannot_overwrite_newer_workflow_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    from coordinator_core.ops import codex_status as op
+
+    observed = []
+    workers = []
+    monkeypatch.setattr(op, "_refresh_slots", threading.BoundedSemaphore(4))
+    monkeypatch.setattr(op, "_active_sessions", set())
+    monkeypatch.setattr(op, "_pending_refreshes", [])
+
+    class ScheduledThread(_InlineThread):
+        def start(self):
+            workers.append(lambda: self.target(*self.args))
+
+    monkeypatch.setattr(threading, "Thread", ScheduledThread)
+
+    def send(event, **payload):
+        return op.refresh({"event": event, "session_id": SID, "cwd": "C:/r", **payload})
+
+    def apply(payload, event):
+        observed.append((event, payload.get("agent_transcript_path")))
+        if event == "Stop":
+            assert send(op.WORKFLOW_PROGRESS) == {"accepted": True, "queued": True}
+            for child in ("C:/child-a.jsonl", "C:/child-b.jsonl"):
+                assert send("SubagentStop", agent_transcript_path=child) == {"accepted": True, "queued": True}
+            assert len(workers) == 1
+
+    monkeypatch.setattr(op, "_apply_refresh", apply)
+    assert send("Stop") == {"accepted": True}
+    workers[0]()
+    assert observed == [
+        ("Stop", None),
+        (op.WORKFLOW_PROGRESS, None),
+        ("SubagentStop", "C:/child-a.jsonl"),
+        ("SubagentStop", "C:/child-b.jsonl"),
+    ]
+    assert not op._active_sessions and not op._pending_refreshes

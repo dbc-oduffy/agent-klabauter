@@ -36,7 +36,7 @@ def _reset_shim_memo():
 def _write_registry(ml_dir: Path, published_dir: "Path | None") -> None:
     lines = ["[repos]"]
     if published_dir is not None:
-        lines.append(f'claude_klabauter = "{published_dir.as_posix()}"')
+        lines.append(f'agent_klabauter = "{published_dir.as_posix()}"')
     lines.append("")
     (ml_dir / "registry.local.toml").write_text("\n".join(lines), encoding="utf-8")
 
@@ -54,7 +54,7 @@ def test_published_case_composes_published_engine_mirror_path(tmp_path, monkeypa
 
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
     monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
 
     from coordinator_core.engine_root import published_engine_mirror_path
@@ -80,7 +80,7 @@ def test_klabauter_front_case_composes_current_engine_clone(tmp_path, monkeypatc
 
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
     monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
     monkeypatch.setattr(warm_engine_root_module, "current_engine_clone", lambda: self_root)
 
@@ -96,7 +96,7 @@ def test_klabauter_front_case_composes_current_engine_clone(tmp_path, monkeypatc
     assert result.remediation is None
 
 
-def test_claude_klabauter_dev_case_self_unstamped_falls_to_none(tmp_path, monkeypatch):
+def test_agent_klabauter_dev_case_self_unstamped_falls_to_none(tmp_path, monkeypatch):
     settings_home = tmp_path / "settings-home"
     ml_dir = settings_home / "machine-local"
     ml_dir.mkdir(parents=True)
@@ -107,7 +107,7 @@ def test_claude_klabauter_dev_case_self_unstamped_falls_to_none(tmp_path, monkey
 
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
     monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
     monkeypatch.setattr(
         warm_engine_root_module, "current_engine_clone", lambda: unstamped_self
@@ -123,7 +123,7 @@ def test_claude_klabauter_dev_case_self_unstamped_falls_to_none(tmp_path, monkey
     assert result.kind == "none"
     assert result.root is None
     assert result.remediation is not None
-    assert "machine-local set repos.claude_klabauter" in result.remediation
+    assert "machine-local set repos.agent_klabauter" in result.remediation
 
 
 def test_scratch_predicate_flags_a_tree_under_a_repo_scratch_dir(tmp_path):
@@ -151,7 +151,7 @@ def test_no_published_engine_registry_key_absent_or_unstamped(tmp_path, monkeypa
 
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
     monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
 
     unstamped_self = tmp_path / "another-unstamped-self"

@@ -564,13 +564,43 @@ def _requirement_trailers(open_rows: Sequence[dict]) -> list:
     ]
 
 
+_BLOCKED_OPEN_PREFIXES = ("withheld_by ", "awaiting_operator ", "owed-after-publish ")
+
+
+def _land_em_blocked_rows(result: dict, verdict: object, gated: Sequence[str], operator: Optional[Mapping]) -> dict:
+    """``result`` with a failure dropped when its row is a ``not_met`` row whose only gap is a blocked EM-run
+    chunk: it is already listed open as withheld or owed (``judge`` still fails a PM row for it), or it is
+    ``owed_by`` gated chunks only, which then lists open as ``owed-external <ids>``. Any other failure stays."""
+    items = verdict.get("items") if isinstance(verdict, Mapping) else None
+    rows = {str(i.get("id")): i for i in items if isinstance(i, Mapping)} if isinstance(items, list) else {}
+    open_by = {str(o["id"]): o for o in result["open"]}
+    blocked = set(gated) | set(operator or ())
+    kept, added = [], []
+    for f in result["failures"]:
+        row = rows.get(str(f["id"]))
+        listed = open_by.get(str(f["id"]))
+        owed = row.get("owed_by") if row is not None else None
+        if row is None or row.get("status") != "not_met":
+            kept.append(f)
+        elif listed is not None and f["reason"] == listed["reason"] and f["reason"].startswith(_BLOCKED_OPEN_PREFIXES):
+            continue
+        elif (
+            listed is None and str(f["reason"]).startswith("not met") and isinstance(owed, list) and owed
+            and all(isinstance(o, str) and o in blocked for o in owed)
+        ):
+            added.append({"id": f["id"], "reason": f"owed-external {', '.join(owed)}"})
+        else:
+            kept.append(f)
+    return {**result, "pass": not kept, "failures": kept, "open": [*result["open"], *added]}
+
+
 def _ledger_gate(
     worktree_root: Path, run_dir: Path, verdict: object, manifest_path: Optional[Path] = None,
     gated: Optional[Sequence[str]] = None, operator: Optional[dict] = None,
     plan_text: Optional[str] = None, inline_review: Optional[dict] = None,
     resume_ledger: object = None, plan_rel: Optional[str] = None,
     recovery_withheld: Optional[Sequence[str]] = None, code_paths: Sequence[str] = (),
-    sidecar_root: Optional[Path] = None, mended: Sequence[str] = (),
+    sidecar_root: Optional[Path] = None,
 ) -> tuple[Optional[dict], object, list]:
     """(refusal or None, ledger, open) for a ledger-bearing ask run: the refusal when ``verdict``
     does not pass ``requirements_ledger.judge`` against the live register rows, an engine-routed
@@ -622,8 +652,9 @@ def _ledger_gate(
         noted_paths=requirements_ledger.noted_paths(worktree_root, run_dir),
         code_paths=code_paths,
         review_verdicts=review_floor.verdict_count(inline_review, sidecar_root or worktree_root),
-        note_ids=requirements_ledger.note_ids(run_dir), mended=mended, inline_review=inline_review,
+        note_ids=requirements_ledger.note_ids(run_dir), inline_review=inline_review,
     )
+    result = _land_em_blocked_rows(result, verdict, gated, operator)
     since_halt: dict = {}
     if resume_ledger is not None:
         resume_ledger = pre_halt_credit.with_notes(resume_ledger, requirements_ledger.read_notes(run_dir))
@@ -652,6 +683,10 @@ def _ledger_gate(
         )
         if drift is not None:
             return drift, ledger, []
+        if resume_ledger is not None:
+            from coordinator_core.ops.dispatch_emit.land_run import record_post_land_gaps
+
+            record_post_land_gaps(worktree_root, run_dir.name, plan_rel, resume_ledger, verdict)
         return None, ledger, [
             {**r, "reason": recovery_reasons.get(str(r["reason"])[len("withheld_by "):], r["reason"])}
             if str(r.get("reason", "")).startswith("withheld_by ") else r

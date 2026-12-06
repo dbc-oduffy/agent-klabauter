@@ -34,8 +34,8 @@ WHAT THIS PINS.
    absence is asserted below as an executable fact, not left as prose.
 3. The Staff Engineer's residual, carried rather than closed (plan § C1 body item c):
    `_CH_FAMILY_FILES` (`claude-home`, `_claude_home.py`, `claude-home.cmd`)
-   and `_RM_FAMILY_FILES` (`_resolve_claude_klabauter.py`) are sourced from CLAUDE-KLABAUTER'S
-   OWN tree (`coordinator/lib/claude-home/`, `coordinator/lib/resolve-claude-klabauter/`),
+   and `_RM_FAMILY_FILES` (`_resolve_agent_klabauter.py`) are sourced from AGENT-KLABAUTER'S
+   OWN tree (`coordinator/lib/claude-home/`, `coordinator/lib/resolve-agent-klabauter/`),
    never from DoE's `templates/bin/` — DoE's sweep is refresh-only and only
    ever iterates names already present in that one directory, so these four
    names are structurally invisible to it regardless of staleness. This
@@ -57,7 +57,7 @@ not part of the STATIC family this plan's static-bin-family names describe.
 If coordinator-content-repo's tree is not reachable on this box (`repos.content_root`
 unresolved and no pointer file), every test below skips rather than failing
 closed — a missing cross-repo checkout is an environment fact, not a
-regression in claude-klabauter's own code.
+regression in agent-klabauter's own code.
 """
 from __future__ import annotations
 
@@ -226,7 +226,7 @@ def test_ch_and_rm_family_are_the_entire_uncovered_residual(
 ):
     """the Staff Engineer's residual, pinned rather than closed: the ONLY names in
     `_static_bin_family_names()` that DoE's sweep cannot see — because they
-    are sourced from claude-klabauter's own tree, never from DoE's `templates/bin/` —
+    are sourced from agent-klabauter's own tree, never from DoE's `templates/bin/` —
     are exactly `_CH_FAMILY_FILES` and `_RM_FAMILY_FILES`. If this set ever
     grows beyond those four names, something silently stopped being
     DoE-sourced and the sweep's blind spot got bigger without anyone

@@ -77,7 +77,7 @@ def _seed_improvement(root, name: str, *, title: str, tags=None) -> None:
         "status: open",
         'surface: "test-surface"',
         'proposed_action: "None required."',
-        'from_repo: "claude-klabauter"',
+        'from_repo: "agent-klabauter"',
         "change_kind: doc-edit",
     ]
     if tags:

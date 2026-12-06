@@ -18,6 +18,20 @@ def _rubric(tmp_path_factory, monkeypatch):
     return path
 
 
+_COVERED = {
+    "verdict": "COVERED",
+    "requirement_sites": [],
+    "instrument_roots": [],
+    "instrument_match": None,
+    "missed_sites": [],
+}
+
+
+@pytest.fixture(autouse=True)
+def _covered(monkeypatch):
+    monkeypatch.setattr(fip, "instrument_coverage", lambda *a, **k: dict(_COVERED))
+
+
 _PLAN = """---
 title: x
 prime_exit_criterion:
@@ -256,3 +270,154 @@ def test_rubric_path_is_none_when_content_root_unset(monkeypatch):
 def test_rubric_identity_unreadable_rubric_is_unresolved(_rubric):
     _rubric.write_bytes(b"\xff\xfe\x00bad")
     assert fip._reviewer_rubric_identity() == ""
+
+
+_SCOPE_BLOCK = (
+    "    requirement_scope:\n"
+    "      sites_command: find tools/b -name '*.py'\n"
+    "      roots: [tools/a]\n"
+)
+
+
+def _scoped_repo(tmp_path: Path, instrument_roots: str, scope: bool = True) -> str:
+    (tmp_path / "tools" / "b").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "tools" / "b" / "y.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "tools" / "inst.py").write_text(f"ROOTS = {instrument_roots}\n", encoding="utf-8")
+    rel = "docs/plans/p1.md"
+    (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+    text = _PLAN.format(how="run tools/inst.py")
+    if scope:
+        text = text.replace("    expected_when_true: red\n", "    expected_when_true: red\n" + _SCOPE_BLOCK)
+    (tmp_path / rel).write_text(text, encoding="utf-8")
+    return rel
+
+
+@pytest.fixture
+def _real_coverage(monkeypatch):
+    from coordinator_core.verify_coverage import coverage as real
+
+    monkeypatch.setattr(fip, "instrument_coverage", real.instrument_coverage)
+    monkeypatch.setattr(real, "_run_sites", lambda command, root: ("tools/b/y.py\n", ""))
+
+
+def _review(tmp_path, rel):
+    [inp] = fip.review_inputs([rel], repo_root=tmp_path, report_dir=Path("state/mi/run.can-report-red"))
+    return inp, fip.review_specs([inp])[0]
+
+
+def test_missed_site_is_a_fired_tell_the_reviewer_cannot_clear(tmp_path, _real_coverage):
+    rel = _scoped_repo(tmp_path, '("tools/a",)')
+    inp, spec = _review(tmp_path, rel)
+    assert inp.coverage_report["verdict"] == "SCOPE_SMALLER_THAN_REQUIREMENT"
+    assert "tools/b/y.py" in inp.coverage_report["missed_sites"]
+    assert spec.schema == "cached_result" and spec.cache_key is None
+    assert json.loads(spec.prompt) == {
+        "verdict": "BROKEN",
+        "tells": [{"tell": "SCOPE_SMALLER_THAN_REQUIREMENT", "status": "FIRED"}],
+    }
+
+
+def test_covering_roots_dispatch_the_reviewer_with_the_coverage_report(tmp_path, _real_coverage):
+    rel = _scoped_repo(tmp_path, '("tools/a", "tools/b")')
+    inp, spec = _review(tmp_path, rel)
+    assert inp.coverage_report["verdict"] == "COVERED"
+    assert spec.schema == "falsifier_integrity_result"
+    assert "coverage_report: " in spec.prompt and "tools/b/y.py" in spec.prompt
+
+
+def test_instrument_own_match_constant_that_misses_a_site_is_a_fired_tell(tmp_path, _real_coverage):
+    rel = _scoped_repo(tmp_path, '("tools/a", "tools/b")')
+    inst = tmp_path / "tools" / "inst.py"
+    inst.write_text(inst.read_text(encoding="utf-8") + 'MATCH = "never_in_site"\n', encoding="utf-8")
+    inp, spec = _review(tmp_path, rel)
+    assert inp.coverage_report["instrument_match"] == "never_in_site"
+    assert inp.coverage_report["verdict"] == "SCOPE_SMALLER_THAN_REQUIREMENT"
+    assert inp.coverage_report["missed_sites"] == ["tools/b/y.py"]
+    assert json.loads(spec.prompt)["verdict"] == "BROKEN"
+
+
+def test_undeclared_requirement_scope_is_a_named_red(tmp_path, _real_coverage):
+    rel = _scoped_repo(tmp_path, '("tools/a",)', scope=False)
+    _sized(tmp_path, rel, "M")
+    inp, spec = _review(tmp_path, rel)
+    assert inp.coverage_report["verdict"] == "REQUIREMENT_SCOPE_UNDECLARED"
+    assert json.loads(spec.prompt)["tells"] == [{"tell": "REQUIREMENT_SCOPE_UNDECLARED", "status": "FIRED"}]
+
+
+def test_coverage_red_misses_a_cached_sound_verdict_and_forces_broken(tmp_path, monkeypatch):
+    a = _repo(tmp_path, "run tools/inst.py")
+    _sized(tmp_path, a, "M")
+    report_dir = Path("state/mi/run.can-report-red")
+    [base] = fip.review_inputs([a], repo_root=tmp_path, report_dir=report_dir)
+    _write_verdict(tmp_path, base, verdict="SOUND", tells=[])
+    red = dict(_COVERED, verdict="SCOPE_SMALLER_THAN_REQUIREMENT", missed_sites=["m.py"])
+    monkeypatch.setattr(fip, "instrument_coverage", lambda *a, **k: dict(red))
+    [inp] = fip.review_inputs([a], repo_root=tmp_path, report_dir=report_dir)
+    assert inp.cached is None
+    [spec] = fip.review_specs([inp])
+    assert json.loads(spec.prompt)["verdict"] == "BROKEN"
+
+
+def test_a_new_requirement_site_misses_the_cache(tmp_path, monkeypatch):
+    a = _repo(tmp_path, "run tools/inst.py")
+    _sized(tmp_path, a, "M")
+    report_dir = Path("state/mi/run.can-report-red")
+    [base] = fip.review_inputs([a], repo_root=tmp_path, report_dir=report_dir)
+    _write_verdict(tmp_path, base, verdict="SOUND", tells=[])
+    wider = dict(_COVERED, requirement_sites=["new_site.py"])
+    monkeypatch.setattr(fip, "instrument_coverage", lambda *a, **k: dict(wider))
+    [after] = fip.review_inputs([a], repo_root=tmp_path, report_dir=report_dir)
+    assert after.cached is None
+    assert after.falsifier_sha != base.falsifier_sha
+
+
+def _sized(tmp_path: Path, rel: str, tshirt: str) -> None:
+    sizing = tmp_path / "state" / "sizings" / "s.yaml"
+    sizing.parent.mkdir(parents=True, exist_ok=True)
+    sizing.write_text(f"estimate:\n  tshirt: {tshirt}\n", encoding="utf-8")
+    plan = tmp_path / rel
+    text = plan.read_text(encoding="utf-8")
+    plan.write_text(text.replace("---\n", "---\nsizing_object: state/sizings/s.yaml\n", 1), encoding="utf-8")
+
+
+@pytest.mark.parametrize("tshirt", ["XS", "S"])
+def test_a_plan_sized_below_m_without_scope_is_not_a_requirement_scope_red(tmp_path, _real_coverage, tshirt):
+    rel = _scoped_repo(tmp_path, '("tools/a",)', scope=False)
+    _sized(tmp_path, rel, tshirt)
+    inp, spec = _review(tmp_path, rel)
+    assert inp.coverage_report is None
+    assert spec.schema == "falsifier_integrity_result"
+
+
+@pytest.mark.parametrize("tshirt", ["M", "L", "XL"])
+def test_a_plan_sized_m_or_above_without_scope_is_still_the_named_red(tmp_path, _real_coverage, tshirt):
+    rel = _scoped_repo(tmp_path, '("tools/a",)', scope=False)
+    _sized(tmp_path, rel, tshirt)
+    inp, _ = _review(tmp_path, rel)
+    assert inp.coverage_report["verdict"] == "REQUIREMENT_SCOPE_UNDECLARED"
+
+
+def test_an_unsized_plan_without_scope_keeps_its_prior_result(tmp_path, _real_coverage):
+    rel = _scoped_repo(tmp_path, '("tools/a",)', scope=False)
+    inp, spec = _review(tmp_path, rel)
+    assert inp.coverage_report is None
+    assert spec.schema == "falsifier_integrity_result"
+    assert "coverage_report" not in spec.prompt
+
+
+def test_a_command_shaped_how_on_an_m_plus_plan_keeps_no_code_to_walk(tmp_path, _real_coverage):
+    rel = _scoped_repo(tmp_path, '("tools/a",)', scope=False)
+    plan = tmp_path / rel
+    plan.write_text(plan.read_text(encoding="utf-8").replace("run tools/inst.py", "rg -c foo ."), encoding="utf-8")
+    _sized(tmp_path, rel, "L")
+    inp, spec = _review(tmp_path, rel)
+    assert inp.coverage_report is None
+    assert spec.schema == "falsifier_integrity_result"
+    assert "can_report_red_report: no code to walk" in spec.prompt
+
+
+def test_a_small_plan_that_declares_a_scope_is_still_checked(tmp_path, _real_coverage):
+    rel = _scoped_repo(tmp_path, '("tools/a",)')
+    _sized(tmp_path, rel, "S")
+    inp, _ = _review(tmp_path, rel)
+    assert inp.coverage_report["verdict"] == "SCOPE_SMALLER_THAN_REQUIREMENT"

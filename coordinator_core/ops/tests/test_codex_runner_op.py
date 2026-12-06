@@ -218,10 +218,19 @@ def test_ops_registered_and_classified() -> None:
     assert OP_CLASSIFICATION["codex_runner.result"] is OpClass.COMPUTE_ONLY
 
 
-def test_named_review_roundtrips_through_detached_worker_and_result(home, popen, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_named_review_accepts_muse_and_refuses_an_unknown_provider(home, popen, tmp_path: Path) -> None:
+    base = dict(mode="named-review", repo_root=str(tmp_path), agent_type="coordinator:staff-eng",
+                model="muse-wonder-1.0", brief="Review it")
+    assert op._codex_runner_start({**base, "provider": "muse"})["run_id"].startswith("named-review-")
+    with pytest.raises(CallerFacingValidationError):
+        op._codex_runner_start({**base, "provider": "gemini"})
+
+
+@pytest.mark.parametrize("provider,model", [("codex", "gpt-6-astra"), ("muse", "muse-wonder-1.0")])
+def test_named_review_roundtrips_through_detached_worker_and_result(home, popen, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider, model) -> None:
     from coordinator_core.codex_runner import __main__ as worker, named_review
     params = dict(mode="named-review", repo_root=str(tmp_path), agent_type="coordinator:staff-eng",
-                  provider="codex", model="gpt-6-astra", brief="Review the request contract", verdicts=["READY"])
+                  provider=provider, model=model, brief="Review the request contract", verdicts=["READY"])
     out = op._codex_runner_start(params)
     assert out["run_id"].startswith("named-review-") and len(popen) == 1
     def fake_reviewer(agent_type, brief, choice, **kwargs):

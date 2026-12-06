@@ -31,8 +31,8 @@ def _write_doc(root: Path, name: str, body: str) -> Path:
 
 class TestParseForeignRepoRef:
     def test_well_formed_marker_parses(self):
-        parsed = gate.parse_foreign_repo_ref("foreign-repo:claude-klabauter/scripts/setup.py")
-        assert parsed == ("claude-klabauter", "scripts/setup.py")
+        parsed = gate.parse_foreign_repo_ref("foreign-repo:agent-klabauter/scripts/setup.py")
+        assert parsed == ("agent-klabauter", "scripts/setup.py")
 
     def test_non_marker_token_returns_none(self):
         assert gate.parse_foreign_repo_ref("scripts/setup.py") is None
@@ -80,7 +80,7 @@ class TestCheckTreeAcceptsWellFormedForeignRepoMarker:
             "README.md",
             "# Install\n\n"
             "Clone the engine repo, then:\n\n"
-            "```\npython3 foreign-repo:claude-klabauter/scripts/setup.py --i-am-agent\n```\n",
+            "```\npython3 foreign-repo:agent-klabauter/scripts/setup.py --i-am-agent\n```\n",
         )
         findings = gate.check_tree(tmp_path)
         assert findings == []

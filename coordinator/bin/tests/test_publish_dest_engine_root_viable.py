@@ -61,7 +61,7 @@ def _git(*args: str, cwd: Path) -> None:
 def _init_git_repo(root: Path, *, branch: str = "main") -> None:
     root.mkdir(parents=True, exist_ok=True)
     _git("init", "-b", branch, cwd=root)
-    _git("config", "user.email", "publish-dest-engine-root-viable-test@claude-klabauter.test", cwd=root)
+    _git("config", "user.email", "publish-dest-engine-root-viable-test@agent-klabauter.test", cwd=root)
     _git("config", "user.name", "Publish Dest Engine Root Viable Test", cwd=root)
     _git("config", "commit.gpgsign", "false", cwd=root)
     keeper = root / ".gitkeep"
@@ -103,7 +103,7 @@ def _write_portable_file(
     repo's REAL `setup/publish-targets.portable` — that would couple every
     test's expectation to this repo's live row set. `declares_engine=True`
     writes the `coordinator_core`-dest_subdir row shape
-    `_engine_declaring_mirror_keys` looks for (the `claude-klabauter` row's
+    `_engine_declaring_mirror_keys` looks for (the `agent-klabauter` row's
     own shape); `declares_engine=False` writes an unrelated, non-declaring
     row for the same key (the `coordinator_claude` shape — registered, but
     no row of its own ever names `coordinator_core` as a dest_subdir)."""

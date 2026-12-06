@@ -52,7 +52,7 @@ def _load_cli_module(entrypoint_name: str, module_name: str):
 
 def _unresolvable_engine_root(*_a, **_k):
     raise RuntimeError(
-        "cc_invoke: cannot resolve CLAUDE_KLABAUTER_ROOT — repos.claude_klabauter is not set."
+        "cc_invoke: cannot resolve AGENT_KLABAUTER_ROOT — repos.agent_klabauter is not set."
     )
 
 

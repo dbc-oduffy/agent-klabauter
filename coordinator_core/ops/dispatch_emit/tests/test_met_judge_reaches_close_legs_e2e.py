@@ -72,7 +72,7 @@ def _run(tmp_path, monkeypatch, judged: dict):
     monkeypatch.setenv("COORDINATOR_SESSION_ID", driver.SESSION_ID)
     monkeypatch.setattr(land_run, "_launch_close_job", lambda *a, **k: True)
     monkeypatch.setattr(
-        claims, "list_claims_by_session_checked", lambda sid, cwd=None, classes=None: ([("handoff", "b.md")], [])
+        claims, "list_claims_by_session_checked", lambda sid, cwd=None, classes=None: ([("handoff-claims", "b.md")], [])
     )
     monkeypatch.setattr(close_background, "_launch_close_review", lambda ctx: True)
     out = land_run._handler(

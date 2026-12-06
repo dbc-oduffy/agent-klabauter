@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core import _engine_landing
 from coordinator_core.warm import pool_sizing, server, telemetry
 
 _HOOK_OPS = (
@@ -74,8 +75,13 @@ def _headroom(free_ram_mb: float, load: float = 0.0, ncpu: int = _GROWN_CPUS) ->
 
 @pytest.fixture
 def headroom(monkeypatch: pytest.MonkeyPatch):
-    """Headroom sizing on, boot floor kept as the sentinel, box sample supplied by the test."""
+    """Headroom sizing on, boot floor kept as the sentinel, box sample supplied by the test.
+
+    TRAP: the import-time engine identity names the real tree, so a `_ctx` over a temp engine root reads
+    as a moved tree and `_serve_line` evicts, ending the pytest process in `os._exit(0)`. A pool size of
+    one comes from a one-CPU sample (`_headroom(..., ncpu=1)`), never from live RAM."""
     monkeypatch.setattr(server.os, "cpu_count", lambda: _GROWN_CPUS)
+    monkeypatch.setattr(_engine_landing, "_import_identity", None, raising=False)
     monkeypatch.setattr(server, "_pool_size_state", {"value": None, "stamp": 0.0, "refreshing": False, "enabled": True})
     sample = {"value": _headroom(32 * 1024)}
     monkeypatch.setattr(pool_sizing, "sample_headroom", lambda *_a, **_k: sample["value"])
@@ -98,8 +104,23 @@ def test_heavy_pool_grows_with_free_ram_and_shrinks_under_memory_pressure(headro
     assert server._dispatch_pool_size() == 2
 
     starved = headroom(_headroom(pool_sizing.RAM_RESERVE_MB // 2))
-    assert starved == 1
-    assert server._dispatch_pool_size() == 1
+    assert starved == 2
+    assert server._dispatch_pool_size() == 2
+
+
+def test_a_busy_box_keeps_the_pool_above_one_and_credits_its_held_ops(headroom, monkeypatch: pytest.MonkeyPatch) -> None:
+    saturated = _headroom(32 * 1024, load=1.0)
+    assert headroom(saturated) == 4
+
+    class _Gate:
+        _heavy_held = 6
+
+    gate = _Gate()
+    monkeypatch.setattr(server, "_live_heavy_gates", [gate])
+    assert server._own_heavy_held() == 6
+    assert headroom(saturated) >= 6
+    monkeypatch.setattr(server, "_live_heavy_gates", [])
+    assert headroom(saturated) == 4
 
 
 def test_busy_cpu_and_disk_queue_shrink_the_pool(headroom) -> None:
@@ -365,7 +386,7 @@ def test_dispatch_event_is_served_within_budget_with_pool_size_one_and_land_run_
     headroom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     release = threading.Event()
-    headroom(_headroom(pool_sizing.RAM_RESERVE_MB // 2))
+    monkeypatch.setattr(server, "DISPATCH_PROCESS_POOL_SIZE", 1)
     ctx, heavy = _ctx(tmp_path, monkeypatch, release, hook_io_blocked=False)
     assert heavy == 1
 

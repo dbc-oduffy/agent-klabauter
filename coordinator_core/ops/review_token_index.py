@@ -63,6 +63,7 @@ _TRACKED: Dict[str, Tuple[Tuple[int, int], frozenset]] = {}
 _LOCK = threading.RLock()
 _BIG_BUILD = 200  # stale modules past which a refresh is a build worth one-at-a-time
 _LOCK_STALE_SECS = 60.0
+_LOCK_WAIT_SECS = 5.0  # invariant: two waits stay under the 30s budget of the op that calls in
 
 
 def _bits(word: bytes) -> Tuple[int, int]:
@@ -233,7 +234,8 @@ def _refresh(root, rels, read, cache_key, build):
 
 class _BuildLock:
     """One build of a persisted index at a time across processes: an `O_EXCL` lock file naming its
-    owner. A lock whose owner died, or that is older than `_LOCK_STALE_SECS`, is taken over."""
+    owner pid. A lock whose owner died, or that is older than `_LOCK_STALE_SECS`, is taken over at once; a
+    live one is waited on for `_LOCK_WAIT_SECS`, after which the caller builds unlocked."""
 
     def __init__(self, cache_key: str) -> None:
         base = _cache_path(cache_key)
@@ -248,21 +250,39 @@ class _BuildLock:
             return False
         except OSError:
             return True  # no usable lock dir: build unlocked rather than wait on nothing
-        os.close(fd)
+        try:
+            os.write(fd, str(os.getpid()).encode("ascii"))
+        except OSError:
+            pass  # an unnamed lock still goes stale by age
+        finally:
+            os.close(fd)
         self.held = True
         return True
 
+    def _stale(self) -> bool:
+        from coordinator_core.group_em.session_registry import pid_alive  # lazy: only a contended build needs it
+
+        try:
+            if time.time() - os.stat(self.path).st_mtime > _LOCK_STALE_SECS:
+                return True
+            owner = self.path.read_bytes().strip()
+        except OSError:
+            return False
+        return owner.isdigit() and not pid_alive(int(owner))
+
     def acquire(self) -> bool:
-        """True when this caller may build; False after waiting out another builder's lock."""
+        """True when this caller may build; False when another builder finished during the wait."""
         if self.path is None or self._try():
             return True
-        deadline = time.monotonic() + _LOCK_STALE_SECS
-        while time.monotonic() < deadline:
+        deadline = time.monotonic() + _LOCK_WAIT_SECS
+        while not self._stale():
+            if time.monotonic() >= deadline:
+                return True
             time.sleep(0.05)
             if not self.path.exists():
                 return False
         try:
-            os.unlink(self.path)  # stale: the owner is gone
+            os.unlink(self.path)
         except OSError:
             pass
         return self._try() or True

@@ -12,7 +12,7 @@ venv build.
 
 `COORDINATOR_PLUGIN_ROOT_TRUSTED=1` bypasses `coordinator_trusted_root_guard`
 (fail-loud on an untrusted root) so an arbitrary tmp_path plugin_root can be
-used without registering it as a real coordinator/DoE/claude-klabauter anchor.
+used without registering it as a real coordinator/DoE/agent-klabauter anchor.
 """
 from __future__ import annotations
 

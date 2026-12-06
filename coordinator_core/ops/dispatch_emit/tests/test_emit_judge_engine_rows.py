@@ -25,7 +25,7 @@ plan_id: "p1"
 _PLAN_ENGINE = _HEAD + """- id: T1
   title: "engine row"
   external_gate:
-    - owner_repo: Project-Claude-Klabauter
+    - owner_repo: Project-Agent-Klabauter
       condition: delivered in the engine
       requires: commit-in-owner-repo
       cleared: true
@@ -106,7 +106,7 @@ def test_plan_without_engine_rows_renders_no_clause(tmp_path: Path, monkeypatch:
 def test_unresolved_engine_renders_the_absent_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(engine_owned_rows, "resolve_engine_root", lambda: ("", "unresolved"))
     script = _script(tmp_path, _PLAN_ENGINE)
-    assert "T1: owner claude-klabauter is not on this machine" in script
+    assert "T1: owner agent-klabauter is not on this machine" in script
 
 
 def test_judge_and_falsifier_schemas_share_the_unbounded_clause_shape() -> None:

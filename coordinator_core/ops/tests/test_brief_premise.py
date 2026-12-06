@@ -44,6 +44,14 @@ def test_hex_ref_uncheckable_and_plain_words_ignored(tmp_path: Path) -> None:
     assert all(r["verdict"] in bp.VERDICTS for r in rows)
 
 
+def test_bare_sha_row_says_how_to_qualify_and_qualified_sha_does_not(tmp_path: Path) -> None:
+    bare = _by(bp.check_brief_claims("see 3749abc in the log", tmp_path), "3749abc")
+    assert bare["verdict"] == "UNCHECKABLE" and "repo@sha" in bare["evidence"]
+    qualified = _by(bp.check_brief_claims("see example-retrieval-repo@3749abc in the log", tmp_path), "3749abc")
+    assert qualified["verdict"] == "UNCHECKABLE" and "named repo" in qualified["evidence"]
+    assert "cite repo@sha" not in qualified["evidence"]
+
+
 def test_no_contradictions_renders_empty(tmp_path: Path) -> None:
     root = _tree(tmp_path)
     rows = bp.check_brief_claims("coordinator_core/ops/real_door.py", root)

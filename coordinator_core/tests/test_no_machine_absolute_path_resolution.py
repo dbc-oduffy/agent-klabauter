@@ -11,7 +11,7 @@ literal bypasses all of it.
 What provoked this gate
 ------------------------
 `coordinator_core/ops/session/tests/test_warm_start_import_cycle.py` passed
-`cwd="C:/claude-klabauter"` to `subprocess.run`. `C:\claude-klabauter` is the
+`cwd="C:/agent-klabauter"` to `subprocess.run`. `C:\agent-klabauter` is the
 Windows box's REAL engine root, so the literal was correct on the machine that
 wrote it and `FileNotFoundError`d on every POSIX box. The tests carrying it are
 marked `spawns_process` + `cadence`, so no routine run ever hit it. Same
@@ -395,12 +395,12 @@ def test_no_machine_absolute_literal_reaches_host_resolution() -> None:
 
 _PLANTED_SUBPROCESS_CWD = '''
 import subprocess
-subprocess.run(["git", "status"], cwd="C:/claude-klabauter")
+subprocess.run(["git", "status"], cwd="C:/agent-klabauter")
 '''
 
 _PLANTED_MODULE_CONSTANT = r'''
 import sys
-ENGINE_ROOT = r"C:\claude-klabauter"
+ENGINE_ROOT = r"C:\agent-klabauter"
 sys.path.insert(0, ENGINE_ROOT)
 '''
 
@@ -413,7 +413,7 @@ if Path(_LIVE_CONTENT_ROOT).is_dir():
 
 _PLANTED_POSIX_HOME = '''
 def load():
-    with open("/Users/example-operator/X/claude-klabauter/state/x.json") as fh:
+    with open("/Users/example-operator/X/agent-klabauter/state/x.json") as fh:
         return fh.read()
 '''
 
@@ -427,7 +427,7 @@ def test_detector_fires_on_a_foreign_path():
 _FIXTURE_CONSTRUCTED_NOT_RESOLVED = '''
 from pathlib import Path
 def test_translation():
-    assert translate(Path("C:/claude-klabauter/docs/plans/p.md")) == "docs/plans/p.md"
+    assert translate(Path("C:/agent-klabauter/docs/plans/p.md")) == "docs/plans/p.md"
 '''
 
 _FIXTURE_EXPECTED_MESSAGE = r'''
@@ -437,17 +437,17 @@ def test_message_shows_resolved_path():
 '''
 
 _PROSE_DOCSTRING = '''
-"""Run: cd C:/claude-klabauter && python -m pytest coordinator_core/tests
+"""Run: cd C:/agent-klabauter && python -m pytest coordinator_core/tests
 
 Historic note: the 2026-07-28 incident rewrote hooks to C:\\Users\\pm\\...
 """
 def f():
-    """Usage: python C:/claude-klabauter/tasks/probe.py"""
+    """Usage: python C:/agent-klabauter/tasks/probe.py"""
 '''
 
 _PROSE_COMMENT = '''
 import subprocess
-# On the Windows box this used to read cwd="C:/claude-klabauter"; it now
+# On the Windows box this used to read cwd="C:/agent-klabauter"; it now
 # derives the root from __file__. See C:/Users/pm for the old scratch tree.
 subprocess.run(["git", "status"], cwd=str(_REPO_ROOT))
 '''

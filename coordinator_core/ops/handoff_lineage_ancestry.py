@@ -4,7 +4,7 @@ coordinator_core.ops.handoff_lineage_ancestry — JSON-RPC "handoff.lineage_ance
 Purpose: Read-only compute primitive that walks a fork handoff's ``origin_handoff``
 provenance edge to compute its ancestry chain — the fork, then its origin handoff,
 then that handoff's origin, transitively, until an edge is absent/sentinel or a
-cycle is detected. Returns the ordered ancestry list. This is claude-klabauter's compute half
+cycle is detected. Returns the ordered ancestry list. This is agent-klabauter's compute half
 of the fork-provenance lineage story (the "handoff.has_live_children family"); the
 durable, transitive, fleet-wide ancestry query ("everything under goal/plan/session
 X") is example-retrieval-repo's surface per
@@ -57,7 +57,7 @@ archival walks. This op passes ``edge_kinds={'origin_handoff'}`` explicitly on
 every call; it does not accept a caller-supplied edge_kinds override, precisely so
 that this walk can never accidentally widen into lineage/coverage edges.
 
-Spec backlink: pln-claude-klabauter-fork-provenance-creatio-01c09f § C4
+Spec backlink: pln-agent-klabauter-fork-provenance-creatio-01c09f § C4
 Sibling: coordinator_core/ops/handoff_children.py (handoff.has_live_children family)
 
 Negative-spec:
@@ -145,7 +145,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                           code-reviewer, Finding 4).
         repo (str):       Accepted and ignored for path resolution — path
                           resolution uses ``repo_root`` (the router-supplied
-                          git common dir), not ``repo``. Negative-spec: claude-klabauter
+                          git common dir), not ``repo``. Negative-spec: agent-klabauter
                           ops resolve paths from the router-supplied repo_root
                           — there is no cross-repo path registry in this op.
 

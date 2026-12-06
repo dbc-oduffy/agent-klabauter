@@ -1,6 +1,6 @@
 """
 coordinator_core.workstream_complete.tests.test_harvest_before_stamp — Item 10
-(IBMDT-C13, docs/plans/2026-09-26-inbox-blitz-claude-klabauter-fixes-doe-thread.md § C13).
+(IBMDT-C13, docs/plans/2026-09-26-inbox-blitz-agent-klabauter-fixes-doe-thread.md § C13).
 
 Purpose: pin that Step 2.4b's deferral-harvest sweep (`d-harvest-deferrals-N`)
 runs BEFORE `d-stamp-plan-implemented` can archive the governing plan, and

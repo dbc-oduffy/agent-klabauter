@@ -7,7 +7,7 @@ pair for completions (deletions under docs/plans), one `git cat-file --batch` fo
 
 Cost trap: never path-limit `git log` over docs/plans (history simplification costs seconds);
 diff-tree with a pathspec prunes the walk. Previews are batched, never one spawn per plan.
-`plan_footprint` (singular) is the C10 contract surface with no claude-klabauter caller; the batched
+`plan_footprint` (singular) is the C10 contract surface with no agent-klabauter caller; the batched
 `plan_footprints` and `paths_to_docs` are used by `ceremony.plan_wiki_map`.
 
 Assumed view columns (contract not yet landed; adjust here only):
@@ -35,7 +35,7 @@ VIEW_PATHS_TO_DOCS = "paths_to_docs"
 VIEW_PLAN_PREVIEW = "plan_preview"
 
 PREVIEW_CAP = 10000
-INDEX_RELPATH = "project" + "-rag/indexes/project" + "_claude_klabauter/doc_files.sqlite"
+INDEX_RELPATH = "project" + "-rag/indexes/project" + "_agent_klabauter/doc_files.sqlite"
 PLANS_DIR = "docs/plans"
 _GIT_TIMEOUT = 30
 _DOC_PREFIXES = ("docs/wiki/", "docs/atlas/")

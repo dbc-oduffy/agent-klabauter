@@ -150,10 +150,18 @@ class _HeldMembership:
     class MembershipError(Exception):
         pass
 
-    def __init__(self, boxes):
-        self._members = [{"box": b, "host": f"{b}.local", "user": "example-operator", "relay_pub": f"ssh-ed25519 {KEY[b]}"}
+    def __init__(self, boxes, box_ids=None):
+        self._members = [{"box": b, "host": f"{b}.local", "user": "example-operator", "relay_pub": f"ssh-ed25519 {KEY[b]}",
+                          **({"box_id": box_ids[b]} if box_ids and b in box_ids else {})}
                          for b in boxes]
         self.reads = 0
+
+    @staticmethod
+    def member_for_box_id(members, box_id):
+        spec = importlib.util.spec_from_file_location("unimatrix_membership_real", BIN / "unimatrix-membership.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.member_for_box_id(members, box_id)
 
     def verified_members(self, home, run=None):
         self.reads += 1
@@ -173,9 +181,9 @@ def _keys_file(tmp_path, pins):
     return path
 
 
-def _with_membership(relay, monkeypatch, tmp_path, boxes, pins=(("stale-pin", KEY["Machine-a"]),)):
+def _with_membership(relay, monkeypatch, tmp_path, boxes, pins=(("stale-pin", KEY["Machine-a"]),), box_ids=None):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
-    held = _HeldMembership(boxes)
+    held = _HeldMembership(boxes, box_ids)
     monkeypatch.setattr(relay, "load_membership", lambda: held)
     monkeypatch.setattr(relay, "effective_authorized_keys", lambda user_file, *a, **k: (_keys_file(tmp_path, pins), False))
     return held
@@ -280,3 +288,58 @@ def test_keypin_pins_under_the_verified_member_name_not_the_claimed_spelling(mon
     stranger = json.dumps({"box_id": "mallory", "key_b64": "a2V5"})
     assert relay.keypin({"box_id": "mallory"}, stranger, peer="stale-pin", receive=receive)["reason"] == "issuer_not_peer"
     assert len(seen) == 1
+
+
+OPAQUE = "box-931c698e"
+
+
+def test_resolve_peer_accepts_the_opaque_id_its_signed_row_binds_to_the_pinned_member(monkeypatch, tmp_path):
+    relay = load()
+    _with_membership(relay, monkeypatch, tmp_path, ["Machine-a", "Gipsy"], box_ids={"Machine-a": OPAQUE})
+    assert relay.resolve_peer("stale-pin", OPAQUE) == "Machine-a"
+    assert relay.resolve_peer("stale-pin", OPAQUE.upper()) == "Machine-a"
+
+
+def test_resolve_peer_refuses_an_unbound_opaque_id_and_one_bound_to_another_member(monkeypatch, tmp_path):
+    relay = load()
+    _with_membership(relay, monkeypatch, tmp_path, ["Machine-a", "Gipsy"], box_ids={"Gipsy": OPAQUE})
+    assert relay.resolve_peer("stale-pin", OPAQUE) is None
+    assert relay.resolve_peer("stale-pin", "box-deadbeef") is None
+    _with_membership(relay, monkeypatch, tmp_path, ["Machine-a"], pins=())
+    assert relay.resolve_peer("stale-pin", OPAQUE) is None
+
+
+def test_grant_revoke_and_keypin_accept_the_opaque_issuer_id(monkeypatch, tmp_path):
+    relay, seen = load(), []
+    _with_membership(relay, monkeypatch, tmp_path, ["Machine-a", "Gipsy"], box_ids={"Machine-a": OPAQUE})
+    ok = lambda *a: seen.append(a) or {"ok": True}
+    args = relay.parse_mode(CMD)[1]
+    assert relay.grant(args, json.dumps(envelope(issuer_box_id=OPAQUE)), receive=ok, peer="stale-pin") == {"ok": True}
+    assert relay.revoke({"grantee": "box-b:sess1"}, json.dumps(revoke_env(issuer_box_id=OPAQUE)),
+                        receive=ok, peer="stale-pin") == {"ok": True}
+    line = json.dumps({"box_id": OPAQUE, "key_b64": "a2V5"})
+    assert relay.keypin({"box_id": OPAQUE}, line, peer="stale-pin", receive=ok)["ok"] is True
+    assert relay.keypin({"box_id": "Machine-a"}, line, peer="stale-pin", receive=ok)["ok"] is True
+    assert relay.keypin({"box_id": "gipsy"}, line, peer="stale-pin", receive=ok)["reason"] == "argv_mismatch:box_id"
+    assert relay.keypin({"box_id": "box-deadbeef"}, line, peer="stale-pin", receive=ok)["reason"] == "argv_mismatch:box_id"
+    assert seen[-1] == ("Machine-a", "a2V5", "Machine-a") and len(seen) == 4
+
+
+def test_the_machine_a_pin_refuses_an_opaque_id_bound_to_gipsy_for_grant_revoke_and_keypin(monkeypatch, tmp_path):
+    relay = load()
+    _with_membership(relay, monkeypatch, tmp_path, ["Machine-a", "Gipsy"], box_ids={"Gipsy": OPAQUE})
+    boom = lambda *a: pytest.fail("engine reached")
+    args = relay.parse_mode(CMD)[1]
+    assert relay.grant(args, json.dumps(envelope(issuer_box_id=OPAQUE)), receive=boom, peer="stale-pin")["reason"] == "issuer_not_peer"
+    assert relay.revoke({"grantee": "box-b:sess1"}, json.dumps(revoke_env(issuer_box_id=OPAQUE)),
+                        receive=boom, peer="stale-pin")["reason"] == "issuer_not_peer"
+    line = json.dumps({"box_id": OPAQUE, "key_b64": "a2V5"})
+    assert relay.keypin({"box_id": OPAQUE}, line, peer="stale-pin", receive=boom)["reason"] == "issuer_not_peer"
+
+
+def test_a_renamed_member_keeps_its_opaque_id_under_a_pin_made_before_a_rename(monkeypatch, tmp_path):
+    relay = load()
+    _with_membership(relay, monkeypatch, tmp_path, ["Gipsy"], pins=(("old-name", KEY["Gipsy"]),), box_ids={"Gipsy": OPAQUE})
+    assert relay.resolve_peer("old-name", OPAQUE) == "Gipsy"
+    _with_membership(relay, monkeypatch, tmp_path, ["Gipsy"], pins=(("old-name", KEY["Machine-a"]),), box_ids={"Gipsy": OPAQUE})
+    assert relay.resolve_peer("old-name", OPAQUE) is None

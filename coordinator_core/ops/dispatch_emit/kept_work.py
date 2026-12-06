@@ -302,10 +302,244 @@ def kept_post_checkpoint(root: Path, record_dir: Path) -> tuple[dict, list]:
     return holding, sorted(drifted)
 
 
-def shared_drift(root: Path, drifted: Iterable[str], run_id: str, kin: Iterable[str] = ()) -> dict[str, str]:
-    """``{rel: owner_run}`` for each drifted recorded path another live run claims (a halted run holds nothing),
-    so its moved bytes are that run's edit, not this run's. ``run_id`` and ``kin`` (the resumed kept run)
-    never count as the other run. A path no other run claims is this run's own. Spawn-free."""
+class WideningEvidenceError(ValueError):
+    """The widening ledger exists but cannot establish checkpoint ownership."""
+
+
+def _checkpoint_widens(record_dir: Path) -> set[str]:
+    from coordinator_core.ops.dispatch_emit import in_run_widen
+
+    ledger = record_dir / in_run_widen.WIDEN_RECORD_NAME
+    try:
+        lines = ledger.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return set()
+    except (OSError, UnicodeError) as exc:
+        raise WideningEvidenceError(str(ledger)) from exc
+
+    rows: dict[str, set[str]] = {}
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError as exc:
+            raise WideningEvidenceError(str(ledger)) from exc
+        if isinstance(entry, dict):
+            row = entry.get("row")
+            path = _norm(entry.get("path"))
+            unwiden = entry.get("unwiden")
+            if isinstance(unwiden, str) and unwiden.strip() and "row" not in entry and "path" not in entry:
+                rows.pop(unwiden, None)
+                continue
+            if isinstance(row, str) and row.strip() and path and "unwiden" not in entry:
+                rows.setdefault(row, set()).add(path)
+                continue
+        raise WideningEvidenceError(str(ledger))
+    return set().union(*rows.values())
+
+
+def manifest_paths(record_dirs: Iterable[Path]) -> Optional[set[str]]:
+    """Return complete checkpoint write scope (row writes, write baseline, accepted widening), or None
+    for an unknown manifest. ``review_declared_paths`` is validated and never counted: review inventory
+    grants no write ownership. Raise on damaged widens."""
+    out: set[str] = set()
+    for rdir in record_dirs:
+        widened = _checkpoint_widens(Path(rdir))
+        try:
+            doc = json.loads((Path(rdir) / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(doc, dict):
+            return None
+        rows = doc.get("rows", [])
+        declared = doc.get("review_declared_paths", [])
+        base = doc.get("write_baseline", {})
+        if not isinstance(rows, list) or not isinstance(declared, list) or not isinstance(base, Mapping):
+            return None
+        if any(
+            not isinstance(row, Mapping) or not isinstance(row.get("id"), str) or not row["id"]
+            or not isinstance(row.get("writes"), list)
+            for row in rows
+        ):
+            return None
+        if any(value is not None and (not isinstance(value, str) or not _SHA40.fullmatch(value))
+               for value in base.values()):
+            return None
+        if any(not _norm(path) for path in declared):
+            return None
+        from coordinator_core.ops.dispatch_emit import in_run_widen
+
+        live = in_run_widen.live_manifest_rows(rdir, rows)
+        raw = [path for row in live for path in row["writes"]]
+        if len(live) != len(rows):
+            kept = {_norm(p) for p in (*raw, *widened)}
+            dead = {_norm(p) for row in rows if row not in live for p in row["writes"]}
+            raw.extend(p for p in base if _norm(p) in kept or _norm(p) not in dead)
+        else:
+            raw.extend(base)
+        raw.extend(widened)
+        if not raw:
+            return None
+        for path in raw:
+            normalized = _norm(path)
+            if not normalized:
+                return None
+            out.add(normalized)
+    return out or None
+
+
+_REPIN_AUDIT = re.compile(
+    r"Stage refused changed kept paths\. Owned plan ([0-9a-f]{10,40}) to ([0-9a-f]{10,40}) "
+    r"differs solely by audited R5 register_claims\.pins repin\.(?:\s|$)"
+)
+_REGISTER_PIN = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _repin_halt_context(root: Path, plan: str, record_dir: Path) -> Optional[tuple[str, float]]:
+    """Return ``(sizing, halted_at)`` when the run's halt marker recorded the plan.repin_register remedy
+    for ``plan`` with a clear premise, else None."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_record, halted_run
+    from coordinator_core.ops.plan_repin_register import _premise_clear
+
+    marker = halted_run.read_strict(record_dir) or {}
+    action = marker.get("next_action")
+    if marker.get("status") != "halted" or marker.get("halted") != "refusal" or not isinstance(action, dict):
+        return None
+    resume, remedy = action.get("resume"), action.get("input")
+    if not isinstance(resume, dict) or not isinstance(remedy, dict):
+        return None
+    if resume.get("run_id") != record_dir.name or resume.get("halted") != "refusal":
+        return None
+    stage = resume.get("stage")
+    if not isinstance(stage, dict) or not isinstance(stage.get("post_checkpoint"), list):
+        return None
+    if plan not in stage["post_checkpoint"]:
+        return None
+    params = remedy.get("params")
+    if remedy.get("kind") != "repin" or remedy.get("op") != "plan.repin_register" or not isinstance(params, dict):
+        return None
+    if _norm(params.get("plan")) != plan or _premise_clear(params.get("premise_check"), root) is not None:
+        return None
+    sizing = _norm(resume.get("sizing"))
+    if not sizing or (marker.get("sizing_rel") and _norm(marker["sizing_rel"]) != sizing):
+        return None
+    if "halt_id" not in marker:
+        from datetime import datetime
+
+        from coordinator_core.ops.dispatch_emit.ask_contract import RUN_STAGE_FILE
+
+        stage_record = halt_resume_record.bounded_json_object(record_dir / RUN_STAGE_FILE) or {}
+        at = stage_record.get("last_activity_at")
+        if stage_record.get("stage") != "halted" or not isinstance(at, str):
+            return None
+        try:
+            halted_at = datetime.fromisoformat(at)
+        except ValueError:
+            return None
+        return (sizing, halted_at.timestamp()) if halted_at.tzinfo is not None else None
+    halt_id = marker.get("halt_id")
+    if not isinstance(halt_id, str) or not halt_id:
+        return None
+    try:
+        from coordinator_core.ops.dispatch_emit.halt_resume_record import ledger_key, read_halt_ledger
+    except ImportError:
+        return None
+    key = ledger_key(marker.get("deliverable_id"), marker.get("sizing_rel"), record_dir.name)
+    events = [
+        entry for entry in read_halt_ledger(root, key)
+        if entry.get("halt_id") == halt_id and entry.get("run_id") == record_dir.name
+    ]
+    if len(events) != 1 or type(events[0].get("at")) not in (int, float):
+        return None
+    return sizing, events[0]["at"]
+
+
+def _repin_audit_matches(record_dir: Path, recorded: str, current: str, halt_at: float) -> bool:
+    """True when exactly one post-halt note names ``recorded`` and ``current`` as the repin's two blobs."""
+    from datetime import datetime
+
+    from coordinator_core.ops.dispatch_emit import run_notes
+
+    candidates = []
+    for entry in run_notes.live(run_notes.entries(record_dir / "notes.jsonl", record_dir.name)):
+        match = _REPIN_AUDIT.match(entry["note"])
+        if match is None or not recorded.startswith(match[1]):
+            continue
+        try:
+            at = datetime.fromisoformat(entry["at"])
+        except ValueError:
+            continue
+        if at.tzinfo is not None and at.timestamp() >= halt_at:
+            candidates.append(match[2])
+    return len(candidates) == 1 and current.startswith(candidates[0])
+
+
+def audited_register_repin(root: Path, plan: str, record_dir: Path, recorded: str) -> bool:
+    """Prove that the current owned plan is the audited R5-only replay of its checkpoint blob."""
+    import yaml
+
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops import requirement_register as rr
+    from coordinator_core.ops._path_guard import contained_path
+    from coordinator_core.ops.plan_repin_register import _frontmatter
+    from coordinator_core.session import record_homes
+
+    if not _SHA40.fullmatch(recorded):
+        return False
+    plan_path = contained_path(root / plan, [root / "docs" / "plans"])
+    if plan_path is None:
+        return False
+    try:
+        context = _repin_halt_context(root, plan, record_dir)
+        if context is None:
+            return False
+        sizing_rel, halt_at = context
+        current = plan_path.read_bytes()
+        if not _repin_audit_matches(record_dir, recorded, blob_sha(current), halt_at):
+            return False
+        obj = read_object(resolve_git_common_dir(root), recorded)
+        if obj is None or obj[0] != "blob":
+            return False
+        original = obj[1].decode("utf-8")
+        old_text = original.replace("\r\n", "\n").replace("\r", "\n")
+        old_fm = _frontmatter(old_text) or ""
+        if _norm(rr.plan_claims(old_fm)[0]) != sizing_rel:
+            return False
+        sizing = contained_path(root / sizing_rel, [Path(record_homes.home_dir(str(root), "sizings"))])
+        register = rr.read_register(sizing.read_text(encoding="utf-8")) if sizing is not None else None
+        if register is None or rr.duplicate_row_ids(register.rows):
+            return False
+        expected, changed = rr.repin_plan_text(old_text, register)
+        old_pins = rr.plan_pins(old_fm)
+        new_pins = rr.plan_pins(_frontmatter(expected) or "")
+        if (
+            len(changed) != 1
+            or changed[0]["id"] != "R5"
+            or not _REGISTER_PIN.fullmatch(old_pins.get("R5", ""))
+            or new_pins != {**old_pins, "R5": changed[0]["current"]}
+        ):
+            return False
+        if "\r\n" in original:
+            expected = expected.replace("\n", "\r\n")
+        return expected.encode("utf-8") == current
+    except (OSError, ValueError, yaml.YAMLError):
+        return False
+
+
+def shared_drift(
+    root: Path,
+    drifted: Iterable[str],
+    run_id: str,
+    kin: Iterable[str] = (),
+    *,
+    checkpoint_writes: Optional[set[str]] = None,
+) -> dict[str, str]:
+    """Return ``{rel: owner_run}``: the live owner of each drifted path or, outside known
+    ``checkpoint_writes``, its sole halted peer.
+
+    Exclude ``run_id`` and resumed runs in ``kin``. A kept peer record supplies attribution
+    without granting that peer live ownership. Spawn-free.
+    """
     from coordinator_core.ops.dispatch_emit import co_tenant_owner
 
     own = {run_id, *kin}
@@ -316,6 +550,14 @@ def shared_drift(root: Path, drifted: Iterable[str], run_id: str, kin: Iterable[
             continue
         try:
             owner = co_tenant_owner.owner_of(root, key, exclude_run_id=run_id).get("run_id")
+            if owner in own or not owner:
+                if checkpoint_writes is not None and key in checkpoint_writes:
+                    continue
+                peers = [
+                    rid for rid in co_tenant_owner.peer_hunk_runs(root, key, exclude_run_id=run_id)
+                    if rid not in own
+                ]
+                owner = peers[0] if len(peers) == 1 else None
         except (OSError, ValueError):
             continue
         if owner and owner not in own:

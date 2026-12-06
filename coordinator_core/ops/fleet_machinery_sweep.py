@@ -28,7 +28,7 @@ sweep, on any leg failing):
        `state/subagent-share/` last (C7's ordering and primitive -- a live
        writer's directory gets the smallest exposure window).
     5. Append the repo's before/after counts to
-       `state/audits/2026-09-02-fleet-machinery-sweep.md` (in CLAUDE-KLABAUTER's own
+       `state/audits/2026-09-02-fleet-machinery-sweep.md` (in AGENT-KLABAUTER's own
        tree -- the sweep's own audit trail lives where the sweep ran from,
        not scattered one copy per repo).
 
@@ -52,7 +52,7 @@ repo -- git already returns every tracked-or-not-ignored path in one call,
 and this op filters that single list rather than walking the tree a second
 time. No per-file, per-bucket, or per-path subprocess loop anywhere in this
 module -- nine repos, ~55,000 files, and the repo's own 500ms brightline
-(`docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md`)
+(`docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md`)
 governs every process this op spawns.
 
 RENAME PRIMITIVE. This module writes no retry loop of its own. It imports
@@ -109,7 +109,7 @@ from coordinator_core.git.run import run_git
 
 _LOG_PREFIX = "fleet-machinery-sweep"
 
-_PUBLISH_REPO_NAMES = frozenset({"claude-klabauter"})
+_PUBLISH_REPO_NAMES = frozenset({"agent-klabauter"})
 
 _STANZA1_BUCKETS: Tuple[str, ...] = (
     "state/subagent-share/",
@@ -127,11 +127,11 @@ _ALL_BUCKETS: Tuple[str, ...] = _STANZA2_BUCKETS + _STANZA1_BUCKETS
 _AUDIT_PATH = "state/audits/2026-09-02-fleet-machinery-sweep.md"
 
 # Generator-provenance declaration (coordinator_core/ops/generator_census reader).
-# The ONE write this module makes into claude-klabauter's own tracked tree is
+# The ONE write this module makes into agent-klabauter's own tracked tree is
 # `append_audit`'s (leg 5) -- every other write lands in a SIBLING repo
 # (`_write_ignore_block`'s .gitignore, C4's two audit records written there)
 # or at an operator-named `--dry-run --out` path, and none of those is a
-# claude-klabauter artifact. `sources` names this module: the selector, the sweep, and
+# agent-klabauter artifact. `sources` names this module: the selector, the sweep, and
 # the audit renderer all live here. The artifact path is spelled as a
 # LITERAL, not as `_AUDIT_PATH` above: the reader parses source with `ast`
 # and never imports, so a Name reference reads as "not a literal list" and
@@ -148,7 +148,7 @@ GENERATES = [
 ]
 
 _IGNORE_BLOCK = """
-# 2026-09-02 fleet-machinery-sweep (C14) -- fanned out from claude-klabauter's own C6.
+# 2026-09-02 fleet-machinery-sweep (C14) -- fanned out from agent-klabauter's own C6.
 # Sibling sessions keep writing the OLD state/ machinery paths until the new
 # engine is published and picked up, so BOTH the old paths and
 # .coordinator-local/ are ignored together -- landing only one stanza would
@@ -188,11 +188,11 @@ def _load_rename_with_retry():
     a non-package script, so this loads it by file path via
     `importlib.util` rather than `import coordinator.bin.publish`. Never
     rediscovers the retry shape (see module docstring's negative-spec)."""
-    claude_klabauter_root = _resolve_root(None)
-    publish_path = os.path.join(claude_klabauter_root, "coordinator", "bin", "publish.py")
+    agent_klabauter_root = _resolve_root(None)
+    publish_path = os.path.join(agent_klabauter_root, "coordinator", "bin", "publish.py")
     if not os.path.isfile(publish_path):
         raise RuntimeError(
-            f"{_LOG_PREFIX}: cannot find coordinator/bin/publish.py under {claude_klabauter_root} "
+            f"{_LOG_PREFIX}: cannot find coordinator/bin/publish.py under {agent_klabauter_root} "
             "to import _rename_with_retry -- refusing to write a second retry primitive."
         )
     spec = importlib.util.spec_from_file_location(
@@ -446,11 +446,11 @@ def _render_audit_entry(result: Dict[str, object]) -> str:
     return "\n".join(lines)
 
 
-def append_audit(claude_klabauter_root: str, result: Dict[str, object]) -> str:
+def append_audit(agent_klabauter_root: str, result: Dict[str, object]) -> str:
     """Appends one repo's before/after counts to the sweep's audit record
-    (leg 5), which lives in CLAUDE-KLABAUTER's own tree regardless of which repo was
+    (leg 5), which lives in AGENT-KLABAUTER's own tree regardless of which repo was
     swept."""
-    audit_path = os.path.join(claude_klabauter_root, _AUDIT_PATH.replace("/", os.sep))
+    audit_path = os.path.join(agent_klabauter_root, _AUDIT_PATH.replace("/", os.sep))
     os.makedirs(os.path.dirname(audit_path), exist_ok=True)
     header = (
         "# Fleet machinery sweep (C14)\n\n"
@@ -476,7 +476,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--out", default=None, help="Write --dry-run output to this file instead of stdout.")
     args = parser.parse_args(argv)
 
-    claude_klabauter_root = _resolve_root(None)
+    agent_klabauter_root = _resolve_root(None)
 
     if args.mutate:
         if not args.repo:
@@ -486,14 +486,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"{_LOG_PREFIX}: {args.repo} is a publish repo, excluded by PM ruling.", file=sys.stderr)
             return 2
         result = sweep_repo(args.repo, mutate=True)
-        audit_path = append_audit(claude_klabauter_root, result)
+        audit_path = append_audit(agent_klabauter_root, result)
         print(f"{_LOG_PREFIX}: wrote {audit_path}")
         if result["error"]:
             print(f"{_LOG_PREFIX}: {args.repo} ABORTED: {result['error']}", file=sys.stderr)
             return 1
         return 0
 
-    repos = [args.repo] if args.repo else discover_sibling_repos(claude_klabauter_root)
+    repos = [args.repo] if args.repo else discover_sibling_repos(agent_klabauter_root)
     out_lines: List[str] = []
     for repo in repos:
         selected = dry_run_select(repo)

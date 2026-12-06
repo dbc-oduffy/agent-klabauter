@@ -10,7 +10,7 @@ additionally requires the fallback be OBSERVABLE, since C14's exit condition is
 "N days of zero fallback reads" cited as evidence rather than asserted.
 
 NEGATIVE SPEC. These tests must not be read as blessing the old name as API.
-`CLAUDE_KLABAUTER_ROOT` is only ever READ here and is never the spelling anything is told
+`AGENT_KLABAUTER_ROOT` is only ever READ here and is never the spelling anything is told
 to write; the window closes in C14. A test added here that asserts the old name
 is *exported* by anything other than the dual-read write helper would invert
 that and is the thing to refuse.
@@ -25,7 +25,7 @@ import pytest
 import coordinator_core.engine_root as engine_root
 
 _NEW = "COORDINATOR_ENGINE_ROOT"
-_OLD = "CLAUDE_KLABAUTER_ROOT"
+_OLD = "AGENT_KLABAUTER_ROOT"
 
 
 @pytest.fixture(autouse=True)
@@ -53,7 +53,7 @@ def test_reads_the_new_name_when_only_it_is_set(monkeypatch):
 
 def test_old_name_no_longer_answers_and_says_so(monkeypatch, capsys):
     """C14 CLOSED THE WINDOW. Until C14 this asserted the opposite — that a
-    parent running from a pre-rename mirror exporting only `CLAUDE_KLABAUTER_ROOT` still
+    parent running from a pre-rename mirror exporting only `AGENT_KLABAUTER_ROOT` still
     resolved. It no longer does, and the inversion is the deliverable.
 
     The old name is still READ, for one purpose: to name itself as retired.
@@ -70,7 +70,7 @@ def test_old_name_no_longer_answers_and_says_so(monkeypatch, capsys):
 
 def test_new_name_wins_when_both_are_set(monkeypatch):
     """PRECEDENCE IS LOAD-BEARING, not a tie-break preference: a stale
-    `CLAUDE_KLABAUTER_ROOT` inherited from an ancestor process must never override a
+    `AGENT_KLABAUTER_ROOT` inherited from an ancestor process must never override a
     fresh `COORDINATOR_ENGINE_ROOT` set by the immediate parent."""
     monkeypatch.setenv(_NEW, "/engines/fresh")
     monkeypatch.setenv(_OLD, "/engines/stale")
@@ -235,13 +235,13 @@ def test_cc_invoke_precedence_is_pinned_to_the_accessor():
         "cc_invoke still falls back to the retired name; C14 removed that rung"
     )
     # And the child-env write must export the new name only.
-    assert "_ENGINE_ROOT_OLD_VAR: claude_klabauter_root" not in src, (
+    assert "_ENGINE_ROOT_OLD_VAR: agent_klabauter_root" not in src, (
         "cc_invoke still exports the retired name into child environments"
     )
 
 
 def test_locator_axis_never_answers_from_the_retired_name(monkeypatch):
-    """The LOCATOR accessor must not resolve a checkout from `CLAUDE_KLABAUTER_ROOT`.
+    """The LOCATOR accessor must not resolve a checkout from `AGENT_KLABAUTER_ROOT`.
 
     THE GAP THIS CLOSES, and why it survived C14's first two passes. C14 was
     reported complete, a tripwire then caught two further dual-read rungs in

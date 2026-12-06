@@ -185,6 +185,13 @@ def test_render_ask_names_every_required_part():
     assert "hurry" not in roll_call.render_ask("rc-1")
 
 
+def test_render_ask_loop_line_is_fixed_interval_and_conditional():
+    line = next(
+        ln for ln in roll_call.render_ask("rc-1").splitlines() if ln.startswith("3. ")
+    )
+    assert "/loop 2h <goal>" in line
+
+
 def test_record_path_under_home_and_unsafe_id(tmp_path):
     assert roll_call.record_path("rc-1", tmp_path) == tmp_path / "roll-call" / "rc-1.json"
     for bad in ("../x", "a/b", "", "a b"):
@@ -256,7 +263,7 @@ def test_identical_reply_is_a_noop(tmp_path):
     assert first["result"] == "stored" and second["result"] == "unchanged"
     replies = roll_call.load_record("rc-1", tmp_path)["replies"]
     assert list(replies) == ["aaaa-1"]
-    assert replies["aaaa-1"]["received_at"] == 1010.0
+    assert replies["aaaa-1"]["checkin"]["received_at"] == 1010.0
 
 
 def test_reply_stamps_origin_box_and_forwarded_by_only_when_given(tmp_path):
@@ -264,9 +271,10 @@ def test_reply_stamps_origin_box_and_forwarded_by_only_when_given(tmp_path):
     _upsert("rc-1", "boxB:bbbb-2", _REPLY, home=tmp_path, origin_box="boxA", forwarded_by="boxB")
     _upsert("rc-1", "aaaa-1", _REPLY, home=tmp_path)
     replies = roll_call.load_record("rc-1", tmp_path)["replies"]
-    assert replies["boxB:bbbb-2"]["origin_box"] == "boxA"
-    assert replies["boxB:bbbb-2"]["forwarded_by"] == "boxB"
-    assert "origin_box" not in replies["aaaa-1"] and "forwarded_by" not in replies["aaaa-1"]
+    assert replies["boxB:bbbb-2"]["checkin"]["origin_box"] == "boxA"
+    assert replies["boxB:bbbb-2"]["checkin"]["forwarded_by"] == "boxB"
+    assert "origin_box" not in replies["aaaa-1"]["checkin"]
+    assert "forwarded_by" not in replies["aaaa-1"]["checkin"]
 
 
 def test_changed_reply_replaces(tmp_path):
@@ -276,7 +284,7 @@ def test_changed_reply_replaces(tmp_path):
         "rc-1", "aaaa-1", [_goal(measured_now="250ms")], now=1020.0, home=tmp_path
     )
     assert out["result"] == "stored"
-    got = roll_call.load_record("rc-1", tmp_path)["replies"]["aaaa-1"]
+    got = roll_call.load_record("rc-1", tmp_path)["replies"]["aaaa-1"]["checkin"]
     assert got["goals"][0]["measured_now"] == "250ms" and got["received_at"] == 1020.0
 
 
@@ -286,7 +294,8 @@ def test_late_reply_is_flagged_and_on_time_is_not(tmp_path):
     late = _upsert("rc-1", "boxB:bbbb-2", _REPLY, now=1000.0 + 3601, home=tmp_path)
     assert on_time["late"] is False and late["late"] is True
     replies = roll_call.load_record("rc-1", tmp_path)["replies"]
-    assert replies["aaaa-1"]["late"] is False and replies["boxB:bbbb-2"]["late"] is True
+    assert replies["aaaa-1"]["checkin"]["late"] is False
+    assert replies["boxB:bbbb-2"]["checkin"]["late"] is True
 
 
 def test_unknown_roll_call_is_refused_not_created(tmp_path):
@@ -339,8 +348,38 @@ def test_record_deliveries_merges_and_survives_replies(tmp_path):
         "rc-1", {"boxB:bbbb-2": {"ok": False, "reason": "unknown_box"}}, now=1011.0, home=tmp_path
     )
     st = roll_call.status("rc-1", tmp_path)
-    assert st["deliveries"]["boxB:bbbb-2"] == {"ok": False, "reason": "unknown_box", "at": 1011.0}
+    assert st["deliveries"]["boxB:bbbb-2"] == {"ok": False, "reason": "unknown_box", "state": "failed", "at": 1011.0}
     assert st["replied"] == ["aaaa-1"]
+
+
+def test_record_deliveries_persists_explicit_state_and_defaults_it(tmp_path):
+    _open(tmp_path)
+    roll_call.record_deliveries(
+        "rc-1",
+        {"aaaa-1": {"ok": True}, "boxB:bbbb-2": {"ok": True, "state": "queued"}},
+        now=1011.0,
+        home=tmp_path,
+    )
+    deliveries = roll_call.status("rc-1", tmp_path)["deliveries"]
+    assert deliveries["aaaa-1"]["state"] == "confirmed"
+    assert deliveries["boxB:bbbb-2"]["state"] == "queued"
+
+
+def test_status_undelivered_lists_unconfirmed_addressees_without_a_reply(tmp_path):
+    _open(tmp_path)
+    st = roll_call.status("rc-1", tmp_path)
+    assert {u["key"]: u["state"] for u in st["undelivered"]} == {"aaaa-1": "unsent", "boxB:bbbb-2": "unsent"}
+    roll_call.record_deliveries(
+        "rc-1",
+        {"aaaa-1": {"ok": True}, "boxB:bbbb-2": {"ok": False, "reason": "no_route"}},
+        now=1011.0,
+        home=tmp_path,
+    )
+    assert roll_call.status("rc-1", tmp_path)["undelivered"] == [
+        {"key": "boxB:bbbb-2", "name": "beta", "state": "failed", "reason": "no_route"}
+    ]
+    _upsert("rc-1", "boxB:bbbb-2", _REPLY, now=1012.0, home=tmp_path)
+    assert roll_call.status("rc-1", tmp_path)["undelivered"] == []
 
 
 def _refusals(goals):
@@ -500,3 +539,131 @@ def test_status_never_writes(tmp_path):
     before = path.read_bytes()
     roll_call.status("rc-1", tmp_path)
     assert path.read_bytes() == before
+
+
+def _report(**over):
+    report = {
+        "goal": "ship roll call", "slice_evidence": "C0 green", "remaining_distance": "3 rows",
+        "next_action": "start C1", "blocker_owner": "none", "pause_changed": "nothing",
+    }
+    report.update(over)
+    return report
+
+
+def test_open_sets_per_phase_deadlines_and_scout_default_is_double(tmp_path):
+    rec = _open(tmp_path, deadline_minutes=5)
+    assert rec["deadline"] == rec["deadlines"]["checkin"] == 1000.0 + 300
+    assert rec["deadlines"]["scout"] == 1000.0 + 600
+    other = roll_call.open_roll_call(
+        "rc-2", {"local": []}, "ask", 5, now=1000.0, home=tmp_path, scout_deadline_minutes=7
+    )
+    assert other["deadlines"]["scout"] == 1000.0 + 420
+
+
+def test_checkin_then_scout_from_one_key_are_both_stored(tmp_path):
+    _open(tmp_path)
+    assert _upsert("rc-1", "aaaa-1", _REPLY, now=1010.0, home=tmp_path)["result"] == "stored"
+    out = roll_call.upsert_reply(
+        "rc-1", "aaaa-1", None, now=1020.0, home=tmp_path, phase="scout", report=_report()
+    )
+    assert out["result"] == "stored"
+    slots = roll_call.load_record("rc-1", tmp_path)["replies"]["aaaa-1"]
+    assert slots["checkin"]["goals"][0]["goal_id"] == "g1" and slots["checkin"]["received_at"] == 1010.0
+    assert slots["scout"]["report"] == _report() and slots["scout"]["received_at"] == 1020.0
+
+
+def test_repeat_of_either_phase_is_unchanged_and_default_phase_is_checkin(tmp_path):
+    _open(tmp_path)
+    _upsert("rc-1", "aaaa-1", _REPLY, now=1010.0, home=tmp_path)
+    scout = dict(phase="scout", report=_report(), home=tmp_path)
+    roll_call.upsert_reply("rc-1", "aaaa-1", None, now=1020.0, **scout)
+    assert _upsert("rc-1", "aaaa-1", _REPLY, now=1030.0, home=tmp_path)["result"] == "unchanged"
+    assert roll_call.upsert_reply("rc-1", "aaaa-1", None, now=1040.0, **scout)["result"] == "unchanged"
+    changed = dict(scout, report=_report(next_action="start C2"))
+    assert roll_call.upsert_reply("rc-1", "aaaa-1", None, now=1050.0, **changed)["result"] == "stored"
+
+
+def test_report_only_scout_reply_is_not_refused_as_missing(tmp_path):
+    _open(tmp_path)
+    out = roll_call.upsert_reply(
+        "rc-1", "aaaa-1", None, home=tmp_path, phase="scout", report=_report()
+    )
+    assert out["ok"] is True
+    with pytest.raises(roll_call.RollCallReplyRefused) as err:
+        roll_call.upsert_reply("rc-1", "aaaa-1", None, home=tmp_path, phase="scout")
+    assert err.value.refusals == [{"goal_id": None, "field": "reply", "reason": "missing"}]
+
+
+def test_report_is_all_or_refused_and_stores_nothing(tmp_path):
+    _open(tmp_path)
+    bad = _report(next_action="TBD", pause_changed=" ")
+    del bad["goal"]
+    with pytest.raises(roll_call.RollCallReplyRefused) as err:
+        roll_call.upsert_reply("rc-1", "aaaa-1", None, home=tmp_path, phase="scout", report=bad)
+    assert {(r["field"], r["reason"]) for r in err.value.refusals} == {
+        ("report.goal", "missing"), ("report.next_action", "tbd"), ("report.pause_changed", "missing"),
+    }
+    with pytest.raises(roll_call.RollCallReplyRefused):
+        roll_call.upsert_reply("rc-1", "aaaa-1", None, home=tmp_path, phase="scout", report="text")
+    assert roll_call.load_record("rc-1", tmp_path)["replies"] == {}
+
+
+def test_unknown_phase_is_a_value_error(tmp_path):
+    _open(tmp_path)
+    with pytest.raises(ValueError):
+        _upsert("rc-1", "aaaa-1", _REPLY, home=tmp_path, phase="later")
+
+
+def test_late_is_judged_against_that_phases_deadline(tmp_path):
+    _open(tmp_path, deadline_minutes=1)
+    at = 1000.0 + 90
+    assert _upsert("rc-1", "aaaa-1", _REPLY, now=at, home=tmp_path)["late"] is True
+    scout = roll_call.upsert_reply(
+        "rc-1", "aaaa-1", None, now=at, home=tmp_path, phase="scout", report=_report()
+    )
+    assert scout["late"] is False
+    late_scout = roll_call.upsert_reply(
+        "rc-1", "boxB:bbbb-2", None, now=1000.0 + 121, home=tmp_path, phase="scout", report=_report()
+    )
+    assert late_scout["late"] is True
+
+
+def test_status_phases_list_replied_missing_and_late_per_phase(tmp_path):
+    _open(tmp_path, deadline_minutes=1)
+    _upsert("rc-1", "aaaa-1", _REPLY, now=1090.0, home=tmp_path)
+    roll_call.upsert_reply(
+        "rc-1", "boxB:bbbb-2", None, now=1121.0, home=tmp_path, phase="scout", report=_report()
+    )
+    phases = roll_call.status("rc-1", tmp_path)["phases"]
+    assert set(phases) == {"checkin", "scout"}
+    assert phases["checkin"]["replied"] == ["aaaa-1"] and phases["checkin"]["late"] == ["aaaa-1"]
+    assert phases["checkin"]["missing"] == [{"key": "boxB:bbbb-2", "name": "beta"}]
+    assert phases["scout"]["replied"] == ["boxB:bbbb-2"] and phases["scout"]["late"] == ["boxB:bbbb-2"]
+    assert phases["scout"]["missing"] == [{"key": "aaaa-1", "name": "alpha"}]
+    assert phases["scout"]["deadline"] == 1000.0 + 120
+
+
+def test_v1_record_reads_as_checkin(tmp_path):
+    from coordinator_core.group_em import atomic_record
+
+    _open(tmp_path)
+    path = roll_call.record_path("rc-1", tmp_path)
+    record = roll_call.load_record("rc-1", tmp_path)
+    del record["deadlines"]
+    record["replies"] = {"aaaa-1": {"goals": [], "jobs": [], "received_at": 1010.0, "late": False}}
+    atomic_record.write_json_atomic(path, record)
+    out = roll_call.status("rc-1", tmp_path)
+    assert out["replied"] == ["aaaa-1"]
+    assert out["phases"]["checkin"]["replied"] == ["aaaa-1"]
+    assert out["phases"]["scout"]["replied"] == []
+    roll_call.upsert_reply(
+        "rc-1", "aaaa-1", None, now=1020.0, home=tmp_path, phase="scout", report=_report()
+    )
+    slots = roll_call.load_record("rc-1", tmp_path)["replies"]["aaaa-1"]
+    assert slots["checkin"]["received_at"] == 1010.0 and "scout" in slots
+
+
+def test_render_ask_names_both_phases_and_report_fields():
+    ask = roll_call.render_ask("rc-1")
+    assert "phase=checkin" in ask and "phase=scout" in ask
+    assert all(f in ask for f in roll_call.REPORT_FIELDS)

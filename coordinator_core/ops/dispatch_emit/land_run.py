@@ -53,7 +53,7 @@ import json
 import os
 import re
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Collection, Iterable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 from coordinator_core.git.machine_local_paths import machine_local_paths
 from coordinator_core import ipc as _ipc
@@ -84,9 +84,10 @@ from coordinator_core.ops.dispatch_emit.refire_inherited_scope import (
     withheld_of as _withheld_of,
 )
 from coordinator_core.ops.dispatch_emit import (
-    land_byte_gate, land_deadline, land_leg_record, landing_halted_view, review_floor,
+    land_byte_gate, land_deadline, land_leg_record, landing_halted_view, review_floor, row_returns,
 )
 from coordinator_core.ops.dispatch_emit.request_validation import Field, validate_params
+from coordinator_core.ops.dispatch_emit.row_returns import CONSUMED_RETURNS_PARAM
 
 _PARAM_FIELDS = (
     Field("script_path", "nonempty_str", required=True),
@@ -104,6 +105,7 @@ _PARAM_FIELDS = (
     Field("ledger_verdict", "dict"),
     Field(RECOVERY_WITHHELD_PARAM, "str_list"),
     Field(TERMINAL_RESUME_LEDGER_PARAM, "dict"),
+    Field(CONSUMED_RETURNS_PARAM, "dict"),
     Field("doc_paths", "str_list"),
     Field("allow_empty", "bool"),
     Field("declared_reverts", "str_list"),
@@ -310,8 +312,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     the record modes. A repeat call whose first call landed answers ``already_landed``.
     """
     from coordinator_core.git.call_io_scope import call_io_scope
+    from coordinator_core.git.git_state import index_read_cache_scope
 
-    with call_io_scope():
+    with call_io_scope(), index_read_cache_scope():
         return _dispatch(params, repo_root)
 
 
@@ -322,7 +325,8 @@ def _stamp_withheld_prints(root: Path, reply: object) -> None:
     if not isinstance(reply, dict) or reply.get("committed") is not True:
         return
     withheld, record_dir_rel = reply.get("withheld"), reply.get("record_dir")
-    if isinstance(withheld, dict) and withheld and isinstance(record_dir_rel, str):
+    if isinstance(record_dir_rel, str) and record_dir_rel and (withheld is None or isinstance(withheld, dict)):
+        withheld = withheld or {}
         from coordinator_core.ops.dispatch_emit.halted_record_ledger import _record_withheld_prints
 
         _record_withheld_prints(root, record_dir_rel, withheld, [])
@@ -380,6 +384,9 @@ def _dispatch(params: dict, repo_root: Optional[Path]) -> dict:
         )
     except land_deadline.LandDeadlineExceeded as exc:
         return _halt_or_park(mode, root, params, exc)
+    finally:
+        if isinstance(params.get("run_id"), str):
+            _REACH_DONE.pop(params["run_id"], None)
 
 
 def _dispatch_admitted(mode: str, root: Path, repo_root: Path, params: dict, budget: Optional[float]) -> dict:
@@ -400,12 +407,37 @@ def _dispatch_admitted(mode: str, root: Path, repo_root: Path, params: dict, bud
                     )
                     _chain_landed_tranche(root, params, reply)
                     _stamp_push_state(root, reply)
+                if mode == "product":
+                    _commit_owed_record(root, repo_root, params, reply)
                 return reply
         except land_deadline.LandDeadlineExceeded as exc:
             if not retried and _script_read_stall_retryable(mode, exc):
                 retried = True
                 continue
             return _halt_or_park(mode, root, params, exc)
+
+
+_RECORD_COMMIT_SKIPPED_CODES = frozenset({"queued", "halted-run", "mode-ambiguous", "run-id-unsafe"})
+
+
+def _commit_owed_record(root: Path, repo_root: Path, params: dict, reply: object) -> None:
+    """Commit what the run still owes the tree after a product-mode terminal and put the outcome under `reply["record_commit"]` (`{sha, paths}` or `{error, paths}`); nothing is added when nothing is owed.
+
+    A landed reply owes only the stamps written after its landing commit. A refused, uncommitted reply owes the whole record set, except when the caller has not proven it is the run (no safe `run_id`, a `run-token*` refusal) or another call owns the terminal. Never raises; never changes `committed` or `refused`."""
+    if not isinstance(reply, dict) or "record_commit" in reply:
+        return
+    run_id = params.get("run_id")
+    if not (isinstance(run_id, str) and safe_id(run_id)):
+        return
+    if reply.get("committed") is not True:
+        refused = reply.get("refused")
+        if not refused or refused in _RECORD_COMMIT_SKIPPED_CODES or str(refused).startswith("run-token"):
+            return
+    from coordinator_core.ops.dispatch_emit.run_record_set import commit_run_record
+
+    got = commit_run_record(root, repo_root, run_id)
+    if got:
+        reply["record_commit"] = got
 
 
 if TYPE_CHECKING:
@@ -600,6 +632,58 @@ def _commit_started() -> bool:
     return held is not None and held[2].get("phase") in (land_intent.PHASE_COMMITTING, land_intent.PHASE_COMMITTED)
 
 
+REACH_LEG = "reach_gate"
+#: run_id -> {"key", "summary"} of the reach gate's last passing result in this process.
+_REACH_DONE: dict = {}
+
+
+def _reach_checkpoint_key(
+    note_text: object, paths: object, deleted: object, withheld: object, head: object, root: Optional[Path] = None
+) -> str:
+    """Digest of what a reach verdict depends on: the note text, the landing, deleted and withheld
+    paths, the HEAD sha and, under `root`, each landing path's current bytes."""
+    import hashlib
+
+    def _content(rel: str) -> str:
+        try:
+            return hashlib.sha256((Path(root) / rel).read_bytes()).hexdigest()
+        except OSError:
+            return "absent"
+
+    note_digest = hashlib.sha256(str(note_text).encode("utf-8", "replace")).hexdigest()
+    landing = sorted(map(str, paths or ()))
+    tree = json.dumps(
+        [landing, sorted(map(str, deleted or ())), sorted(map(str, withheld or ())), str(head),
+         [_content(p) for p in landing] if root is not None else None],
+        separators=(",", ":"),
+    )
+    return note_digest + ":" + hashlib.sha256(tree.encode("utf-8", "replace")).hexdigest()
+
+
+def _checkpoint_reach(run_id: object, key: str, refusal: object, summary: object) -> None:
+    """Record a passing, fully judged reach result for `run_id`; a refusal or a summary with `owed` legs is never recorded."""
+    if refusal is None and isinstance(run_id, str) and run_id and not (isinstance(summary, dict) and summary.get("owed")):
+        _REACH_DONE[run_id] = {"key": key, "summary": summary}
+    elif isinstance(run_id, str):
+        _REACH_DONE.pop(run_id, None)
+
+
+def _reused_reach(run_id: object, key: str) -> Optional[dict]:
+    """The reach summary a parked land of `run_id` checkpointed under `key`, else None (re-judge)."""
+    if not isinstance(run_id, str) or not run_id:
+        return None
+    try:
+        from coordinator_core.ops.dispatch_emit import land_resume
+
+        entry = land_resume.load(None, run_id)
+        leg = (entry or {}).get("completed_legs", {}).get(REACH_LEG)
+        if isinstance(leg, dict) and leg.get("key") == key and isinstance(leg.get("summary"), dict):
+            return leg["summary"]
+    except Exception:  # noqa: BLE001 -- an unreadable checkpoint re-judges
+        pass
+    return None
+
+
 def _queue_for_resume(mode: str, root: Path, params: dict, exc: land_deadline.LandDeadlineExceeded) -> bool:
     """Enqueue a product landing whose deadline fired before any commit, for a later land_run; True
     when a live, unexpired entry now exists. Never after the commit phase began; never raises."""
@@ -616,7 +700,14 @@ def _queue_for_resume(mode: str, root: Path, params: dict, exc: land_deadline.La
         )
 
         delay = REVERIFY_RESUME_DELAY_SECS if exc.leg == REVERIFY_STEP else 0.0
-        if not land_resume.enqueue(None, run_id, params, exc.leg, delay):
+        done = _REACH_DONE.pop(run_id, None)
+        legs = None
+        if done is not None:
+            try:
+                legs = {REACH_LEG: json.loads(json.dumps(done, default=str))}
+            except (TypeError, ValueError):
+                legs = None
+        if not land_resume.enqueue(None, run_id, params, exc.leg, delay, legs):
             return False
         entry = land_resume.load(None, run_id)
         return entry is not None and not land_resume.expired(entry, time.time())
@@ -1239,6 +1330,36 @@ def _cited_sizing(root: Path, plan_path: Optional[str]) -> Optional[str]:
     return guarded.relative_to(root.resolve()).as_posix()
 
 
+def _end_belt(root: Path, run_id: str, manifest, request) -> Optional[dict]:
+    from coordinator_core.ops.dispatch_emit import research_belts, ue_mandatory_belt
+
+    slot = research_belts.SLOT_END_OF_RUN
+    writes = list(dict.fromkeys([
+        *(path for row in manifest.rows for path in row.writes),
+        *(path for chunk in request.chunks for path in chunk.paths),
+        *(manifest.review_declared_paths if request.review_only else ()),
+    ]))
+    providers = research_belts.resolve(slot, root, writes=writes)["providers"]
+    if not providers and slot not in ue_mandatory_belt.mandatory_slots(root, None, writes):
+        return None
+
+    from coordinator_core.ops.warp_run_deliverable import record_sizing_rel
+    from coordinator_core.ops.dispatch_emit.research_belt_gate_op import _gate, _sizing_tshirt
+
+    sizing = record_sizing_rel(root, run_id)
+    sizing_path = contained_path(root / sizing, [root]) if sizing else None
+    if sizing_path is None or not sizing_path.is_file():
+        sizing = _cited_sizing(root, request.plan_path) or ""
+    tshirt = _sizing_tshirt(sizing, root)
+    providers = [p for p in providers if research_belts.size_allows(p, tshirt)]
+    if not providers and slot not in ue_mandatory_belt.mandatory_slots(root, tshirt, writes):
+        return None
+    return _gate({
+        "run_id": run_id, "slot": slot, "sizing": sizing, "tshirt": tshirt,
+        "writes": writes, "providers": providers,
+    }, repo_root=root)
+
+
 def _resolving_sizing(root: Path, plan_path: Optional[str]) -> Optional[dict]:
     """``{id, tshirt}`` for the run's cited sizing, else None."""
     rel = _cited_sizing(root, plan_path)
@@ -1307,6 +1428,170 @@ def already_landed_reply(root: Path, run_id: object, token: object, script_path:
     }
 
 
+_SHA40_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _chain_run_ids(root: Path, run_id: str) -> Optional[list]:
+    """``run_id`` then its ``resumed_from`` predecessors, nearest first; None when a present run ledger does not parse."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    ids = [run_id]
+    for _ in range(rl.CARRIED_HOP_CAP):
+        try:
+            rdir = rl.run_dir(root, ids[-1])
+        except rl.LedgerRefused:
+            return None
+        if not (rdir / rl.RUN_FILE).exists():
+            break
+        ledger = rl.read_run(rdir)
+        if ledger is None:
+            return None
+        prev = ledger.get(rl.RESUMED_FROM_FIELD)
+        if not (isinstance(prev, str) and safe_id(prev)) or prev in ids:
+            break
+        ids.append(prev)
+    return ids
+
+
+def _chain_record_blobs(rdir: Path) -> Optional[dict]:
+    """``{rel: blob}`` of a record's ``evicted.json`` then ``kept.json`` (chunk and post-checkpoint paths); None when a present file does not parse."""
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict, kept_work
+
+    out: dict = {}
+    for name in (halt_tree_evict.EVICTED_FILE, kept_work.KEPT_FILE):
+        try:
+            doc = json.loads((rdir / name).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return None
+        if not isinstance(doc, dict):
+            return None
+        if name == halt_tree_evict.EVICTED_FILE:
+            pairs = []
+            for rel, entry in doc.items():
+                if not (isinstance(entry, dict) and isinstance(entry.get("blob"), str)):
+                    return None
+                pairs.append((rel, entry["blob"]))
+        else:
+            chunks, post = doc.get("chunks") or {}, doc.get(kept_work.POST_CHECKPOINT_KEY) or {}
+            if not (isinstance(chunks, dict) and isinstance(post, dict)):
+                return None
+            pairs = list(post.items())
+            for chunk in chunks.values():
+                paths = chunk.get("paths") if isinstance(chunk, dict) else None
+                if not isinstance(paths, dict):
+                    return None
+                pairs += list(paths.items())
+        for rel, blob in pairs:
+            if isinstance(rel, str) and isinstance(blob, str) and blob:
+                out.setdefault(rel, blob)
+    return out
+
+
+def _chain_blob_bytes(root: Path, common, rdir: Path, rel: str, blob: str) -> Optional[bytes]:
+    """The bytes of kept or evicted ``blob``: the record's ``withheld-blobs/``, else the object store, else the tree file that still fingerprints to it."""
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict, kept_work
+
+    if not _SHA40_RE.fullmatch(blob):
+        return None
+    try:
+        return (rdir / halt_tree_evict.BLOBS_DIR / blob).read_bytes()
+    except OSError:
+        pass
+    try:
+        obj = read_object(common, blob)
+    except (OSError, ValueError):
+        obj = None
+    if obj is not None and obj[0] == "blob":
+        return obj[1]
+    if kept_work.fingerprint(root, rel) == blob:
+        try:
+            return (root / rel).read_bytes()
+        except OSError:
+            return None
+    return None
+
+
+def _chain_run_base(rdir: Path) -> Optional[str]:
+    """The run's base sha: its halt marker's ``run_base_sha``, else its manifest's ``head_sha``."""
+    for name, field in (("halted.json", "run_base_sha"), ("manifest.json", "head_sha")):
+        try:
+            doc = json.loads((rdir / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        base = doc.get(field) if isinstance(doc, dict) else None
+        if isinstance(base, str) and _SHA40_RE.fullmatch(base):
+            return base
+    return None
+
+
+def _chain_hunks_at_head(root: Path, common, rdir: Path, rel: str, blob: str, head_sha: str) -> bool:
+    """True when every hunk the kept bytes add over the run's base is already in HEAD's bytes. In-process; an unreadable side is False."""
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import halted_hold_release
+
+    base_sha = _chain_run_base(rdir)
+    kept = _chain_blob_bytes(root, common, rdir, rel, blob)
+    head = read_object(common, head_sha)
+    if base_sha is None or kept is None or head is None or head[0] != "blob":
+        return False
+    spec = f"{base_sha}:{rel}"
+    base = halted_hold_release._blob_fetch_local(root, [spec])
+    if base is None:
+        return False
+    return halted_hold_release._hunks_present(
+        (base[spec] or b"").decode("utf-8", "replace"), kept.decode("utf-8", "replace"), head[1].decode("utf-8", "replace")
+    )
+
+
+def chain_blobs_off_head(root: Path, run_id: object) -> list:
+    """Sorted paths whose kept or evicted blob in the run's or a predecessor's record is not at HEAD.
+
+    A blob is at HEAD when it equals HEAD's blob in check-in form or every hunk it adds over the run's base
+    is present in HEAD's bytes. An unreadable ``kept.json``, ``evicted.json`` or run ledger (a present file
+    that does not parse) or an unreadable HEAD names ``<unreadable chain record of {id}>``, never an empty
+    list. One batched in-process ``head_blobs`` read; no git spawn."""
+    if not (isinstance(run_id, str) and safe_id(run_id)):
+        return []
+    root = Path(root)
+    try:
+        from coordinator_core.git import git_state
+        from coordinator_core.git.git_dir import resolve_git_common_dir
+        from coordinator_core.ops.dispatch_emit import kept_work
+
+        ids = _chain_run_ids(root, run_id)
+        if ids is None:
+            return [f"<unreadable chain record of {run_id}>"]
+        own: dict = {}
+        for rid in ids:
+            rdir = record_dir(root, rid)
+            blobs = _chain_record_blobs(rdir)
+            if blobs is None:
+                return [f"<unreadable chain record of {rid}>"]
+            for rel, blob in blobs.items():
+                own.setdefault(rel, (blob, rdir))
+        if not own:
+            return []
+        heads = git_state.head_blobs(root, sorted(own))
+        common = resolve_git_common_dir(root)
+        off = []
+        for rel, (blob, rdir) in own.items():
+            if rel in heads:
+                if kept_work.matches_committed(root, rel, blob, heads[rel][1]) or _chain_hunks_at_head(
+                    root, common, rdir, rel, blob, heads[rel][1]
+                ):
+                    continue
+            off.append(rel)
+        return sorted(off)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable record or HEAD cannot prove "at HEAD": refuse
+        import sys
+
+        print(f"[land-run] advisory: chain blobs not compared with HEAD ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return [f"<unreadable chain record of {run_id}>"]
+
+
 _OVERLAP_REMEDY = (
     "A peer commit changed a path this landing writes; refire after the peer's commit, since the "
     "run's paths changed under it."
@@ -1339,6 +1624,14 @@ def _redeem_or_answer(
         return None
     landed = already_landed_reply(root, run_id, token, script_path)
     if landed is not None:
+        carried = {str(p).replace("\\", "/") for p in landed.get("paths") or []}
+        off_head = [p for p in chain_blobs_off_head(root, run_id) if p not in carried]
+        if off_head:
+            return _error(
+                f"The run is not at HEAD: its kept or evicted blob differs from HEAD for {', '.join(off_head)}. "
+                "Refire the run so its successor adopts that work.",
+                refused="chain-kept-off-head",
+            )
         return landed
     if run_token.claim_pending(root, run_id, token, script_path):
         if _own_ended_claim_released(root, run_id, token, script_path):
@@ -1406,7 +1699,8 @@ def _index_identities(root: Path, literals: Sequence[str]) -> dict:
     from coordinator_core.git import git_index
 
     try:
-        return git_index.parse_index_identity(root, wanted=literals)
+        located = git_index.locate_selective(root, literals)
+        return located if located is not None else git_index.scoped_index_identity(root, wanted=literals)
     except (git_index.IndexParseError, OSError):
         return {}
 
@@ -1445,6 +1739,24 @@ def _head_entries(root: Path, paths: Sequence[str]) -> dict:
     head = head_sha(root)
     found = landing_halted_view.tree_entries(root, head, wanted) if head is not None else None
     return head_blobs(root, wanted) if found is None else found
+
+
+def _run_record_paths(root: Path, ask_run_dir: Optional[Path], anchor_only: bool) -> list:
+    if ask_run_dir is None or anchor_only:
+        return []
+    from coordinator_core.git.ignore_match import IgnoreMatcher
+    from coordinator_core.ops.dispatch_emit import process_artifact_policy
+    from coordinator_core.ops.dispatch_emit.run_record_set import run_record_set
+
+    if not process_artifact_policy.hosts_coordinator_state(root):
+        return []
+
+    def _ignored(paths: list) -> list:
+        matcher = IgnoreMatcher(root)
+        return [p for p in paths if matcher.ignored(p, False) is not False]
+
+    got = run_record_set(root, ask_run_dir.name, ignored_among=_ignored)
+    return [*got.untracked, *got.dirty_tracked]
 
 
 def _dirty_among(root: Path, paths: Sequence[str]) -> tuple[set, set, dict]:
@@ -1657,6 +1969,20 @@ def _fence_reply(fence: dict) -> dict:
     if fence and not fence.get("recorded"):
         return {"footprint": "unrecorded"}
     return {}
+
+
+def _widen_unguarded_breach(root: Path, ask_run_dir: Path, fence: dict) -> dict:
+    """``fence`` with ``breach`` narrowed to the edit-guarded paths; each other breach path lands and
+    is recorded as a widen of the run, so a footprint never withholds an ordinary edit."""
+    from coordinator_core.ops.dispatch_emit.edit_guarded import is_edit_guarded
+    from coordinator_core.ops.dispatch_emit.in_run_widen import record_widen
+
+    breach = list(fence.get("breach") or ())
+    guarded = [p for p in breach if is_edit_guarded(p, root)]
+    for p in breach:
+        if p not in guarded:
+            record_widen(ask_run_dir, "landing", p)
+    return {**fence, "breach": guarded} if breach else fence
 
 
 def _leg_footprint_writes(root: Path, run_dir: Path) -> Optional[list]:
@@ -1992,6 +2318,55 @@ def _halt_gap_lines(root: Path, resume: object) -> dict:
     return dict(record.remaining) if record is not None else {}
 
 
+_POST_LAND_LINE = re.compile(
+    r"\bEM\b[^.\n]*post[- ]land|post[- ]land[^.\n]*\bEM\b|\bafter the\b[^.]*\broll\b|\binstalled[- ]build\b[^.]*\blive\b|\blive\b[^.]*\binstalled[- ]build\b",
+    re.IGNORECASE,
+)
+_POST_COMMIT_LIVE_LINE = re.compile(r"\blive[- ](?:proof|measure)", re.IGNORECASE)
+
+
+def _is_post_land_gap(line: str, status: object) -> bool:
+    """True when a halt gap line is an EM post-land step: it names the EM's post-land work, a roll, or an
+    installed-build live proof, or the item is ``post_commit`` and the line is a live proof/measure."""
+    return bool(_POST_LAND_LINE.search(line)) or (status == "post_commit" and bool(_POST_COMMIT_LIVE_LINE.search(line)))
+
+
+def _post_land_gaps(resume: object, verdict: object, gap_lines: object) -> list:
+    """``[{id, gap}]`` for each blocking met/post_commit verdict row's halt gap line that is an EM post-land
+    step: discharged by landing, owed to the EM afterwards. Pure; a line the verdict closed is not listed."""
+    blocking = resume.get("blocking") if isinstance(resume, dict) else None
+    items = verdict.get("items") if isinstance(verdict, dict) else None
+    if not isinstance(blocking, list) or not isinstance(items, list) or not isinstance(gap_lines, dict):
+        return []
+    out: list = []
+    for item in items:
+        if not isinstance(item, dict) or item.get("id") not in blocking or item.get("status") not in ("met", "post_commit"):
+            continue
+        entry = gap_lines.get(str(item["id"]))
+        lines = entry.get("remaining") if isinstance(entry, dict) else entry
+        for line in lines if isinstance(lines, (list, tuple)) else ():
+            if isinstance(line, str) and line.strip() and _is_post_land_gap(line.strip(), item.get("status")):
+                out.append({"id": str(item["id"]), "gap": line.strip()})
+    return out
+
+
+def record_post_land_gaps(root: Path, run_id: str, plan_rel: Optional[str], resume: object, verdict: object) -> list:
+    """Open one owed item per EM post-land gap line through ``owed_leg_queue.write_owed_legs`` (id
+    ``<row>-post-land-<n>``, reason ``post-land-gap``, detail the gap line). Returns the written paths;
+    never raises: a failed write leaves the landing to stand."""
+    try:
+        from coordinator_core.ops.dispatch_emit import owed_leg_queue
+
+        gaps = _post_land_gaps(resume, verdict, _halt_gap_lines(root, resume))
+        owed = [
+            {"id": f"{g['id']}-post-land-{n}", "reason": "post-land-gap", "detail": g["gap"]}
+            for n, g in enumerate(gaps, 1)
+        ]
+        return owed_leg_queue.write_owed_legs(root, run_id, plan_rel or "", owed) if owed else []
+    except Exception:  # noqa: BLE001 -- the landing stands
+        return []
+
+
 def _unclosed_halt_gaps(resume: object, verdict: object, gap_lines: object, reverify: object = None) -> list:
     """``[{id, reason}]`` for each blocking row the verdict calls met or post_commit while one of its
     halt gap lines (stripped, exact) has no ``gaps_closed`` entry of the same gap with a non-empty
@@ -2025,6 +2400,7 @@ def _unclosed_halt_gaps(resume: object, verdict: object, gap_lines: object, reve
             if (
                 isinstance(line, str) and line.strip() and line.strip() not in covered
                 and line.strip().lower() not in discharged and not closed_by_reverify(line, reverify)
+                and not _is_post_land_gap(line.strip(), item.get("status"))
             ):
                 failures.append({"id": item["id"], "reason": f"{HALT_GAP_UNCLOSED_REASON}: {line.strip()}"})
                 break
@@ -2276,11 +2652,66 @@ def _caller_measurements(root: Path, run_dir: Path, ledger) -> tuple[set[str], l
     return verified, failures
 
 
+def _only_stale_tests(result: Mapping) -> bool:
+    """True when `result` fails and every failure is the stale-tests reason."""
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import STALE_TESTS_REASON
+
+    failures = result.get("failures") or []
+    return bool(failures) and all(
+        isinstance(f, dict) and str(f.get("reason") or "").startswith(STALE_TESTS_REASON) for f in failures
+    )
+
+
+def _stale_row_writes(item_id: object, manifest_data: object, plan_text: Optional[str]) -> list[str]:
+    """Writes of the rows claiming `item_id`: the plan spine's (what judge measured) plus the manifest rows'."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger
+
+    out: list[str] = []
+    if plan_text:
+        out.extend(requirements_ledger._spine_writes(plan_text, str(item_id), all_rows=False))
+    rows = manifest_data.get("rows") if isinstance(manifest_data, dict) else None
+    for r in rows if isinstance(rows, list) else []:
+        if isinstance(r, dict) and str(item_id) in map(str, r.get("register_rows") or []):
+            out.extend(w for w in r.get("writes") or [] if isinstance(w, str))
+    return list(dict.fromkeys(out))
+
+
+def _rerun_stale_then_rejudge(
+    root: Path, run_dir: Path, ledger: object, result: dict, judged: Callable[[], dict],
+    manifest_data: object, plan_text: Optional[str],
+) -> dict:
+    """`result` when every failure is stale-tests: rerun the scoped tests once and re-judge on green; a red
+    or unmeasured rerun returns the original failures with the cause appended. On the warm path the rerun is a
+    detached child (no pytest inside the op) the land waits on briefly; a rerun still running answers a refusal
+    naming the re-send, which re-judges against the child's finished result."""
+    run_id = getattr(ledger, "run_id", None) or run_dir.name
+    from coordinator_core.ops.dispatch_emit import ledger_stale_rerun
+
+    writes: list[str] = []
+    for f in result["failures"]:
+        writes.extend(_stale_row_writes(f.get("id"), manifest_data, plan_text))
+    writes = list(dict.fromkeys(writes))
+    warm = _on_warm_request_path()
+    with land_deadline.excepted():
+        rerun = (
+            ledger_stale_rerun.rerun_deferred(root, run_dir, run_id, writes) if warm
+            else ledger_stale_rerun.rerun_stale_tests(root, run_dir, run_id, writes)
+        )
+    if rerun.get("pending"):
+        note = f" (engine rerun of run {run_id} still running in the background; re-send `dispatch.land_run` and it re-judges)"
+        return {**result, "failures": [{**f, "reason": f"{f['reason']}{note}"} for f in result["failures"]]}
+    if not rerun.get("green"):
+        ids = ", ".join(rerun.get("failing") or []) or "none named"
+        note = f" (engine rerun not green: {rerun.get('detail')}; failing: {ids})"
+        return {**result, "failures": [{**f, "reason": f"{f['reason']}{note}"} for f in result["failures"]]}
+    return judged()
+
+
 def _ledger_gate(
     root: Path, run_dir: Path, verdict: object, manifest_abs: Optional[Path], gated: Sequence[str],
     operator: dict, plan_text: Optional[str], inline_review: dict, resume_ledger: object,
     plan_rel: Optional[str], fence: Optional[dict] = None, recovery_reasons: Optional[dict] = None,
-    code_paths: Sequence[str] = (), advisories: Optional[list] = None, mended: Sequence[str] = (),
+    code_paths: Sequence[str] = (), advisories: Optional[list] = None,
 ) -> tuple[Optional[dict], object, list]:
     """``(refusal or None, ledger, open rows)`` for a ledger-bearing ask run: the refusal when the
     verdict does not pass ``requirements_ledger.judge`` against the live register rows (a not_met row a
@@ -2318,15 +2749,26 @@ def _ledger_gate(
         manifest_data, routed = None, {}
     recovery_reasons = recovery_reasons or {}
     measured_ids, measurement_failures = _caller_measurements(root, run_dir, ledger)
-    result = requirements_ledger.judge(
-        ledger, verdict, routed, measured_ids=measured_ids, gated=[*gated, *recovery_reasons], operator=operator, repo_root=root, plan_text=plan_text,
-        wave_reviews=[w for w in inline_review.get("wave_reviews") or [] if isinstance(w, dict)],
-        noted_paths=requirements_ledger.noted_paths(root, run_dir),
-        code_paths=code_paths, review_verdicts=review_floor.verdict_count(inline_review, root),
-        note_ids=requirements_ledger.note_ids(run_dir), mended=mended, inline_review=inline_review,
-    )
-    if result["pass"] and measurement_failures:
-        result.update({"pass": False, "failures": measurement_failures})
+    from coordinator_core.ops.dispatch_emit.terminal_commit_ledger import _land_em_blocked_rows
+
+    def judged() -> dict:
+        out = requirements_ledger.judge(
+            ledger, verdict, routed, measured_ids=measured_ids, gated=[*gated, *recovery_reasons], operator=operator, repo_root=root, plan_text=plan_text,
+            wave_reviews=[w for w in inline_review.get("wave_reviews") or [] if isinstance(w, dict)],
+            noted_paths=requirements_ledger.noted_paths(root, run_dir),
+            code_paths=code_paths, review_verdicts=review_floor.verdict_count(inline_review, root),
+            note_ids=requirements_ledger.note_ids(run_dir), inline_review=inline_review,
+        )
+        out = _land_em_blocked_rows(out, verdict, [*gated, *recovery_reasons], operator)
+        if out["pass"] and measurement_failures:
+            out.update({"pass": False, "failures": measurement_failures})
+        return out
+
+    result = judged()
+    if not result["pass"] and _only_stale_tests(result):
+        result = _rerun_stale_then_rejudge(
+            root, run_dir, ledger, result, judged, manifest_data, plan_text,
+        )
     from coordinator_core.ops.dispatch_emit import measured_rev
 
     try:
@@ -2450,6 +2892,8 @@ def _ledger_gate(
     if advisory is not None and advisories is not None:
         advisories.append(advisory)
     if result["pass"]:
+        if resume_ledger is not None:
+            record_post_land_gaps(root, run_dir.name, plan_rel, resume_ledger, verdict)
         return None, ledger, [
             {**r, "reason": recovery_reasons.get(str(r["reason"])[len("withheld_by "):], r["reason"])}
             if str(r.get("reason", "")).startswith("withheld_by ") else r
@@ -3133,6 +3577,8 @@ def _peer_held(
     """``{path: [peer session ids]}`` (DR-462) a live peer session's touch claim or a senior live peer
     run's declared writes holds over ``paths``; ``minted_before`` is ``_own_run_seniority``'s answer.
     ``declaration_only`` is an out-set: it receives the held paths no live touch claim holds.
+    A touch claim holds only while the claimant's folded kind on the path is a write or unknown
+    (``claim_index`` ``held_by``): a read never holds, and a later read never lifts an earlier write.
     A touch claim by ``own_sid`` or any of ``self_sessions`` (the run's firing session) is self, never a
     peer, as is a session whose host-session parent lineage reaches one of them (a subagent the run
     spawned, exited or not); a claimant live on Layer-2 recency alone, with no verified pid, never holds.
@@ -3157,13 +3603,20 @@ def _peer_held(
         found = _bounded_claim_lookup(claim_index, list(paths), str(root))
         selves = {s for s in (own_sid, *self_sessions) if s}
         spawn_cache: dict = {}
+        held_by = getattr(found, "held_by", None)
+        held_sets = {s: set(keys) for s, keys in held_by.items()} if isinstance(held_by, dict) else None
         for path in paths:
             claimants = found.get(path, [])
             if claim_index.UNANSWERABLE in claimants:
                 continue
             kinds = (getattr(found, "recorded_kind", None) or {}).get(path, {})
             for sid in claimants:
-                if sid == own_sid or sid in self_sessions or not touch_record.kind_blocks_a_peer_commit(kinds.get(sid)):
+                if sid == own_sid or sid in self_sessions:
+                    continue
+                if held_sets is not None:
+                    if claim_index.normalize_key(path) not in held_sets.get(sid, ()):
+                        continue
+                elif not touch_record.kind_blocks_a_peer_commit(kinds.get(sid)):
                     continue
                 if _spawned_by(sid, selves, spawn_cache):
                     continue
@@ -3228,6 +3681,9 @@ from coordinator_core.ops.dispatch_emit.terminal_commit_review import (  # noqa:
 
 CHANGED_AFTER_REVIEW = "changed-after-review"
 VERDICT_PIN_STALE = "verdict-pin-stale"
+#: invariant: equals `ask_stage.STAGE_WAIT_PARKED` and `ask_compose._STAGE_WAIT_PARKED`; ask_stage imports this module, so it is restated.
+STAGE_WAIT_PARKED_KEY = "parked"
+STAGE_WAIT_PARKED = "stage-wait"
 
 
 def _changed_after_review(root: Path, rel: str, reviewed_hash: object, measured_blob: object = None) -> bool:
@@ -3656,6 +4112,9 @@ def _land_product(root: Path, repo_root: Path, params: dict, token_state: dict) 
     """Land one run's product; see the module. ``token_state`` carries the claimed run token."""
     stranded: dict = {}
     reply = _land_inner(root, repo_root, params, stranded, token_state)
+    belt = token_state.pop("research_belt", None)
+    if belt is not None:
+        reply = {**reply, "research_belt": belt}
     stamp_merge = token_state.pop("stamp_merge", None)
     stamp_advisories = token_state.pop("stamp_advisories", None)
     if stamp_merge is not None:
@@ -4543,12 +5002,13 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     mended: set = set()
     if recovery_ids:
         recovery_chunks = _recovery_chunks(root, ask_run_dir)
-        from coordinator_core.ops.dispatch_emit import credit_gate as _cg
+        from coordinator_core.ops.dispatch_emit import credit_gate as _cg, requirements_ledger
 
         mended = set(_cg.recovery_blocks_superseded(
             recovery_ids, recovery_chunks, {c.id: set(c.paths) for c in request.chunks},
             _remnant_record(root, ask_run_dir),
         ))
+        mended -= requirements_ledger.mended_still_withholding(mended, params.get("ledger_verdict"))
         recovery_ids = [i for i in recovery_ids if i not in mended]
     if recovery_ids:
         recovery_reasons, unbacked = _recovery_backing(recovery_chunks, recovery_ids)
@@ -4604,6 +5064,12 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             "verbatim",
             refused="unreviewed",
         )
+    if ask_run_dir is not None:
+        belt = _end_belt(root, ask_run_dir.name, manifest, request)
+        if belt is not None:
+            token_state["research_belt"] = belt
+            if belt["verdict"] != "ok":
+                return _error(belt.get("message") or belt["verdict"], refused="research-belt")
     floor_code = review_floor.floor_code_paths(request, inline_review, prep_from_disk)
     floor_notes = []
     floor_reason = review_floor.floor_reason(floor_code, review_floor.verdict_count(inline_review, root))
@@ -4629,7 +5095,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             root, ask_run_dir, params.get("ledger_verdict"), manifest_abs,
             [g.id for g in manifest.gated], requirements_ledger.owed_rows(manifest.owed),
             plan_text, inline_review, params.get(TERMINAL_RESUME_LEDGER_PARAM), request.plan_path, fence,
-            recovery_reasons, code_paths=floor_code, advisories=ledger_advisory, mended=sorted(mended),
+            recovery_reasons, code_paths=floor_code, advisories=ledger_advisory,
         )
         if unmet is not None:
             if not (unmet.get(ALREADY_LANDED_KEY) and unmet.get("committed")):
@@ -4763,6 +5229,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
 
     # ---- grading: which chunks are credited
     cache: dict = {}
+    inband = row_returns.inband_reports(params)
+    row_returns.seed_report_cache(root, request.chunks, inband, cache)
     held_now = _held_ids(params)
     known_ids = {c.id for c in request.chunks}
     sizing_for_credit = cited_sizing or (next(iter(artifacts.by_class.get("sizing", ())), None) if artifacts else None)
@@ -4854,6 +5322,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         recorded += [
             p for p in fence.get("breach") or () if p not in owner and p not in inherited and p not in recorded
         ]
+        fence = _widen_unguarded_breach(root, ask_run_dir, fence)
     recorded += [
         p for p in reviewed_bytes
         if isinstance(p, str) and p not in owner and p not in inherited and p not in recorded
@@ -4864,6 +5333,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     recorded += [
         p for p in _measured_strs(measured, "paths") if p not in owner and p not in inherited and p not in recorded
     ]
+    recorded += [p for p in _run_record_paths(root, ask_run_dir, anchor_only) if p not in owner and p not in inherited and p not in recorded]
     unmeasured: list = []
     recorded_pc = _recorded_post_checkpoint(
         root, [art_run_id, _resumed_review_source(root, inline_review, rid, session_id)[0]], ask_run_dir,
@@ -4912,7 +5382,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     em_withheld = _withhold_reasons(root, artifacts, record_dir_rel)
     try:
         em_withheld.update(param_withholds(params))
-        em_withheld.update(unexecuted_withholds(root, request, manifest.rows if manifest is not None else ()))
+        em_withheld.update(unexecuted_withholds(root, request, manifest.rows if manifest is not None else (), inband))
         upstream_held = upstream_withholds(root, request)
         em_withheld.update(upstream_held)
         carried_paths = review_carried_withholds(request)
@@ -5074,6 +5544,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     paths = list(dict.fromkeys([*candidates, *art_present]))
     deleted = sorted(set(deleted) | set(art_deleted))
     paths = [p for p in paths if p not in deleted]
+    returns_rel = row_returns.persist_inband(root, record_dir_rel, params, request.chunks)
+    if returns_rel is not None and returns_rel not in paths:
+        paths.append(returns_rel)
     run_baseline = manifest.write_baseline if manifest is not None else {}
     if unmeasured:
         own_covers = _run_owned(root, art_run_id, sibling_run_id).covers
@@ -5564,9 +6037,18 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             }.items()
             if not (_own_inherited(p) and p not in withhold_reason)
         }
-        refusal, reach_summary = reach_gate(
-            root, note_text, landing_paths=paths, deleted_paths=deleted, withheld_paths=gate_withheld,
-        )
+        from coordinator_core.git.git_state import head_sha as _reach_head
+
+        reach_run_id = params.get("run_id")
+        reach_key = _reach_checkpoint_key(note_text, paths, deleted, gate_withheld, _reach_head(root), root)
+        reused = _reused_reach(reach_run_id, reach_key)
+        if reused is not None:
+            refusal, reach_summary = None, reused
+        else:
+            refusal, reach_summary = reach_gate(
+                root, note_text, landing_paths=paths, deleted_paths=deleted, withheld_paths=gate_withheld,
+            )
+        _checkpoint_reach(reach_run_id, reach_key, refusal, reach_summary)
         if refusal is not None:
             _remove(root, receipt_paths)
             return _error(refusal, refused=REACH_CLAIM_REFUSED, reach_claims=reach_summary)
@@ -5829,8 +6311,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 )
             settled_blobs[p] = b
 
-    # A "pre_existing" overlay (measured) or a "missing" one (the engine never produced a verdict) lands with
-    # an advisory, as does an "environment_defect" one; red, inconclusive and mismatch refuse.
+    # A "pre_existing" or "peer_reach" verdict (a red that reached a peer's uncommitted path) or a "missing" one (the engine never
+    # produced a verdict) lands with an advisory, as does an "environment_defect" one; red, inconclusive and
+    # mismatch refuse.
     reach_dirt_foreign: dict = {}
     reach_dirt_overlay: dict = {}
     if measured is not None and merge_plan is None and not (anchor_only or request.review_only):
@@ -5924,7 +6407,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 foreign_red = import_red or _red_is_foreign_runs(
                     overlay.failing, reach_dirt_foreign, failing_reach, landing_set,
                 )
-            if overlay.verdict in ("pre_existing", "missing", clean_overlay_verify.ENV_DEFECT) or timed_out_reverified or foreign_red:
+            if overlay.verdict in ("pre_existing", "peer_reach", "missing", clean_overlay_verify.ENV_DEFECT) or timed_out_reverified or foreign_red:
                 reach_dirt_overlay["advisory"] = (
                     f"clean-overlay verdict {overlay.verdict}"
                     f"{' (timed out; the run reverify passed)' if timed_out_reverified else ''}"
@@ -6011,7 +6494,19 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         )
         stale_verdict = [p for p in stale_verdict if p in real_stale or p not in {d["path"] for d in pending}]
     if stale_verdict:
+        from coordinator_core.ops.dispatch_emit import verdict_pin_wait
+
+        owners = verdict_pin_wait.live_sibling_owners(root, sibling_run_id, stale_verdict)
+        waiting = verdict_pin_wait.park(root, sibling_run_id, owners, stale_verdict) if owners else None
         _remove(root, receipt_paths)
+        if waiting is not None:
+            return {
+                "committed": False, "sha": None, STAGE_WAIT_PARKED_KEY: STAGE_WAIT_PARKED, "paths": stale_verdict,
+                "waiting": {
+                    "blockers": waiting["blockers"], "deadline": waiting["deadline"],
+                    "last_activity": waiting.get("last_activity") or {},
+                },
+            }
         return _error(verdict_pin_refusal(stale_verdict), refused=VERDICT_PIN_STALE, paths=stale_verdict)
     from coordinator_core.ops.ceremony.commit_gates import abs_path_citation_gate
 
@@ -6524,7 +7019,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             reply["error"] = reply.get("error") or f"close job not started: {type(exc).__name__}: {exc}"
         if legs or "close" not in reply:
             legs.setdefault("review", _leg("queued", "queued by the review-stamp leg"))
-            from coordinator_core.ops.dispatch_emit.run_close import build_close_block, receipt_inputs
+            from coordinator_core.ops.dispatch_emit.run_close import build_close_block, receipt_inputs, with_validation
             from coordinator_core.session.record_homes import home_dir
 
             sizing_rel = _cited_sizing(root, request.plan_path)
@@ -6541,6 +7036,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 close_siblings = dict(reply["close"].get("siblings") or {})
                 close_siblings["blocked_rows"] = blocked_rows
                 reply["close"]["siblings"] = close_siblings
+            with_validation(reply["close"], sizing_text, root)
     return reply
 
 
@@ -6846,16 +7342,18 @@ def _superseded(
     return names, extra
 
 
-def unexecuted_withholds(root: Path, request, staged_rows) -> dict:
+def unexecuted_withholds(root: Path, request, staged_rows, inband: Optional[Mapping[str, str]] = None) -> dict:
     """``{path: message}`` for every request chunk's product path while a staged row never ran.
 
-    A row ran when its report file exists (any status). Empty when every staged row at or after
-    the earliest executed wave ran, or no staged row did.
+    A row ran when its report file exists (any status) or ``inband`` (``row_returns.inband_reports``) holds its
+    reply. Empty when every staged row at or after the earliest executed wave ran, or no staged row did.
     """
     from coordinator_core.ops.dispatch_emit import unexecuted_plan_rows as upr
 
-    ran = [c.id for c in request.chunks if c.report and (root / c.report).is_file()]
-    freed = upr.satisfied_blocks(request.chunks, lambda rel: _read_text_or_none(root / rel))
+    inband = inband or {}
+    ran = [c.id for c in request.chunks if c.id in inband or (c.report and (root / c.report).is_file())]
+    read = row_returns.report_reader(lambda rel: _read_text_or_none(root / rel), request.chunks, inband)
+    freed = upr.satisfied_blocks(request.chunks, read)
     ids = upr.unexecuted_plan_rows(staged_rows, ran, freed)
     if not ids:
         return {}

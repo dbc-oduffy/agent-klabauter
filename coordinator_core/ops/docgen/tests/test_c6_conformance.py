@@ -192,7 +192,7 @@ def _resolved_authoring_session() -> str:
 
     Duplicated rather than imported for the reason `_resolve_session_id`'s own
     docstring gives for duplicating it in the first place: that CLI must run
-    from a consumer repo where claude-klabauter's package tree is not importable. This
+    from a consumer repo where agent-klabauter's package tree is not importable. This
     conformance test is itself the drift detector if the chains diverge.
     """
     resolved = (

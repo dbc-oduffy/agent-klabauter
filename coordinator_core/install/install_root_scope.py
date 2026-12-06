@@ -41,7 +41,7 @@ def unregistered_clone_reason(repo_root: object) -> Optional[str]:
     """Return a one-line reason when ``repo_root`` is not the registered engine root, or None.
 
     Real-settings-home installs from a second or moved clone have no env redirect, so this
-    compares the clone running setup against the one ``repos.claude_klabauter`` registers
+    compares the clone running setup against the one ``repos.agent_klabauter`` registers
     (via ``resolve_engine_root_for_install``, never a second resolver). An unresolvable
     registry reads as unregistered: the machine-global job stays untouched.
     """

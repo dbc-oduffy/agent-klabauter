@@ -539,8 +539,8 @@ def check_target(remote, name, host, key, ctx, peer_epoch_check, outbound=None):
 def supervisor_record(al, roster, remote):
     """The live supervisor entry per role for the box `remote` names.
 
-    Autolink keys a record by `link_key`, one file per spelling, and a bare ssh alias (`gipsy-lan`) serves the
-    same box as the member `user@gipsy.local`; the member's own file can be absent while the alias's holds the
+    Autolink keys a record by `link_key`, one file per spelling, and a bare ssh alias (`box-b-lan`) serves the
+    same box as the member `user@box-b.local`; the member's own file can be absent while the alias's holds the
     live pair. Reads the canonical record first and falls back to every record of the same box_key."""
     sdir = al.state_dir(roster)
     rec = al.read_record(al.record_path(sdir, remote))

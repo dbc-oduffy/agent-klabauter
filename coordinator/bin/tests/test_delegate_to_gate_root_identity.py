@@ -25,7 +25,7 @@ def _build_candidate_root(root: Path, *, answer: str) -> Path:
     observable rather than silently masked by both candidates agreeing.
 
     THE SPELLING HERE IS LOAD-BEARING, not cosmetic. This fixture built
-    `claude_klabauter_root.py` until C1 renamed the module, and a stale fixture does not
+    `agent_klabauter_root.py` until C1 renamed the module, and a stale fixture does not
     fail loudly — it fails INERT. `_load_foreign_gate_entry_point` probes
     `<candidate>/coordinator_core/engine_root.py` first, so an old-spelling
     candidate misses that probe, `_is_same_tree_as_canonical` sends the call
@@ -60,16 +60,16 @@ def _clean_sys_state():
 
 def test_second_call_returns_second_roots_own_answer_not_the_first(monkeypatch, tmp_path):
     """THE PIN. Two genuinely different candidate roots, same process, same
-    (pre-rename) module spelling `coordinator_core.claude_klabauter_root`. The second
-    `_resolve_claude_klabauter_root()` call (reached via Rung 1's engine-root env
+    (pre-rename) module spelling `coordinator_core.agent_klabauter_root`. The second
+    `_resolve_agent_klabauter_root()` call (reached via Rung 1's engine-root env
     candidate — the real production entry to `_delegate_to_gate`) must return
     the SECOND root's own answer, not the first call's cached module's.
 
     C14 (docs/plans/2026-08-20-an-engine-root-is-not-named-for-the-repo.md)
-    closed the dual-read window: `_resolve_claude_klabauter_root()`'s Rung 1 now reads
+    closed the dual-read window: `_resolve_agent_klabauter_root()`'s Rung 1 now reads
     ONLY `COORDINATOR_ENGINE_ROOT` (see this module's own C14 comment above
     the `existing = os.environ.get(_ENGINE_ROOT_NEW_VAR, "")` line) — the old
-    `CLAUDE_KLABAUTER_ROOT` name no longer supplies the Rung 1 candidate at all. Setting
+    `AGENT_KLABAUTER_ROOT` name no longer supplies the Rung 1 candidate at all. Setting
     it here would fall through Rung 1 to the real ambient registry/pointer
     rungs instead of the synthetic candidate root, which is exactly what this
     test measured (an ambient published-engine path in place of
@@ -79,8 +79,8 @@ def test_second_call_returns_second_roots_own_answer_not_the_first(monkeypatch, 
     cache collision C0 fixes is still directly observable.
 
     Must FAIL against the pre-C0 bare `importlib.import_module` implementation:
-    the first call caches `sys.modules["coordinator_core.claude_klabauter_root"]` from
-    root A; the second call's `from coordinator_core.claude_klabauter_root import ...`
+    the first call caches `sys.modules["coordinator_core.agent_klabauter_root"]` from
+    root A; the second call's `from coordinator_core.agent_klabauter_root import ...`
     is satisfied from that cache and answers with A's function object, which
     (because A's answer is a closed-over literal) still returns A's own
     'root-A-answer' string even though root B was asked.
@@ -93,11 +93,11 @@ def test_second_call_returns_second_roots_own_answer_not_the_first(monkeypatch, 
     # the gate -- the very path this test exists to exercise.
     monkeypatch.delenv("COORDINATOR_PYTEST_ALLOW_UNSTAMPED_DISPATCH", raising=False)
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(root_a))
-    first = _mod._resolve_claude_klabauter_root()
+    first = _mod._resolve_agent_klabauter_root()
     assert first == "root-a-answer"
 
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(root_b))
-    second = _mod._resolve_claude_klabauter_root()
+    second = _mod._resolve_agent_klabauter_root()
     assert second == "root-b-answer", (
         f"expected the second call to answer from root B ({root_b!r}), "
         f"got {second!r} — this is the module-name-cache collision C0 fixes"
@@ -119,7 +119,7 @@ def test_same_tree_short_circuit_returns_canonical_module_not_a_synthetic_copy(m
 
     monkeypatch.delenv("COORDINATOR_PYTEST_ALLOW_UNSTAMPED_DISPATCH", raising=False)
     monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", canonical_root)
-    _mod._resolve_claude_klabauter_root()
+    _mod._resolve_agent_klabauter_root()
 
     synthetic = [name for name in sys.modules if name.startswith("_cc_engine_root_")]
     assert not synthetic, (

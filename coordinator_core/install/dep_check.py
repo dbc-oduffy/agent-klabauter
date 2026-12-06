@@ -508,7 +508,7 @@ _FALLBACK_BANNER = (
 def _load_banner(banner_path: Optional[str]) -> str:
     """Loads the consent banner body. Unlike the bash original (which
     resolves the banner path relative to its OWN file location — it lives
-    DoE-side, co-located with dep_consent_banner.txt), this claude-klabauter module
+    DoE-side, co-located with dep_consent_banner.txt), this agent-klabauter module
     has no DoE-tree-relative default: banner_path is REQUIRED from the
     caller (the DoE bash veneer resolves + passes its own sibling path).
     Falls back to the same inline minimal banner text the bash original

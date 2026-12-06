@@ -361,7 +361,7 @@ def test_classify_error_vanished_temp_pack_is_transient_contention_not_spawn_err
     stderr_text = (  # abs-path-ok: fixture stderr text, verbatim from the bug record, not a real path
         "fatal: git push failed to spawn: FileNotFoundError: [Errno 2] "
         "No such file or directory: "
-        "'C:\\claude-klabauter\\.git\\objects\\pack\\.tmp-35812-pack-37ef5fe6abc.pack'\n"
+        "'C:\\agent-klabauter\\.git\\objects\\pack\\.tmp-35812-pack-37ef5fe6abc.pack'\n"
     )
     assert auto_push.classify_error(stderr_text) == "transient-contention"
     assert "transient-contention" in auto_push._RETRYABLE_CLASSES
@@ -867,7 +867,7 @@ def test_backoff_seconds_gh_transient_unchanged_envelope():
 # on a filesystem-only scoping guard (`_cockpit_publish_script`). See
 # auto_push.py's "cockpit-contract release publish" section for the
 # fleet-wide-firing defect this guard exists to prevent
-# (cross-repo/archive/2026-07-25-claude-klabauter-em-cockpit-publish-use-a-github-action-not-a-claude-klabauter-directive.md,
+# (cross-repo/archive/2026-07-25-agent-klabauter-em-cockpit-publish-use-a-github-action-not-a-agent-klabauter-directive.md,
 # coordinator-content-repo).
 # ---------------------------------------------------------------------------
 

@@ -15,6 +15,7 @@ from coordinator_core.ops import group_em_roll_call as ops
 OPS = ("groupem.roll_call", "groupem.roll_call_reply", "groupem.roll_call_status")
 FAR = [{"key": "b1:s1", "box_id": "b1", "name": "far-em"}]
 LOCAL = [{"session_id": "sid-1", "name": "local-em"}]
+GEM_SID = "gem-holder-sid"
 
 
 @pytest.fixture
@@ -29,6 +30,8 @@ def home(monkeypatch, tmp_path):
 
     monkeypatch.setattr(box_registry, "local_box_id", lambda home=None: "boxa")
     monkeypatch.setattr(box_registry, "read_boxes", lambda directory=None: [])
+    monkeypatch.setattr(gem_home, "gem_holder", lambda: {"session_id": GEM_SID, "live": True})
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", GEM_SID)
     launches = []
     monkeypatch.setattr(
         roll_call_deliver, "launch", lambda path, **k: launches.append(path) or {"launched": True, "pid": 7}
@@ -54,6 +57,34 @@ def test_dry_run_writes_record_and_launches_nothing(home, tmp_path):
     assert home == []
     assert (tmp_path / "roll-call" / (out["roll_call_id"] + ".json")).is_file()
     assert out["record_path"].endswith(out["roll_call_id"] + ".json")
+
+
+def test_non_holder_caller_is_refused_and_writes_no_record_and_launches_nothing(home, tmp_path):
+    out = ops._groupem_roll_call({"caller_session_id": "someone-else", "roll_call_id": "rc-nope"})
+    assert out == {"ok": False, "reason": "not_group_em"}
+    assert home == []
+    assert not (tmp_path / "roll-call" / "rc-nope.json").exists()
+
+
+def test_no_live_holder_is_refused(home, monkeypatch):
+    monkeypatch.setattr(gem_home, "gem_holder", lambda: None)
+    out = ops._groupem_roll_call({"caller_session_id": GEM_SID})
+    assert out == {"ok": False, "reason": "not_group_em"}
+    assert home == []
+
+
+def test_holder_opens_the_record_with_one_holder_lookup_and_a_scout_deadline(home, monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(
+        gem_home, "gem_holder", lambda: calls.append(1) or {"session_id": GEM_SID, "live": True}
+    )
+    out = ops._groupem_roll_call(
+        {"caller_session_id": GEM_SID, "roll_call_id": "rc-ok", "deadline_minutes": 10, "scout_deadline_minutes": 30}
+    )
+    assert out["delivery"] == {"launched": True, "pid": 7} and len(home) == 1
+    assert len(calls) == 1
+    deadlines = roll_call.load_record("rc-ok")["deadlines"]
+    assert deadlines["scout"] - deadlines["checkin"] == pytest.approx(20 * 60)
 
 
 def test_live_call_launches_one_worker_on_the_record(home, tmp_path):
@@ -100,7 +131,7 @@ def test_bad_params_are_caller_errors(home):
 def _goal(**over):
     goal = {
         "goal_id": "G1", "target": "p95 < 500ms", "measured_now": "420ms", "gap": "none",
-        "next_lever": "cache roster", "expected_gain": "-80ms", "owner": "claude-klabauter-0e", "eta": "2026-12-01",
+        "next_lever": "cache roster", "expected_gain": "-80ms", "owner": "agent-klabauter-0e", "eta": "2026-12-01",
     }
     goal.update(over)
     return goal
@@ -213,7 +244,7 @@ def test_reply_without_origin_box_and_without_a_local_record_is_forwarded_to_the
     assert params["forwarded_by"] == "boxa" and params["session_key"] == "b1:s1"
 
 
-def test_reply_without_origin_box_stays_unknown_when_no_box_has_the_record(home, boxes, monkeypatch):
+def test_reply_without_origin_box_is_stored_locally_when_no_box_has_the_record(home, boxes, monkeypatch):
     from coordinator_core.group_em import box_transport
 
     monkeypatch.setattr(
@@ -221,7 +252,10 @@ def test_reply_without_origin_box_stays_unknown_when_no_box_has_the_record(home,
         "invoke_remote",
         lambda *a, **k: {"ok": True, "reply": {"ok": False, "reason": "unknown_roll_call"}},
     )
-    assert _reply("rc-none") == {"ok": False, "reason": "unknown_roll_call"}
+    out = _reply("rc-none")
+    assert out["ok"] is True and out["result"] == "stored" and out["stored_locally"] is True
+    assert out["forward_reason"] == "forward_no_box_had_the_roll_call"
+    assert "sid-1" in roll_call.load_record("rc-none")["replies"]
 
 
 def test_reply_with_a_local_record_never_probes_other_boxes(home, boxes):
@@ -240,12 +274,16 @@ def test_stored_reply_carries_the_minting_box_and_the_forwarding_box(home, boxes
     assert _reply(rc, key="b1:s1", forwarded_by="boxz")["result"] == "stored"
     assert _reply(rc)["result"] == "stored"
     replies = roll_call.load_record(rc)["replies"]
-    assert replies["b1:s1"]["origin_box"] == "boxa" and replies["b1:s1"]["forwarded_by"] == "boxz"
-    assert replies["sid-1"]["origin_box"] == "boxa" and "forwarded_by" not in replies["sid-1"]
+    far, own = replies["b1:s1"]["checkin"], replies["sid-1"]["checkin"]
+    assert far["origin_box"] == "boxa" and far["forwarded_by"] == "boxz"
+    assert own["origin_box"] == "boxa" and "forwarded_by" not in own
 
 
-def test_unknown_origin_box_is_refused_with_no_send(home, boxes):
-    assert _reply("rc-1", origin_box="nowhere") == {"ok": False, "reason": "unknown_origin_box"}
+def test_unregistered_origin_box_is_stored_locally_with_origin_kept_and_no_send(home, boxes):
+    out = _reply("rc-1", origin_box="nowhere")
+    assert out["ok"] is True and out["result"] == "stored" and out["stored_locally"] is True
+    assert out["forward_reason"] == "forward_unknown_origin_box"
+    assert roll_call.load_record("rc-1")["replies"]["sid-1"]["checkin"]["origin_box"] == "nowhere"
     assert boxes == []
 
 
@@ -272,12 +310,12 @@ def test_forward_with_no_invoke_path_stores_the_reply_locally(home, boxes, monke
     )
     out = _reply("rc-far", key="b1:s1", origin_box="boxz")
     assert out["result"] == "stored" and out["forward_reason"] == "forward_failed:no_invoke_path"
-    assert roll_call.load_record("rc-far")["replies"]["b1:s1"]["goals"][0]["goal_id"] == "G1"
+    assert roll_call.load_record("rc-far")["replies"]["b1:s1"]["checkin"]["goals"][0]["goal_id"] == "G1"
 
 
 def test_session_key_defaults_to_the_callers_own_session(home, boxes, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "my-sid")
-    rc = ops._groupem_roll_call({"dry_run": True})["roll_call_id"]
+    rc = ops._groupem_roll_call({"dry_run": True, "caller_session_id": GEM_SID})["roll_call_id"]
     out = ops._groupem_roll_call_reply({"roll_call_id": rc, "eta": "2026-12-01"})
     assert out["result"] == "stored"
     assert ops._groupem_roll_call_status({"roll_call_id": rc})["replied"] == ["my-sid"]

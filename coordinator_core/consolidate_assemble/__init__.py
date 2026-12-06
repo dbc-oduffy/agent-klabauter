@@ -41,11 +41,10 @@ point's dict-shaped `evidence`) is unchanged from the prior hand-rolled
 shape — a relocation through the canonical constructor, not a redesign.
 
 Negative-spec:
-    - Do NOT emit a verdict ("superseded", "safe to skip") for a branch
-      carrying unique commits — that call is Step 4 evidence-gated judgment
-      (`consolidate-git/SKILL.md` § Step 3 self-check); this module only
-      ever emits the EVIDENCE (the commit list + `git log` header blocks)
-      on the judgment point. The `superseded` disposition resolves a
+    - Do NOT answer a judgment point: `recommend.py` derives a
+      `recommendation` (or `evidence.missing_evidence`) from the commit
+      evidence, and nothing reads it for control flow — `apply` acts only on
+      supplied decisions. The `superseded` disposition resolves a
       `merge-ours` directive only when the operator supplied the superseding
       sha (`brief(superseded=...)`) and it is an ancestor of HEAD.
     - Every branch of any owner (`category: "others"` included), local and
@@ -87,6 +86,7 @@ from coordinator_core.contract.decision_object.judgment import (
     build_disposition,
     build_judgment_point,
 )
+from coordinator_core.consolidate_assemble import recommend as rec
 
 RunGit = Callable[..., "subprocess.CompletedProcess[str]"]  # (args, cwd, input=None)
 
@@ -131,7 +131,12 @@ def current_branch(run_git: RunGit, repo_root: Path) -> str:
     return proc.stdout.strip()
 
 
-def resolve_main_branch(run_git: RunGit, repo_root: Path) -> Optional[str]:
+def resolve_main_branch(
+    run_git: RunGit, repo_root: Path, rows: Optional[list[tuple[str, ...]]] = None
+) -> Optional[str]:
+    """`main`, else `master`; the `rev-parse` probe is skipped when `rows` (`ref_rows`) lists `refs/heads/main`."""
+    if rows is not None and any(row[0] == "refs/heads/main" for row in rows):
+        return "main"
     for candidate in ("main", "master"):
         proc = run_git(["rev-parse", "--verify", "--quiet", candidate], repo_root)
         if proc.returncode == 0:
@@ -460,36 +465,107 @@ def branch_relations(walks: dict[str, _RefWalk]) -> list[dict[str, str]]:
     return rels
 
 
-def inspect_commits(run_git: RunGit, repo_root: Path, shas: list[str]) -> dict[str, str]:
-    """`{sha: git log header block}` from one stdin-fed `git log --no-walk=unsorted --stdin`."""
+def inspect_commits(
+    run_git: RunGit, repo_root: Path, shas: list[str]
+) -> tuple[dict[str, str], dict[str, list[rec.Change]]]:
+    """`({sha: git log header block}, {sha: raw tree-diff rows})` from one stdin-fed
+    `git log --no-walk=unsorted --raw --no-abbrev --no-renames --stdin`. The rows are kept out of
+    the blocks; a merge commit has none."""
     if not shas:
-        return {}
+        return {}, {}
     stdout = run_git(
-        ["log", "--no-walk=unsorted", "--stdin"],
+        ["log", "--no-walk=unsorted", "--raw", "--no-abbrev", "--no-renames", "--stdin"],
         repo_root,
         input="".join(f"{s}\n" for s in shas),
     ).stdout
 
     blocks: dict[str, str] = {}
+    changes: dict[str, list[rec.Change]] = {}
     pending: Optional[str] = None
     lines: list[str] = []
     remaining = list(shas)
     for line in stdout.splitlines(keepends=True):
         if remaining and line.startswith("commit ") and line[len("commit "):].startswith(remaining[0]):
             if pending is not None:
-                blocks[pending] = _drop_batch_separator("".join(lines))
+                blocks[pending], changes[pending] = _split_raw_rows(lines)
             pending = remaining.pop(0)
             lines = [line]
             continue
         if pending is not None:
             lines.append(line)
     if pending is not None:
-        blocks[pending] = "".join(lines)
-    return blocks
+        blocks[pending], changes[pending] = _split_raw_rows(lines)
+    return blocks, changes
+
+
+def _split_raw_rows(lines: list[str]) -> tuple[str, list[rec.Change]]:
+    """A commit's block without its ":" rows (and the blank line before them), plus the parsed rows."""
+    parsed = [c for c in map(rec.parse_raw_row, lines) if c is not None]
+    first = next((i for i, ln in enumerate(lines) if ln.startswith(":")), None)
+    if first is not None:
+        lines = [
+            ln for i, ln in enumerate(lines) if not ln.startswith(":") and not (i == first - 1 and not ln.strip())
+        ]
+    return _drop_batch_separator("".join(lines)), parsed
 
 
 def _drop_batch_separator(block: str) -> str:
     return block[:-1] if block.endswith("\n\n") else block
+
+
+#: Characters of joined pathspecs one `diff-tree` may carry; a Windows command line holds 32767.
+PATHSPEC_ARG_BUDGET = 24000
+
+
+def admit_for_comparison(paths_by_tip: dict[str, list[str]]) -> list[str]:
+    """Tips, fewest paths first, whose union of paths stays within `PATHSPEC_ARG_BUDGET` characters."""
+    admitted: list[str] = []
+    union: dict[str, None] = {}
+    size = 0
+    for tip in sorted(paths_by_tip, key=lambda t: len(paths_by_tip[t])):
+        added = [p for p in paths_by_tip[tip] if p not in union]
+        cost = sum(len(p) + 1 for p in added)
+        if size + cost > PATHSPEC_ARG_BUDGET:
+            break
+        union.update(dict.fromkeys(added))
+        size += cost
+        admitted.append(tip)
+    return admitted
+
+
+def compare_tips_with_head(
+    run_git: RunGit, repo_root: Path, head: str, paths_by_tip: dict[str, list[str]]
+) -> dict[str, Optional[dict[str, tuple[str, str]]]]:
+    """`{tip: {path: (HEAD blob, tip blob)}}` for each tip's differing paths, from ONE stdin-fed
+    `git diff-tree`; `rec.ZERO` is an absent path, a path with no row is identical on both sides.
+    A failed call or a tip with no header maps to None. Never runs without pathspecs: unlimited it
+    walks the whole tree."""
+    if not paths_by_tip:
+        return {}
+    union = list(dict.fromkeys(p for paths in paths_by_tip.values() for p in paths))
+    proc = run_git(
+        [
+            "--literal-pathspecs", "diff-tree", "--stdin", "-r", "--raw", "--no-abbrev", "--no-renames",
+            "--always", "--", *union,
+        ],
+        repo_root,
+        input="".join(f"{tip} {head}\n" for tip in paths_by_tip),
+    )
+    if proc.returncode != 0:
+        return {tip: None for tip in paths_by_tip}
+    sections: dict[str, dict[str, tuple[str, str]]] = {}
+    current: Optional[dict[str, tuple[str, str]]] = None
+    for line in proc.stdout.splitlines():
+        change = rec.parse_raw_row(line)
+        if change is not None:
+            if current is not None and change.readable:
+                current[change.path] = (change.pre, change.post)
+        elif line.strip():
+            current = sections.setdefault(line.strip(), {})
+    return {
+        tip: ({p: row for p, row in sections[tip].items() if p in wanted} if tip in sections else None)
+        for tip, wanted in ((t, set(paths)) for t, paths in paths_by_tip.items())
+    }
 
 
 _ABSORB_CLIS = ("merge-only", "merge-and-delete", "merge-ours")
@@ -548,10 +624,15 @@ def brief(
     now: Optional[float] = None,
     superseded: Optional[dict[str, str]] = None,
     full_evidence: bool = False,
+    summary: bool = False,
 ) -> dict[str, Any]:
     """`full_evidence` lifts the per-branch cap of `EVIDENCE_COMMIT_CAP` commit
     lines (and their `git show --stat` inspections); default evidence carries
     `commit_count` and, when truncated, `omitted`.
+
+    `summary` trims the envelope to counts and judgment-point ids — the compact
+    shape a chat-context-constrained host (Vibe) reads instead of the full
+    `gates.branches` evidence blocks.
 
     `superseded` maps branch name to the operator-supplied superseding sha;
     each accepted entry yields a `merge-ours` directive behind the branch's
@@ -565,9 +646,8 @@ def brief(
 
     my_email = my_email or current_user_email(run_git, repo_root)
     current = current_branch(run_git, repo_root)
-    main_branch = resolve_main_branch(run_git, repo_root)
-
     ref_listing = ref_rows(run_git, repo_root)
+    main_branch = resolve_main_branch(run_git, repo_root, ref_listing)
     all_tip_authors = tip_authors_from(ref_listing)
     all_tip_operators = tip_operators_from(ref_listing)
     all_tip_times = tip_times_from(ref_listing)
@@ -632,11 +712,43 @@ def brief(
         stale["report_row"]["unique_commit_count"] = len(commits)
         stale["inspected_shas"] = stale["shas"] if full_evidence else stale["shas"][:INSPECTED_COMMITS_PER_BRANCH]
 
-    global_stats = inspect_commits(
+    global_stats, global_changes = inspect_commits(
         run_git, repo_root, list(dict.fromkeys(sha for s in stale_branches for sha in s["inspected_shas"]))
     )
     if not full_evidence:
         global_stats = {sha: _cap_stat(block) for sha, block in global_stats.items()}
+
+    for stale in stale_branches:
+        tip = walks[stale["entry"]["ref"]].tip if stale["entry"]["ref"] in walks else ""
+        inspected_lines = stale["shown"][: len(stale["inspected_shas"])]
+        stale["inspected"] = [
+            (line.split(" ", 1)[0], line.partition(" ")[2], global_changes.get(line.split(" ", 1)[0]))
+            for line in inspected_lines
+        ]
+        stale["tip"] = tip
+        stale["changed_paths"] = rec.changed_paths(stale["inspected"])
+    head_sha = tip_shas_from(ref_listing).get(current, "")
+    paths_by_tip: dict[str, list[str]] = {}
+    for stale in stale_branches:
+        changed = stale["changed_paths"]
+        readable = [
+            c.path for _sha, _subject, changes in stale["inspected"] for c in changes or () if c.readable
+        ]
+        stale["compare_paths"] = list(dict.fromkeys(readable)) if len(changed) <= rec.COMPARE_PATH_CAP else []
+        if stale["tip"] and stale["compare_paths"]:
+            known = paths_by_tip.get(stale["tip"], [])
+            paths_by_tip[stale["tip"]] = list(dict.fromkeys([*known, *stale["compare_paths"]]))
+    admitted = admit_for_comparison(paths_by_tip)
+    if admitted and not head_sha:
+        head_sha = run_git(["rev-parse", "HEAD"], repo_root).stdout.strip()
+    tip_diffs = (
+        compare_tips_with_head(run_git, repo_root, head_sha, {t: paths_by_tip[t] for t in admitted})
+        if admitted and head_sha
+        else {}
+    )
+    for stale in stale_branches:
+        stale["tip_diff"] = tip_diffs.get(stale["tip"]) if stale["tip"] in tip_diffs else None
+        stale["past_budget"] = bool(stale["compare_paths"]) and stale["tip"] not in admitted
 
     superseding_ancestors = _ancestors_of_head(
         run_git, repo_root, [superseded[s["name"]] for s in stale_branches if s["name"] in superseded]
@@ -665,9 +777,11 @@ def brief(
                 }
             )
             if needs_judgment:
+                tip_time = all_tip_times.get(ref)
+                delete_outcome = rec.recommend_delete(name, recent, None if tip_time is None else now - tip_time)
                 judgment_points.append(
                     build_judgment_point(
-                        None,
+                        **rec.settle(delete_outcome, {"commit_count": 0, "commits": [], "inspections": []}),
                         id=delete_jp_id,
                         question=(
                             f"{'Cloud-session branch' if is_cloud else 'Branch'} {name!r} has no unique commits"
@@ -678,8 +792,6 @@ def brief(
                             build_disposition("delete", resolves=[delete_directive_id]),
                             build_disposition("keep"),
                         ],
-                        evidence={"commit_count": 0, "commits": [], "inspections": []},
-                        reason="insufficient-evidence",
                         revalidate_at_dispatch=False,
                     )
                 )
@@ -721,9 +833,32 @@ def brief(
                 )
                 supersede_resolves = [supersede_directive_id]
                 supersede_guidance = f"merge -s ours naming {supersede_sha}; the branch is kept"
+        paths = stale["changed_paths"]
+        path_cap = len(paths) if full_evidence else EVIDENCE_STAT_FILE_CAP
+        absorb_outcome = rec.recommend_absorb(
+            rec.AbsorbFacts(
+                ref=ref,
+                unique_count=stale["commit_count"],
+                inspected=stale["inspected"],
+                diff=stale["tip_diff"],
+                superseded_sha=supersede_sha if supersede_resolves else None,
+                covered_by=covered,
+                paths_over_cap=len(paths) if len(paths) > rec.COMPARE_PATH_CAP else 0,
+                paths_past_budget=len(paths) if stale["past_budget"] else 0,
+            )
+        )
+        absorb_evidence = {
+            "commit_count": stale["commit_count"],
+            "commits": stale["shown"],
+            "inspections": inspections,
+            **({"covered_by": covered} if covered else {}),
+            **({"omitted": stale["commit_count"] - len(stale["shown"])} if len(stale["shown"]) < stale["commit_count"] else {}),
+            **({"changed_paths": paths[:path_cap]} if paths else {}),
+            **({"changed_paths_omitted": len(paths) - path_cap} if len(paths) > path_cap else {}),
+        }
         judgment_points.append(
             build_judgment_point(
-                None,
+                **rec.settle(absorb_outcome, absorb_evidence),
                 id=jp_id,
                 question=(
                     f"Branch {name!r} has {len(commits)} unique commit(s) — absorb, supersede or skip?"
@@ -735,14 +870,6 @@ def brief(
                     build_disposition("superseded", resolves=supersede_resolves, guidance=supersede_guidance),
                     build_disposition("skip", resolves=[]),
                 ],
-                evidence={
-                    "commit_count": stale["commit_count"],
-                    "commits": stale["shown"],
-                    "inspections": inspections,
-                    **({"covered_by": covered} if covered else {}),
-                    **({"omitted": stale["commit_count"] - len(stale["shown"])} if len(stale["shown"]) < stale["commit_count"] else {}),
-                },
-                reason="insufficient-evidence",
                 revalidate_at_dispatch=False,
             )
         )
@@ -803,21 +930,21 @@ def brief(
                 )
             else:
                 question = f"Worktree {wt_path!r} has uncommitted changes — remove anyway?"
+            worktree_outcome = rec.recommend_worktree(
+                wt_path, dirty_probe["degraded"], dirty_probe.get("evidence", "")
+            )
             judgment_points.append(
                 build_judgment_point(
-                    None,
+                    **rec.settle(
+                        worktree_outcome,
+                        {"path": wt_path, "branch": branch_name, "probe_degraded": dirty_probe["degraded"]},
+                    ),
                     id=jp_id,
                     question=question,
                     dispositions=[
                         build_disposition("proceed", resolves=[remove_directive_id]),
                         build_disposition("preserve"),
                     ],
-                    evidence={
-                        "path": wt_path,
-                        "branch": branch_name,
-                        "probe_degraded": dirty_probe["degraded"],
-                    },
-                    reason="insufficient-evidence",
                     revalidate_at_dispatch=False,
                 )
             )
@@ -858,34 +985,34 @@ def brief(
     if main_branch is not None and current != main_branch:
         behind_main = not branch_reachable(run_git, repo_root, main_branch, current)
         if behind_main:
+            behind_evidence = {"current": current, "main_branch": main_branch}
             judgment_points.append(
                 build_judgment_point(
-                    None,
+                    **rec.settle(rec.recommend_behind_main(current, main_branch), behind_evidence),
                     id="j-behind-main",
                     question=f"{current!r} is behind {main_branch!r} — merge main in before absorbing?",
                     dispositions=[
                         build_disposition("merge-main-first"),
                         build_disposition("proceed-anyway"),
                     ],
-                    evidence={"current": current, "main_branch": main_branch},
-                    reason="insufficient-evidence",
                     revalidate_at_dispatch=False,
+                    reportable=False,
                 )
             )
 
     if directives or judgment_points:
+        ready_outcome = rec.recommend_merge_ready(len(directives), len(judgment_points), test_gate is not None)
         judgment_points.append(
             build_judgment_point(
-                None,
+                **rec.settle(ready_outcome, {"branches": branches_report, "worktrees": worktrees_report}),
                 id="j-merge-ready",
                 question="Consolidation looks complete — chain into /merge-to-main?",
                 dispositions=[
                     build_disposition("chain-to-merge"),
                     build_disposition("stop-here"),
                 ],
-                evidence={"branches": branches_report, "worktrees": worktrees_report},
-                reason="insufficient-evidence",
                 revalidate_at_dispatch=False,
+                reportable=False,
             )
         )
 
@@ -895,7 +1022,7 @@ def brief(
         f"computed, {len(judgment_points)} judgment point(s) remain."
     )
 
-    return build_envelope(
+    envelope = build_envelope(
         artifact={"path": str(repo_root), "classification": "repo", "frontmatter": {}, "resolution": None},
         preflight={"current_branch": current, "main_branch": main_branch, "my_email": my_email},
         gates={
@@ -913,11 +1040,40 @@ def brief(
         narration=narration,
         next_move=None if not judgment_points else "Resolve the open judgment point(s), then re-run apply.",
     )
+    return _summarize_envelope(envelope) if summary else envelope
+
+
+def _summarize_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
+    """Compact decision object: counts and judgment-point ids only, no evidence blocks.
+
+    The full `gates.branches`/`relations` evidence is what makes `brief --json` a
+    context hazard on a chat-limited host; `--summary` keeps the decision surface
+    (what would run, what needs a human) at a few hundred chars.
+    """
+    gates = envelope.get("gates") or {}
+    summary_gates = {
+        "branch_count": len(gates.get("branches") or []),
+        "worktree_count": len(gates.get("worktrees") or []),
+        "behind_main": gates.get("behind_main"),
+        "relation_count": len(gates.get("relations") or []) + (gates.get("relations_omitted") or 0),
+    }
+    for key in ("test_gate", "superseded_refused"):
+        if gates.get(key):
+            summary_gates[key] = gates[key] if key == "superseded_refused" else True
+    out = dict(envelope)
+    out["gates"] = summary_gates
+    out["directives"] = [
+        {k: d[k] for k in ("op", "branch") if k in d} for d in (envelope.get("directives") or [])
+    ]
+    out["judgment_points"] = [{"id": jp.get("id")} for jp in (envelope.get("judgment_points") or [])]
+    return out
 
 
 _USAGE_TEXT = (
-    "consolidate-assemble: usage: consolidate-assemble brief [--full-evidence] "
-    "[--superseded <branch>=<sha>]... | apply [...]"
+    "consolidate-assemble: usage: consolidate-assemble brief [--json] [--summary] [--full-evidence] "
+    "[--superseded <branch>=<sha>]... | apply [...]\n"
+    "  brief prints a readable report; --json prints the decision object as one JSON line;\n"
+    "  --summary trims --json to counts and judgment-point ids (compact for chat-limited hosts)."
 )
 
 
@@ -930,8 +1086,11 @@ def main(argv: list[str]) -> int:
         return EXIT_USAGE
 
     if argv[0] in ("--help", "-h"):
+        from coordinator_core.consolidate_assemble.apply import main_apply
+
         print(_USAGE_TEXT)
-        return EXIT_OK
+        print("")
+        return main_apply(["--help"])
 
     subcmd, rest = argv[0], argv[1:]
 
@@ -947,15 +1106,23 @@ def main(argv: list[str]) -> int:
     superseded: dict[str, str] = {}
     args = list(rest)
     full_evidence = False
+    as_json = False
+    summary = False
     while args:
         flag = args.pop(0)
         if flag == "--full-evidence":
             full_evidence = True
             continue
+        if flag == "--json":
+            as_json = True
+            continue
+        if flag == "--summary":
+            summary = True
+            continue
         name, sep, sha = (args.pop(0) if args else "").partition("=")
         if flag != "--superseded" or not sep or not name or not sha:
             print(
-                "consolidate-assemble: brief takes --full-evidence and --superseded <branch>=<sha>",
+                "consolidate-assemble: brief takes --json, --summary, --full-evidence and --superseded <branch>=<sha>",
                 file=sys.stderr,
             )
             return EXIT_USAGE
@@ -967,10 +1134,19 @@ def main(argv: list[str]) -> int:
             brief_kwargs["superseded"] = superseded
         if full_evidence:
             brief_kwargs["full_evidence"] = True
+        if summary:
+            brief_kwargs["summary"] = True
+            as_json = True  # the compact shape is JSON; the readable renderer needs the full envelope
         decision_object = brief(**brief_kwargs)
+        if as_json:
+            output = json.dumps(decision_object)
+        else:
+            from coordinator_core.consolidate_assemble.render import render_report
+
+            output = render_report(decision_object)
     except Exception as exc:  # noqa: BLE001 - transport-failure backstop
         print(f"consolidate-assemble: transport failure: {exc}", file=sys.stderr)
         return EXIT_TRANSPORT_FAIL
 
-    print(json.dumps(decision_object))
+    print(output)
     return EXIT_OK

@@ -1,4 +1,4 @@
-# normalize-env.py — CLI trampoline over claude-klabauter coordinator_core.ops.normalize_env.
+# normalize-env.py — CLI trampoline over agent-klabauter coordinator_core.ops.normalize_env.
 #
 # Idempotent environment-normalization for coordinator install Step Zero: the
 # sole writer of environment state during coordinator setup. Windows-first
@@ -48,10 +48,10 @@
 #   2  CLI usage error (unknown flag; --restore missing arg; --restore file not found)
 #   3  non-interactive consent-gate abort (EOF/no-tty without --yes) — ZERO mutations
 #   4  partial failure (one or more mutation steps failed)
-# Exit code 5 is RESERVED here for a claude-klabauter transport failure (CLAUDE_KLABAUTER_ROOT
+# Exit code 5 is RESERVED here for a agent-klabauter transport failure (AGENT_KLABAUTER_ROOT
 # unresolvable / coordinator_core.ops.normalize_env not importable) — this is
-# a Family I (fresh-install) surface: on a cold machine CLAUDE_KLABAUTER_ROOT may not yet
-# be resolvable, and 5 lets a caller distinguish "claude-klabauter link is down" from any
+# a Family I (fresh-install) surface: on a cold machine AGENT_KLABAUTER_ROOT may not yet
+# be resolvable, and 5 lets a caller distinguish "agent-klabauter link is down" from any
 # of the five business codes above (porter-brief rule A3b — never collide a
 # transport-failure code with a business code, and never silently exit 0 on a
 # gate/validator script that a caller relies on for pass/fail).
@@ -73,16 +73,16 @@ _EXIT_TRANSPORT_FAILURE = 5
 
 
 def _import_main():
-    """Resolve CLAUDE_KLABAUTER_ROOT, put it on sys.path, and import the ported CLI entry.
+    """Resolve AGENT_KLABAUTER_ROOT, put it on sys.path, and import the ported CLI entry.
 
-    Reuses cc_invoke's battle-tested CLAUDE_KLABAUTER_ROOT resolution ladder (env var ->
-    settings-home pointer file -> coordinator-claude-klabauter-root.sh) rather than
+    Reuses cc_invoke's battle-tested AGENT_KLABAUTER_ROOT resolution ladder (env var ->
+    settings-home pointer file -> coordinator-agent-klabauter-root.sh) rather than
     re-deriving it — this is a plain in-process import, not an RPC invoke, so
     cc_invoke's subprocess-spawn transport (cc_invoke()/route()) is
     deliberately NOT used here (template-variant #1 — direct-import trampoline,
     per r1-doe-port-template.md § 1).
     """
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.normalize_env import main as _op_main
 
     return _op_main
@@ -92,7 +92,7 @@ def main() -> None:
     try:
         op_main = _import_main()
     except RuntimeError as exc:
-        print(f"normalize-env.py: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"normalize-env.py: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         print(
             "  This is a known Family I (fresh-install) gap: on a cold machine "
             "COORDINATOR_ENGINE_ROOT may not yet be resolvable. Run coordinator:install first, "

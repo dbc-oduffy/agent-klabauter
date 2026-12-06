@@ -87,7 +87,7 @@ def test_guard_refuses_when_the_resolved_engine_differs(cli, monkeypatch):
     assert message is not None, "guard passed an engine on a different version"
     assert "0.0.1-not-this-tree" in message
     assert cli._source_contract_version() in message
-    assert "CLAUDE_KLABAUTER_ROOT" in message, "refusal must carry its own remediation"
+    assert "AGENT_KLABAUTER_ROOT" in message, "refusal must carry its own remediation"
 
 
 def test_guard_stays_quiet_when_the_resolved_engine_matches(cli, monkeypatch):

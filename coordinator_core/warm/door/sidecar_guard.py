@@ -1,5 +1,5 @@
 """Box-wide door sidecar guard: `<settings-home>/bin/door.engine-root.txt` may only name the
-registered installed engine (`repos.claude_klabauter`).
+registered installed engine (`repos.agent_klabauter`).
 
 Pure stdlib and file reads only -- no spawn -- so the session-start path can import it.
 Scope is the box-wide sidecar alone: a scratch build's own door directory is unguarded, and
@@ -37,7 +37,7 @@ def is_scratch_path(p: str | os.PathLike) -> bool:
 
 
 def registered_engine_root(home: Path) -> Optional[str]:
-    """`repos.claude_klabauter` from the machine-local registry files, or None when unset."""
+    """`repos.agent_klabauter` from the machine-local registry files, or None when unset."""
     import tomllib
 
     for name in _REGISTRY_FILES:
@@ -45,10 +45,10 @@ def registered_engine_root(home: Path) -> Optional[str]:
             data = tomllib.loads((home / "machine-local" / name).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        value = data.get("repos.claude_klabauter")
+        value = data.get("repos.agent_klabauter")
         repos = data.get("repos")
         if not value and isinstance(repos, dict):
-            value = repos.get("claude_klabauter")
+            value = repos.get("agent_klabauter")
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
@@ -70,7 +70,8 @@ def _log(home: Path, row: dict) -> None:
 def check_box_sidecar_write(sidecar_dir: Path, engine_root: Path) -> None:
     """Raise DoorSidecarRefused when `sidecar_dir` is the box bin and `engine_root` is under a
     `scratch/` directory or is not the registered installed engine. An unset registry refuses
-    scratch roots only, so a first install can still register itself."""
+    scratch roots only, so a first install can still register itself. A registered root that is
+    not a directory is stale (renamed or deleted engine): the write heals it and is logged."""
     try:
         from coordinator_core._settings_home import settings_home
 
@@ -82,7 +83,12 @@ def check_box_sidecar_write(sidecar_dir: Path, engine_root: Path) -> None:
     registered = registered_engine_root(home)
     target = str(Path(engine_root))
     scratch = is_scratch_path(target)
-    mismatch = registered is not None and not same_root(target, registered)
+    differs = registered is not None and not same_root(target, registered)
+    stale = differs and not Path(registered).is_dir()
+    mismatch = differs and not stale
+    if stale and not scratch:
+        _log(home, {"event": "heal", "target": _norm_display(target), "registered": registered})
+        return
     if not (scratch or mismatch):
         return
     if os.environ.get(OVERRIDE_ENV) == "1":

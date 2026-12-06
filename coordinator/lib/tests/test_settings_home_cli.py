@@ -61,8 +61,8 @@ def _run_cli(fake_home: Path, subcmd: str | None = None, extra_env: dict[str, st
         pytest.skip(
             "coordinator-content-repo root not resolvable via coordinator_core.content_root "
             "on this machine (or the resolver is missing there) — the CLI this "
-            "test targets is not vendored in claude-klabauter; not a defect in "
-            "claude-klabauter."
+            "test targets is not vendored in agent-klabauter; not a defect in "
+            "agent-klabauter."
         )
     env = _base_env(fake_home)
     if extra_env:

@@ -108,7 +108,7 @@ import posixpath
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence
 
 from coordinator_core.contract.grind_vocab import MAX_SPLIT_ITEMS
 from coordinator_core.contract import grind_vocab as vocab
@@ -282,30 +282,54 @@ def _triage_node_id(profile: Profile) -> str:
             return node_id
     raise ValueError("profile graph has no triage node")
 
-def _out_of_root_paths(paths: Optional[Sequence[str]]) -> list[str]:
-    """Paths that lexically escape the repo root: absolute, or `..` below depth 0.
+def _fence_paths(
+    paths: Optional[Sequence[str]], source: Optional[Path] = None,
+) -> tuple[list[str], list[str]]:
+    """Split ``paths`` into repository-relative identities and refused originals.
 
-    Pure string walk, no filesystem access. Twin: ``_outOfRootPaths`` in
-    ``_ROUTING_HELPERS`` -- keep the two in lockstep.
+    A relative name, or an absolute one component-contained under the source,
+    maps to one relative identity; traversal, sibling prefixes and foreign drives are refused.
+    With a root given, the identity must also resolve inside it (links included) through
+    ``_path_guard.contained_path``. Twin: ``_outOfRootPaths`` in ``_ROUTING_HELPERS``.
     """
-    out: list[str] = []
+    from coordinator_core.ops._path_guard import contained_path
+
+    accepted: list[str] = []
+    refused: list[str] = []
+    roots = [source.absolute().as_posix().rstrip("/") + "/"] if source is not None else []
+    windows = any(re.match(r"^[A-Za-z]:/|^//", root) for root in roots)
+    destination = source
     for p in paths or []:
         s = str(p).replace("\\", "/")
-        if s.startswith("/") or re.match(r"^[A-Za-z]:/", s):
-            out.append(p)
-            continue
-        depth = 0
+        if s.startswith("/") or re.match(r"^[A-Za-z]:", s):
+            comparable = s.lower() if windows else s
+            root = next((r for r in roots if comparable.startswith(r.lower() if windows else r)), "")
+            if not root:
+                refused.append(p)
+                continue
+            s = s[len(root):]
+        parts: list[str] = []
         for seg in s.split("/"):
             if seg in ("", "."):
                 continue
             if seg == "..":
-                depth -= 1
-                if depth < 0:
-                    out.append(p)
+                if not parts:
                     break
+                parts.pop()
+            elif ":" in seg or "\0" in seg or (windows and seg.endswith((".", " "))):
+                break
             else:
-                depth += 1
-    return out
+                parts.append(seg)
+        else:
+            rel = "/".join(parts)
+            try:
+                if rel and (destination is None or contained_path(destination / rel, [destination]) is not None):
+                    accepted.append(rel)
+                    continue
+            except (RuntimeError, ValueError):
+                pass
+        refused.append(p)
+    return list(dict.fromkeys(accepted)), refused
 
 
 _REPEAT_REFUSED_HEAD = "repeat hand-back refused: this row's earlier ruling already answered this tradeoff: "
@@ -366,6 +390,12 @@ def triage_fix_target(routing: Mapping[str, dict], triage_node_id: str) -> Optio
     """The one node every fix-reaching triage edge enters; None when there are none or several."""
     targets = set(triage_fix_entries(routing, triage_node_id).values())
     return next(iter(targets)) if len(targets) == 1 else None
+
+
+def sibling_verify_node_of(routing: Mapping[str, dict], fix_target: Optional[str]) -> Optional[str]:
+    """The post-fix verify node a held sibling is checked at: the fix target's `done` edge, when it is a verify node."""
+    target = routing.get((routing.get(fix_target) or {}).get("edges", {}).get("done", ""))
+    return routing[fix_target]["edges"]["done"] if target and target["kind"] == "verify" else None
 
 
 def size_fail_reason(scouted: Mapping[str, Any]) -> str:
@@ -481,12 +511,7 @@ def _has_writes(row: Row) -> bool:
 
 def _undo_paths(row: Row) -> list[str]:
     """The in-root paths a row's undo restores. Twin: ``_undoPaths``."""
-    return [p for p in _union(row.touched_files, row.created_files, row.removed_files) if not _out_of_root_paths([p])]
-
-
-def _out_of_root_written(row: Row) -> list[str]:
-    """The out-of-root paths a row wrote, which no undo reverts. Twin: ``_outOfRootWritten``."""
-    return _out_of_root_paths(_union(row.touched_files, row.created_files, row.removed_files))
+    return _fence_paths(_union(row.touched_files, row.created_files, row.removed_files))[0]
 
 
 def _nonlanding_undo_failed_head(htype: str) -> str:
@@ -541,6 +566,10 @@ class Row:
     sizing_path: str = ""
     evidence: str = ""
     pm_ruling: str = ""
+    fix_outcome: str = ""
+    held_by: Optional[str] = None
+    green: bool = False
+    size_pending: bool = False
 
 @dataclass
 class _Batch:
@@ -577,9 +606,15 @@ def run_admission(
     undo_paths_sink: Optional[list] = None,
     pm_rulings: Optional[Mapping[str, str]] = None,
     repo_root: Optional[Path] = None,
+    clusters: Optional[Mapping[str, int]] = None,
+    hold_ranks: Sequence[int] = (),
 ) -> dict:
     """Drive the admission policy over ``batches`` (``(batch_id,
     [row_id, ...])`` pairs, in queue order).
+
+    ``clusters`` (row_id -> rank) and ``hold_ranks`` mirror the rendered script's ``CLUSTER_RANKS`` and
+    ``CLUSTER_HOLD_RANKS``: in a held cluster the batch's first row leads and its siblings wait, unsized and
+    unfixed, until it settles. Twin: ``_holdSiblings`` / ``_settleHolds``.
 
     Emit-time admission (``grind_admission``, via ``queue_emit``) owns the
     ceiling; the gates here are a runtime backstop. A row handed back
@@ -639,6 +674,12 @@ def run_admission(
     cannot be executed to verify true interleaving under pytest."""
     start_spent = budget.spent()
 
+    def _worker_paths(paths: Optional[Sequence[str]]) -> tuple[list[str], list[str]]:
+        return _fence_paths(paths, repo_root)
+
+    def _undo_scope(row: Row) -> tuple[list[str], list[str]]:
+        return _worker_paths(_union(row.touched_files, row.created_files, row.removed_files))
+
     rows: dict[str, Row] = {}
     order: list[str] = []
     batch_objs: dict[str, _Batch] = {}
@@ -668,6 +709,7 @@ def run_admission(
     pre_fix_verify = pre_fix_verify_nodes(routing)
     fix_target = triage_fix_target(routing, triage_node_id)
     fix_entries = triage_fix_entries(routing, triage_node_id)
+    sibling_verify_node = sibling_verify_node_of(routing, fix_target)
 
     def _bump_refute_origin(origin: str, key: str) -> None:
         entry = by_refute_origin.setdefault(origin, {"confirmed": 0, "refuted": 0})
@@ -736,8 +778,7 @@ def run_admission(
     def _handback_row(row: Row, htype: str, reason: str, tradeoff: str = "", ruling: str = "") -> None:
         """Hand back a non-landing row, undoing its writes first unless its type is exempt. Twin: ``_handBackRow``."""
         row.done = True
-        undo_set = _undo_paths(row)
-        left = _out_of_root_written(row)
+        undo_set, left = _undo_scope(row)
         left_note = f"; {_NOT_UNDONE_OUT_OF_ROOT}: {', '.join(left)}" if left else ""
         if htype in _UNDO_EXEMPT or not _has_writes(row) or not undo_set:
             if htype == "peer-dirty" and _has_writes(row) and undo_set:
@@ -764,17 +805,11 @@ def run_admission(
 
     def _queue_commit(row: Row) -> None:
         row.done = True
+        row.green = bool(row.fix_node and row.fix_outcome == "done" and not row.dedupe_flipped)
         paths = list(dict.fromkeys([*row.touched_files, *row.created_files]))
         deleted = list(dict.fromkeys(row.removed_files))
         pending_commit.append({"row_id": row.row_id, "outcome": "settled", "paths": paths, "deleted_paths": deleted})
         run_dirty.update(paths, deleted)
-        settled.append({"row": row.row_id, "outcome": "committed", "sha": ""})
-
-    def _unsettle(row_id: str) -> None:
-        for i, entry in enumerate(settled):
-            if entry["row"] == row_id and entry["outcome"] == "committed":
-                del settled[i]
-                return
 
     def _entangle(row: Row, written: Sequence[str]) -> bool:
         hit = {p for p in written if p in run_dirty}
@@ -785,7 +820,6 @@ def run_admission(
         collided = [q for q in pending_commit if hit & {*q["paths"], *q["deleted_paths"]}]
         for q in collided:
             pending_commit.remove(q)
-            _unsettle(q["row_id"])
             _handback_row(
                 rows[q["row_id"]], "entangled",
                 f"a later fix wrote paths this row queued for the terminal commit: {shared}",
@@ -805,13 +839,21 @@ def run_admission(
         nonlocal terminal_params, terminal_commit_dropped
         if not pending_commit:
             return
-        queued = sorted(pending_commit, key=lambda q: q["row_id"])
+        queued = []
+        for q in sorted(pending_commit, key=lambda q: q["row_id"]):
+            paths, escaped = _worker_paths(q["paths"])
+            deleted, escaped_deleted = _worker_paths(q["deleted_paths"])
+            if escaped or escaped_deleted:
+                _handback(rows[q["row_id"]], "commit-failed", _PRE_FIX_FENCE_HEAD + ", ".join(escaped + escaped_deleted))
+            else:
+                queued.append({**q, "paths": paths, "deleted_paths": deleted})
         pending_commit.clear()
         run_dirty.clear()
+        if not queued:
+            return
 
         def _fail_all(reason: str) -> None:
             for q in queued:
-                _unsettle(q["row_id"])
                 _handback(rows[q["row_id"]], "commit-failed", reason)
 
         if not has_run_token:
@@ -839,33 +881,34 @@ def run_admission(
         landed = {r["row_id"]: r for r in reply["rows"]} if has_rows else {}
         unlanded = {u["row_id"]: u for u in (reply.get(contract.UNLANDED_KEY) or [])}
         for q in queued:
-            hit = landed.get(q["row_id"]) if has_rows else {"sha": reply.get("sha")}
+            hit = landed.get(q["row_id"])
             row = rows[q["row_id"]]
-            if hit is None and q["row_id"] in unlanded:
-                _unsettle(q["row_id"])
+            if q["row_id"] in unlanded:
                 why_unlanded = unlanded[q["row_id"]].get("reason") or "the already-landed commit did not carry this row"
                 _handback(row, "commit-failed", why_unlanded + _SETTLE_HINT_TWIN)
                 continue
             if hit is None:
                 drops = [f"{d['path']} ({d['reason']})" for d in terminal_commit_dropped if d["row_id"] == q["row_id"]]
-                _unsettle(q["row_id"])
                 _handback(
                     row, "commit-failed",
                     "every path of this row was dropped from the terminal commit"
                     + (": " + ", ".join(drops) if drops else "") + _SETTLE_HINT_TWIN,
                 )
                 continue
-            row.sha = hit.get("sha") or reply.get("sha") or ""
-            for entry in settled:
-                if entry["row"] == q["row_id"] and entry["outcome"] == "committed":
-                    entry["sha"] = row.sha
+            sha = hit.get("sha")
+            if not isinstance(sha, str) or not sha.strip():
+                _handback(row, "commit-failed", "terminal commit returned no row SHA" + _SETTLE_HINT_TWIN)
+                continue
+            row.sha = sha
+            if not any(entry["row"] == row.row_id for entry in settled):
+                settled.append({"row": row.row_id, "outcome": "committed", "sha": sha})
 
     def _pending_row(batch: _Batch) -> Optional[Row]:
         """First live row, rows waiting at a refute-close node last so one close call covers every arrival."""
         waiting: Optional[Row] = None
         for rid in batch.row_ids:
             row = rows[rid]
-            if row.done or row.node is None:
+            if row.done or row.node is None or row.held_by:
                 continue
             if routing[row.node]["kind"] != "refute-close":
                 return row
@@ -957,6 +1000,7 @@ def run_admission(
         def _unreturned() -> list[str]:
             return [rid for rid in batch.row_ids if rid not in seen and not rows[rid].done and rows[rid].node is None]
 
+        _hold_siblings(batch)
         _ingest(_record_call("triage", batch.batch_id), batch.row_ids)
         missing = _unreturned()
         if missing:
@@ -964,7 +1008,50 @@ def run_admission(
         for rid in _unreturned():
             _handback(rows[rid], "stage-dead", "triage never returned a record for this row")
         for row in to_size:
-            _size_row(row)
+            if row.held_by:
+                row.size_pending = True
+            else:
+                _size_row(row)
+
+    def _hold_siblings(batch: _Batch) -> None:
+        leads: dict[int, str] = {}
+        for rid in batch.row_ids:
+            rank = (clusters or {}).get(rid)
+            if rank is None or rank not in hold_ranks or sibling_verify_node is None:
+                continue
+            if rank in leads:
+                rows[rid].held_by = leads[rank]
+            else:
+                leads[rank] = rid
+
+    def _settle_holds(batch: _Batch) -> bool:
+        """Resolve the first held row whose lead is settled; True when it did. A green lead's sibling is verified
+        against its own target and, on a pass, closed as covered by a file the lead touched; otherwise it is
+        released to the normal path. Twin: ``_settleHolds``."""
+        for rid in batch.row_ids:
+            row = rows[rid]
+            if row.done or not row.held_by:
+                row.held_by = None
+                continue
+            lead = rows[row.held_by]
+            if not (lead.done or lead.node is None):
+                continue
+            row.held_by = None
+            cited = next((p for p in lead.touched_files if p != lead.path), None) if lead.green else None
+            passed = False
+            if cited is not None:
+                prior = row.node
+                row.node = sibling_verify_node
+                passed = (_record_call("verify", rid) or {}).get("outcome") == "pass"
+                row.node = prior
+                if passed:
+                    row.node = prior or fix_target
+                    _close_covered(row, cited, True)
+            if not passed and row.size_pending:
+                row.size_pending = False
+                _size_row(row)
+            return True
+        return False
 
     def _size_row(row: Row) -> None:
         scouted = _record_call("size", row.row_id) or {}
@@ -1042,7 +1129,7 @@ def run_admission(
     def _undo_written(row: Row, head: str = _COVERED_UNDO_FAILED_HEAD) -> bool:
         """Put back this row's writes through the undo-only verify call; False once handed back stage-dead."""
         if undo_paths_sink is not None:
-            undo_paths_sink.append({"row": row.row_id, "paths": _undo_paths(row)})
+            undo_paths_sink.append({"row": row.row_id, "paths": _undo_scope(row)[0]})
         undo_result = (_record_call("verify", row.row_id) or {}).get("undo") or {}
         if undo_result.get("outcome") != "undone":
             _handback(row, "stage-dead", _undo_failed_reason(undo_result, head))
@@ -1072,13 +1159,18 @@ def run_admission(
         if route is None:
             _handback_row(row, "needs-judgment", f"already covered at {covered}; no retire route in this profile avoids fix")
             return
-        if _has_writes(row) and _undo_paths(row):
+        if _has_writes(row) and _undo_scope(row)[0]:
             if not _undo_written(row):
                 return
         row.touched_files, row.created_files, row.removed_files, row.fix_reported = [], [], [], False
         _flip_covered(row, covered, route, verified)
 
     def _fix_row(row: Row) -> None:
+        declared, fenced = _worker_paths(row.declared_files)
+        if fenced:
+            _handback_row(row, "needs-judgment", _PRE_FIX_FENCE_HEAD + ", ".join(fenced))
+            return
+        row.declared_files = declared
         overlap = [p for p in row.declared_files if p in run_dirty]
         if overlap:
             _handback(
@@ -1087,18 +1179,16 @@ def run_admission(
                 + ", ".join(overlap) + "; its ledger is left for the next grind",
             )
             return
-        fenced = _out_of_root_paths(row.declared_files)
-        if fenced:
-            _handback_row(row, "needs-judgment", _PRE_FIX_FENCE_HEAD + ", ".join(fenced))
-            return
         prior_node = row.node
         result = _record_call("fix", row.row_id) or {}
         tradeoff = result.get("tradeoff", "") if result.get("has_tradeoff") else ""
         outcome = result.get("outcome")
+        touched, escaped_touched = _worker_paths(result.get("touched_files"))
+        created, escaped_created = _worker_paths(result.get("created_files"))
         if result.get("touched_files"):
-            row.touched_files = _union(row.touched_files if row.fix_reported else [], result["touched_files"])
+            row.touched_files = _union(row.touched_files if row.fix_reported else [], touched, escaped_touched)
             row.fix_reported = True
-        row.created_files = _union(row.created_files, result.get("created_files"))
+        row.created_files = _union(row.created_files, created, escaped_created)
         close_result = result.get("close_result")
         if outcome == "done" and close_result:
             row.removed_files = list(row.removed_files) + [close_result.get("old", row.path)]
@@ -1127,13 +1217,15 @@ def run_admission(
         if outcome == "NEEDS_WIDER_SCOPE":
             if not row.widened:
                 row.widened = True
-                fenced = _out_of_root_paths(result.get("extra_files"))
+                extra, fenced = _worker_paths(result.get("extra_files"))
                 if fenced:
                     _handback_row(row, "needs-judgment", _PRE_FIX_FENCE_HEAD + ", ".join(fenced))
+                else:
+                    row.declared_files = _union(row.declared_files, extra)
                 return
             _handback_row(row, "widen-exhausted", "second NEEDS_WIDER_SCOPE")
             return
-        escaped = _out_of_root_paths(list(result.get("touched_files") or []) + list(result.get("created_files") or []))
+        escaped = escaped_touched + escaped_created
         if escaped:
             _handback_row(
                 row,
@@ -1142,7 +1234,7 @@ def run_admission(
                 + ", ".join(escaped),
             )
             return
-        written = [*(result.get("touched_files") or []), *(result.get("created_files") or [])]
+        written = [*touched, *created]
         historical = _historical_paths(written)
         if historical:
             if not _undo_written(row, _HISTORICAL_UNDO_FAILED_HEAD):
@@ -1164,6 +1256,7 @@ def run_admission(
         if outcome == "NOT_REPRODUCED":
             by_triage_check["fix_not_reproduced"] += 1
         row.fix_node = prior_node
+        row.fix_outcome = outcome
         _apply_route_row(row, follow_edge(routing, row.node, outcome, row), f"fix outcome {outcome!r}")
 
     def _verify_row(row: Row) -> None:
@@ -1203,7 +1296,7 @@ def run_admission(
                 return
             if row.node not in pre_fix_verify:
                 if undo_paths_sink is not None:
-                    undo_paths_sink.append({"row": row.row_id, "paths": _undo_paths(row)})
+                    undo_paths_sink.append({"row": row.row_id, "paths": _undo_scope(row)[0]})
                 undo_result = result.get("undo") or {}
                 if undo_result.get("outcome") != "undone":
                     _handback(row, "stage-dead", _undo_failed_reason(undo_result))
@@ -1247,6 +1340,9 @@ def run_admission(
                 pending = _pending_row(batch)
                 if pending is not None:
                     _dispatch_row(pending, batch)
+                    acted = True
+                    break
+                if _settle_holds(batch):
                     acted = True
                     break
             if acted:
@@ -1602,6 +1698,7 @@ class TriageOutcome:
     closed: tuple[dict[str, Any], ...] = ()
     clusters: Mapping[str, int] = field(default_factory=dict)
     error: str = ""
+    hold_ranks: frozenset[int] = frozenset()
 
 
 def _read_row_fields(entry: ManifestEntry, repo_root: Path) -> Optional[dict[str, Any]]:
@@ -1645,14 +1742,7 @@ def triage_manifest(manifest: Manifest, repo_root: Path, profile_name: str) -> T
         return TriageOutcome(manifest=manifest, error=f"{type(exc).__name__}: {exc}")
     dropped = {r.key: r for r in results if r.verdict is not Verdict.SURVIVOR}
     kept_rows = [r for r in rows if r.key not in dropped]
-    rank_of_row = {
-        key: rank for rank, cluster in enumerate(cluster_rows(kept_rows)) for key in cluster.row_keys
-    }
-    first_seen: dict[int, int] = {}
-    clusters: dict[str, int] = {}
-    for entry in manifest.entries:
-        if entry.row_id in rank_of_row:
-            clusters[entry.row_id] = first_seen.setdefault(rank_of_row[entry.row_id], len(first_seen))
+    clusters, hold_ranks = _rank_clusters(manifest.entries, kept_rows)
     closed = tuple(
         {"row_id": e.row_id, "path": e.path, "verdict": dropped[e.row_id].verdict.value,
          "evidence": dropped[e.row_id].evidence, "closed": False}
@@ -1661,8 +1751,50 @@ def triage_manifest(manifest: Manifest, repo_root: Path, profile_name: str) -> T
     )
     survivors = tuple(e for e in manifest.entries if e.row_id not in dropped)
     return TriageOutcome(
-        manifest=dataclasses.replace(manifest, entries=survivors), closed=closed, clusters=clusters
+        manifest=dataclasses.replace(manifest, entries=survivors), closed=closed, clusters=clusters,
+        hold_ranks=hold_ranks,
     )
+
+
+def _rank_clusters(entries: Iterable[ManifestEntry], rows: Iterable[Any]) -> tuple[dict[str, int], frozenset[int]]:
+    """(row_id -> cluster rank in first-appearance order, ranks that may hold a sibling).
+
+    Only a cluster of two or more rows keyed by a real `test:` failure line holds: the `(no failure text)`
+    form and a non-test row's surface cluster prove no shared cause."""
+    from coordinator_core.grind_triage.cluster import _NO_SIGNATURE, cluster_rows
+
+    rank_of_row: dict[str, int] = {}
+    holdable: set[int] = set()
+    for rank, cluster in enumerate(cluster_rows(rows)):
+        for key in cluster.row_keys:
+            rank_of_row[key] = rank
+        if len(cluster.row_keys) > 1 and cluster.signature.startswith("test:") and not cluster.signature.startswith(
+            f"test:{_NO_SIGNATURE}"
+        ):
+            holdable.add(rank)
+    first_seen: dict[int, int] = {}
+    clusters: dict[str, int] = {}
+    for entry in entries:
+        if entry.row_id in rank_of_row:
+            clusters[entry.row_id] = first_seen.setdefault(rank_of_row[entry.row_id], len(first_seen))
+    return clusters, frozenset(first_seen[r] for r in holdable if r in first_seen)
+
+
+def cluster_manifest(manifest: Manifest, repo_root: Path, profile_name: str) -> tuple[dict[str, int], frozenset[int]]:
+    """`_rank_clusters` over the manifest's readable rows; reads row files only and spawns nothing.
+
+    An unreadable row is unranked. Any failure fails open to no clusters."""
+    from coordinator_core.backlog_grind_assemble.readers_blitz import triage_row
+
+    try:
+        rows = []
+        for entry in manifest.entries:
+            fields = _read_row_fields(entry, repo_root)
+            if fields is not None:
+                rows.append(triage_row(entry.row_id, fields, profile_name))
+        return _rank_clusters(manifest.entries, rows)
+    except Exception:  # noqa: BLE001 - a clustering defect must not refuse an emit
+        return {}, frozenset()
 
 
 def close_triaged_rows(
@@ -1766,7 +1898,7 @@ def compose_prevet_call(
         models={**(models or {}), "triage": model},
         label="prevet",
         phase_title="Grind",
-        agent_type=stages.GENERAL_PURPOSE_AGENT_TYPE,
+        agent_type=stages.GRIND_WORKER_AGENT_TYPE,
         agent_type_host=agent_type_host,
         run_key=run_key,
         effort="low",
@@ -1922,16 +2054,27 @@ _MUTEX_HELPERS = (
 _ROUTING_HELPERS = (
     "const _TSHIRT_ORDER = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];\n"
     "function _tshirtRank(size) { const i = _TSHIRT_ORDER.indexOf(size || 'XS'); return i < 0 ? 0 : i; }\n"
-    "function _outOfRootPaths(paths) {\n"
+    "function _outOfRootPaths(paths, accepted = []) {\n"
     "  const out = [];\n"
+    "  const roots = [REPO_ROOT]\n"
+    "    .filter(Boolean).map((r) => r.replace(/\\\\/g, '/').replace(/\\/+$/, '') + '/');\n"
+    "  const windows = roots.some((r) => /^[A-Za-z]:\\/|^\\/\\//.test(r));\n"
     "  for (const p of (paths || [])) {\n"
-    "    const s = String(p).replace(/\\\\/g, '/');\n"
-    "    if (s.startsWith('/') || /^[A-Za-z]:\\//.test(s)) { out.push(p); continue; }\n"
-    "    let depth = 0;\n"
+    "    let s = String(p).replace(/\\\\/g, '/');\n"
+    "    if (s.startsWith('/') || /^[A-Za-z]:/.test(s)) {\n"
+    "      const root = roots.find((r) => windows ? s.toLowerCase().startsWith(r.toLowerCase()) : s.startsWith(r));\n"
+    "      if (!root) { out.push(p); continue; }\n"
+    "      s = s.slice(root.length);\n"
+    "    }\n"
+    "    const parts = [];\n"
+    "    let valid = true;\n"
     "    for (const seg of s.split('/')) {\n"
     "      if (seg === '' || seg === '.') continue;\n"
-    "      if (seg === '..') { depth -= 1; if (depth < 0) { out.push(p); break; } } else { depth += 1; }\n"
+    "      if (seg === '..' && parts.length) parts.pop();\n"
+    "      else if (seg === '..' || /[:\\x00]/.test(seg) || (windows && /[. ]$/.test(seg))) { valid = false; break; }\n"
+    "      else parts.push(seg);\n"
     "    }\n"
+    "    if (valid && parts.length) accepted.push(parts.join('/')); else out.push(p);\n"
     "  }\n"
     "  return out;\n"
     "}\n"
@@ -2057,17 +2200,17 @@ _ISSUE_GATE_JS = (
 _TERMINAL_COMMIT_JS = (
     "function _queueCommit(rowId) {\n"
     "  const row = _rows[rowId];\n"
-    "  const paths = Array.from(new Set(row.touchedFiles.concat(row.createdFiles || [])"
-    ".concat(row.closeResult ? [row.closeResult.new] : [])));\n"
-    "  const deleted = Array.from(new Set(row.removedFiles));\n"
-    "  _pendingCommit.push({ row_id: rowId, outcome: row.lastOutcome || 'settled', paths, deleted_paths: deleted });\n"
+    "  const paths = [], deleted = [];\n"
+    "  const escaped = _outOfRootPaths(row.touchedFiles.concat(row.createdFiles || [])"
+    ".concat(row.closeResult ? [row.closeResult.new] : []), paths).concat(_outOfRootPaths(row.removedFiles, deleted));\n"
+    "  if (escaped.length) { _bookkeepIds.delete(rowId); _handBack(rowId, 'commit-failed', 'landing paths outside repo_root: ' + escaped.join(', ')); return; }\n"
+    "  if (_bookkeepIds.has(rowId)) _bookkeepReady.set(rowId, _union(paths));\n"
+    "  const fix = row.fixNode && row.fixOutcome === 'done' && !row.dedupeFlipped;\n"
+    "  row.green = !!(row.fixNode && row.fixOutcome === 'done' && !row.dedupeFlipped);\n"
+    "  const fixPaths = fix ? _union(paths, deleted).filter((p) => p !== row.path && p !== _archiveDestination(row.path)) : [];\n"
+    "  _pendingCommit.push({ row_id: rowId, outcome: row.lastOutcome || 'settled', paths: _union(paths), deleted_paths: _union(deleted), ...(fix ? { fix_paths: fixPaths } : {}) });\n"
     "  paths.concat(deleted).forEach((p) => _runDirty.add(p));\n"
-    "  _settled.push({ row: rowId, outcome: 'committed', sha: '' });\n"
     "  _checkpoint();\n"
-    "}\n"
-    "function _unsettle(rowId) {\n"
-    "  const j = _settled.findIndex((s) => s.row === rowId && s.outcome === 'committed');\n"
-    "  if (j >= 0) { _settled.splice(j, 1); }\n"
     "}\n"
     "async function _entangle(rowId, written) {\n"
     "  const hit = new Set(written.filter((p) => _runDirty.has(p)));\n"
@@ -2077,7 +2220,8 @@ _TERMINAL_COMMIT_JS = (
     "  const collided = _pendingCommit.filter((q) => q.paths.concat(q.deleted_paths).some((p) => hit.has(p)));\n"
     "  for (const q of collided) {\n"
     "    _pendingCommit.splice(_pendingCommit.indexOf(q), 1);\n"
-    "    _unsettle(q.row_id);\n"
+    "    _bookkeepIds.delete(q.row_id);\n"
+    "    _bookkeepReady.delete(q.row_id);\n"
     "  }\n"
     "  _runDirty.clear();\n"
     "  for (const q of _pendingCommit) { q.paths.concat(q.deleted_paths).forEach((p) => _runDirty.add(p)); }\n"
@@ -2097,12 +2241,12 @@ _TERMINAL_COMMIT_JS = (
     "  _runDirty.clear();\n"
     "  if (queued.length === 0) return;\n"
     "  const _failAll = (reason) => {\n"
-    "    for (const q of queued) { _unsettle(q.row_id); _handBack(q.row_id, 'commit-failed', reason); }\n"
+    "    for (const q of queued) { _handBack(q.row_id, 'commit-failed', reason); }\n"
     "  };\n"
     "  if (!RUN_TOKEN) { _failAll('no run token in the fire args: the terminal commit cannot run' + SETTLE_HINT); return; }\n"
     "  const _halted = _haltReason();\n"
     "  const _params = { script_path: SCRIPT_PATH, run_id: RUN_ID, run_token: RUN_TOKEN, "
-    "grind: { profile: PROFILE_NAME, rows: queued, halted: _halted, per_row: true, ...(WORK_ROOT !== REPO_ROOT ? { work_root: WORK_ROOT } : {}) } };\n"
+    "grind: { profile: PROFILE_NAME, rows: queued, halted: _halted, per_row: true } };\n"
     "  const _size = JSON.stringify(JSON.stringify(_params)).length;\n"
     "  if (_size > PARAMS_BUDGET) { _failAll(`terminal commit params are ${_size} bytes escaped, over the ${PARAMS_BUDGET} the spawn transcript can carry; the rows stay on disk` + SETTLE_HINT); return; }\n"
     "  let reply;\n"
@@ -2114,28 +2258,25 @@ _TERMINAL_COMMIT_JS = (
     "  }\n"
     "  if (!reply || reply.committed !== true) { _failAll('terminal commit did not land' + _terminalReason(reply) + SETTLE_HINT); return; }\n"
     "  _terminalCommitDropped = _terminalCommitDropped.concat(reply.dropped || []);\n"
-    "  const _landed = {};\n"
-    "  const _hasRows = Array.isArray(reply.rows);\n"
-    "  for (const r of (_hasRows ? reply.rows : [])) { _landed[r.row_id] = r; }\n"
-    "  const _unlanded = {};\n"
+    "  const _landed = Object.create(null);\n"
+    "  for (const r of (Array.isArray(reply.rows) ? reply.rows : [])) { _landed[r.row_id] = r; }\n"
+    "  const _unlanded = Object.create(null);\n"
     "  for (const u of (Array.isArray(reply." + contract.UNLANDED_KEY + ") ? reply." + contract.UNLANDED_KEY + " : [])) { _unlanded[u.row_id] = u; }\n"
     "  for (const q of queued) {\n"
-    "    const hit = _hasRows ? _landed[q.row_id] : { sha: reply.sha };\n"
-    "    if (!hit && _unlanded[q.row_id]) {\n"
-    "      _unsettle(q.row_id);\n"
+    "    const hit = _landed[q.row_id];\n"
+    "    if (_unlanded[q.row_id]) {\n"
     "      _handBack(q.row_id, 'commit-failed', (_unlanded[q.row_id].reason || 'the already-landed commit did not carry this row') + SETTLE_HINT);\n"
     "      continue;\n"
     "    }\n"
     "    if (!hit) {\n"
     "      const drops = _terminalCommitDropped.filter((d) => d.row_id === q.row_id).map((d) => d.path + ' (' + d.reason + ')');\n"
-    "      _unsettle(q.row_id);\n"
     "      _handBack(q.row_id, 'commit-failed', 'every path of this row was dropped from the terminal commit' + (drops.length ? ': ' + drops.join(', ') : '') + SETTLE_HINT);\n"
     "      continue;\n"
     "    }\n"
-    "    const sha = hit.sha || reply.sha || '';\n"
+    "    const sha = hit.sha;\n"
+    "    if (typeof sha !== 'string' || !sha.trim()) { _handBack(q.row_id, 'commit-failed', 'terminal commit returned no row SHA' + SETTLE_HINT); continue; }\n"
     "    _rows[q.row_id].sha = sha;\n"
-    "    const s = _settled.find((x) => x.row === q.row_id && x.outcome === 'committed');\n"
-    "    if (s) { s.sha = sha; }\n"
+    "    if (!_settled.some((x) => x.row === q.row_id)) _settled.push({ row: q.row_id, outcome: 'committed', sha });\n"
     "  }\n"
     "}"
 )
@@ -2148,26 +2289,29 @@ _TERMINAL_COMMIT_JS = (
 #: `_bookkeepIds` holds it.
 _BOOKKEEP_JS = (
     "const _bookkeepIds = new Set();\n"
+    "const _bookkeepReady = new Map();\n"
     "const _bookkeepRecordRe = new RegExp(" + _js_string_literal(record_paths.record_prefix_js_regex()) + ");\n"
     "function _isRecordPath(p) {\n"
     "  const q = String(p).replace(/\\\\/g, '/').replace(/^\\.\\//, '');\n"
     "  return _bookkeepRecordRe.test(q) && (!q.startsWith('docs/') || q.endsWith('.md'));\n"
     "}\n"
     "function _bookkeepRows() {\n"
-    "  return Array.from(_bookkeepIds).filter((id) => _settled.some((s) => s.row === id && s.outcome === 'committed')).sort().map((id) => {\n"
+    "  return Array.from(_bookkeepReady.keys()).sort().map((id) => {\n"
     "    const r = _rows[id];\n"
-    "    const touched = Array.from(new Set(r.touchedFiles.concat(r.closeResult ? [r.closeResult.new] : [])));\n"
+    "    const touched = _bookkeepReady.get(id);\n"
     "    return { row_id: id, path: r.path, digest: r.digest, verdict: r.origin, evidence: r.evidence, outcome: 'deferred', closed: false, touchedFiles: touched };\n"
     "  });\n"
     "}\n"
     "function _bookkeepDefersRun() {\n"
-    "  return !_grindErr && _bookkeepIds.size > 0 && _settled.every((s) => s.outcome !== 'committed' || _bookkeepIds.has(s.row));\n"
+    "  return !_grindErr && _bookkeepReady.size > 0 && _settled.length === 0;\n"
     "}\n"
     "function _bookkeepNextAction() {\n"
     "  const rows = _bookkeepRows();\n"
     "  if (rows.length === 0) return null;\n"
-    "  return { op: 'dispatch.grind_bookkeep', params: { repo_root: REPO_ROOT, run_id: RUN_ID, rows, run_close_deferred: _bookkeepDefersRun(), "
-    "record: _bookkeepDefersRun() ? _runCostRecord() : null, declared: _bookkeepDefersRun() ? _declaredWrites() : null } };\n"
+    "  const deferRun = _bookkeepDefersRun();\n"
+    "  return { op: 'dispatch.grind_bookkeep', params: { repo_root: REPO_ROOT, run_id: RUN_ID, profile: PROFILE_NAME, "
+    "profile_dir: PROFILE_DIR, run_stamp: RUN_ID, rows, run_close_deferred: deferRun, "
+    "record: deferRun ? _runCostRecord() : null, declared: deferRun ? _declaredWrites() : null } };\n"
     "}\n"
 )
 
@@ -2175,6 +2319,7 @@ _CLOSE_DEFER_JS = (
     "function _closeDefers(p) {\n"
     "  const row = _rows[p.row_id];\n"
     "  if (!row || !row.node || !ROUTING[row.node]) return false;\n"
+    "  if (row.fixNode || row.fixReported) return false;\n"
     "  const target = ROUTING[row.node].edges.confirmed;\n"
     "  if (target === undefined || (ROUTING[target] && ROUTING[target].kind !== 'commit')) return false;\n"
     "  return _isRecordPath(p.path) && _isRecordPath(_archiveDestination(p.path))\n"
@@ -2239,7 +2384,7 @@ def _with_sizing_exists_check(size_raw: str) -> str:
             "\n\nWhen that command exits 0 and its stdout is not " + json.dumps(SIZE_SKIPPED_MESSAGE)
             + ", run this as a second Bash call, replacing <name> as above: `test -f "
         )
-        + r" + _shq(WORK_ROOT.replace(/\/+$/, '') + '/' + _sizingPathFor('<name>', row.rowId)) + "
+        + r" + _shq(REPO_ROOT.replace(/\/+$/, '') + '/' + _sizingPathFor('<name>', row.rowId)) + "
         + json.dumps(
             "`. If it fails, return exit_code 1 and stderr 'exit 0 but no sizing file at ' followed by that path; "
             "otherwise return the chain's exit code as stated."
@@ -2281,7 +2426,7 @@ def _compose_split_call(
         "c => '```\\nprintf %s ' + _shq(c) + ' >> ' + _shq(_file) + '\\n```\\n')"
     )
     parts: list[tuple[str, str]] = [
-        *stages._preamble_parts(preamble_expr, stages.WORK_ROOT_JS),
+        *stages._preamble_parts(preamble_expr),
         (
             "lit",
             f"The Bash tool drops any command longer than {stages.BASH_COMMAND_CAP} characters, so the items "
@@ -2298,7 +2443,7 @@ def _compose_split_call(
         ("lit", " --items-file "),
         ("expr", "_shq(_file)"),
         ("lit", " --repo-root "),
-        stages._shq_part(stages.WORK_ROOT_JS),
+        stages._shq_part("REPO_ROOT"),
         (
             "lit",
             "\n```\nReturn `split` as outcome and the `children` array of the last command's JSON output "
@@ -2320,7 +2465,7 @@ def _compose_split_call(
         models=models,
         label="split",
         phase_title="Grind",
-        agent_type=stages.GENERAL_PURPOSE_AGENT_TYPE,
+        agent_type=stages.GRIND_WORKER_AGENT_TYPE,
         agent_type_host=agent_type_host,
         run_key=run_key,
         effort="low",
@@ -2481,6 +2626,25 @@ _SIZE_PATH_JS = (
 )
 
 
+_TICK_SENTINEL = "@@TICK@@"
+_SHARED_TAIL_OPEN = "  const _reviewHeadTail = `"
+
+
+def _restore_ticks(blocks: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Put backticks back into review blocks composed with ``_TICK_SENTINEL`` in the head.
+
+    trap: the shared-tail const is a template literal, so its backticks need a ``\\`` escape;
+    ``_share_prompt_head`` leaves a head containing a raw backtick unshared.
+    """
+    out: list[tuple[str, str]] = []
+    for title, block in blocks:
+        if block.startswith(_SHARED_TAIL_OPEN):
+            line, _, rest = block.partition("\n")
+            block = line.replace(_TICK_SENTINEL, "\\`") + "\n" + rest
+        out.append((title, block.replace(_TICK_SENTINEL, "`")))
+    return out
+
+
 def _run_key_of(run_dir: Any, repo_root: Any) -> str:
     """The sidecar/evidence key for a run: the run dir's name, or the repo's name when the run
     dir is the repo root itself (`--out` directly in `--repo`). Refuses, naming `run_dir`, when
@@ -2585,22 +2749,27 @@ def compose_grind_script(
         run_base_sha=review_run_base_sha,
         declared_paths_js="_reviewPaths",
         executor_rows_js="_settled.filter((s) => s.outcome === 'committed').length",
-        prompt_head=_BRIEF_PRECEDENCE_CLAUSE,
+        prompt_head=_BRIEF_PRECEDENCE_CLAUSE.replace("`", _TICK_SENTINEL),
         run_key=run_key,
         host_degraded=agent_type_host == _AGENT_TYPE_HOST_DEGRADED,
         reverify=True,
     )
+    review_blocks = _restore_ticks(review_blocks)
     review_phase_titles = [title for title, _ in review_blocks]
     run_dir_s = Path(run_dir).as_posix()
     triaged: tuple[dict[str, Any], ...] = ()
     triage_error = ""
     clusters: Mapping[str, int] = {}
+    hold_ranks: frozenset[int] = frozenset()
     if repo_root is not None and not _ISOLATION_TRIAGE_SKIPPED.get():
         outcome = triage_manifest(manifest, repo_root, profile.name)
         triaged = close_triaged_rows(
             outcome, manifest, profile, repo_root, run_key=run_key, run_stamp=run_stamp
         )
         manifest, clusters, triage_error = outcome.manifest, outcome.clusters, outcome.error
+        hold_ranks = outcome.hold_ranks
+    elif repo_root is not None:
+        clusters, hold_ranks = cluster_manifest(manifest, repo_root, profile.name)
     grouped = _group_into_batches(manifest, knobs, profile, repo_root=repo_root, clusters=clusters)
     window = int(knobs.get("window", 6))
     batch_size_knob = knobs.get("batch_size", 4)
@@ -2662,6 +2831,13 @@ def compose_grind_script(
     lines.append(
         "const BATCHES = " + json.dumps(batches_const, sort_keys=True) + ";"
     )
+    batch_rows = {r for b in batches_const for r in b["rows"]}
+    sibling_verify_node = sibling_verify_node_of(routing_table, size_fix_target)
+    lines.append(
+        "const CLUSTER_RANKS = " + json.dumps({r: k for r, k in sorted(clusters.items()) if r in batch_rows}) + ";\n"
+        "const CLUSTER_HOLD_RANKS = " + json.dumps(sorted(hold_ranks) if sibling_verify_node else []) + ";\n"
+        "const SIBLING_VERIFY_NODE = " + json.dumps(sibling_verify_node) + ";"
+    )
     lines.append(
         "const ROUTING = " + json.dumps(routing_table, sort_keys=True) + ";"
     )
@@ -2697,8 +2873,6 @@ def compose_grind_script(
     # Every stage's cwd, `--repo-root` and commit `--repo` bind here, never to the
     # firing session's ambient cwd.
     lines.append("const REPO_ROOT = args.repo_root;")
-    # The run clone the worker stages edit and test in; absent, they work in REPO_ROOT as before.
-    lines.append(f"const {stages.WORK_ROOT_JS} = args.work_root || REPO_ROOT;")
     lines.append(stages.SIZE_ASSEMBLE_JS)
     lines.append(_SIZE_PATH_JS)
     # The commit-failed hand-back names the runnable settle-run spelling, not the
@@ -2806,7 +2980,7 @@ def compose_grind_script(
         batch_id_js="batchId", triage_depth_js="TRIAGE_DEPTH_BY_KEY[batchKey]",
         rows_js="JSON.stringify(rowsData)", script_path_js="SCRIPT_PATH", run_id_js="RUN_ID",
         agent_type_host=agent_type_host, run_key=run_key, preamble_expr=preamble_expr,
-        targeted_runner=targeted_runner, repo_root_js=stages.WORK_ROOT_JS,
+        targeted_runner=targeted_runner,
     )
     lines.append(
         "async function _triageCall(batchId, batchKey, rowIds) {\n"
@@ -2830,7 +3004,7 @@ def compose_grind_script(
         row_js="{ row_id: row.rowId, path: row.path, digest: row.digest }",
         evidence_js="row.evidence", fix_plan_js="row.fixPlan",
         agent_type_host=agent_type_host, run_key=run_key, preamble_expr=preamble_expr,
-        retry_js="retry", repo_root_js=stages.WORK_ROOT_JS,
+        retry_js="retry",
     )
     size_raw = _with_sizing_exists_check(size_raw)
     lines.append("async function _sizeCall(row, retry) {\n" + _indent_block(_capture(size_raw, "size"), "  ") + "\n}")
@@ -2841,7 +3015,7 @@ def compose_grind_script(
             label="close", phase_title="Grind", profile=profile.name,
             profile_dir_js="PROFILE_DIR",
             proposals_js="JSON.stringify(proposals)", run_id_js="RUN_ID", agent_type_host=agent_type_host, run_key=run_key,
-            preamble_expr=preamble_expr, repo_root_js=stages.WORK_ROOT_JS,
+            preamble_expr=preamble_expr,
         )
         lines.append(
             _CLOSE_DEFER_JS
@@ -2865,15 +3039,16 @@ def compose_grind_script(
         ruling_note_js="(row.rulingNote || '')",
         profile=profile.name, profile_dir_js="PROFILE_DIR", row_path_js="row.path", digest_js="row.digest",
         run_id_js="RUN_ID", agent_type_host=agent_type_host, run_key=run_key, preamble_expr=preamble_expr,
-        targeted_runner=targeted_runner, repo_root_js=stages.WORK_ROOT_JS,
+        targeted_runner=targeted_runner,
     )
     lines.append("async function _fixCall(row) {\n" + _indent_block(_capture(fix_raw, "fix"), "  ") + "\n}")
 
     lines.append(
         f"const _UNDO_EXEMPT = {json.dumps(list(_UNDO_EXEMPT))};\n"
         "function _undoPaths(row) {\n"
-        "  return Array.from(new Set(row.touchedFiles.concat(row.createdFiles || [])"
-        ".concat(row.removedFiles || []))).filter((p) => _outOfRootPaths([p]).length === 0);\n"
+        "  const paths = [];\n"
+        "  _outOfRootPaths(row.touchedFiles.concat(row.createdFiles || []).concat(row.removedFiles || []), paths);\n"
+        "  return Array.from(new Set(paths));\n"
         "}\n"
         "function _outOfRootWritten(row) {\n"
         "  return _outOfRootPaths(Array.from(new Set(row.touchedFiles.concat(row.createdFiles || [])"
@@ -2886,7 +3061,7 @@ def compose_grind_script(
         label="verify-op", phase_title="Grind", run_dir=run_dir_s,
         agent_type_host=agent_type_host, run_key=run_key,
         reject_paths_js="_undoPaths(row)",
-        reject_reason_js="row.undoReason", repo_root_js=stages.WORK_ROOT_JS,
+        reject_reason_js="row.undoReason",
     )
     lines.append(
         "async function _rejectUndoCall(row) {\n" + _indent_block(_capture(reject_raw, "verify"), "  ") + "\n}"
@@ -2949,13 +3124,12 @@ def compose_grind_script(
         agent_type_host=agent_type_host, run_key=run_key, preamble_expr=preamble_expr,
         targeted_runner=targeted_runner, profile=profile.name, run_id_js="RUN_ID",
         final_js="row.verifyRetried", undo_paths_js="_undoPaths(row)",
-        digest_js="row.digest", repo_root_js=stages.WORK_ROOT_JS,
+        digest_js="row.digest",
     )
     batch_kw: dict[str, Any] = dict(
         models=stage_models, phase_title="Grind", rows_js="rows",
         agent_type_host=agent_type_host, run_key=run_key, preamble_expr=preamble_expr,
         targeted_runner=targeted_runner, profile=profile.name, run_id_js="RUN_ID",
-        repo_root_js=stages.WORK_ROOT_JS,
     )
     verify_routing_raw = stages.compose_verify_routing_batch_call(label="verify-routing", **batch_kw)
     verify_routing_hand_back_raw = stages.compose_verify_routing_batch_call(
@@ -2993,7 +3167,6 @@ def compose_grind_script(
         row_id_js="row.rowId", row_path_js="row.path",
         final_js="row.verifyRetried", undo_paths_js="_undoPaths(row)",
         digest_js="row.digest", profile=profile.name, run_id_js="RUN_ID",
-        repo_root_js=stages.WORK_ROOT_JS,
     )
     lines.append(
         "async function _verifyCall(row, rows) {\n"
@@ -3069,18 +3242,6 @@ def compose_grind_script(
     once_per_run_legs.append(terminal_commit_text)
     lines.append(terminal_commit_text)
 
-    work_clone_raw = stages.compose_work_clone_call(
-        models=stage_models, label="work-clone", phase_title="Grind",
-        agent_type_host=agent_type_host, run_key=run_key,
-    )
-    work_clone_text = (
-        "async function _provisionWorkClone() {\n"
-        + _indent_block(_capture(work_clone_raw, "work-clone"), "  ")
-        + "\n}"
-    )
-    once_per_run_legs.append(work_clone_text)
-    lines.append(work_clone_text)
-
     lines.append(
         "function _counts() {\n  const by_type = {};\n  for (const h of _handedBack) { by_type[h.type] = (by_type[h.type] || 0) + 1; }\n  const by_outcome = {};\n  for (const s of _settled) { by_outcome[s.outcome] = (by_outcome[s.outcome] || 0) + 1; }\n  return { by_type, by_outcome, by_refute_origin: _byRefuteOrigin, by_triage_check: _byTriageCheck };\n}\nfunction _spend() {\n  return { output_tokens: budget.spent() - _startSpent, total_tokens: _spentTotal(), total_basis: 'output*ratio', agent_calls_total: _callCount, agent_calls_by_stage_kind: _agentCallsByStageKind };\n}\nlet _reviewState = 'not-run';\nlet _reviewVerdictsRecord = null;\nfunction _runCostRecord() {\n  return { review_state: _reviewState, review_verdicts: _reviewVerdictsRecord, profile: PROFILE_NAME, appetite: APPETITE_NAME, run_id: RUN_ID, resolved_knobs: RESOLVED_KNOBS, " + stage_models_field + "manifest_digest: MANIFEST_DIGEST, counts: _counts(), spend: _spend(), handed_back: _handedBack, halted: _haltReason() !== null, halted_reason: _haltReason(), terminal_commit_dropped: _terminalCommitDropped };\n}\nfunction _declaredWrites() {\n  const out = [];\n  for (const r of Object.keys(_rows)) { if (_rows[r].origin) out.push(_rows[r].path); if (_rows[r].sizingPath) out.push(_rows[r].sizingPath); }\n  return Array.from(new Set(out));\n}"
     )
@@ -3094,7 +3255,8 @@ def compose_grind_script(
         "declaredFiles: [_path], touchedFiles: [_path], removedFiles: [], createdFiles: [], "
         "evidence: '', verifyFeedback: '', fixPlan: '', fixNode: null, closeResult: null, lastOutcome: '', "
         "origin: '', refuteNote: '', rulingNote: '', fixReported: false, sizingPath: '', undoReason: '', "
-        "widened: false, verifyRetried: false, dedupeFlipped: false, rerouted: false, onFailUsed: false, done: false, sha: '' };\n"
+        "widened: false, verifyRetried: false, dedupeFlipped: false, rerouted: false, onFailUsed: false, done: false, sha: '', "
+        "heldBy: null, green: false, sizePending: false };\n"
         "  }\n"
         "}"
     )
@@ -3107,7 +3269,7 @@ def compose_grind_script(
         "  let waiting = null;\n"
         "  for (const r of batch.rows) {\n"
         "    const row = _rows[r];\n"
-        "    if (row.done || !row.node) continue;\n"
+        "    if (row.done || !row.node || row.heldBy) continue;\n"
         "    if (ROUTING[row.node].kind !== 'refute-close') return r;\n"
         "    if (waiting === null) waiting = r;\n"
         "  }\n"
@@ -3173,7 +3335,11 @@ def compose_grind_script(
         "    _rows[r].done = true;\n"
         "    _handBack(r, 'stage-dead', 'triage never returned a record for this row');\n"
         "  }\n"
-        "  for (const rid of _toSize) {\n"
+        "  for (const rid of _toSize) { if (_rows[rid].heldBy) { _rows[rid].sizePending = true; } }\n"
+        "  await _sizeRows(batchState, _toSize.filter((rid) => !_rows[rid].heldBy));\n"
+        "}\n"
+        "async function _sizeRows(batchState, ids) {\n"
+        "  for (const rid of ids) {\n"
         "    const row = _rows[rid];\n"
         "    let scouted = await _issue(batchState.id, rid, () => _sizeCall(row));\n"
         "    if (scouted.tshirt && !Number.isInteger(scouted.exit_code) && !scouted.reason) { const _again = await _issue(batchState.id, rid, () => _sizeCall(row, true)); scouted = { ...scouted, ..._again }; }\n"
@@ -3253,19 +3419,24 @@ def compose_grind_script(
     lines.append(
         "async function _fixStage(rowId) {\n"
         "  const row = _rows[rowId];\n"
+        "  const _declared = [];\n"
+        "  const _fenced = _outOfRootPaths(row.declaredFiles, _declared);\n"
+        "  if (_fenced.length) { await _handBackRow(rowId, 'needs-judgment', '" + _PRE_FIX_FENCE_HEAD + "' + _fenced.join(', ')); return; }\n"
+        "  row.declaredFiles = _union(_declared);\n"
         "  const _overlap = row.declaredFiles.filter((p) => _runDirty.has(p));\n"
         "  if (_overlap.length) { row.done = true; _handBack(rowId, 'overlap-deferred', 'declared files overlap rows queued for the terminal commit: ' + _overlap.join(', ') + '; its ledger is left for the next grind'); return; }\n"
-        "  const _fenced = _outOfRootPaths(row.declaredFiles);\n"
-        "  if (_fenced.length) { await _handBackRow(rowId, 'needs-judgment', '" + _PRE_FIX_FENCE_HEAD + "' + _fenced.join(', ')); return; }\n"
         "  const lockKeys = _lockKeysFor(row, rowId);\n"
         "  const _priorNode = row.node;\n"
         "  const result = await _issue(row.batchId, rowId, () => withLock(lockKeys, async () => _fixCall(row)));\n"
         "  const tradeoff = result.has_tradeoff ? (result.tradeoff || '') : '';\n"
         "  const outcome = result.outcome;\n"
         "  row.lastOutcome = outcome;\n"
-        "  if (result.touched_files && result.touched_files.length) { row.touchedFiles = _union(row.fixReported ? row.touchedFiles : [], result.touched_files); row.fixReported = true; }\n"
+        "  const _touched = [], _created = [];\n"
+        "  const _escapedTouched = _outOfRootPaths(result.touched_files, _touched);\n"
+        "  const _escapedCreated = _outOfRootPaths(result.created_files, _created);\n"
+        "  if (result.touched_files && result.touched_files.length) { row.touchedFiles = _union(row.fixReported ? row.touchedFiles : [], _touched.concat(_escapedTouched)); row.fixReported = true; }\n"
         "  else if (outcome === 'done' && !row.fixReported) { row.touchedFiles = row.declaredFiles; }\n"
-        "  row.createdFiles = _union(row.createdFiles, result.created_files);\n"
+        "  row.createdFiles = _union(row.createdFiles, _created.concat(_escapedCreated));\n"
         "  if (outcome === 'done' && result.close_result) {\n"
         "    const _archived = _archiveDestination(row.path);\n"
         "    row.removedFiles = row.removedFiles.concat([row.path]);\n"
@@ -3282,15 +3453,16 @@ def compose_grind_script(
         "  if (outcome === 'NEEDS_WIDER_SCOPE') {\n"
         "    if (!row.widened) {\n"
         "      row.widened = true;\n"
-        "      const _fencedExtra = _outOfRootPaths(result.extra_files || []);\n"
+        "      const _extra = [];\n"
+        "      const _fencedExtra = _outOfRootPaths(result.extra_files, _extra);\n"
         "      if (_fencedExtra.length) { await _handBackRow(rowId, 'needs-judgment', '" + _PRE_FIX_FENCE_HEAD + "' + _fencedExtra.join(', ')); return; }\n"
-        "      row.declaredFiles = row.declaredFiles.concat(result.extra_files || []); return;\n"
+        "      row.declaredFiles = _union(row.declaredFiles, _extra); return;\n"
         "    }\n"
         "    await _handBackRow(rowId, 'widen-exhausted', 'second NEEDS_WIDER_SCOPE'); return;\n"
         "  }\n"
-        "  const _escaped = _outOfRootPaths((result.touched_files || []).concat(result.created_files || []));\n"
+        "  const _escaped = _escapedTouched.concat(_escapedCreated);\n"
         "  if (_escaped.length) { await _handBackRow(rowId, 'needs-judgment', 'fix touched files outside repo_root (ownership is the check; route via cross-repo-memo to the owning repo; left uncommitted): ' + _escaped.join(', ')); return; }\n"
-        "  const _written = (result.touched_files || []).concat(result.created_files || []);\n"
+        "  const _written = _touched.concat(_created);\n"
         "  const _historical = _historicalPaths(_written);\n"
         "  if (_historical.length) {\n"
         "    row.done = true;\n"
@@ -3303,6 +3475,7 @@ def compose_grind_script(
         "  if (await _entangle(rowId, _written)) return;\n"
         "  if (outcome === 'NOT_REPRODUCED') { _byTriageCheck.fix_not_reproduced += 1; }\n"
         "  row.fixNode = _priorNode;\n"
+        "  row.fixOutcome = outcome;\n"
         "  await _applyRouteRow(row, rowId, followEdge(row.node, outcome, row), `fix outcome ${outcome}`);\n"
         "}"
     )
@@ -3460,32 +3633,54 @@ def compose_grind_script(
         "async function _runBatchWorker(batchState) {\n"
         "  const batch = BATCHES.find((b) => b.id === batchState.id);\n"
         "  try {\n"
-        "    if (!batchState.triaged) { await _triageBatch(batchState); }\n"
+        "    if (!batchState.triaged) { _holdSiblings(batch); await _triageBatch(batchState); }\n"
         "    while (!_batchDone(batch)) {\n"
         "      const pending = _pendingRow(batch);\n"
-        "      if (pending === null) break;\n"
+        "      if (pending === null) { if (await _settleHolds(batch, batchState)) continue; break; }\n"
         "      await _dispatchRow(pending, batchState);\n"
         "    }\n"
         "  } catch (err) {\n"
         "    const _msg = err && err.message ? err.message : String(err);\n"
         "    for (const r of batch.rows) {\n"
+        "      _rows[r].heldBy = null;\n"
         "      if (!_rows[r].done) { await _handBackRow(r, 'stage-dead', `batch worker threw: ${_msg}`); }\n"
         "    }\n"
         "  }\n"
+        "  for (const r of batch.rows) { _rows[r].heldBy = null; }\n"
         "  delete _admitted[batchState.id];\n"
         "  _gateTick();\n"
         "}\n"
-        "let _workCloneReady = false;\n"
-        "async function _ensureWorkClone() {\n"
-        "  if (WORK_ROOT === REPO_ROOT || _workCloneReady) return;\n"
-        "  const _clone = await _provisionWorkClone();\n"
-        "  if (!_clone || _clone.exit_code !== 0) {\n"
-        "    throw new Error('worker clone not provisioned at ' + WORK_ROOT + (_clone && _clone.stderr ? ': ' + _clone.stderr : '') + ': the run edits no shared checkout');\n"
+        "function _holdSiblings(batch) {\n"
+        "  const leads = {};\n"
+        "  for (const r of batch.rows) {\n"
+        "    const rank = CLUSTER_RANKS[r];\n"
+        "    if (rank === undefined || !CLUSTER_HOLD_RANKS.includes(rank) || !SIBLING_VERIFY_NODE) continue;\n"
+        "    if (leads[rank] === undefined) { leads[rank] = r; } else { _rows[r].heldBy = leads[rank]; }\n"
         "  }\n"
-        "  _workCloneReady = true;\n"
+        "}\n"
+        "async function _settleHolds(batch, batchState) {\n"
+        "  for (const r of batch.rows) {\n"
+        "    const row = _rows[r];\n"
+        "    if (row.done || !row.heldBy) { row.heldBy = null; continue; }\n"
+        "    const lead = _rows[row.heldBy];\n"
+        "    if (!(lead.done || !lead.node)) continue;\n"
+        "    row.heldBy = null;\n"
+        "    const cited = lead.green ? (lead.touchedFiles.find((p) => p !== lead.path) || null) : null;\n"
+        "    let passed = false;\n"
+        "    if (cited !== null) {\n"
+        "      const _prior = row.node;\n"
+        "      row.node = SIBLING_VERIFY_NODE;\n"
+        "      const _res = await _issue(batchState.id, r, () => withLock(_lockKeysFor(row, r), async () => _verifyCall(row)));\n"
+        "      row.node = _prior;\n"
+        "      passed = !!_res && _res.outcome === 'pass';\n"
+        "      if (passed) { row.node = _prior || SIZE_FIX_TARGET; await _closeCovered(row, r, cited, true); }\n"
+        "    }\n"
+        "    if (!passed && row.sizePending) { row.sizePending = false; await _sizeRows(batchState, [r]); }\n"
+        "    return true;\n"
+        "  }\n"
+        "  return false;\n"
         "}\n"
         "async function runGrind() {\n"
-        "  await _ensureWorkClone();\n"
         "  _grindOpen = true;\n"
         "  try { await new Promise((resolve) => { _gateResolve = resolve; _gateTick(); }); }\n"
         "  finally { _grindOpen = false; }\n"

@@ -113,8 +113,8 @@ Schema/DAG logic itself is NOT reimplemented here — this is wrapper/routing
 around ``coordinator_core.frontmatter.schema_validate`` and
 ``coordinator_core.dag.check_lineage_reachability``, the same engine
 functions the source hook already called via its D1a/D1b cross-repo import
-seam. That seam (sys.path surgery + a ``_claude_klabauter_root`` resolver) is now
-unnecessary — this module runs INSIDE claude-klabauter, so the calls are ordinary
+seam. That seam (sys.path surgery + a ``_agent_klabauter_root`` resolver) is now
+unnecessary — this module runs INSIDE agent-klabauter, so the calls are ordinary
 same-package imports.
 
 Schema/manifest resolution
@@ -122,7 +122,7 @@ Schema/manifest resolution
 The source hook resolved ``coordinator/schemas/`` and
 ``coordinator-registry.manifest.json`` relative to its own on-disk location
 inside the coordinator-content-repo checkout (schemas are DoE-owned doctrine, not
-Claude-klabauter-owned). Running from inside claude-klabauter, this module resolves the
+Agent-klabauter-owned). Running from inside agent-klabauter, this module resolves the
 content root via ``coordinator_core.content_root.read_content_root()``
 — the same resolver the advisory sibling uses (``repos.content_root``
 registry key, then the pointer files, then the installed plugin root).
@@ -197,7 +197,7 @@ _MEMO_SCHEMA_NAMES = ("cross-repo-memo", "archived-memo")
 # The vendored, version-pinned schema corpus this module now validates
 # against — see module docstring § Schema/manifest resolution. Resolved
 # relative to this file's own on-disk location (this module runs INSIDE
-# claude-klabauter already), never from coordinator-content-repo's live working tree.
+# agent-klabauter already), never from coordinator-content-repo's live working tree.
 _VENDORED_SCHEMAS_DIR = Path(__file__).resolve().parents[1] / "frontmatter" / "schemas"
 
 # ---------------------------------------------------------------------------
@@ -404,7 +404,7 @@ def _load_context(_forensics: Optional[Dict[str, Any]] = None) -> Optional[_Cont
     elif _forensics is not None:
         _forensics["content_root"] = base
 
-    # Schema CORPUS resolution is repointed at claude-klabauter's own vendored,
+    # Schema CORPUS resolution is repointed at agent-klabauter's own vendored,
     # version-pinned copy — no longer coordinator-content-repo's live working tree, and no
     # longer coupled to the manifest read below at all. The registry
     # MANIFEST stays on the content root: it is routing/scaffold logic, not a
@@ -436,8 +436,8 @@ def _load_context(_forensics: Optional[Dict[str, Any]] = None) -> Optional[_Cont
     ctx = _Context()
     ctx.schemas_dir = schemas_dir
     # The two memo schemas (cross-repo-memo, archived-memo) are generated
-    # live by claude-klabauter itself (DR-210 amendment) — this module already runs
-    # INSIDE claude-klabauter, so "claude-klabauter root" is just this file's own ancestor
+    # live by agent-klabauter itself (DR-210 amendment) — this module already runs
+    # INSIDE agent-klabauter, so "agent-klabauter root" is just this file's own ancestor
     # directory, never a cross-repo guess at a sibling checkout path.
     ctx.memo_schemas_dir = Path(__file__).resolve().parents[1] / "contract"
     ctx.manifest = manifest or {}
@@ -480,7 +480,7 @@ def _load_context(_forensics: Optional[Dict[str, Any]] = None) -> Optional[_Cont
 
 
 def _merge_memo_schemas(ctx: _Context, schemas: dict) -> dict:
-    """Overlay the two memo schema entries onto `schemas` with claude-klabauter's
+    """Overlay the two memo schema entries onto `schemas` with agent-klabauter's
     generated versions. Fail-open: any load error, or a partial load missing
     either name, leaves `schemas` exactly as loaded from `ctx.schemas_dir`
     (which already vendors fallback copies of both) — never blocks
@@ -1058,7 +1058,7 @@ def _plan_tasks_spine_errors(
     """Validate every row of a plan's `## Tasks` task-spine YAML block against
     schemas["plan-tasks"] — the write-time enforcement plan-tasks.schema.json's
     closed enums (change_kind/disposition/queue_scope) never previously got;
-    the only prior consumer was claude-klabauter's own mutation verb, which sees only
+    the only prior consumer was agent-klabauter's own mutation verb, which sees only
     rows a mutation touches, so a hand-authored row bypassed it entirely.
 
     Row-level, not field-specific: the whole row validates against the
@@ -1344,12 +1344,12 @@ def _queue_record_fields(
 def _is_doe_owned_repo(repo_root: str) -> bool:
     """True when `repo_root` is coordinator-content-repo's own checkout.
 
-    THE QUEUE-DEFERRAL DENY IS CLAUDE-KLABAUTER-SCOPED BY AGREEMENT, and unlike C3's
+    THE QUEUE-DEFERRAL DENY IS AGENT-KLABAUTER-SCOPED BY AGREEMENT, and unlike C3's
     cross-field rule this one is a WRITE GUARD keyed on path pattern plus
     content — nothing about `state/debt-backlog/**` says whose repo it is. The
-    guard runs from claude-klabauter's engine but fires in whatever session invokes the
+    guard runs from agent-klabauter's engine but fires in whatever session invokes the
     shared hook chain, so without this check a `/debt-triage` Step 6b class 4
-    park in DoE's own tree is HARD-BLOCKED by claude-klabauter's rule.
+    park in DoE's own tree is HARD-BLOCKED by agent-klabauter's rule.
 
     Measured 2026-08-29, not supposed: driving `check()` with a ceremony park
     written into DoE's `state/debt-backlog/` — `pm_approved`,
@@ -1363,7 +1363,7 @@ def _is_doe_owned_repo(repo_root: str) -> bool:
     guard never consults a schema path.
 
     Fail-safe direction is deliberate: any failure to resolve DoE's root answers
-    False, so the deny keeps firing on claude-klabauter's own corpus. The failure mode of
+    False, so the deny keeps firing on agent-klabauter's own corpus. The failure mode of
     a wrong answer here is a rule that under-enforces at home, never one that
     reaches into a sibling.
     """
@@ -1374,7 +1374,7 @@ def _is_doe_owned_repo(repo_root: str) -> bool:
         # Casefolded on BOTH sides. Unfolded, a DoE root differing from
         # `repo_root` only in case compares unequal on a case-insensitive-but-
         # case-preserving filesystem, so this answers "not DoE's tree" for a
-        # tree that IS DoE's — and the caller then applies claude-klabauter's own rules to
+        # tree that IS DoE's — and the caller then applies agent-klabauter's own rules to
         # a sibling's corpus. That is the reaching-into-a-sibling failure the
         # docstring above says must never happen, reached by the one route the
         # fail-safe direction does not cover.
@@ -1738,7 +1738,7 @@ def _reachability_and_schema_step(
     # warning, in both modes, never a deny. It was the third unconditional
     # deny until the 2026-09-03 PM ruling ("the block on write is too harsh,
     # and it should just be a warn -- blocking on write wastes tokens as you
-    # butt your head up against it"), which claude-klabauter had already agreed with in
+    # butt your head up against it"), which agent-klabauter had already agreed with in
     # state/memo-outbox/sent/plan-deferral-grouping-warn-not-block-agreed.md:
     # an unapproved scope cut is fully REVERSIBLE — the record lands, it is
     # attributable, and a reviewer can undo it — so it fails the
@@ -1775,7 +1775,7 @@ def _reachability_and_schema_step(
     # non-plan documents.
     #
     # NEGATIVE SPEC — do not add a `schema_name == "plan"` gate here.
-    # The original rationale was that claude-klabauter had no vendored
+    # The original rationale was that agent-klabauter had no vendored
     # `plan.schema.json`, so such a gate would match nothing and silently
     # disable this whole branch — the exact unreachable-gate defect this change
     # was shipped to fix (cf. `is_governed_plan`'s dead `schema_version`
@@ -1783,11 +1783,11 @@ def _reachability_and_schema_step(
     # `cb35ee4b1`, which DID vendor `plan.schema.json`; the prohibition did
     # not. It now rests on a second, independent reason: `schema_name` is
     # resolved from the vendored corpus, so gating on it couples this
-    # finding's reachability to claude-klabauter's vendoring state — and a corpus
+    # finding's reachability to agent-klabauter's vendoring state — and a corpus
     # repoint would then silently switch it off, with no envelope to report
     # it. `b4c6df071` itself was the FIX for a related fail-open — it
     # stopped resolving the schema corpus from a sibling repo's live working
-    # tree, where an uncommitted edit there changed claude-klabauter's enforcement with
+    # tree, where an uncommitted edit there changed agent-klabauter's enforcement with
     # no commit or version gate, and a clone without the sibling present got
     # ZERO schema enforcement, silently. But repointing at the vendored
     # corpus also narrowed the enforced path set as an unrecorded side

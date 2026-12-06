@@ -2,9 +2,18 @@
 doctrine filenames in its body; a heredoc targeting a doctrine file still denies."""
 import pytest
 
+from coordinator_core.bash_guards import guard_doctrine_surface_bash_write as doctrine
 from coordinator_core.bash_guards.guard_doctrine_surface_bash_write import check
 
 SURFACES = ["CLAUDE.md", "coordinator.local.md"]
+
+
+@pytest.fixture(autouse=True)
+def _gate_on(monkeypatch, tmp_path):
+    monkeypatch.setattr(doctrine, "feature_enabled", lambda name: True)
+    for name in SURFACES:
+        (tmp_path / name).write_text("x")
+    monkeypatch.chdir(tmp_path)
 
 
 def _denied(cmd: str, tool: str = "Bash") -> bool:

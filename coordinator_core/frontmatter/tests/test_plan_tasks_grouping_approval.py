@@ -2,7 +2,7 @@
 
 Contract: cross-repo/archive/2026-07-29-coordinator-content-repo-em-grouping-approval-contract.md
 (actioned; moved from inbox/ to archive/), as amended by our reply (coordinator-content-repo
-cross-repo/inbox/2026-07-29-claude-klabauter-em-grouping-approval-contract-confirmed.md).
+cross-repo/inbox/2026-07-29-agent-klabauter-em-grouping-approval-contract-confirmed.md).
 
 The predicate replaces the per-row `pm_approved` boolean with three
 plan-level `grouping_approvals` blocks. Membership derives from each row's
@@ -700,7 +700,7 @@ class TestGateIsReachable:
 
 class TestSpunOffGateIsLiveOnTheFourthGroupingKey:
     """DR-183 (2026-08-29) re-gates `spun_off`, reversing the 2026-08-05
-    five-exits relaxation. Its claude-klabauter half landed 2026-08-30, when
+    five-exits relaxation. Its agent-klabauter half landed 2026-08-30, when
     plan.schema.json 2.13.0 was vendored and brought
     `grouping_approvals.spun_off` — the fourth key the gate structurally
     needed. Before it, gating `spun_off` rejected every governed plan

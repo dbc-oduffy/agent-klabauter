@@ -61,10 +61,10 @@ class TestRemoteUrlToSlug:
         assert _remote_url_to_slug("git@github.com:dbc-oduffy/.example-doctrine-mirror-repo.git") == "dbc-oduffy/.example-doctrine-mirror-repo"
 
     def test_https_form(self) -> None:
-        assert _remote_url_to_slug("https://github.com/dbc-oduffy/claude-klabauter") == "dbc-oduffy/claude-klabauter"
+        assert _remote_url_to_slug("https://github.com/dbc-oduffy/agent-klabauter") == "dbc-oduffy/agent-klabauter"
 
     def test_https_form_with_git_suffix(self) -> None:
-        assert _remote_url_to_slug("https://github.com/dbc-oduffy/claude-klabauter.git") == "dbc-oduffy/claude-klabauter"
+        assert _remote_url_to_slug("https://github.com/dbc-oduffy/agent-klabauter.git") == "dbc-oduffy/agent-klabauter"
 
     def test_empty_string_returns_none(self) -> None:
         assert _remote_url_to_slug("") is None
@@ -82,12 +82,12 @@ class TestRemoteUrlToSlug:
 class TestResolveRepoName:
 
     def test_resolves_slug_from_ssh_remote(self, tmp_path: Path) -> None:
-        fixture_url = "git@github.com:dbc-oduffy/claude-klabauter.git"
+        fixture_url = "git@github.com:dbc-oduffy/agent-klabauter.git"
 
         with patch("coordinator_core.ops.emit.context._run_git", return_value=fixture_url):
             result = resolve_repo_name(tmp_path)
 
-        assert result == "dbc-oduffy/claude-klabauter"
+        assert result == "dbc-oduffy/agent-klabauter"
 
     def test_resolves_slug_from_https_remote(self, tmp_path: Path) -> None:
         """Slug is resolved correctly from an HTTPS-form git remote URL.
@@ -174,7 +174,7 @@ class TestEmitContextResolve:
         assert ctx.central_state_root == tmp_path / "state"
 
     def test_resolve_succeeds_with_valid_remote(self, tmp_path: Path) -> None:
-        fixture_url = "git@github.com:dbc-oduffy/claude-klabauter.git"
+        fixture_url = "git@github.com:dbc-oduffy/agent-klabauter.git"
 
         def _fake_run_git(repo_root: Path, *args: str):
             if "remote" in args:
@@ -188,7 +188,7 @@ class TestEmitContextResolve:
         ):
             ctx = EmitContext.resolve(tmp_path, tmp_path, tmp_path / "state")
 
-        assert ctx.repo_name == "dbc-oduffy/claude-klabauter"
+        assert ctx.repo_name == "dbc-oduffy/agent-klabauter"
         assert ctx.repo_root == tmp_path
         assert ctx.git_branch == "main"
         assert len(ctx.git_sha) == 40
@@ -224,7 +224,7 @@ class TestResolveOnRealRepoIsSpawnFreeForBranchAndSha:
         import subprocess
 
         real_repo_root = Path(__file__).resolve().parents[4]
-        assert (real_repo_root / ".git").exists(), "expected the claude-klabauter repo root"
+        assert (real_repo_root / ".git").exists(), "expected the agent-klabauter repo root"
 
         original_run = subprocess.run
         spawned_argvs = []

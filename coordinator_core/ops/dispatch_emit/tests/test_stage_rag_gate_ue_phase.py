@@ -120,7 +120,7 @@ def test_null_or_unmapped_agent_type_never_passes(env):
 def test_example_retrieval_repo_outage_in_the_phase_aborts_despite_a_retrieval(env):
     env.add("a1", "coordinator:plan-reviewer", [UE_TOOL], final="The example-retrieval-repo server was down for the review.")
     out = env("review")
-    assert out["halted_by"]["halted"] == rag_use.HALT_EXAMPLE_RETRIEVAL_REPO_OUTAGE_REPORTED
+    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED
     assert out["halted_by"]["phase"] == "review"
 
 

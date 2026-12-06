@@ -654,7 +654,7 @@ def test_a_row_naming_a_sibling_repo_without_a_gate_is_not_prepped(tmp_path):
     report = _gate(tmp_path, _external_plan(tmp_path))
     deps = report["classes"]["EXTERNAL_DEPS"]
     assert deps["kind"] == "external-dep-undeclared"
-    assert "coordinator-content-repo" in deps["detail"]
+    assert "DoE-claude" in deps["detail"]
     assert report["verdict"] == pg.NOT_PREPPED
 
 
@@ -900,10 +900,10 @@ def test_the_repo_s_own_name_is_never_a_sibling(tmp_path):
     """An intra-repo blocker is a `depends_on` edge, never a gate. A list that
     kept the running repo's own name would fire the DR-127 leg on every plan that
     cites its own tree by name."""
-    own = tmp_path / "claude-klabauter"
+    own = tmp_path / "agent-klabauter"
     own.mkdir()
-    assert "claude-klabauter" not in pg.fleet_siblings(own)
-    assert "coordinator-content-repo" in pg.fleet_siblings(own)
+    assert "agent-klabauter" not in pg.fleet_siblings(own)
+    assert "DoE-claude" in pg.fleet_siblings(own)
 
 
 def _plan_with(root: Path, spine: str, slug: str) -> Path:
@@ -924,11 +924,11 @@ def test_the_fleet_list_carries_every_name_including_the_doctrine_repo(tmp_path)
     repo drops it and standing anywhere else keeps it. The read-side twin now
     carries the same eight, which is what makes the two halves return the same
     verdict on a corpus that is neither of them."""
-    assert "coordinator-content-repo" in pg.FLEET_REPOS
-    doctrine = tmp_path / "coordinator-content-repo"
+    assert "DoE-claude" in pg.FLEET_REPOS
+    doctrine = tmp_path / "DoE-claude"
     doctrine.mkdir()
-    assert "coordinator-content-repo" not in pg.fleet_siblings(doctrine)
-    assert "claude-klabauter" in pg.fleet_siblings(doctrine)
+    assert "DoE-claude" not in pg.fleet_siblings(doctrine)
+    assert "agent-klabauter" in pg.fleet_siblings(doctrine)
 
 
 def test_the_repo_s_own_name_is_subtracted_case_insensitively(tmp_path):
@@ -937,7 +937,7 @@ def test_the_repo_s_own_name_is_subtracted_case_insensitively(tmp_path):
     lower-case clone as a cross-repo dependency."""
     own = tmp_path / "coordinator-content-repo"
     own.mkdir()
-    assert "coordinator-content-repo" not in pg.fleet_siblings(own)
+    assert "DoE-claude" not in pg.fleet_siblings(own)
 
 
 def test_a_sibling_named_in_a_different_case_is_still_caught(tmp_path):
@@ -964,11 +964,11 @@ def test_a_sibling_named_in_a_different_case_is_still_caught(tmp_path):
 
 def test_case_folding_does_not_weaken_the_separator_rule(tmp_path):
     """Defect 2's boundary. Folding case widens which spellings are SEEN; it must
-    not widen what counts as a separator, or `claude_klabauter2/` — a different
+    not widen what counts as a separator, or `agent_klabauter2/` — a different
     name — starts reading as a match."""
     spine = (
         "- id: C1\n  title: t\n  change_kind: code-edit\n"
-        "  surface: claude_klabauter2/coordinator_core/x.py\n"
+        "  surface: agent_klabauter2/coordinator_core/x.py\n"
         "  writes: [coordinator_core/x.py]\n"
         "  queue_scope: project\n  disposition: open\n"
     )
@@ -1307,7 +1307,7 @@ def test_a_date_typed_created_is_not_a_schema_defect(tmp_path):
 
     `created: 2026-08-20` unquoted parses as a `datetime.date` while the schema
     says `type: string`. `validate_frontmatter` coerces it — that leniency is
-    CONTRACT (claude-klabauter CLAUDE.md § Architecture: ~1350 records rely on
+    CONTRACT (agent-klabauter CLAUDE.md § Architecture: ~1350 records rely on
     it), and `blitz_land` writes `execution_authorized_at` the same way, so a
     gate rejecting these would reject the engine's own writer's output.
 
@@ -1823,3 +1823,38 @@ def test_a_readable_decisions_dir_still_flags_a_pinned_new_number(tmp_path):
     (decisions / "DR-001-a.md").write_text("x", encoding="utf-8")
     assert pg._new_dr_number_pinned([_dr_row("docs/decisions/DR-002-new.md")], tmp_path) is not None
     assert pg._new_dr_number_pinned([_dr_row("docs/decisions/DR-001-a.md")], tmp_path) is None
+
+
+def _seed_ruling(root: Path) -> None:
+    from coordinator_core.rulings import store
+    from coordinator_core.rulings.contract import Ruling
+
+    (root / ".git").mkdir(exist_ok=True)
+    store.append(
+        root,
+        Ruling(
+            id="no-pending-pm",
+            pm_turn="state/sizings/x.yaml R2",
+            scope=("plan.prep_gate",),
+            text="a pending PM ruling is not a state",
+            recorded="2026-11-21",
+        ),
+    )
+
+
+def test_rulings_class_refuses_a_follow_up_ask_exit_and_carries_the_pm_verbatim(tmp_path):
+    _seed_ruling(tmp_path)
+    out = pg._rulings("plan.prep_gate threshold: is it settled? Left to a follow-up ask.", tmp_path)
+    assert out["status"] == "DEFECT"
+    assert out["kind"] == pg.RULINGS_KIND
+    assert "no-pending-pm" in out["detail"]
+    assert 'PM verbatim behind no-pending-pm: "a pending PM ruling is not a state"' in out["detail"]
+
+
+def test_rulings_class_passes_when_a_plan_tasks_row_cites_the_ruling(tmp_path):
+    _seed_ruling(tmp_path)
+    text = (
+        "plan.prep_gate threshold left to a follow-up ask.\n\n"
+        "```yaml plan-tasks\n- id: C1\n  traces_to_brief: no-pending-pm\n  body: apply it\n```\n"
+    )
+    assert pg._rulings(text, tmp_path)["status"] == "PASS"

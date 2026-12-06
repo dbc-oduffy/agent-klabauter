@@ -149,14 +149,27 @@ def run_recorded_blobs(record_dir: Optional[Path], paths: Iterable[str]) -> Dict
             _add(rel, blob)
     for rel, blob in kept[kept_work.POST_CHECKPOINT_KEY].items():
         _add(rel, blob)
-    try:
-        measured = json.loads((Path(record_dir) / "measured-rev.json").read_text(encoding="utf-8"))
-        blobs = measured.get("blobs")
-    except (OSError, ValueError, AttributeError):
-        blobs = None
-    for rel, blob in (blobs.items() if isinstance(blobs, dict) else ()):
-        _add(rel, blob)
+    for record_file in dict.fromkeys((Path(record_dir) / "measured-rev.json", *_state_measured_record(record_dir))):
+        try:
+            blobs = json.loads(record_file.read_text(encoding="utf-8")).get("blobs")
+        except (OSError, ValueError, AttributeError):
+            continue
+        for rel, blob in (blobs.items() if isinstance(blobs, dict) else ()):
+            _add(rel, blob)
     return found
+
+
+def _state_measured_record(record_dir: Path) -> List[Path]:
+    """The `measured-rev.json` under the state record dir of the same run id: an in-flight run's
+    record dir resolves to scratch while the measurement writes beside the state dir."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, measured_rev_record_path
+
+    try:
+        run_dir = Path(record_dir)
+        root = run_dir.parents[len(Path(RECORD_DIR_ROOT).parts)]
+        return [measured_rev_record_path(root, run_dir.name)]
+    except (IndexError, ValueError):
+        return []
 
 
 def run_reviewed_hashes(root: Path, session_id: Optional[str], run_id: Optional[str]) -> Dict[str, str]:
@@ -234,3 +247,27 @@ def classify(
         else:
             out[OUTSIDE_DECLARED].append(rel)
     return out
+
+
+def own_touched(root: Path, run_dir: Path, paths: Iterable[str]) -> List[str]:
+    """The subset of `paths` the run itself touched and no other writer holds: declared by the stage
+    manifest (or an in-run widen), named by the run's `measured-touched.json`, claimed by no
+    co-declaring peer run and overlapped by no live peer footprint. Not `RUN_OWNED`: the bytes
+    need not equal a recorded write, so `classify` and its consumers stay unchanged; only the
+    test-leg-failure re-measure reads this. Fail-closed: any read failure yields []. Spawns nothing."""
+    try:
+        from coordinator_core.ops.dispatch_emit import land_run, measured_rev, peer_hunk_gate
+        from coordinator_core.ops.dispatch_emit.in_run_widen import widened_paths
+
+        run_dir, root = Path(run_dir), Path(root)
+        declared = [*land_run._manifest_declared(run_dir / "manifest.json")[0], *widened_paths(run_dir)]
+        touched = {_norm(p) for p in measured_rev.touched_paths(root, run_dir.name)}
+        wanted = list(dict.fromkeys(_norm(p) for p in paths if _norm(p)))
+        mine = [p for p in wanted if p in touched and _is_declared(p, declared)]
+        if not mine:
+            return []
+        held = {_norm(p) for p, _ in peer_hunk_gate.co_declared_peer_holds(root, run_dir.name, mine, mine)}
+        held.update(_norm(p) for p in measured_rev.live_overlap(run_dir, root, mine))
+        return [p for p in mine if p not in held]
+    except Exception:  # noqa: BLE001 -- unreadable evidence leaves the drift foreign
+        return []

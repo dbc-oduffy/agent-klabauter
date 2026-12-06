@@ -14,7 +14,7 @@ change (mirrors `nudge_plan_test_surface_tier.py`'s own W4-C7 arrival note):
 
   (a) stdin/stdout JSON I/O becomes the `params`-dict-in / envelope-dict-out
       contract every op in this package shares.
-  (b) The source's own cross-plane `_engine_root.resolve_claude_klabauter_root()` +
+  (b) The source's own cross-plane `_engine_root.resolve_agent_klabauter_root()` +
       `place_engine_root_on_path` seam (reached FROM OUTSIDE this repo)
       collapses to a plain same-repo import of `coordinator_core.ops.
       goals_match` — already this tree, no plane boundary to cross, no

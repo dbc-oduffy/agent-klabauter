@@ -117,7 +117,7 @@ def _run(root: Path, staged: dict) -> dict:
     reply = {"path": staged["script_path"].as_posix(), "run_id": _RUN_ID, "fire_args": {"repoRoot": root.as_posix()}}
     cfg = {
         "run_id": _RUN_ID, "nesting": _NESTING, "verify": {"items": _MET["items"]}, "commit": _LANDED,
-        "replies": {"gate": gate, "gate-stage": gate},
+        "replies": {"gate": gate, "gate-stage": gate, "late-rows-read": {"late_rows": []}},
     }
     proc = subprocess.run(
         [node, "-"], input=_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,

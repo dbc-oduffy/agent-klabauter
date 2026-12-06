@@ -12,7 +12,7 @@ The callers are not ours. Coordinator-content-repo's `coordinator/agents/fleet-w
 do not own and cannot land a change into. A same-commit rename strands every live watcher:
 the watch stops arming, and a watch that never arms is -- by that subsystem's own finding
 -- indistinguishable from a quiet fleet. The memo asking coordinator-content-repo to move their text is
-`cross-repo/archive/2026-09-01-claude-klabauter-em-crown-nomenclature-retired.md`; this alias
+`cross-repo/archive/2026-09-01-agent-klabauter-em-crown-nomenclature-retired.md`; this alias
 is what makes that memo a courtesy rather than a deadline.
 
 NEGATIVE SPEC:

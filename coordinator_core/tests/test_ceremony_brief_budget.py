@@ -445,7 +445,7 @@ def test_baton_brief_stays_under_frozen_high_water(tmp_path, monkeypatch):
         "resolve_operator_config",
         lambda: {
             "settings_home": "/fake/settings-home",
-            "claude_klabauter_bin": "/fake/settings-home/bin",
+            "agent_klabauter_bin": "/fake/settings-home/bin",
             "content_root": "/fake/content-root",
         },
     )

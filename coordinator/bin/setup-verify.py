@@ -91,7 +91,7 @@ from types import ModuleType
 # Step 1 (SKILL.md) — layout detection (flat publish-repo vs. nested working-repo)
 # ---------------------------------------------------------------------------
 
-GENERATES = []  # cmd_visited_init writes the chain-walk visited-set under <settings-home>/coordinator-claude/chain-walk-<uuid>.json (settings-home, outside claude-klabauter's own tree); check-settings-membership --prune-retired rewrites the named settings.json; every other subcommand is read-only
+GENERATES = []  # cmd_visited_init writes the chain-walk visited-set under <settings-home>/coordinator-claude/chain-walk-<uuid>.json (settings-home, outside agent-klabauter's own tree); check-settings-membership --prune-retired rewrites the named settings.json; every other subcommand is read-only
 
 
 def cmd_layout(args: argparse.Namespace) -> int:

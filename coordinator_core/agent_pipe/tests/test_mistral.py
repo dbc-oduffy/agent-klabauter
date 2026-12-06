@@ -30,8 +30,16 @@ REASONING_LINE = json.dumps({
 # --- adapter ---
 
 
-def test_spawn_argv_is_headless_streaming() -> None:
-    assert MistralAdapter().spawn_argv("hi") == ["vibe", "-p", "hi", "--output", "streaming", "--auto-approve"]
+@pytest.fixture
+def empty_vibe_catalog(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path))
+
+
+def test_spawn_argv_is_headless_streaming(empty_vibe_catalog) -> None:
+    assert MistralAdapter().spawn_argv("hi") == [
+        "vibe", "-p", "hi", "--output", "streaming", "--auto-approve",
+        "--model", "zai-glm-5-3", "--thinking", "high",
+    ]
 
 
 def test_spawn_with_conversation_resumes() -> None:
@@ -41,7 +49,16 @@ def test_spawn_with_conversation_resumes() -> None:
 
 def test_resume_argv_carries_session_id() -> None:
     assert MistralAdapter().resume_argv(SID, "next") == [
-        "vibe", "--resume", SID, "-p", "next", "--output", "streaming", "--auto-approve"]
+        "vibe", "--resume", SID, "-p", "next", "--output", "streaming", "--auto-approve",
+    ]
+
+
+@pytest.mark.parametrize("role,effort", [("scout", "low"), ("em", "high"), ("planner", "max"), ("reviewer", "max")])
+def test_spawn_pins_role_thinking(role, effort, empty_vibe_catalog) -> None:
+    assert MistralAdapter(role=role).spawn_argv("hi") == [
+        "vibe", "-p", "hi", "--output", "streaming", "--auto-approve",
+        "--model", "zai-glm-5-3", "--thinking", effort,
+    ]
 
 
 def test_parse_line_reads_assistant_message_with_session() -> None:

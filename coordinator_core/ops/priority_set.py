@@ -11,7 +11,7 @@ Every write goes through this op; there is no second writer of this directory.
 Storage location: resolved via ``coordinator_core.state_root.coordinator_state_root(
 central=True)`` (the native in-process peer of ``coordinator-state-root.py
 --central``) — NEVER a literal ``state/priority-ledger/`` string. See that
-module for the resolution ladder (meta-repo detection -> claude-klabauter central state).
+module for the resolution ladder (meta-repo detection -> agent-klabauter central state).
 
 Write mechanics: ``locked_rmw`` (coordinator_core.locked_write, atomic +
 cross-process-locked, ``missing_ok=True`` — the target-id YAML need not already
@@ -64,7 +64,7 @@ LESS time, never for more. An unbounded caller-supplied dial is the mechanism by
 which a failing op gets re-run with more time instead of fixed, on a box shared
 with ~50 concurrent sessions. This op never lets a caller raise it.
 
-This op does NOT git-commit — consistent with every other claude-klabauter mutation op.
+This op does NOT git-commit — consistent with every other agent-klabauter mutation op.
 
 Registered as ``priority.set``, classified ``OpClass.MUTATING``
 (coordinator_core/authz/classification.py), "none"-scoped
@@ -108,7 +108,7 @@ _TARGET_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9_-]$|^[A-
 
 # Vendored schema this op validates writes against. See module docstring
 # "Schema location" — pin-tracked in test_schema_validate.py's
-# _QUEUE_SCHEMA_PINS, re-vendored only via bin/claude-klabauter-revendor-schema.py.
+# _QUEUE_SCHEMA_PINS, re-vendored only via bin/agent-klabauter-revendor-schema.py.
 _VENDORED_SCHEMA_PATH = (
     Path(__file__).resolve().parent.parent / "frontmatter" / "schemas" / "priority-ledger.schema.json"
 )

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """verify-subagent-sandbox-preamble-sync.py — sentinel-block sync gate for scoped subagent prompts.
 
-Thin DoE-side (contract) trampoline over claude-klabauter's
+Thin DoE-side (contract) trampoline over agent-klabauter's
 coordinator_core.ops.verify_subagent_sandbox_preamble_sync. Checks (and, with
 --fix, repairs) the `subagent-sandbox-preamble` sentinel block across the
 scoped-agent CONSUMERS array — scouts/specialists/workers/checkers/auditors
@@ -9,7 +9,7 @@ only, never Opus personas or executor/enricher/docs-checker.
 --list enumerates one consumer path per line.
 """
 from __future__ import annotations
-# verify-subagent-sandbox-preamble-sync.py — CLI trampoline over claude-klabauter
+# verify-subagent-sandbox-preamble-sync.py — CLI trampoline over agent-klabauter
 # coordinator_core.ops.verify_subagent_sandbox_preamble_sync.
 #
 # Finish-strangler port: check/fix/list the `subagent-sandbox-preamble` sentinel
@@ -18,8 +18,8 @@ from __future__ import annotations
 # enricher/docs-checker) has been fully ported to
 # coordinator_core/ops/verify_subagent_sandbox_preamble_sync.py (co-located
 # test: coordinator_core/tests/test_verify_subagent_sandbox_preamble_sync.py).
-# This file is now a thin DoE-side (contract) trampoline over that claude-klabauter
-# (engine) module, per DR-047 (DoE owns contract/generator, claude-klabauter owns
+# This file is now a thin DoE-side (contract) trampoline over that agent-klabauter
+# (engine) module, per DR-047 (DoE owns contract/generator, agent-klabauter owns
 # engine).
 #
 # Shebang note: the SHEBANG line above is `#!/usr/bin/env python3`, generator-
@@ -44,28 +44,28 @@ from __future__ import annotations
 #   <!-- END subagent-sandbox-preamble -->
 #
 # Exit codes (fail-loud drift-gate script — this is a gate script, not a
-# never-block hook, so a claude-klabauter-link/transport failure below is NOT mapped to
+# never-block hook, so a agent-klabauter-link/transport failure below is NOT mapped to
 # exit 0 or reused onto a business code; it gets its OWN dedicated code, 3,
 # per the porter-brief's exit-code-contract hard rule):
 #   0 — clean (no drift) / --list mode.
 #   1 — drift found (MISSING/MISMATCH/MISSING_END/MISSING_FILE — see the
-#       claude-klabauter module's own exit-code table for the full per-row mapping), OR
+#       agent-klabauter module's own exit-code table for the full per-row mapping), OR
 #       _resolve_plugin_root() could not resolve the coordinator content root
 #       (CLAUDE_PLUGIN_ROOT unset and content_root() raised _DoeUnresolvable) —
 #       mirrors verify-templates-bin-sync.py's own reuse of the drift exit
 #       code for an unresolvable plugin root.
 #   2 — CLI-usage / environment error (unknown mode, `node` not on PATH, or
-#       the canonical snippet file is missing) — raised by the claude-klabauter module.
-#   3 — claude-klabauter-link failure: engine-root resolution failed, or
+#       the canonical snippet file is missing) — raised by the agent-klabauter module.
+#   3 — agent-klabauter-link failure: engine-root resolution failed, or
 #       coordinator_core.ops.verify_subagent_sandbox_preamble_sync was not
 #       importable. Distinct from every code above so a caller can never
-#       mistake "claude-klabauter engine unreachable" for "sentinel drift found" (1)
+#       mistake "agent-klabauter engine unreachable" for "sentinel drift found" (1)
 #       or "bad CLI usage" (2).
 #
 # Plugin-root/script-dir resolution is reproduced HERE (not delegated to the
-# claude-klabauter module) because it is content-root topology knowledge (CLAUDE_PLUGIN_ROOT
+# agent-klabauter module) because it is content-root topology knowledge (CLAUDE_PLUGIN_ROOT
 # env var, else resolved via the shared content_root() registry helper) — this
-# executable migrated to claude-klabauter (b644d5a9/8a28a6ca) while
+# executable migrated to agent-klabauter (b644d5a9/8a28a6ca) while
 # coordinator/agents/ (the DoE-owned consumer files this module reads) stayed
 # in coordinator-content-repo, so this script's own parent directory no longer resolves to
 # a directory containing agents/ at all. Content_root() is the correct authority
@@ -96,7 +96,7 @@ def _resolve_plugin_root() -> str:
     This does NOT derive from this script's own __file__ location. That
     used to be correct when this executable lived in coordinator-content-repo
     (coordinator/bin/.. IS the plugin root there), but this file has since
-    migrated to claude-klabauter (b644d5a9/8a28a6ca) while coordinator/agents/
+    migrated to agent-klabauter (b644d5a9/8a28a6ca) while coordinator/agents/
     stayed put in coordinator-content-repo — self-location now resolves to a directory
     with no agents/ at all, silently producing MISSING_FILE rows over a
     tree that never existed instead of a loud failure. Content_root() is the
@@ -136,7 +136,7 @@ def _import_runner():
     import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.cli_entry import run_op_main
 
     return run_op_main

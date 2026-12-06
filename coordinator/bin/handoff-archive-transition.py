@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""handoff-archive-transition.py — CLI trampoline over claude-klabauter's
+"""handoff-archive-transition.py — CLI trampoline over agent-klabauter's
 `handoff.archive_transition` op, covering the two dispatch shapes coordinator-content-repo's
 `coordinator/skills/handoff/SKILL.md` (predecessor chain-archival on write, and
 park-with-links on supersession) previously inlined as embedded
@@ -8,7 +8,7 @@ park-with-links on supersession) previously inlined as embedded
 Purpose: this file is the naked-Python landing spot for that inlined logic —
 the DoE skill invokes it by name instead of carrying the heredoc + resolver
 boilerplate inline (M3/HO-3, the extirpation plan that ports genuine
-imperative bash/heredoc logic out of skill markdown and into claude-klabauter CLIs).
+imperative bash/heredoc logic out of skill markdown and into agent-klabauter CLIs).
 
 Subcommands:
 

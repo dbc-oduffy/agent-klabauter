@@ -56,7 +56,7 @@ _CEILING: Dict[str, str] = {
     "coordinator/bin/seed-marketplace-enabledplugins.py": _PLAIN_OPEN,
     "coordinator/lib/percolate/targets.py": _PLAIN_OPEN,
     "coordinator/lib/resolve-coordinator-clone.py": _PLAIN_OPEN,
-    "coordinator/lib/resolve-claude-klabauter/_resolve_claude_klabauter.py": _PLAIN_OPEN,
+    "coordinator/lib/resolve-agent-klabauter/_resolve_agent_klabauter.py": _PLAIN_OPEN,
     "coordinator_core/_fleet_names.py": _PLAIN_OPEN,
     "coordinator_core/bash_guards/_write_bump_applicability.py": _PLAIN_OPEN,
     "coordinator_core/bash_guards/block_push_pr_non_owned_remote.py": _PLAIN_OPEN,

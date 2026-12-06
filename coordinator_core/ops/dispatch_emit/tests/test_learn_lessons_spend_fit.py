@@ -73,7 +73,7 @@ appetite:
 
 
 def _row_text(**fields) -> str:
-    base = dict(created="2026-08-01", title="a lesson", status="open", scope="project", from_repo="claude-klabauter")
+    base = dict(created="2026-08-01", title="a lesson", status="open", scope="project", from_repo="agent-klabauter")
     base.update(fields)
     return "\n".join(f"{k}: {json.dumps(v)}" for k, v in base.items()) + "\n"
 

@@ -18,7 +18,7 @@ def _coerce_legacy_abandoned(fm: dict) -> tuple[str, Optional[str], Optional[str
     """Split a legacy ``deployment_state: abandoned`` record into the new terminal it earns.
 
     ``abandoned`` collapsed two epistemically distinct cases (contract ``DeploymentState``
-    docstring): a dead-holder node WITH a successor, and a deliberate stop WITHOUT one. Claude-klabauter's
+    docstring): a dead-holder node WITH a successor, and a deliberate stop WITHOUT one. Agent-klabauter's
     own live corpus was already migrated at C5+C8 (``e2cf1a08`` — zero ``abandoned`` records
     remain under this repo's ``state/handoffs/``, ``archive/handoffs/``, or
     ``state/handoffs/.archive/``), but this path is NOT legacy tolerance for rare stragglers —

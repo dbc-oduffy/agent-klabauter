@@ -65,7 +65,7 @@ _A_UUID = "bc1ca482-6b06-4943-ab49-92c9b35482ad"
 _MARKER_RE = re.compile(r"^<!-- spinoff: (\S+) by (.+) during (\S+) -->$")
 
 
-def _scaffold(display_name: str | None = "claude-klabauter-51") -> str:
+def _scaffold(display_name: str | None = "agent-klabauter-51") -> str:
     with mock.patch.object(
         _cli, "_resolve_session_id", return_value=_A_UUID
     ), mock.patch.object(

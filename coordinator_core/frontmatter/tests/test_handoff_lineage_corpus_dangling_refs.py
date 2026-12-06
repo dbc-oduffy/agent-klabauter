@@ -1,5 +1,5 @@
 """
-Corpus lint: claude-klabauter's own state/handoffs/ + archive/handoffs/ must contain zero
+Corpus lint: agent-klabauter's own state/handoffs/ + archive/handoffs/ must contain zero
 dangling handoff lineage references.
 
 Rationale: emit.cadence resolves every handoff's lineage fields (predecessor,
@@ -71,7 +71,7 @@ def _iter_handoff_md_files() -> list[str]:
 
 def test_no_dangling_handoff_lineage_references_in_corpus():
     """Every predecessor / forked_from / origin_handoff / additional_predecessors[]
-    reference in claude-klabauter's own handoff corpus must resolve to a real artifact —
+    reference in agent-klabauter's own handoff corpus must resolve to a real artifact —
     live, archived, or (for path fields) provably once-git-tracked."""
     repo_root = str(_REPO_ROOT)
     git_history_cache = build_git_history_cache(repo_root)
@@ -96,7 +96,7 @@ def test_no_dangling_handoff_lineage_references_in_corpus():
             )
 
     assert not failures, (
-        f'{len(failures)} dangling handoff lineage reference(s) found in claude-klabauter\'s '
+        f'{len(failures)} dangling handoff lineage reference(s) found in agent-klabauter\'s '
         'own corpus (state/handoffs/ + archive/handoffs/). Point the field at an '
         'existing handoff, or clear it if the target was never authored:\n  '
         + '\n  '.join(failures)
@@ -160,7 +160,7 @@ def test_no_dangling_handoff_id_references_in_corpus():
             disagreeing.append(f'{repo_rel}: field "{e["field"]}" — {e["error"]}')
 
     assert not dangling, (
-        f'{len(dangling)} dangling handoff_id reference(s) found in claude-klabauter\'s own '
+        f'{len(dangling)} dangling handoff_id reference(s) found in agent-klabauter\'s own '
         'corpus. The target is absent from the local handoff_id index — either it '
         'was never authored (repoint or clear the *_id field) or it was pruned '
         'from disk (null the *_id field; the path-field companion still carries '

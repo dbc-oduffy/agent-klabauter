@@ -253,20 +253,20 @@ class _FakeRow:
 
 def test_resolve_addressee_returns_live_name(tmp_path: Path) -> None:
     repo_root = str(tmp_path)
-    rows = [_FakeRow("peer-sid", "claude-klabauter-e0")]
+    rows = [_FakeRow("peer-sid", "agent-klabauter-e0")]
 
     name = send_pass.resolve_addressee(
         repo_root, "peer-sid", build_roster=lambda repo_root: rows
     )
 
-    assert name == "claude-klabauter-e0"
+    assert name == "agent-klabauter-e0"
 
 
 def test_resolve_addressee_refuses_on_repoint(tmp_path: Path) -> None:
     repo_root = str(tmp_path)
     # The live roster now shows a DIFFERENT session id under that peer's old
     # slot -- the queried (now-stale) session id is absent entirely.
-    rows = [_FakeRow("peer-sid-NEW", "claude-klabauter-e0")]
+    rows = [_FakeRow("peer-sid-NEW", "agent-klabauter-e0")]
 
     name = send_pass.resolve_addressee(
         repo_root, "peer-sid-OLD", build_roster=lambda repo_root: rows
@@ -319,13 +319,13 @@ def test_resolve_addressee_refuses_on_roster_read_failure(tmp_path: Path) -> Non
 
 def test_resolve_addressee_never_caches_across_calls(tmp_path: Path) -> None:
     repo_root = str(tmp_path)
-    calls = {"rows": [_FakeRow("peer-sid", "claude-klabauter-e0")]}
+    calls = {"rows": [_FakeRow("peer-sid", "agent-klabauter-e0")]}
 
     def _roster(repo_root):
         return calls["rows"]
 
     first = send_pass.resolve_addressee(repo_root, "peer-sid", build_roster=_roster)
-    assert first == "claude-klabauter-e0"
+    assert first == "agent-klabauter-e0"
 
     calls["rows"] = []
     second = send_pass.resolve_addressee(repo_root, "peer-sid", build_roster=_roster)

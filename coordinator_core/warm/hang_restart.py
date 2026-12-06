@@ -21,6 +21,7 @@ import json
 import os
 import re
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -815,3 +816,115 @@ def maybe_restart(
         return "restart"
     except Exception:  # noqa: BLE001 -- the dump path never raises
         return None
+
+
+_JOB_OBJECT_LIMIT_AFFINITY = 0x10
+
+
+def _windows_service_cpus() -> set[int]:
+    """The CPUs the host and this process's job allow; empty when more than one processor group or any call fails."""
+    import ctypes
+    from ctypes import wintypes
+
+    from coordinator_core.diagnostics import contained_run as windows
+
+    kernel = windows._kernel32
+    if kernel.GetActiveProcessorGroupCount() != 1:
+        return set()
+    me = kernel.GetCurrentProcess()
+    system_mask = ctypes.c_size_t()
+    process_mask = ctypes.c_size_t()
+    if not kernel.GetProcessAffinityMask(me, ctypes.byref(process_mask), ctypes.byref(system_mask)):
+        return set()
+    in_job = wintypes.BOOL()
+    kernel.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+    kernel.IsProcessInJob.restype = wintypes.BOOL
+    if not kernel.IsProcessInJob(me, None, ctypes.byref(in_job)):
+        return set()
+    mask = system_mask.value
+    if in_job.value:
+        limits = windows._JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        kernel.QueryInformationJobObject.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+        ]
+        kernel.QueryInformationJobObject.restype = wintypes.BOOL
+        if not kernel.QueryInformationJobObject(
+            None, windows.JobObjectExtendedLimitInformation, ctypes.byref(limits), ctypes.sizeof(limits), None
+        ):
+            return set()
+        basic = limits.BasicLimitInformation
+        if basic.LimitFlags & _JOB_OBJECT_LIMIT_AFFINITY:
+            mask &= basic.Affinity
+    return {bit for bit in range(mask.bit_length()) if mask >> bit & 1}
+
+
+def _windows_process_cpus() -> set[int]:
+    from coordinator_core.diagnostics import contained_run as windows
+
+    return set(windows._current_affinity_cpus())
+
+
+def _windows_set_process_cpus(cpus: set[int]) -> None:
+    import ctypes
+
+    from coordinator_core.diagnostics import contained_run as windows
+
+    mask = sum(1 << cpu for cpu in cpus)
+    if not windows._kernel32.SetProcessAffinityMask(windows._kernel32.GetCurrentProcess(), mask):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _linux_service_cpus() -> set[int]:
+    """Online CPU ids; the kernel intersects a requested mask with the task's cpuset."""
+    cpus: set[int] = set()
+    for entry in Path("/sys/devices/system/cpu/online").read_text(encoding="ascii").strip().split(","):
+        first, _, last = entry.partition("-")
+        cpus.update(range(int(first), int(last or first) + 1))
+    return cpus
+
+
+def _linux_set_every_thread(cpus: set[int]) -> None:
+    """`sched_setaffinity` binds one thread and a new pool worker inherits its spawner's mask, so every live thread is set."""
+    for task in os.listdir("/proc/self/task"):
+        try:
+            os.sched_setaffinity(int(task), cpus)
+        except OSError:
+            continue
+
+
+def service_affinity_is_pinned_by_design() -> bool:
+    """True under an engine-spawned pytest tree, whose affinity pin the server keeps.
+
+    trap: `client.scrub_test_env` strips every `PYTEST_*` variable from a detached server, so the
+    plugin marker in `PYTEST_ADDOPTS` survives only in-process; a server a test spawned is marked
+    by its isolated runtime base, the one condition under which a test-marked process may spawn one.
+    """
+    from coordinator_core.testing.nested_session_guard import PLUGIN_MODULE
+    from coordinator_core.warm.client import process_is_test_marked
+
+    return (
+        PLUGIN_MODULE in os.environ.get("PYTEST_ADDOPTS", "").split()
+        or bool(os.environ.get(breadcrumb.RUNTIME_BASE_ENV))
+        or process_is_test_marked()
+    )
+
+
+def apply_service_affinity() -> None:
+    """Widen this process's CPU mask to the host/job/cpuset ceiling, once at server start.
+
+    Pool workers inherit the mask, so it runs before they exist. Leaves affinity unchanged and never
+    raises: macOS, more than one Windows processor group, a pinned test tree, or any failed OS call.
+    """
+    try:
+        if service_affinity_is_pinned_by_design():
+            return
+        if sys.platform == "win32":
+            allowed, current, apply = _windows_service_cpus(), _windows_process_cpus(), _windows_set_process_cpus
+        elif hasattr(os, "sched_setaffinity"):
+            allowed, current, apply = _linux_service_cpus(), set(os.sched_getaffinity(0)), _linux_set_every_thread
+        else:
+            return
+        if allowed and current < allowed:
+            apply(allowed)
+    except (OSError, ValueError, ImportError, AttributeError):
+        return

@@ -94,6 +94,8 @@ def test_submit_call_is_what_every_guard_names() -> None:
 def test_minted_step_names_the_fire_not_the_submit() -> None:
     text = warp_fire.minted_step("state/warp/x/run.js")
     assert "state/warp/x/run.js" in text and "workflow.fire" in text
+    assert "Keep this mint staged during a Group EM hold" in text
+    assert "After admission, fire its deferred script" in text
     assert "do not call engine_ask.submit again" in text
     assert warp_fire.fire_command() not in text
     assert warp_fire.fire_command() in warp_fire.fire_step()
@@ -699,17 +701,17 @@ def test_a_bare_registered_repo_name_resolves_and_others_keep_their_behaviour(tm
     from coordinator_core import machine_resolver
 
     root = _repo(tmp_path)
-    reg = {"repos.claude_klabauter": str(root)}
+    reg = {"repos.agent_klabauter": str(root)}
     monkeypatch.setattr(machine_resolver, "registry_get", lambda key: reg.get(key))
-    assert mod._registry_repo("claude-klabauter") == (str(root), None)
-    assert mod._registry_repo("repos.claude_klabauter") == (str(root), None)
+    assert mod._registry_repo("agent-klabauter") == (str(root), None)
+    assert mod._registry_repo("repos.agent_klabauter") == (str(root), None)
     assert mod._registry_repo(str(root)) == (str(root), None)
     assert mod._registry_repo("unregistered-name") == ("unregistered-name", None)
     assert "no registry key" in mod._registry_repo("repos.nope")[1]
     emit = _Emit()
     outside = tmp_path / "outside"
     outside.mkdir()
-    mod.evaluate(_payload(root, {"ask": "a", "repo": "claude-klabauter"}, cwd=str(outside)), emit=emit)
+    mod.evaluate(_payload(root, {"ask": "a", "repo": "agent-klabauter"}, cwd=str(outside)), emit=emit)
     assert emit.calls[0][1] == root
 
 
@@ -722,6 +724,25 @@ def test_a_repo_argument_that_is_not_a_repo_is_refused_naming_it(tmp_path: Path)
     assert _hso(out)["permissionDecision"] == "deny"
     assert str(bad) in _hso(out)["permissionDecisionReason"]
     assert emit.calls == []
+
+
+@pytest.mark.parametrize("source", ["pm", "relayed"])
+def test_a_direct_codex_submit_carries_its_stated_source_to_the_emit(tmp_path: Path, source: str) -> None:
+    from coordinator_core.hooks._engine_ask_gates import submit_ask
+
+    root = _repo(tmp_path)
+    emit = _Emit()
+    seen: list = []
+
+    def evaluate(payload: dict) -> dict:
+        seen.append(payload)
+        return mod.evaluate(payload, emit=emit)
+
+    submit_ask(
+        ask="a", ask_source=source, session_id="sess-1", caller="codex-em", cwd=str(root), evaluate=evaluate,
+    )
+    assert seen[0]["tool_input"]["args"]["source"] == source
+    assert emit.calls[0][0]["ask_source"] == source
 
 
 def test_relayed_source_forwards_ask_source(tmp_path: Path) -> None:
@@ -2096,6 +2117,20 @@ def test_a_refire_recomposes_when_the_prompt_check_fails_or_stalls(tmp_path: Pat
     env = mod.evaluate(_payload(root, {"sizing": _STORED_SIZING}))
     launched = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
     assert launched != root / f"scratch/warp/{_STORED_RUN}.workflow.mjs"
+    assert spawned == [_STORED_RUN]
+
+
+def test_a_refire_recomposes_a_stored_script_over_the_runner_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import emit
+
+    root = _repo(tmp_path)
+    _halted_with_stored_script(root, prompts_present={"gate.md", "halt-commit.md"})
+    stored = root / f"scratch/warp/{_STORED_RUN}.workflow.mjs"
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", stored.stat().st_size - 1)
+    spawned: list = []
+    monkeypatch.setattr(mod, "_spawn_recompose", lambda r, run_id: spawned.append(run_id) or True)
+    env = mod.evaluate(_payload(root, {"sizing": _STORED_SIZING}))
+    assert Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"]) != stored
     assert spawned == [_STORED_RUN]
 
 

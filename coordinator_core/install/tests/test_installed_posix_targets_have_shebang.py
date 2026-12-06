@@ -37,7 +37,7 @@ from pathlib import Path
 
 from coordinator_core.install.substrate import BYTE_COPIED_BIN_SOURCES
 
-_CLAUDE_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
+_AGENT_KLABAUTER_ROOT = Path(__file__).resolve().parents[3]
 
 #: Sources the installer delivers by byte copy to an extension-less, exec-bit
 #: POSIX path — read straight off the installer's own declaration
@@ -51,7 +51,7 @@ _BYTE_COPIED_POSIX_EXEC_SOURCES = tuple(
 
 def test_byte_copied_posix_exec_sources_start_with_a_shebang():
     for relpath in _BYTE_COPIED_POSIX_EXEC_SOURCES:
-        src = _CLAUDE_KLABAUTER_ROOT / relpath
+        src = _AGENT_KLABAUTER_ROOT / relpath
         assert src.is_file(), f"declared byte-copied exec source is missing: {relpath}"
         first_line = src.read_text(encoding="utf-8").splitlines()[0]
         assert first_line.startswith("#!"), (
@@ -70,10 +70,10 @@ def test_the_wrapper_source_maximalist_installs_is_the_one_this_guard_checks():
     A guard listing a path the installer no longer uses is the same vacuous pass
     this whole family exists to prevent, so assert the two agree rather than
     trusting the constant above to stay current."""
-    source = (_CLAUDE_KLABAUTER_ROOT / "coordinator_core" / "install" / "maximalist.py").read_text(
+    source = (_AGENT_KLABAUTER_ROOT / "coordinator_core" / "install" / "maximalist.py").read_text(
         encoding="utf-8"
     )
-    assert "claude_author_wrapper_source(Path(claude_klabauter_root))" in source, (
+    assert "claude_author_wrapper_source(Path(agent_klabauter_root))" in source, (
         "maximalist's Step 3.5b no longer derives the claude-author wrapper source the way "
         "this guard assumes — reconcile _BYTE_COPIED_POSIX_EXEC_SOURCES with the new "
         "derivation."
@@ -87,7 +87,7 @@ def test_windows_sibling_delivery_is_untouched_by_the_posix_shebang():
     generated `.cmd`/`.ps1` siblings. Assert that delivery leg still exists, so a
     future change that "simplifies" it away has to fail here rather than silently
     leaving Windows with only a file its exec loader cannot launch."""
-    source = (_CLAUDE_KLABAUTER_ROOT / "coordinator_core" / "install" / "maximalist.py").read_text(
+    source = (_AGENT_KLABAUTER_ROOT / "coordinator_core" / "install" / "maximalist.py").read_text(
         encoding="utf-8"
     )
     assert "gen-claude-author-launcher" in source, (

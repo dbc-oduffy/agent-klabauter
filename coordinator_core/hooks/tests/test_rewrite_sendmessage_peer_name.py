@@ -33,9 +33,9 @@ def _to(env):
 @pytest.mark.parametrize(
     "to,live",
     [
-        ("claude-klabauter-c8", "claude-klabauter-c8"),  # prefix added
-        ("claude-klabauter-c8", "claude-klabauter-c8"),  # prefix dropped
-        ("c8", "claude-klabauter-c8"),  # unique suffix
+        ("agent-klabauter-c8", "agent-klabauter-c8"),  # prefix added
+        ("agent-klabauter-c8", "agent-klabauter-c8"),  # prefix dropped
+        ("c8", "agent-klabauter-c8"),  # unique suffix
     ],
 )
 def test_single_near_miss_is_rewritten_with_fields_kept_and_advisory(monkeypatch, to, live):
@@ -50,28 +50,28 @@ def test_single_near_miss_is_rewritten_with_fields_kept_and_advisory(monkeypatch
 
 
 def test_exact_live_name_passes_through(monkeypatch):
-    _roster(monkeypatch, "claude-klabauter-c8", "claude-klabauter-c8")
-    assert hook.check(_payload("claude-klabauter-c8")) is None
+    _roster(monkeypatch, "agent-klabauter-c8", "agent-klabauter-c8")
+    assert hook.check(_payload("agent-klabauter-c8")) is None
 
 
 def test_zero_candidates_passes_through(monkeypatch):
     _roster(monkeypatch, "other-1")
-    assert hook.check(_payload("claude-klabauter-c8")) is None
+    assert hook.check(_payload("agent-klabauter-c8")) is None
 
 
 def test_several_candidates_pass_through(monkeypatch):
-    _roster(monkeypatch, "claude-klabauter-c8", "other-claude-klabauter-c8")
-    assert hook.check(_payload("claude-klabauter-c8")) is None
+    _roster(monkeypatch, "agent-klabauter-c8", "other-agent-klabauter-c8")
+    assert hook.check(_payload("agent-klabauter-c8")) is None
 
 
 def test_non_dash_bounded_suffix_is_not_a_match(monkeypatch):
-    _roster(monkeypatch, "claude-klabauter-c8")
+    _roster(monkeypatch, "agent-klabauter-c8")
     assert hook.check(_payload("ima-c8")) is None
 
 
 def test_other_tool_and_bad_input_pass_through(monkeypatch):
-    _roster(monkeypatch, "claude-klabauter-c8")
-    assert hook.check({"tool_name": "Bash", "tool_input": {"to": "claude-klabauter-c8"}}) is None
+    _roster(monkeypatch, "agent-klabauter-c8")
+    assert hook.check({"tool_name": "Bash", "tool_input": {"to": "agent-klabauter-c8"}}) is None
     assert hook.check({"tool_name": "SendMessage", "tool_input": {"to": 5}}) is None
     assert hook.check({"tool_name": "SendMessage", "tool_input": "x"}) is None
     assert hook.check({"tool_name": "SendMessage"}) is None
@@ -82,15 +82,15 @@ def test_registry_failure_passes_through(monkeypatch):
         raise OSError("no registry")
 
     monkeypatch.setattr(hr, "snapshot", boom)
-    assert hook.check(_payload("claude-klabauter-c8")) is None
+    assert hook.check(_payload("agent-klabauter-c8")) is None
 
 
 def test_main_reads_stdin_and_prints_rewrite(monkeypatch, capsys):
-    _roster(monkeypatch, "claude-klabauter-c8")
-    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(_payload("claude-klabauter-c8"))))
+    _roster(monkeypatch, "agent-klabauter-c8")
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(_payload("agent-klabauter-c8"))))
     assert hook.main() == 0
     out = json.loads(capsys.readouterr().out)
-    assert _to(out) == "claude-klabauter-c8"
+    assert _to(out) == "agent-klabauter-c8"
 
 
 def test_main_garbage_stdin_is_silent(monkeypatch, capsys):
@@ -103,12 +103,12 @@ def test_warm_door_op_carries_updated_input_through_dispatch_from_hook(monkeypat
     """The hook-run door prints dispatch_from_hook's result verbatim, so updatedInput survives."""
     from coordinator_core import ipc
 
-    _roster(monkeypatch, "claude-klabauter-c8")
+    _roster(monkeypatch, "agent-klabauter-c8")
     result = ipc.dispatch_from_hook(
-        "hooks.rewrite_sendmessage_peer_name", {"payload": _payload("claude-klabauter-c8", summary="s")}
+        "hooks.rewrite_sendmessage_peer_name", {"payload": _payload("agent-klabauter-c8", summary="s")}
     )
     updated = result["hookSpecificOutput"]["updatedInput"]
-    assert updated == {"to": "claude-klabauter-c8", "message": "hi", "summary": "s"}
+    assert updated == {"to": "agent-klabauter-c8", "message": "hi", "summary": "s"}
     assert result["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
 
 
@@ -141,30 +141,30 @@ def _message(env):
 
 
 def test_roster_sender_is_stamped_with_name_box_and_session_id(monkeypatch, tmp_path):
-    _roster(monkeypatch, "claude-klabauter-a1", "other-1")
+    _roster(monkeypatch, "agent-klabauter-a1", "other-1")
     _stamp_env(monkeypatch, tmp_path)
     env = hook.check(_send("sid-0"))
-    assert _message(env) == "[from claude-klabauter-a1 on machine-a · sid-0]\nhi"
+    assert _message(env) == "[from agent-klabauter-a1 on machine-a · sid-0]\nhi"
     assert _to(env) == "other-1"
 
 
 def test_entry_box_stamp_beats_local_box(monkeypatch, tmp_path):
-    _roster(monkeypatch, "claude-klabauter-a1", "other-1")
+    _roster(monkeypatch, "agent-klabauter-a1", "other-1")
     _stamp_env(monkeypatch, tmp_path, [{"sessionId": "sid-0", "unimatrixBox": "macmini"}])
     assert _message(hook.check(_send("sid-0"))).startswith(
-        "[from claude-klabauter-a1 on macmini · sid-0]\n"
+        "[from agent-klabauter-a1 on macmini · sid-0]\n"
     )
 
 
 def test_already_stamped_message_is_not_stamped_twice(monkeypatch, tmp_path):
-    _roster(monkeypatch, "claude-klabauter-a1", "other-1")
+    _roster(monkeypatch, "agent-klabauter-a1", "other-1")
     _stamp_env(monkeypatch, tmp_path)
     first = _message(hook.check(_send("sid-0")))
     assert hook.check(_send("sid-0", message=first)) is None
 
 
 def test_unresolvable_sender_leaves_message_unchanged(monkeypatch, tmp_path):
-    _roster(monkeypatch, "claude-klabauter-a1", "other-1")
+    _roster(monkeypatch, "agent-klabauter-a1", "other-1")
     _stamp_env(monkeypatch, tmp_path)
     assert hook.check(_send("not-in-roster")) is None
     assert hook.check(_send("")) is None
@@ -172,38 +172,38 @@ def test_unresolvable_sender_leaves_message_unchanged(monkeypatch, tmp_path):
 
 
 def test_empty_box_leaves_message_unchanged(monkeypatch, tmp_path):
-    _roster(monkeypatch, "claude-klabauter-a1")
+    _roster(monkeypatch, "agent-klabauter-a1")
     _stamp_env(monkeypatch, tmp_path, local="")
     assert hook.check(_send("sid-0")) is None
 
 
 def test_stamp_composes_with_near_miss_mapping(monkeypatch, tmp_path):
-    _roster(monkeypatch, "claude-klabauter-a1", "claude-klabauter-c8")
+    _roster(monkeypatch, "agent-klabauter-a1", "agent-klabauter-c8")
     _stamp_env(monkeypatch, tmp_path)
-    env = hook.check(_send("sid-0", to="claude-klabauter-c8"))
-    assert _to(env) == "claude-klabauter-c8"
-    assert _message(env).startswith("[from claude-klabauter-a1 on machine-a")
+    env = hook.check(_send("sid-0", to="agent-klabauter-c8"))
+    assert _to(env) == "agent-klabauter-c8"
+    assert _message(env).startswith("[from agent-klabauter-a1 on machine-a")
 
 
 def test_real_peer_contract_loads_and_stamps(monkeypatch, tmp_path):
-    _roster(monkeypatch, "claude-klabauter-a1")
+    _roster(monkeypatch, "agent-klabauter-a1")
     monkeypatch.setattr(hook, "_sessions_dir", lambda: str(tmp_path))
     from coordinator_core.session import harness_registry, reachability
 
     cands = reachability.resolve_candidates(harness_registry.snapshot())
     header = hook._sender_header("sid-0", cands)
-    assert header and header.startswith("[from claude-klabauter-a1 on ")
+    assert header and header.startswith("[from agent-klabauter-a1 on ")
     assert header.endswith("· sid-0]")
 
 
 def test_warm_door_op_stamps_sender(monkeypatch, tmp_path):
     from coordinator_core import ipc
 
-    _roster(monkeypatch, "claude-klabauter-a1", "other-1")
+    _roster(monkeypatch, "agent-klabauter-a1", "other-1")
     _stamp_env(monkeypatch, tmp_path)
     result = ipc.dispatch_from_hook("hooks.rewrite_sendmessage_peer_name", {"payload": _send("sid-0")})
     assert result["hookSpecificOutput"]["updatedInput"]["message"].startswith(
-        "[from claude-klabauter-a1 on machine-a · sid-0]\n"
+        "[from agent-klabauter-a1 on machine-a · sid-0]\n"
     )
 
 
@@ -212,7 +212,7 @@ def test_warm_door_op_passes_through_with_empty_result(monkeypatch):
 
     _roster(monkeypatch, "other-1")
     assert ipc.dispatch_from_hook(
-        "hooks.rewrite_sendmessage_peer_name", {"payload": _payload("claude-klabauter-c8")}
+        "hooks.rewrite_sendmessage_peer_name", {"payload": _payload("agent-klabauter-c8")}
     ) == {}
 
 

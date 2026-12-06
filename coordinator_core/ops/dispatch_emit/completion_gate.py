@@ -11,6 +11,7 @@ from typing import Optional
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
 from coordinator_core.ops.dispatch_emit.halted_run import STATUS_RESUMED
 from coordinator_core.ops.dispatch_emit.requirements_ledger import ORIGIN_PM_VERBATIMS
+from coordinator_core.verify_coverage.contract import RED_VERDICTS, VERDICTS
 
 JUDGE_AGENT = "coordinator:exit-criterion-judge"
 PM_VERBATIM_ORIGIN = ORIGIN_PM_VERBATIMS
@@ -26,6 +27,26 @@ def _clause_id(clause) -> str:
     if isinstance(clause, dict):
         return str(clause.get("id") or clause.get("clause") or clause)
     return str(clause)
+
+
+def _coverage_blockers(criterion: dict) -> list:
+    """A met criterion whose recorded coverage report is red; the report is `criterion.coverage`, else the judge's own."""
+    if criterion.get("status") != "met":
+        return []
+    report = criterion.get("coverage")
+    if not isinstance(report, dict):
+        judge = criterion.get("judge_at_verification")
+        report = judge.get("coverage") if isinstance(judge, dict) else None
+    if not isinstance(report, dict):
+        return ["coverage not reported"] if isinstance(criterion.get("judge_at_verification"), dict) else []
+    verdict = report.get("verdict")
+    if verdict not in VERDICTS:
+        return ["coverage not reported"]
+    if verdict not in RED_VERDICTS:
+        return []
+    missed = report.get("missed_sites")
+    sites = ", ".join(str(s) for s in missed[:3]) if isinstance(missed, list) and missed else ""
+    return [f"{verdict}: {sites}" if sites else str(verdict)]
 
 
 def completion_blockers(*, inline_review: Optional[dict], halt_marker: Optional[dict]) -> list:
@@ -55,6 +76,8 @@ def completion_blockers(*, inline_review: Optional[dict], halt_marker: Optional[
     falsifier = falsifier if isinstance(falsifier, dict) else {}
     if not _text(falsifier.get("output")):
         blockers.append("no captured falsifier output")
+
+    blockers.extend(_coverage_blockers(criterion))
 
     tests = review.get("tests")
     tests = tests if isinstance(tests, dict) else {}

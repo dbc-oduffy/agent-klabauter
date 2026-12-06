@@ -105,11 +105,11 @@ import importlib.util
 import sys
 from pathlib import Path
 
-_BIN_PROBE = Path(__file__).parent.parent.parent / "bin" / "claude-klabauter-doctor-probe.py"
+_BIN_PROBE = Path(__file__).parent.parent.parent / "bin" / "agent-klabauter-doctor-probe.py"
 
 
 def _load_probe():
-    spec = importlib.util.spec_from_file_location("claude_klabauter_doctor_probe_step_zero_exit", _BIN_PROBE)
+    spec = importlib.util.spec_from_file_location("agent_klabauter_doctor_probe_step_zero_exit", _BIN_PROBE)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
@@ -146,5 +146,5 @@ def test_worktree_bloat_is_not_a_required_probe():
     import tomllib
 
     manifest = tomllib.loads((_BIN_PROBE.parent / "doctor-probes.toml").read_text(encoding="utf-8"))
-    row = next(p for p in manifest["probe"] if p["id"] == "claude-klabauter.worktree.bloat")
+    row = next(p for p in manifest["probe"] if p["id"] == "agent-klabauter.worktree.bloat")
     assert row["required"] is False

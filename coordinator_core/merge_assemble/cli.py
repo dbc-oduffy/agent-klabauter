@@ -62,7 +62,7 @@ def parse_apply_argv(argv: list[str]) -> dict[str, Any]:
     session_id: Optional[str] = None
     decisions: Optional[dict[str, Any]] = None
     force = False
-    tag_prefix = "v"
+    tag_prefix: Optional[str] = None
 
     conflict = detect_conflicting_payload_channels(argv)
     if conflict is not None:

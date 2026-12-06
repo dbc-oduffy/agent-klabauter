@@ -1,14 +1,14 @@
 [
   {
-    "detail": "bin/claude-klabauter-doctor-probe.py declares GENERATES = [] (declared-empty, no artifacts)",
-    "generator": "bin/claude-klabauter-doctor-probe.py",
+    "detail": "bin/agent-klabauter-doctor-probe.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "bin/agent-klabauter-doctor-probe.py",
     "mutates": [],
     "pairs": [],
     "verdict": null
   },
   {
-    "detail": "bin/claude-klabauter-revendor-schema.py declares MUTATES_APPEND = ['coordinator_core/frontmatter/tests/test_schema_validate.py'] (append-only ledger or surgical edit) (no staleness contract)",
-    "generator": "bin/claude-klabauter-revendor-schema.py",
+    "detail": "bin/agent-klabauter-revendor-schema.py declares MUTATES_APPEND = ['coordinator_core/frontmatter/tests/test_schema_validate.py'] (append-only ledger or surgical edit) (no staleness contract)",
+    "generator": "bin/agent-klabauter-revendor-schema.py",
     "mutates": [
       "coordinator_core/frontmatter/tests/test_schema_validate.py"
     ],
@@ -515,6 +515,13 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/content_root_stale.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/content_root_stale.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/contract/cockpit_schema/emit_schema.py declares GENERATES = [] (declared-empty, no artifacts); GENERATES_EXTERNAL (destination is caller-supplied and foreign to this repo)",
     "generator": "coordinator_core/contract/cockpit_schema/emit_schema.py",
     "mutates": [],
@@ -618,6 +625,20 @@
     "verdict": "MUTATES_DECLARED"
   },
   {
+    "detail": "coordinator_core/group_em/slot_grant.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/group_em/slot_grant.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/group_em/suite_grant.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/group_em/suite_grant.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/group_em/watch_heartbeat.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/group_em/watch_heartbeat.py",
     "mutates": [],
@@ -676,8 +697,29 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/hooks/guard_em_prefire_survey.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/hooks/guard_em_prefire_survey.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/hooks/idle_compact_advisory.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/hooks/idle_compact_advisory.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/hooks/nudge_em_code_dispatch.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/hooks/nudge_em_code_dispatch.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/hooks/nudge_em_turn_budget.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/hooks/nudge_em_turn_budget.py",
     "mutates": [],
     "pairs": [],
     "verdict": null
@@ -718,6 +760,13 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/hooks/subagent_arrival_record.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/hooks/subagent_arrival_record.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/hooks/subagent_review_mark.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/hooks/subagent_review_mark.py",
     "mutates": [],
@@ -753,6 +802,13 @@
     ],
     "pairs": [],
     "verdict": "MUTATES_DECLARED"
+  },
+  {
+    "detail": "coordinator_core/hooks/workflow_step_dispatch.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/hooks/workflow_step_dispatch.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
   },
   {
     "detail": "coordinator_core/housekeeping/archive_index.py declares GENERATES = [] (declared-empty, no artifacts)",
@@ -899,6 +955,13 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/ops/cache_caps.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/cache_caps.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/ops/ceremony/close_background.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/ops/ceremony/close_background.py",
     "mutates": [],
@@ -983,6 +1046,13 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/ops/claude_home_census.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/claude_home_census.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/ops/completion_ops.py declares MUTATES = ['docs/plans/*.md'] (corpus mutator, no staleness contract)",
     "generator": "coordinator_core/ops/completion_ops.py",
     "mutates": [
@@ -1043,6 +1113,13 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/ops/dispatch_emit/fan_launcher.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/dispatch_emit/fan_launcher.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/ops/dispatch_emit/landed_reconcile.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/ops/dispatch_emit/landed_reconcile.py",
     "mutates": [],
@@ -1073,6 +1150,20 @@
   {
     "detail": "coordinator_core/ops/dispatch_emit/reverify_delivery.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/ops/dispatch_emit/reverify_delivery.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/dispatch_emit/revise_absorb.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/dispatch_emit/revise_absorb.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/dispatch_emit/stranded_part_rebuild.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/dispatch_emit/stranded_part_rebuild.py",
     "mutates": [],
     "pairs": [],
     "verdict": null
@@ -1169,12 +1260,32 @@
     "verdict": "MUTATES_DECLARED"
   },
   {
+    "detail": "coordinator_core/ops/fleet/memo_migrate_group_em_inbox.py declares MUTATES = ['state/cross-repo/inbox/*.md', 'cross-repo/inbox/*.md'] (corpus mutator, no staleness contract)",
+    "generator": "coordinator_core/ops/fleet/memo_migrate_group_em_inbox.py",
+    "mutates": [
+      "state/cross-repo/inbox/*.md",
+      "cross-repo/inbox/*.md"
+    ],
+    "pairs": [],
+    "verdict": "MUTATES_DECLARED"
+  },
+  {
     "detail": "coordinator_core/ops/fleet/memo_reconcile_outbox.py declares MUTATES = ['.coordinator-local/memo-outbox/*.md', 'state/memo-outbox/*.md', '.coordinator-local/memo-outbox/sent/*.md'] (corpus mutator, no staleness contract)",
     "generator": "coordinator_core/ops/fleet/memo_reconcile_outbox.py",
     "mutates": [
       ".coordinator-local/memo-outbox/*.md",
       "state/memo-outbox/*.md",
       ".coordinator-local/memo-outbox/sent/*.md"
+    ],
+    "pairs": [],
+    "verdict": "MUTATES_DECLARED"
+  },
+  {
+    "detail": "coordinator_core/ops/fleet/memo_redeliver.py declares MUTATES = ['cross-repo/inbox/*.md', 'state/cross-repo/inbox/*.md'] (corpus mutator, no staleness contract)",
+    "generator": "coordinator_core/ops/fleet/memo_redeliver.py",
+    "mutates": [
+      "cross-repo/inbox/*.md",
+      "state/cross-repo/inbox/*.md"
     ],
     "pairs": [],
     "verdict": "MUTATES_DECLARED"
@@ -1187,6 +1298,18 @@
       "state/memo-outbox/*.md",
       "cross-repo/inbox/*.md",
       "state/cross-repo/inbox/*.md"
+    ],
+    "pairs": [],
+    "verdict": "MUTATES_DECLARED"
+  },
+  {
+    "detail": "coordinator_core/ops/fleet/memo_sweep_ref_only.py declares MUTATES = ['state/cross-repo/inbox/*.md', 'cross-repo/inbox/*.md', 'state/cross-repo/archive/*.md', 'cross-repo/archive/*.md'] (corpus mutator, no staleness contract)",
+    "generator": "coordinator_core/ops/fleet/memo_sweep_ref_only.py",
+    "mutates": [
+      "state/cross-repo/inbox/*.md",
+      "cross-repo/inbox/*.md",
+      "state/cross-repo/archive/*.md",
+      "cross-repo/archive/*.md"
     ],
     "pairs": [],
     "verdict": "MUTATES_DECLARED"
@@ -1344,6 +1467,13 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/ops/plan_backfill_warp_executing.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/plan_backfill_warp_executing.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/ops/plan_capture_persist.py declares MUTATES = ['docs/plans/*.md'] (corpus mutator, no staleness contract)",
     "generator": "coordinator_core/ops/plan_capture_persist.py",
     "mutates": [
@@ -1369,11 +1499,41 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/ops/plan_merge.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/plan_merge.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/plan_mise_prep_probe.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/plan_mise_prep_probe.py",
+    "mutates": [
+      "docs/plans/*.md"
+    ],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/ops/plan_narrow_criterion.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/ops/plan_narrow_criterion.py",
     "mutates": [
       "docs/plans/*.md"
     ],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/plan_overlap_edges.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/plan_overlap_edges.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/plan_premise_carry.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/plan_premise_carry.py",
+    "mutates": [],
     "pairs": [],
     "verdict": null
   },
@@ -1392,10 +1552,30 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/ops/plan_reapprove_mechanical_tags.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/plan_reapprove_mechanical_tags.py",
+    "mutates": [
+      "docs/plans/*.md"
+    ],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/plan_record_residue_rulings.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/plan_record_residue_rulings.py",
+    "mutates": [
+      "docs/plans/*.md"
+    ],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/ops/plan_seam_check.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/ops/plan_seam_check.py",
     "mutates": [
-      "docs/plans/*.seam.yaml"
+      "docs/plans/*.seam.yaml",
+      "docs/plans/*.fire.seam.yaml",
+      "docs/plans/*.wave-*.seam.yaml"
     ],
     "pairs": [],
     "verdict": null
@@ -1406,6 +1586,13 @@
     "mutates": [
       "docs/plans/*.md"
     ],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/plan_set_code_done.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/plan_set_code_done.py",
+    "mutates": [],
     "pairs": [],
     "verdict": null
   },
@@ -1424,6 +1611,13 @@
     "mutates": [
       "docs/plans/*.md"
     ],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/plan_status_done.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/plan_status_done.py",
+    "mutates": [],
     "pairs": [],
     "verdict": null
   },
@@ -1499,6 +1693,34 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/ops/repo_byproduct_prune.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/repo_byproduct_prune.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/repo_declared_project_type.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/repo_declared_project_type.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/repo_setup.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/repo_setup.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/retention_run.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/retention_run.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/ops/review_findings_ledger.py MUTATES pattern(s) ['**/*'] match the whole corpus; a pathspec needs a literal directory segment or file extension",
     "generator": "coordinator_core/ops/review_findings_ledger.py",
     "mutates": [],
@@ -1533,16 +1755,32 @@
     "verdict": "MUTATES_DECLARED"
   },
   {
-    "detail": "coordinator_core/ops/review_prep.py declares MUTATES = ['state/review-trail/diffs/*.diff', 'state/review-trail/diffs/*.head.sha', '.coordinator-local/subagent-share/*/*.review-prep.md', '.coordinator-local/subagent-share/*/*.review-prep.lock'] (corpus mutator, no staleness contract)",
+    "detail": "coordinator_core/ops/review_prep.py declares MUTATES = ['state/review-trail/diffs/*.diff', 'state/review-trail/diffs/*.head.sha', '.coordinator-local/subagent-share/*/*.review-prep.md', '.coordinator-local/subagent-share/*/*.review-prep-ptr.json', '.coordinator-local/subagent-share/*/*.review-prep.lock', '.coordinator-local/subagent-share/*/*.pre-review/*'] (corpus mutator, no staleness contract)",
     "generator": "coordinator_core/ops/review_prep.py",
     "mutates": [
       "state/review-trail/diffs/*.diff",
       "state/review-trail/diffs/*.head.sha",
       ".coordinator-local/subagent-share/*/*.review-prep.md",
-      ".coordinator-local/subagent-share/*/*.review-prep.lock"
+      ".coordinator-local/subagent-share/*/*.review-prep-ptr.json",
+      ".coordinator-local/subagent-share/*/*.review-prep.lock",
+      ".coordinator-local/subagent-share/*/*.pre-review/*"
     ],
     "pairs": [],
     "verdict": "MUTATES_DECLARED"
+  },
+  {
+    "detail": "coordinator_core/ops/review_reverify.py MUTATES pattern(s) match no currently-tracked path: ['.coordinator-local/subagent-share/*/*.pre-review/reverify.json', '.coordinator-local/subagent-share/*/*.pre-review/probe.json', '.coordinator-local/subagent-share/*/*.pre-review/probe-closed.json', '.coordinator-local/subagent-share/*/*.pre-review/probe/*', '<review-edited product files named by the snapshot manifest>']",
+    "generator": "coordinator_core/ops/review_reverify.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": "UNDECLARED"
+  },
+  {
+    "detail": "coordinator_core/ops/roadmap_baton_backfill.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/roadmap_baton_backfill.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
   },
   {
     "detail": "coordinator_core/ops/roadmap_blitz_land.py declares GENERATES = [] (declared-empty, no artifacts)",
@@ -1561,6 +1799,29 @@
   {
     "detail": "coordinator_core/ops/roadmap_plan_gate.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/ops/roadmap_plan_gate.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/rulings/coverage.py declares GENERATES = [] (declared-empty, no artifacts); coordinator_core/ops/rulings/coverage.py has a MUTATES declaration that is not a non-empty list of non-empty strings: []",
+    "generator": "coordinator_core/ops/rulings/coverage.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/rulings/index.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/rulings/index.py",
+    "mutates": [
+      "state/pm-rulings/*.yaml"
+    ],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/rulings/search.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/rulings/search.py",
     "mutates": [],
     "pairs": [],
     "verdict": null
@@ -1672,6 +1933,13 @@
   {
     "detail": "coordinator_core/ops/setup_seed_health_ledger.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/ops/setup_seed_health_ledger.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/state_run_prune.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/ops/state_run_prune.py",
     "mutates": [],
     "pairs": [],
     "verdict": null
@@ -1855,6 +2123,13 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/roadmap/probe_store.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/roadmap/probe_store.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/session/claims.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/session/claims.py",
     "mutates": [],
@@ -1925,6 +2200,13 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/session/migrate_hub.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/session/migrate_hub.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/session/receiver_state.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/session/receiver_state.py",
     "mutates": [],
@@ -1946,6 +2228,20 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/session/venv_grant.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/session/venv_grant.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/session_hub_path.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/session_hub_path.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/snippet_sync/verify.py declares MUTATES = ['**/*.md'] (corpus mutator, no staleness contract)",
     "generator": "coordinator_core/snippet_sync/verify.py",
     "mutates": [
@@ -1955,7 +2251,7 @@
     "verdict": "MUTATES_DECLARED"
   },
   {
-    "detail": "coordinator_core/subagent_sandbox/provision_report.py declares MUTATES = ['.coordinator-local/subagent-share/**/*.md', '.coordinator-local/plan-sidecars/*.md'] (corpus mutator, no staleness contract)",
+    "detail": "coordinator_core/subagent_sandbox/provision_report.py declares runtime-ledger: MUTATES ['.coordinator-local/subagent-share/**/*.md', '.coordinator-local/plan-sidecars/*.md'] matches no tracked path (no staleness contract)",
     "generator": "coordinator_core/subagent_sandbox/provision_report.py",
     "mutates": [
       ".coordinator-local/subagent-share/**/*.md",

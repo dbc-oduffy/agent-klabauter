@@ -704,7 +704,112 @@ def _carry_prep_certificate(old_text: str, new_text: str) -> str:
     return rebuild(split, fm_text)
 
 
-def _add_task(plan_path: str, task: dict, worktree: Path, repo_root: Path) -> dict:
+def _norm_write_path(value) -> Optional[str]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    norm = value.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm or None
+
+
+def _declared_writes(row: dict) -> set:
+    writes = row.get("writes")
+    if not isinstance(writes, list):
+        return set()
+    return {n for n in map(_norm_write_path, writes) if n}
+
+
+def _order_and_flag_new_row(rows: list, task: dict) -> tuple:
+    """`(task, notes, warnings)` for a new open row against the open rows already in `rows`.
+
+    Every open row sharing a declared write path with `task` becomes a
+    `depends_on` edge on it (creator first) unless `task` already names that
+    row; a register id also cited by another open row is a warning, never a
+    refusal. A non-open `task` or non-open peer never counts. Reads `rows` once.
+    """
+    from coordinator_core.roadmap.prep_gate import duplicate_open_register_claims, row_is_open
+
+    if not row_is_open(task):
+        return task, [], []
+    mine = _declared_writes(task)
+    edges = task.get("depends_on")
+    if edges is not None and not isinstance(edges, list):
+        edges = None
+        mine = set()
+    named = {e.get("chunk") for e in (edges or []) if isinstance(e, dict)}
+    added: list = []
+    notes: list = []
+    for row in rows:
+        if not isinstance(row, dict) or not row_is_open(row) or row.get("id") in named:
+            continue
+        shared = sorted(mine & _declared_writes(row))
+        if not shared:
+            continue
+        named.add(row.get("id"))
+        added.append({
+            "chunk": row["id"],
+            "gate_kind": "output-consumption-runtime",
+            "note": f"shares declared write path {shared[0]} with open row {row['id']}; it runs first",
+        })
+        notes.append(f"depends_on {row['id']} (shared write path {shared[0]})")
+    if added:
+        task = {**task, "depends_on": [*(edges or []), *added]}
+    warnings = [
+        f"register row {reg} is also claimed by open row(s) "
+        f"{', '.join(i for i in ids if i != str(task['id']))}"
+        for reg, ids in duplicate_open_register_claims([*rows, task]).items()
+        if str(task["id"]) in ids
+    ]
+    return task, notes, warnings
+
+
+_DEPENDS_ON_SHAPE = (
+    "add-task: depends_on entries are a row id string or {chunk: <row id>, gate_kind?: "
+    "output-consumption-runtime|epistemic-premise, note?: <text>}; got "
+)
+
+
+def _normalise_depends_on(task: dict) -> tuple:
+    """`(task, error)`: a non-empty string edge becomes `{chunk: <id>, gate_kind: output-consumption-runtime}`
+    (the schema requires a gate_kind on every edge); an entry that is neither a string
+    nor a dict carrying `chunk` is refused naming the accepted shape. A non-list `depends_on` passes through."""
+    edges = task.get("depends_on")
+    if not isinstance(edges, list):
+        return task, None
+    out: list = []
+    for edge in edges:
+        if isinstance(edge, str) and edge:
+            out.append({"chunk": edge, "gate_kind": "output-consumption-runtime"})
+        elif isinstance(edge, dict) and "chunk" in edge:
+            out.append({"gate_kind": "output-consumption-runtime", **edge})
+        else:
+            return task, _err(_DEPENDS_ON_SHAPE + repr(edge))
+    return {**task, "depends_on": out}, None
+
+
+def _live_peer_claims(worktree: Path, admit_run_id: str, task: dict) -> Optional[dict]:
+    """The refusal reply when another live run's manifest claims a path in `task["writes"]`, else None.
+    A claimant at stage `landed` or `halted` holds nothing."""
+    from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
+
+    writes = [w for w in (task.get("writes") or []) if isinstance(w, str)] if isinstance(task.get("writes"), list) else []
+    claimants = hrc.claimant_runs(worktree, admit_run_id, writes)
+    terminal = hrc.terminal_only_claimed(claimants, writes)
+    live = {p: owners for p, owners in claimants.items() if p not in terminal}
+    if not live:
+        return None
+    detail = "; ".join(
+        f"{p}: {run} ({stage or 'no stage'})" for p, owners in sorted(live.items()) for run, stage in sorted(owners.items())
+    )
+    reply = _err(f"add-task: paths claimed by a live run, not admitted for {admit_run_id}: {detail}")
+    reply["owners"] = live
+    return reply
+
+
+def _add_task(
+    plan_path: str, task: dict, worktree: Path, repo_root: Path, admit_run_id: Optional[str] = None,
+) -> dict:
     try:
         path = _resolve_path(plan_path, worktree)
     except _PathNotContained as exc:
@@ -712,6 +817,18 @@ def _add_task(plan_path: str, task: dict, worktree: Path, repo_root: Path) -> di
 
     if not isinstance(task, dict) or not task.get("id"):
         return _err("add-task: 'task' must be a dict with a non-empty 'id'")
+    body = task.get("body")
+    if "description" in task and not (isinstance(body, str) and body.strip()):
+        return _err(
+            "add-task: 'task.description' is ignored by dispatch. Use 'task.body' for worker instructions."
+        )
+    task, bad_edge = _normalise_depends_on(task)
+    if bad_edge:
+        return bad_edge
+    if isinstance(admit_run_id, str) and admit_run_id:
+        refusal = _live_peer_claims(worktree, admit_run_id, task)
+        if refusal:
+            return refusal
 
     _state: dict = {"applied": False, "message": "", "warnings": []}
 
@@ -755,11 +872,12 @@ def _add_task(plan_path: str, task: dict, worktree: Path, repo_root: Path) -> di
 
         # Insert after the last row of equal or lower D5 rank, never re-sorting the
         # spine: an open row lands above closed ones and no existing row moves.
-        rank = _plan_tasks_row_rank(task)
+        new_task, order_notes, order_warnings = _order_and_flag_new_row(rows, task)
+        rank = _plan_tasks_row_rank(new_task)
         at = len(rows)
         while at > 0 and isinstance(rows[at - 1], dict) and _plan_tasks_row_rank(rows[at - 1]) > rank:
             at -= 1
-        new_rows = rows[:at] + [task] + rows[at:]
+        new_rows = rows[:at] + [new_task] + rows[at:]
         try:
             untouched_invalid = _validate_all(
                 new_rows, governed=governed, touched_ids={task["id"]}, plan_created=plan_created,
@@ -772,7 +890,9 @@ def _add_task(plan_path: str, task: dict, worktree: Path, repo_root: Path) -> di
         new_text = old_text[:start] + body_yaml + old_text[end:]
         _state["applied"] = True
         _state["message"] = f"add-task: added task {task['id']!r}"
-        _state["warnings"] = _untouched_invalid_warnings(untouched_invalid)
+        if order_notes:
+            _state["message"] += " with " + "; ".join(order_notes)
+        _state["warnings"] = order_warnings + _untouched_invalid_warnings(untouched_invalid)
         return new_text
 
     try:
@@ -785,6 +905,67 @@ def _add_task(plan_path: str, task: dict, worktree: Path, repo_root: Path) -> di
         return _err(exc.args[0] if exc.args else "add-task: mutation aborted")
 
     return _ok(_state["applied"], _state["message"], warnings=_state["warnings"])
+
+
+def _remove_tasks(plan_path: str, ids: list, worktree: Path, repo_root: Path, *, refuse) -> dict:
+    """invariant: all-or-nothing; any abort leaves the plan byte-identical."""
+    try:
+        path = _resolve_path(plan_path, worktree)
+    except _PathNotContained as exc:
+        return _err(f"remove-tasks: {exc}")
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
+        return _err("remove-tasks: 'ids' must be a non-empty list of row ids")
+    removed = set(ids)
+    if len(removed) != len(ids):
+        return _err("remove-tasks: duplicate id in 'ids'")
+
+    def mutate(old_text: str) -> str:
+        result = locate_fenced_block(old_text)
+        if result.status is not LocateStatus.LOCATED:
+            raise MutateAbort("remove-tasks: plan has no readable task spine")
+        rows = _parse_rows_or_abort(result.body, "remove-tasks")
+        original_rows = copy.deepcopy(rows)
+        for task_id in ids:
+            count = sum(1 for r in rows if isinstance(r, dict) and r.get("id") == task_id)
+            if count != 1:
+                raise MutateAbort(
+                    f"remove-tasks: task id {task_id!r} "
+                    + ("not found" if count == 0 else f"appears {count} times")
+                )
+        for r in rows:
+            if isinstance(r, dict) and r.get("id") in removed:
+                reason = refuse(r)
+                if reason:
+                    raise MutateAbort(f"remove-tasks: row {r.get('id')!r} refused: {reason}")
+        survivors = [r for r in rows if not (isinstance(r, dict) and r.get("id") in removed)]
+        for r in survivors:
+            if not isinstance(r, dict):
+                continue
+            for edge in r.get("depends_on") or []:
+                if _edge_target(edge) in removed:
+                    raise MutateAbort(
+                        f"remove-tasks: row {r.get('id')!r} depends_on removed row {_edge_target(edge)!r}"
+                    )
+        if not survivors:
+            raise MutateAbort("remove-tasks: removal would leave a spine with no rows")
+        start, end = result.span
+        return old_text[:start] + _patch_body(result.body, original_rows, survivors) + old_text[end:]
+
+    crlf = _uses_crlf(path)
+
+    def rewrite(old: str) -> str:
+        new = mutate(old)
+        return new.replace("\n", "\r\n") if crlf and new != old else new
+
+    try:
+        locked_rmw(path, rewrite, repo_root=repo_root)
+    except FileNotFoundError:
+        return _err(f"remove-tasks: plan not found: {plan_path}")
+    except LockTimeout as exc:
+        return _err(f"remove-tasks: timed out waiting for file lock on {plan_path}: {exc}")
+    except MutateAbort as exc:
+        return _err(exc.args[0] if exc.args else "remove-tasks: mutation aborted")
+    return _ok(True, f"remove-tasks: removed {sorted(removed)}")
 
 
 _STAMP_RESERVED_DISPOSITION_FIELDS = frozenset(
@@ -1591,12 +1772,14 @@ def _em_discharge(
 
 def _premise_record(
     plan_path: str, row_id: str, verdict: object, ref: object, worktree: Path, repo_root: Path,
-    added_scope: object = None,
+    added_scope: object = None, writes: object = None,
 ) -> dict:
     """Apply the premise-record verb: write ``premises.<row_id> = {verdict, ref, recorded_at}``
     to the evidence sidecar, read back by ``premise_gate.read_premise_verdicts``.
 
     ``widened`` (confirmed, but the evidence adds scope) additionally requires ``added_scope``.
+    Optional ``writes`` is a list of repo-relative POSIX file paths the dependents edit, stored as
+    ``premises.<row_id>.writes``; a non-list, absolute, ``..`` or directory-shaped entry is refused.
     Writes only the sidecar. A later record for the same row replaces the earlier one.
     """
     try:
@@ -1639,6 +1822,21 @@ def _premise_record(
     }
     if norm == "widened":
         entry["added_scope"] = added_scope.strip()
+    if writes is not None:
+        if not isinstance(writes, list):
+            return _err(f"premise-record: 'writes' must be a list of repo-relative file paths, got {writes!r}")
+        clean: list = []
+        for item in writes:
+            if not isinstance(item, str) or not item.strip():
+                return _err(f"premise-record: 'writes' entry {item!r} is not a non-empty path string")
+            rel = item.strip().replace("\\", "/")
+            parts = rel.split("/")
+            if rel.startswith("/") or re.match(r"^[A-Za-z]:", rel) or ".." in parts:
+                return _err(f"premise-record: 'writes' entry {item!r} must be repo-relative with no '..'")
+            if rel.endswith("/"):
+                return _err(f"premise-record: 'writes' entry {item!r} is directory-shaped; name files")
+            clean.append(rel)
+        entry["writes"] = clean
 
     def mutate(old_text: str) -> str:
         try:
@@ -1979,7 +2177,7 @@ _DISPOSITION_DETAIL_OFFER = (
 # an `allOf` conditional on the same trigger set, but is presence-only /
 # non-hard-failing at the schema layer (it checks the key exists, not
 # that its prose is non-vacuous) — this op is the hard-rejection
-# enforcement leg asked of claude-klabauter by that plan's C8 memo.
+# enforcement leg asked of agent-klabauter by that plan's C8 memo.
 _PLAN_TASKS_CASE_AGAINST_REQUIRED_DISPOSITIONS = frozenset({'backlogged', 'wont_do'})
 
 _VOIDED = "voided"
@@ -2601,15 +2799,44 @@ _MARK_CODED_SHAPE = (
 )
 
 
+_MARK_DELIVERED_ELSEWHERE_SHAPE = (
+    "to mark a row delivered_elsewhere: {verb: 'resolve', plan_path: <docs/plans/...md>, "
+    "id: <row id>, disposition: 'delivered_elsewhere', disposition_ref: <where it landed>, "
+    "disposition_detail: <prose: what landed there and why that closes this row>, "
+    "delivered_via: 'direct-message'|'memo'|'other'} -- disposition_ref, disposition_detail "
+    "and delivered_via are all required (a batch passes them per entry in resolves: [...])"
+)
+
+
+def _resolve_shape_hint(resolutions: list) -> str:
+    """The required-fields example for the dispositions the call names: the
+    delivered_elsewhere shape when any entry asks for it, else the coded one; both
+    when the batch mixes them."""
+    wants_de = isinstance(resolutions, list) and any(
+        isinstance(r, dict) and r.get("disposition") == _DELIVERED_ELSEWHERE
+        for r in resolutions
+    )
+    if not wants_de:
+        return _MARK_CODED_SHAPE
+    wants_other = any(
+        isinstance(r, dict) and r.get("disposition") != _DELIVERED_ELSEWHERE
+        for r in resolutions
+    )
+    if wants_other:
+        return _MARK_DELIVERED_ELSEWHERE_SHAPE + "; " + _MARK_CODED_SHAPE
+    return _MARK_DELIVERED_ELSEWHERE_SHAPE
+
+
 def _resolve_missing_fields(resolutions: list) -> list:
     """Every required-field defect across the resolve batch, one string per row/field
     group, so a caller repairs the call in a single round trip. Pure: reads no plan.
 
-    The first defect list also names the full mark-coded shape (`_MARK_CODED_SHAPE`),
-    so a caller one field short never has to discover the rest one error at a time."""
+    The first defect list also names the full shape for the dispositions asked
+    (`_resolve_shape_hint`), so a caller one field short never has to discover the
+    rest one error at a time."""
     problems = _resolve_field_defects(resolutions)
     if problems:
-        problems.append(_MARK_CODED_SHAPE)
+        problems.append(_resolve_shape_hint(resolutions))
     return problems
 
 
@@ -2644,6 +2871,23 @@ def _resolve_field_defects(resolutions: list) -> list:
                 f"{label}: delivered_via must be one of {sorted(_DELIVERED_VIA)}"
             )
     return problems
+
+
+def _ship_batons_after_landing(worktree: Path, plan: Path) -> dict:
+    """Ship the just-landed plan's batons; never raises, a failure is ``{"status": "failed", ...}``."""
+    try:
+        from coordinator_core.ops.plan_landing_batons import (
+            landing_sha,
+            ship_landed_plan_batons,
+        )
+
+        root = Path(worktree)
+        rel = Path(plan).resolve().relative_to(root.resolve()).as_posix()
+        sha = landing_sha(root, Path(plan).read_text(encoding="utf-8"))
+        return ship_landed_plan_batons(root, rel, sha or "")
+    except Exception as exc:  # noqa: BLE001 — a derived side effect must never fail resolve
+        _LOG.warning("plan.tasks.mutate resolve: baton ship failed for %s: %s", plan, exc)
+        return {"status": "failed", "detail": str(exc), "batons": []}
 
 
 def _resolve(
@@ -3020,6 +3264,8 @@ def _resolve(
 
             stamp_rc = _stamp_plan_landed(str(path))
             result["landed_stamp"] = "ok" if stamp_rc == 0 else "error"
+            if stamp_rc == 0:
+                result["batons_shipped"] = _ship_batons_after_landing(worktree, path)
         except Exception as exc:  # noqa: BLE001 — a derived side effect must never fail resolve
             _LOG.warning(
                 "plan.tasks.mutate resolve: landed-stamp attempt failed for %s: %s",
@@ -3135,8 +3381,9 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
                    memo-send, operator and non-open rows; a repeat is a no-op
                    (applied false).
         premise-record : id (str), verdict ('yes'|'no'|'widened'), ref (str,
-                   non-empty), added_scope (str, required for 'widened') —
-                   writes `premises.<id>` {verdict, ref, recorded_at[, added_scope]}
+                   non-empty), added_scope (str, required for 'widened'),
+                   writes (list of repo-relative file paths, optional) —
+                   writes `premises.<id>` {verdict, ref, recorded_at[, added_scope][, writes]}
                    to the evidence sidecar; a repeat replaces. Refuses unknown id
                    and any other verdict.
         note     : id (str), text (str, non-empty) — sets the row's `note`
@@ -3220,7 +3467,7 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
             if bad:
                 return bad
             problems = ["'plan_path' is required"] + _resolve_field_defects(resolutions)
-            return _err("resolve: " + "; ".join(problems + [_MARK_CODED_SHAPE]))
+            return _err("resolve: " + "; ".join(problems + [_resolve_shape_hint(resolutions)]))
         return _err("plan.tasks.mutate: 'plan_path' is required; " + _MARK_CODED_SHAPE)
 
     if repo_root is None:
@@ -3233,7 +3480,8 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     if verb == "add-task":
         task = params.get("task")
-        return await asyncio.to_thread(_add_task, plan_path, task, worktree, repo_root)
+        admit_run_id = params.get("admit_run_id")
+        return await asyncio.to_thread(_add_task, plan_path, task, worktree, repo_root, admit_run_id)
 
     if verb == "stamp":
         updates = params.get("updates")
@@ -3311,6 +3559,7 @@ async def _handler_core(params: dict, repo_root: Optional[Path] = None) -> dict:
             worktree,
             repo_root,
             params.get("added_scope"),
+            params.get("writes"),
         )
 
     if verb == "clear-gate":

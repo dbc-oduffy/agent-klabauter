@@ -73,7 +73,7 @@ object-store walk, now 2 for the git path (see TWO SPAWNS above). Check cost at 
 paths, `commit_paths` seam (fixture, hermetic): baseline 33.774ms, with
 check 35.647ms -- added ~1.87ms at `W=500`, ~+0.207ms more at `W=1000`
 (~2.08ms total), against 466.2ms of remaining headroom at the 500ms
-brightline (`docs/decisions/DR-344-the-brightline-process-budget-for-claude-klabauter.md`)
+brightline (`docs/decisions/DR-344-the-brightline-process-budget-for-agent-klabauter.md`)
 -- under 0.5% overhead. Check-alone, read-only, against this repo's own
 live object store at 150 paths: 0.604ms at `W=500`, 0.811ms at `W=1000`.
 `W=1000` is calibrated to the two independently-verified historical

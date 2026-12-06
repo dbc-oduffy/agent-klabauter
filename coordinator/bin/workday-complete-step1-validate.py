@@ -578,7 +578,7 @@ def main() -> int:
     # former module-top `os.environ.setdefault(...)` (see
     # coordinator/bin/lib/cc_invoke.py) mutating THIS process's environment as
     # a side effect of the earlier `from cc_invoke import
-    # resolve_colocated_claude_klabauter_root` import above. cc_invoke.py no longer
+    # resolve_colocated_agent_klabauter_root` import above. cc_invoke.py no longer
     # writes that var at all, and lazy op registration is unconditional now
     # (nothing reads it either — see coordinator_core/ops/__init__.py), so an
     # inherited value would have zero effect on the fast-test subprocess's

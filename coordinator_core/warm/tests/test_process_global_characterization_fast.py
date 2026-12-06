@@ -36,7 +36,7 @@ def _engine_root_env_unset(monkeypatch):
     """The repo-root `conftest.py` exports `COORDINATOR_ENGINE_ROOT` process-wide at
     import. `coordinator_engine_root_with_class` answers from that rung before it ever
     loads the gate shim, so Site 9's memo test (which clears only the retired
-    `CLAUDE_KLABAUTER_ROOT`) sees zero gate walks whenever a run's collection loaded that conftest.
+    `AGENT_KLABAUTER_ROOT`) sees zero gate walks whenever a run's collection loaded that conftest.
     The slow module's bodies are shared by reference, so the env is cleared here."""
     monkeypatch.delenv("COORDINATOR_ENGINE_ROOT", raising=False)
 

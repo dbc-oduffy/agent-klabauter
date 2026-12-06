@@ -10,7 +10,7 @@ import pytest
 BIN = Path(__file__).resolve().parents[1]
 FAR_SOCK = "/tmp/cc-socks/cc-msg-086bf13a2ac11a310327603bcc2288c5.sock"
 REMOTE = "example-operator@192.168.0.174"
-DEAD = "codex-claude-klabauter.192.168.0.174"
+DEAD = "codex-agent-klabauter.192.168.0.174"
 LIVE = "codex-example-retrieval-repo.192.168.0.174"
 
 

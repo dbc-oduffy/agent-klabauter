@@ -95,7 +95,7 @@ def test_default_reply_reaches_recovered_codex_with_same_name_on_another_box(tmp
     monkeypatch.delenv("UNIMATRIX_GROK_SESSION_ID", raising=False)
     monkeypatch.setattr(session_context, "load_adapter", lambda _: types.SimpleNamespace(event_advisory=lambda *_: ""))
 
-    alias, sender = "claude-klabauter-codex-local-126", "replying-claude"
+    alias, sender = "agent-klabauter-codex-local-126", "replying-claude"
     pid, host = os.getppid(), socket.gethostname()
     registry = external_registry.registry_dir()
     registry.mkdir(parents=True)

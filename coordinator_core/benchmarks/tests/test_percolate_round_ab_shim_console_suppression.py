@@ -47,7 +47,7 @@ def test_write_machine_local_shim_writes_suppressed_script(tmp_path: Path, monke
         "coordinator_core.benchmarks.percolate_round_ab._real_machine_local_exe",
         lambda: "/bin/does-not-matter",
     )
-    _write_machine_local_shim({"repos.claude_klabauter": "/tmp/dest"}, tmp_path)
+    _write_machine_local_shim({"repos.agent_klabauter": "/tmp/dest"}, tmp_path)
 
     written = (tmp_path / "machine_local_shim.py").read_text(encoding="utf-8")
     assert "creationflags=getattr(subprocess, \"CREATE_NO_WINDOW\", 0)" in written

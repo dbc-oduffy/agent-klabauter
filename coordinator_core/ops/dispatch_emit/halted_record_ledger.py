@@ -164,7 +164,8 @@ def _carried_returns(root: Path, record_dir: Path, returns: dict) -> dict:
 def _co_tenant_print(root: Path, run_id: str, path: str) -> Union[str, dict, None]:
     """The print of a path another run also holds uncommitted: the blob of HEAD plus only this run's
     attributed hunks, or ``{"kind": "co_tenant", "owner": <run id>}`` when no hunk is attributable to
-    this run alone (equal baselines, a path absent from HEAD, an unreadable diff). None when no peer
+    this run alone (equal baselines, a path absent from HEAD, an unreadable diff) and the run has no
+    printed blob of its own, which is returned instead of the typed entry. None when no peer
     owns the path or the owner lookup fails: the caller prints the tree's bytes. No git spawn."""
     from coordinator_core.ops.dispatch_emit import co_tenant_owner, own_hunk_candidate, own_hunk_stage, run_hunk_claims
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
@@ -186,7 +187,7 @@ def _co_tenant_print(root: Path, run_id: str, path: str) -> Union[str, dict, Non
     try:
         diff = own_hunk_stage.read_diff(root, [path]).get(path.replace("\\", "/"))
         if diff is None:
-            return typed
+            return _latest_own() or typed
         split = run_hunk_claims.own_hunks(
             root, run_id, path, list(diff.hunks), {r: False for r in peers}, head_blob=diff.head_sha
         )
@@ -203,25 +204,33 @@ def _record_withheld_prints(root: Path, record_dir_rel: str, withheld: dict, pat
     (``evicted.json`` entry whose blob is in ``withheld-blobs/``) is printed as that parked blob, since
     the tree then holds HEAD's bytes; a path a co-tenant run also holds as ``_co_tenant_print`` (own-hunk
     blob, or a typed ``co_tenant`` entry: readers take a str blob and skip a dict); any other path as
-    the tree's bytes. The file joins ``paths`` (in place) so it lands with the record."""
+    the tree's bytes. The printed set is the run's whole own-write set: ``withheld`` plus every path
+    ``kept.json`` and ``evicted.json`` record (a kept path absent from the tree prints its kept blob).
+    The file joins ``paths`` (in place) so it lands with the record."""
     import json
 
     from coordinator_core.atomic_replace import atomic_write_bytes
-    from coordinator_core.ops.dispatch_emit import halt_tree_evict
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict, kept_work
     from coordinator_core.ops.dispatch_emit.kept_work import fingerprint
     from coordinator_core.ops.dispatch_emit.write_baseline import WITHHELD_PRINTS_FILE
 
     record_dir = root / record_dir_rel
+    evicted = halt_tree_evict._load(record_dir)
     parked = {
-        p: e["blob"] for p, e in halt_tree_evict._load(record_dir).items()
+        p: e["blob"] for p, e in evicted.items()
         if (record_dir / halt_tree_evict.BLOBS_DIR / e["blob"]).is_file()
     }
+    try:
+        kept = kept_work.kept_fingerprints(record_dir)
+    except Exception:  # noqa: BLE001 -- an unreadable kept.json leaves the withheld and evicted sets
+        kept = {}
     run_id = PurePosixPath(record_dir_rel).name
     prints: dict = {}
-    for p in sorted(withheld):
-        if not isinstance(p, str):
-            continue
+    own = {p for p in withheld if isinstance(p, str)} | set(evicted) | set(kept)
+    for p in sorted(own):
         f = parked.get(p) or _co_tenant_print(root, run_id, p) or fingerprint(root, p)
+        if f is None and p in kept and kept[p]:
+            f = sorted(kept[p])[0]
         if f is not None:
             prints[p] = f
     if not prints:

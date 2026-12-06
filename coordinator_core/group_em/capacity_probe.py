@@ -273,10 +273,121 @@ def _slot_holder(name: str, jobs: list) -> Optional[str]:
     return None
 
 
+_WIN_PREV: dict = {}
+_WIN_COLD_GAP_S = 0.25
+_NO_ROW_LIMIT = 10 ** 6
+
+
+_FILETIME_UNIX_EPOCH_S = 11644473600
+_FILETIME_PER_S = 10_000_000
+# invariant: a manager ancestor's multi-day age is never inherited by a fresh process it launched.
+_MANAGER_COMMS = frozenset({
+    "sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "login", "sudo", "su", "sshd", "sshd-session",
+    "tmux", "screen", "launchd", "systemd", "init", "cron", "crond", "terminal", "iterm2", "conhost.exe",
+    "cmd.exe", "powershell.exe", "pwsh.exe", "explorer.exe", "services.exe", "svchost.exe", "wininit.exe",
+})
+_MAX_TREE_HOPS = 64
+
+
+def _is_manager(comm: Any) -> bool:
+    name = os.path.basename(str(comm or "")).lstrip("-").lower()
+    return name in _MANAGER_COMMS
+
+
+def parse_etime(text: str) -> Optional[int]:
+    """Seconds from ``ps`` ``etime`` (``[[dd-]hh:]mm:ss``); ``None`` when malformed."""
+    try:
+        days = 0
+        body = text
+        if "-" in text:
+            d, _, body = text.partition("-")
+            days = int(d)
+        fields = [int(f) for f in body.split(":")]
+        if not 2 <= len(fields) <= 3 or any(f < 0 for f in fields) or days < 0:
+            return None
+        hours, minutes, seconds = (0, *fields) if len(fields) == 2 else fields
+        return days * 86400 + hours * 3600 + minutes * 60 + seconds
+    except ValueError:
+        return None
+
+
+def _tree_age_s(pid: Any, ages: dict, ppid_map: dict, sampler_pid: int, sessions: dict) -> Optional[int]:
+    """Age of the topmost ancestor of ``pid`` (itself included) that is a job, not a session or manager.
+
+    The walk stops before pid 0/1, the sampler, a session process, a manager comm, a revisited pid
+    and any ancestor without an age row; ``None`` when ``pid`` itself has no age row.
+    """
+    if pid not in ages:
+        return None
+    best = ages[pid][0]
+    seen = {pid}
+    cur = ppid_map.get(pid)
+    for _ in range(_MAX_TREE_HOPS):
+        if (not isinstance(cur, int) or cur in (0, 1) or cur in seen or cur == sampler_pid
+                or cur in sessions or cur not in ages or _is_manager(ages[cur][1])):
+            break
+        seen.add(cur)
+        best = ages[cur][0]
+        cur = ppid_map.get(cur)
+    return best
+
+
+def _attributed_top(rows: list, ppid_map: dict) -> list:
+    """Top `TOP_N` rows by pcpu as `{pid, comm, pcpu, session, repo}` plus `age_s` and `tree_age_s`
+    when the row table carries process age; never raises."""
+    try:
+        top = sorted(rows, key=lambda r: r["pcpu"], reverse=True)[:TOP_N]
+        ages = {r["pid"]: (r["age_s"], r.get("comm")) for r in rows
+                if isinstance(r.get("age_s"), (int, float)) and not isinstance(r.get("age_s"), bool)}
+        sampler = os.getpid()
+        sessions = box_load.read_sessions()
+        slim = []
+        for r in top:
+            entry = {"pid": r["pid"], "comm": r["comm"], "pcpu": r["pcpu"]}
+            if r["pid"] in ages:
+                entry["age_s"] = ages[r["pid"]][0]
+                tree = _try(lambda p=r["pid"]: _tree_age_s(p, ages, ppid_map, sampler, sessions))
+                if tree is not None:
+                    entry["tree_age_s"] = tree
+            slim.append(entry)
+        return box_load.attribute(slim, ppid_map, box_load.read_sessions())
+    except Exception:
+        return []
+
+
+def _windows_top_cpu() -> list:
+    """Spawn-free Windows top CPU from a module-held previous sample; a cold start waits one short gap."""
+    global _WIN_PREV
+    rows, state = box_load.windows_top_processes(_WIN_PREV, _NO_ROW_LIMIT)
+    if not rows and not _WIN_PREV:
+        time.sleep(_WIN_COLD_GAP_S)
+        rows, state = box_load.windows_top_processes(state, _NO_ROW_LIMIT)
+    _WIN_PREV = state
+    return _attributed_top(_with_windows_age(rows, state), {r["pid"]: r.get("ppid") for r in rows})
+
+
+def _with_windows_age(rows: list, state: dict, now: Optional[float] = None) -> list:
+    """Rows plus ``age_s`` seconds from the creation FILETIME (100 ns ticks since 1601) held in ``state``;
+    a row with no creation time stays without an age."""
+    stamp = time.time() if now is None else now
+    held = state.get("cpu", {}) if isinstance(state, dict) else {}
+    out = []
+    for r in rows:
+        row = dict(r)
+        entry = held.get(r.get("pid"))
+        if entry and isinstance(entry[0], int) and entry[0] > 0:
+            row["age_s"] = max(0, int(stamp - (entry[0] / _FILETIME_PER_S - _FILETIME_UNIX_EPOCH_S)))
+        out.append(row)
+    return out
+
+
 def _top_cpu() -> list:
-    return [
-        {"pid": p["pid"], "comm": p["comm"], "pcpu": p["pcpu"]} for p in box_load.top_processes(TOP_N)
-    ]
+    try:
+        if gpu_sample.host_system() == "Windows":
+            return _windows_top_cpu()
+        return _posix_top_cpu(_posix_ps())
+    except Exception:
+        return []
 
 
 def _windows_top_ram() -> list:
@@ -322,27 +433,31 @@ def _windows_top_ram() -> list:
 
 
 def _posix_ps() -> list:
-    """Every process as ``{pid, comm, pcpu, rss_mb}`` from one ``ps`` spawn; ``[]`` on failure."""
-    done = subprocess.run(["ps", "-A", "-o", "pid=,rss=,pcpu=,comm="], stdout=subprocess.PIPE,
+    """Every process as ``{pid, ppid, comm, pcpu, rss_mb, age_s}`` from one ``ps`` spawn; ``[]`` on failure.
+    A row whose ``etime`` is malformed is kept without ``age_s``."""
+    done = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss=,pcpu=,etime=,comm="], stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, timeout=_SPAWN_TIMEOUT_S)
     if done.returncode != 0:
         return []
     rows = []
     for line in done.stdout.decode("utf-8", "replace").splitlines():
-        parts = line.split(None, 3)
-        if len(parts) == 4 and parts[0].isdigit() and parts[1].isdigit():
+        parts = line.split(None, 5)
+        if len(parts) == 6 and parts[0].isdigit() and parts[1].isdigit() and parts[2].isdigit():
             try:
-                pcpu = float(parts[2])
+                pcpu = float(parts[3])
             except ValueError:
                 continue
-            rows.append({"pid": int(parts[0]), "comm": parts[3].strip(), "pcpu": pcpu,
-                         "rss_mb": int(parts[1]) // 1024})
+            row = {"pid": int(parts[0]), "ppid": int(parts[1]), "comm": parts[5].strip(),
+                   "pcpu": pcpu, "rss_mb": int(parts[2]) // 1024}
+            age = parse_etime(parts[4])
+            if age is not None:
+                row["age_s"] = age
+            rows.append(row)
     return rows
 
 
 def _posix_top_cpu(rows: list) -> list:
-    top = sorted(rows, key=lambda r: r["pcpu"], reverse=True)[:TOP_N]
-    return [{"pid": r["pid"], "comm": r["comm"], "pcpu": r["pcpu"]} for r in top]
+    return _attributed_top(rows, {r["pid"]: r.get("ppid") for r in rows})
 
 
 def _posix_top_ram(rows: list) -> list:

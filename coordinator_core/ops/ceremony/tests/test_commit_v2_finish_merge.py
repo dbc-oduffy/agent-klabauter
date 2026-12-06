@@ -201,3 +201,101 @@ def test_mixed_without_finish_merge_keeps_the_mid_merge_refusal(mixed_merging):
     assert reply["committed"] is False
     assert _git(r, "rev-parse", "HEAD") == before
     assert (r / ".git" / "MERGE_HEAD").exists()
+
+
+def test_finish_merge_lands_undeclared_main_side_paths_from_the_resolved_index(tmp_path):
+    r = tmp_path / "side"
+    r.mkdir()
+    _git(r, "init", "-q", "-b", "base")
+    _git(r, "config", "user.email", "t@local")
+    _git(r, "config", "user.name", "t")
+    _git(r, "config", "core.autocrlf", "false")
+    for n in ("shared.txt", "theirs.txt", "gone.txt"):
+        _w(r, n, "base\n")
+    _git(r, "add", ".")
+    _git(r, "commit", "-q", "-m", "seed")
+    _git(r, "checkout", "-q", "-b", "other")
+    _w(r, "shared.txt", "other\n")
+    _w(r, "theirs.txt", "other theirs\n")
+    (r / "gone.txt").unlink()
+    _git(r, "commit", "-qam", "other side")
+    _git(r, "checkout", "-q", "base")
+    _w(r, "shared.txt", "mine\n")
+    _git(r, "commit", "-qam", "my side")
+    _git(r, "merge", "other", check=False)
+    old_head = _git(r, "rev-parse", "HEAD")
+    merge_head = _git(r, "rev-parse", "MERGE_HEAD")
+    _w(r, "shared.txt", "resolved\n")
+
+    undeclared = _call(r, {"paths": ["shared.txt"], "message": "merge other\n", "session_id": _SID, "finish_merge": True})
+    assert undeclared["committed"] is False
+    assert "UNDECLARED STAGED DELETION" in undeclared["error"]
+    assert (r / ".git" / "MERGE_HEAD").exists()
+
+    reply = _call(r, {"paths": ["shared.txt"], "message": "merge other, removing gone.txt\n", "session_id": _SID, "finish_merge": True})
+
+    assert reply["committed"] is True, reply
+    assert _parents(r) == [old_head, merge_head]
+    assert _git(r, "show", "HEAD:theirs.txt") == "other theirs"
+    assert _git(r, "ls-tree", "--name-only", "HEAD", "gone.txt") == ""
+    assert _git(r, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+def test_finish_merge_with_a_marker_in_the_declared_path_still_refuses_with_main_side_paths(tmp_path):
+    """Conflict markers left in the declared path refuse even when clean main-side paths ride along."""
+    r = tmp_path / "marked"
+    r.mkdir()
+    _git(r, "init", "-q", "-b", "base")
+    _git(r, "config", "user.email", "t@local")
+    _git(r, "config", "user.name", "t")
+    _git(r, "config", "core.autocrlf", "false")
+    for n in ("shared.txt", "theirs.txt"):
+        _w(r, n, "base\n")
+    _git(r, "add", ".")
+    _git(r, "commit", "-q", "-m", "seed")
+    _git(r, "checkout", "-q", "-b", "other")
+    _w(r, "shared.txt", "other\n")
+    _w(r, "theirs.txt", "other theirs\n")
+    _git(r, "commit", "-qam", "other side")
+    _git(r, "checkout", "-q", "base")
+    _w(r, "shared.txt", "mine\n")
+    _git(r, "commit", "-qam", "my side")
+    _git(r, "merge", "other", check=False)
+    before = _git(r, "rev-parse", "HEAD")
+
+    reply = _call(r, {"paths": ["shared.txt"], "message": "merge other\n", "session_id": _SID, "finish_merge": True})
+
+    assert reply["committed"] is False
+    assert _git(r, "rev-parse", "HEAD") == before
+    assert (r / ".git" / "MERGE_HEAD").exists()
+
+
+def test_finish_merge_lands_a_gate_relevant_undeclared_side_path_as_git_resolved_it(tmp_path):
+    """A merge-moved path the caller did not declare is landed as git resolved it; the pre-commit
+    gates judge only the declared paths, so a hardcoded home path in a side path rides through."""
+    r = tmp_path / "leak"
+    r.mkdir()
+    _git(r, "init", "-q", "-b", "base")
+    _git(r, "config", "user.email", "t@local")
+    _git(r, "config", "user.name", "t")
+    _git(r, "config", "core.autocrlf", "false")
+    for n in ("shared.txt", "theirs.py"):
+        _w(r, n, "base\n")
+    _git(r, "add", ".")
+    _git(r, "commit", "-q", "-m", "seed")
+    _git(r, "checkout", "-q", "-b", "other")
+    _w(r, "shared.txt", "other\n")
+    leak = 'ROOT = "/Users/someone/project/data"\n'
+    _w(r, "theirs.py", leak)
+    _git(r, "commit", "-qam", "other side")
+    _git(r, "checkout", "-q", "base")
+    _w(r, "shared.txt", "mine\n")
+    _git(r, "commit", "-qam", "my side")
+    _git(r, "merge", "other", check=False)
+    _w(r, "shared.txt", "resolved\n")
+
+    reply = _call(r, {"paths": ["shared.txt"], "message": "merge other\n", "session_id": _SID, "finish_merge": True})
+
+    assert reply["committed"] is True, reply
+    assert len(_parents(r)) == 2
+    assert _git(r, "show", "HEAD:theirs.py") + "\n" == leak

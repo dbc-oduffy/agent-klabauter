@@ -289,6 +289,14 @@ def engine_sha() -> Optional[str]:
     return _running_identity()["sha"]
 
 
+def recorded_session_id(root: Path, run_id: str) -> str:
+    from coordinator_core.git.commit_trailers import _UUID_RE
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    session_id = (read_run_stage(root, run_id) or {}).get("session_id")
+    return session_id if isinstance(session_id, str) and _UUID_RE.fullmatch(session_id) else ""
+
+
 def fingerprint_for_run(
     root: Union[str, Path],
     record_dir: Union[str, Path],
@@ -309,6 +317,7 @@ def fingerprint_for_run(
     fp["revised_at"] = revised_halt(Path(record_dir))
     fp["stop_after"] = inherited_stop_after(root, record_dir)
     fp["engine_sha"] = engine_sha()
+    fp["session_id"] = recorded_session_id(Path(root), Path(record_dir).name)
     if landed_state_sha is not MISSING:
         fp["landed_state_sha"] = landed_state_sha
     return fp
@@ -519,7 +528,7 @@ def read(record_dir: Union[str, Path], deadline_ms: float) -> Union[dict, _Senti
 def matches(record: dict, fingerprint: dict) -> bool:
     """True when the record's fingerprint equals `fingerprint` on plan sha, sizing sha, halt HEAD and
     `revised_at` (a revise after the record was built leaves it stale), and also on
-    `resume_plan_rel`, `landed_state_sha`, `stop_after` and `engine_sha` when `fingerprint` carries
+    `resume_plan_rel`, `landed_state_sha`, `stop_after`, `engine_sha` and `session_id` when `fingerprint` carries
     them (a record with no stored `engine_sha` is stale against any engine). A None
     halt HEAD never matches (nothing pins the record to a halt), and the record's own plan and
     landed-state fields must agree with its stored fingerprint."""
@@ -527,7 +536,7 @@ def matches(record: dict, fingerprint: dict) -> bool:
     if stored.get("halt_head") is None or fingerprint.get("halt_head") is None:
         return False
     keys = ["plan_sha256", "sizing_sha256", "halt_head", "revised_at"]
-    keys += [k for k in ("resume_plan_rel", "landed_state_sha", "stop_after", "engine_sha") if k in fingerprint]
+    keys += [k for k in ("resume_plan_rel", "landed_state_sha", "stop_after", "engine_sha", "session_id") if k in fingerprint]
     if not all(stored.get(k) == fingerprint.get(k) for k in keys):
         return False
     if "resume_plan_rel" in stored and stored["resume_plan_rel"] != record.get("resume_plan_rel"):

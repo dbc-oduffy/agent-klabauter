@@ -88,7 +88,7 @@ def _compute_machine() -> str:
     _bootstrap_engine()
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.machine_resolver import compute_machine
     return compute_machine()
 
@@ -97,7 +97,7 @@ def _parse_branch_span(branch: str) -> str | None:
     _bootstrap_engine()
     from cc_invoke import require_dispatch_engine_on_path
 
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.daily_branch import parse_branch_span
     span = parse_branch_span(branch)
     if span is None:
@@ -156,7 +156,7 @@ def main(argv: list[str]) -> int:
         i += 1
 
     try:
-        claude_klabauter_root = require_dispatch_engine_on_path()
+        agent_klabauter_root = require_dispatch_engine_on_path()
         from coordinator_core.daily_day import local_day
     except RuntimeError as exc:
         _err(f"[step3] ERROR: lib not found — engine-root resolution failed: {exc}")

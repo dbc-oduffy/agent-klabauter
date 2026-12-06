@@ -30,6 +30,7 @@
 #define DOOR_CORE_H
 
 #include <stddef.h>
+#include <string.h>
 
 
 #include <stdint.h>
@@ -381,15 +382,56 @@ int door_spool_hook_payload(const char *root, const char *payload, size_t len,
 int door_repo_root_search_precheck(const char *cmd, size_t len, const char *cwd_utf8, buf_t *out);
 
 
-int build_hook_pass_loudly_envelope(buf_t *out, const char *reason, const char *event_name);
+/* Why a hook-mode guard did not run; one plain message per kind. */
+enum {
+    DOOR_FAIL_OTHER = 0,
+    DOOR_FAIL_NOT_GIT,
+    DOOR_FAIL_NOT_FOUND,
+    DOOR_FAIL_BROKEN,
+    DOOR_FAIL_TIMEOUT,
+    DOOR_FAIL_COUNT
+};
 
-/* Hook-mode allow when the engine failed (worker_died, no answer in time) and
- * the command is not irreversible: ONE output line, systemMessage
- * "coordinator: engine failed (<detail>); guard not evaluated, command
- * allowed." plus the same text as additionalContext for `event_name`. Never
- * carries a permissionDecision. `detail` is JSON-escaped; NULL/empty reads
- * "no detail". */
-int build_hook_engine_failure_allow_envelope(buf_t *out, const char *detail, const char *event_name);
+/* Caller-supplied facts for a failure envelope; every member optional. `repeat`: the same cause
+ * already showed this session, so the message is one short line. `where`: the engine root the door
+ * looked in. `log_path`: the door-fail-open.log that holds the raw detail. */
+typedef struct {
+    int repeat;
+    const char *where;
+    const char *log_path;
+} door_fail_note_t;
+
+/* 1 for the events whose additionalContext starts a new model turn (Stop, SubagentStop). The
+ * Python twin is `warm/hook_http.py :: _CONTINUATION_EVENTS`; hook-run.py inlines it. */
+int door_hook_event_continues(const char *event_name);
+
+/* The kind a failure `detail` fits (DOOR_FAIL_*); DOOR_FAIL_OTHER when none, never a false cause. */
+int door_hook_failure_kind(const char *detail);
+const char *door_hook_failure_kind_name(int kind);
+
+/* `payload`'s session_id reduced to [A-Za-z0-9_-] (max cap-1 chars) in `dst`; "" when absent. */
+void door_hook_session_token(const char *payload, size_t len, char *dst, size_t cap);
+
+/* 1 when the log `tail` already holds more lines for (`session`, `kind`) than this process wrote
+ * (`logged_by_this_run`), i.e. the cause already showed once this session. 0 when `session` is empty. */
+int door_hook_failure_repeats(const char *tail, size_t len, const char *session, int kind,
+                              int logged_by_this_run);
+
+/* Copies `src` to `dst` (cap bytes, NUL-terminated) with newlines written as \n so a log line stays
+ * one line; the rest is kept whole. Returns the bytes written. */
+size_t door_log_oneline(char *dst, size_t cap, const char *src);
+
+/* Hook-mode pass when a guard could not run: ONE output line. The systemMessage names one cause in
+ * plain words and never carries `reason`; the model-facing additionalContext (not for SessionEnd,
+ * Stop or SubagentStop) may carry `reason`, never the routing-key text. `note` may be NULL. */
+int build_hook_pass_loudly_envelope(buf_t *out, const char *reason, const char *event_name,
+                                    const door_fail_note_t *note);
+
+/* Hook-mode allow when the engine failed (worker_died, no answer in time) and the command is not
+ * irreversible: ONE output line, same shape as the pass-loudly envelope with "command allowed".
+ * Never carries a permissionDecision. `detail` is JSON-escaped; NULL/empty reads "no detail". */
+int build_hook_engine_failure_allow_envelope(buf_t *out, const char *detail, const char *event_name,
+                                             const door_fail_note_t *note);
 
 /* Hook-mode answer after the ask was written to the spool: names `spool_id`,
  * no permissionDecision. */
@@ -430,6 +472,8 @@ void door_irreversible_unchecked_reason(char *dst, size_t cap, const char *detai
 #define JSONRPC_OP_SUSPENDED (-32006)
 #define JSONRPC_ENTRYPOINT_NOT_WARM_LOADABLE (-32007)
 #define JSONRPC_SETTINGS_HOME_MISMATCH (-32008)
+/* Mirrors `coordinator_core.ipc.POOL_NOT_STARTED_ERROR`. */
+#define JSONRPC_POOL_NOT_STARTED (-32010)
 /* Mirrors `coordinator_core.warm.client.WARM_DISPATCH_INDETERMINATE` --
  * same code, same meaning ("delivered, no usable answer, do not re-run"). */
 #define JSONRPC_WARM_DISPATCH_INDETERMINATE (-32004)
@@ -555,6 +599,10 @@ void door_irreversible_unchecked_reason(char *dst, size_t cap, const char *detai
  * conservative on every code it does not positively recognise. */
 int is_provably_undispatched(long code);
 
+/* invariant: -32010 is relayed, never in `is_provably_undispatched` -- that
+ * predicate cold re-runs, one engine start per refused op on a saturated box. */
+int door_relays_server_error(long code);
+
 /* Builds the `-32004` "warm dispatch indeterminate" envelope into `out`
  * (which the caller must `buf_init` first), appending a trailing newline.
  * Returns 1 on success.
@@ -574,14 +622,55 @@ int is_provably_undispatched(long code);
  * drift between the two doors. */
 int build_indeterminate_envelope(buf_t *out, const char *detail);
 
+/* The -32004 message text before its parenthesised detail. No character needs JSON escaping, so
+ * an async-signal-safe writer can emit it verbatim. */
+#define DOOR_INDETERMINATE_PREFIX \
+    "warm dispatch indeterminate: door delivered this request to the " \
+    "warm engine and did not get back a response it could prove was " \
+    "safe to re-run. The op may have COMPLETED. Reconcile against " \
+    "real state before re-running; the door will not re-execute a " \
+    "delivered request. To tell whether it landed: for a commit, run " \
+    "`git log -1 -- <path>` and `git status` and look for your commit; " \
+    "for any other op, call warm.request_status. ("
+
+/* Whole-call bounds, seconds. CALL covers every leg before a cold child exists; COLD_CHILD
+ * applies only to explicitly short cold routes.
+ * GRACE is the SIGTERM-to-SIGKILL interval on expiry. A test build overrides them from the
+ * environment (door_posix.c, DOOR_TEST_BUILD only). */
+#define DOOR_CALL_DEADLINE_S 60
+#define DOOR_COLD_CHILD_DEADLINE_S 600
+#define DOOR_COLD_CHILD_TERM_GRACE_S 5
+#define DOOR_DEADLINE_EXIT_CODE 124
+
+/* 1 when `basename` is a candidate for a short cold route, as declared in door_core.c. */
+int door_basename_is_short_running(const char *basename);
+
+/* Consult the first argument passed to the cold Python entrypoint. Hook run mode can execute
+ * a configured command, and invoke dispatches arbitrary ops. */
+static inline int door_cold_route_is_short(const char *basename, int argc, const char *arg) {
+    if (!arg || !door_basename_is_short_running(basename)) return 0;
+    if (strcmp(basename, "coordinator-invoke") == 0) {
+        return argc == 2 && strcmp(arg, "ping") == 0;
+    }
+    return strcmp(basename, "coordinator-ceremony-hook") == 0 &&
+           strcmp(arg, "--check") == 0;
+}
+
 /* Hook-mode read bounds shared by both twins. PROBE is the first-line wait that answers "is the
  * engine still there"; LIVE is the total bound for an engine that is connected and alive but has
  * not yet answered (under the DoE hooks.json 15s hook timeout). Also the submit-ask total bound. */
 #define DOOR_HOOK_PROBE_MS 500
 #define DOOR_HOOK_LIVE_READ_MS 8000
 
-/* First-read bound in ms for a hook op: LIVE for hooks.submit_engine_ask (in-line work, bound
- * unchanged), PROBE for every other op. Pure; no I/O. */
+#define DOOR_HOOK_OP_SUBMIT_ASK "hooks.submit_engine_ask"
+#define DOOR_HOOK_OP_SUBMIT_BUG_BLITZ "hooks.submit_bug_blitz"
+
+/* 1 for the hook ops that mint and emit a run in-line (hooks.submit_engine_ask,
+ * hooks.submit_bug_blitz); 0 for every other op and for NULL. Pure; no I/O. */
+int door_hook_op_is_submit(const char *op);
+
+/* First-read bound in ms for a hook op: LIVE for a submit op (in-line work), PROBE for every
+ * other op. Pure; no I/O. */
 int door_hook_first_read_ms(const char *op);
 
 /* Called once the first read expired with no line. Returns the ADDITIONAL ms to keep reading, or

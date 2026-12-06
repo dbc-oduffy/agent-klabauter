@@ -31,7 +31,7 @@ only when a queried id actually carries a `<repo>:` prefix, never eagerly,
 since most calls this plan drives before C7 (cross-repo citation) lands are
 local-only. The peer root is resolved via
 `coordinator_core.content_root.read_content_root()` — NOT
-`cc_invoke.py::_resolve_claude_klabauter_root()`, which resolves the engine root (this
+`cc_invoke.py::_resolve_agent_klabauter_root()`, which resolves the engine root (this
 repo, dispatch axis) and has zero peer-repo awareness (see the plan's
 enrich-once correction).
 
@@ -95,7 +95,7 @@ logger = logging.getLogger(__name__)
 _PLN_PREFIX = "pln-"
 _DLV_PREFIX = "dlv-"
 
-_PEER_REPO_DEFAULT = "coordinator-content-repo"
+_PEER_REPO_DEFAULT = "DoE-claude"
 
 
 def peer_repo_name() -> str:

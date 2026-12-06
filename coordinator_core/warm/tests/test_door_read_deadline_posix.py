@@ -508,6 +508,28 @@ def test_provably_undispatched_error_still_falls_through(tmp_path: Path, runtime
     assert "-32004" not in proc.stdout
 
 
+def test_pool_not_started_reply_is_relayed_verbatim_not_re_run_cold(tmp_path: Path, runtime_base: Path) -> None:
+    _require_binary()
+    root = _make_stub_engine_root(tmp_path)
+    sock_path = _socket_path_for(runtime_base, root)
+    _make_socket_dir(sock_path)
+
+    line = (
+        '{"jsonrpc":"2.0","id":1,"error":'
+        '{"code":-32010,"message":"pool saturated","data":{"phase":"queued"}}}'
+    )
+    server = _ReplyingServer(sock_path, (line + "\n").encode("utf-8"))
+    try:
+        proc = _run_door(root, runtime_base, timeout=60)
+    finally:
+        server.close()
+
+    assert proc.stdout == line + "\n"
+    assert proc.returncode == 1
+    assert _FALLBACK_MARKER not in proc.stdout
+    assert "-32004" not in proc.stdout
+
+
 def test_peer_death_after_delivery_refuses_rather_than_re_running(
     tmp_path: Path, runtime_base: Path
 ) -> None:

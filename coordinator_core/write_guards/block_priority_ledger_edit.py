@@ -15,7 +15,7 @@ not a resolve-and-compare against
 tail match survives worktree moves and avoids paying that resolver's
 subprocess-fallback cost on every Write/Edit/MultiEdit/NotebookEdit in the
 fleet, and the varying part of the physical root (the machine-local
-Claude-klabauter-repo prefix) is exactly what a tail match never hardcodes — only the
+Agent-klabauter-repo prefix) is exactly what a tail match never hardcodes — only the
 constant `state/priority-ledger/` segment is literal, same discipline as the
 retired `block_tracker_edit.py`'s `state/(handoff-tracker|doe-handoff-
 tracker)\\.md` (module deleted; cited for design provenance only).

@@ -67,7 +67,7 @@ def test_session_id_commit_yields_its_added_comments_in_two_spawns(tmp_path):
 
 def test_engine_session_id_is_not_an_agent(tmp_path):
     root, base = _repo(tmp_path)
-    _commit(root, "a.py", "x = 1\n# note\n", "land\n\nSession-Id: claude-klabauter-engine")
+    _commit(root, "a.py", "x = 1\n# note\n", "land\n\nSession-Id: agent-klabauter-engine")
     assert authorship.agent_added_comments(root, base, "HEAD", comments_fn=fake_comments) == []
 
 

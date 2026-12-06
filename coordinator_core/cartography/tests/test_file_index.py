@@ -18,7 +18,7 @@ Coverage:
   (e) op handler — missing target_root raises ValueError; happy path delegates
       to build_file_index via the path_guard-contained root
 
-Spec backlink: pln-claude-klabauter-cartography-substrate-a-26eb2e § C2
+Spec backlink: pln-agent-klabauter-cartography-substrate-a-26eb2e § C2
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ def git_repo(tmp_path: Path) -> Path:
         )
 
     _git("init", "-b", "main")
-    _git("config", "user.email", "cartography-test@claude-klabauter.test")
+    _git("config", "user.email", "cartography-test@agent-klabauter.test")
     _git("config", "user.name", "Cartography Test")
     _git("config", "commit.gpgsign", "false")
 

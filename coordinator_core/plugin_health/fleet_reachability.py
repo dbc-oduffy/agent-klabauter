@@ -1,9 +1,9 @@
 """
 coordinator_core.plugin_health.fleet_reachability — FAIL-LOUD delete-safety
-gate for claude-klabauter `coordinator/bin/` oracles the coordinator-content-repo fleet still
+gate for agent-klabauter `coordinator/bin/` oracles the coordinator-content-repo fleet still
 consumes.
 
-Purpose: catch the `c79e66cd` regression class at delete-time — claude-klabauter
+Purpose: catch the `c79e66cd` regression class at delete-time — agent-klabauter
 deleted `lint-frontmatter.js` while coordinator-content-repo skills still cited
 `bin/lint-frontmatter` — instead of relying on an operator to remember to
 grep the fleet before every delete. This is the north-star "discharge, don't
@@ -25,7 +25,7 @@ live single source of truth for "which oracles exist"), never its
 WARN-only/installed-state assertion.
 
 Axes compared:
-  - Supply: claude-klabauter oracle names, derived from a LIVE scan of claude-klabauter's
+  - Supply: agent-klabauter oracle names, derived from a LIVE scan of agent-klabauter's
     fleet-invocable oracle surface via `_derive_agent_helper_target_map` —
     never `git ls-files` (a stale index or an uncommitted delete would both
     lie). That surface is a FIXED, FINITE set of three directories, not a
@@ -33,7 +33,7 @@ Axes compared:
     — the single definition of this surface, also consumed by
     `bin_inventory_gate.py` — for why exactly these three and no more):
       - `coordinator/bin/` (the original supply side, ~700 CLIs)
-      - `<repo-root>/bin/` (e.g. `claude-klabauter-doctor-probe.py`, `shell-init-guard.py`
+      - `<repo-root>/bin/` (e.g. `agent-klabauter-doctor-probe.py`, `shell-init-guard.py`
         — root-level oracles with the same `.cmd`-Windows-launcher-twin shape
         as `coordinator/bin/`, confirmed by their `.cmd` siblings)
       - `coordinator/lib/` (e.g. `resolve-coordinator-clone.py` — installed via
@@ -73,11 +73,11 @@ oracle by this name exist in some form", not "does the extension match".
 Flag-level/extension-exactness drift is an explicitly named blind spot below,
 not silently swallowed.
 
-Assertion: `missing = normalized_doe_demand - normalized_claude_klabauter_oracles`.
+Assertion: `missing = normalized_doe_demand - normalized_agent_klabauter_oracles`.
 FAIL LOUD (`ok=False`) if `missing` is non-empty — never WARN. This is the
 one deliberate contract divergence from `forwarder_drift`: that module's
 WARN-only contract exists because ITS drift is expected to self-heal on the
-next install pass; a fleet-consumed oracle with no surviving claude-klabauter entry
+next install pass; a fleet-consumed oracle with no surviving agent-klabauter entry
 does not self-heal — it is a live breakage the next consumer install hits.
 
 Skip-masking guard: a clean `skipped=True, ok=True` result when coordinator-content-repo is
@@ -89,7 +89,7 @@ is the CI-facing assertion that catches that shape; see
 `test_fleet_reachability.py` for its wiring.
 
 Documented residual blind spots (do not pretend coverage beyond these):
-  - A DoE fence ADDED after this gate last ran (i.e. between a claude-klabauter delete
+  - A DoE fence ADDED after this gate last ran (i.e. between a agent-klabauter delete
     landing and a later DoE-side citation) is invisible to a gate run BEFORE
     that fence existed — this gate is a delete-time check, not a continuous
     monitor. An optional `/workday-start` WARN net over the same primitive is
@@ -109,12 +109,12 @@ Documented residual blind spots (do not pretend coverage beyond these):
     literal invocation may differ.
   - A demand name resolved via `plugin_health.relocation_ledger` (see
     `_ledger_explains_missing`) is reported OK even when the ledger's
-    `"moved"` entry points at a DIFFERENT repo, not claude-klabauter's own
+    `"moved"` entry points at a DIFFERENT repo, not agent-klabauter's own
     `coordinator/bin/` — this gate answers "is the demand explained", not
-    "does claude-klabauter itself still serve it"; `relocation_ledger`'s own
+    "does agent-klabauter itself still serve it"; `relocation_ledger`'s own
     `check_relocation_ledger_integrity` is what verifies a `"moved"` entry's
     `new_path` actually still exists.
-  - A demand name with NO ledger entry and no live claude-klabauter oracle in ANY of
+  - A demand name with NO ledger entry and no live agent-klabauter oracle in ANY of
     the three scanned directories is a genuine unmet fleet demand — this
     gate does not fabricate a disposition for it, and never will (see this
     module's own dispatch history: 2026-07-27 triage explicitly declined to
@@ -123,12 +123,12 @@ Documented residual blind spots (do not pretend coverage beyond these):
     was later confirmed to have a genuine live oracle at `coordinator/lib/
     resolve-coordinator-clone.py`, which the fix in this same dispatch
     surfaces by widening the scan rather than by touching the ledger).
-  - A genuine live claude-klabauter oracle cited ONLY in bare `bin/<name>` form
+  - A genuine live agent-klabauter oracle cited ONLY in bare `bin/<name>` form
     anywhere in the swept surface — no `coordinator/bin/`, `templates/bin/`,
     or settings-home-forwarder-seam citation of it exists — is invisible to
     this gate after the 2026-07-27 namespace-qualification narrowing.
-    `claude-klabauter-doctor-probe` is the confirmed live instance today
-    (`workday-start.md`'s "written by claude-klabauter's `bin/claude-klabauter-doctor-probe.py`"
+    `agent-klabauter-doctor-probe` is the confirmed live instance today
+    (`workday-start.md`'s "written by agent-klabauter's `bin/agent-klabauter-doctor-probe.py`"
     is its only DoE citation, and it is bare). Accepted trade: the
     alternative — treating every bare `bin/` mention as demand — is what
     produced the `check-fixture-sync` / `ensure-coordinator-venv` /
@@ -150,19 +150,19 @@ surface. (Review: code-reviewer — this paragraph names the invocation
 surfaces explicitly so a future reader does not have to infer them from the
 bare `if __name__ == "__main__"` entry point.)
 
-Spec backlink: pln-python-ize-claude-klabauter-bin-oracles--218413 D3
+Spec backlink: pln-python-ize-agent-klabauter-bin-oracles--218413 D3
 (original gate). Widened 2026-07-27 (commit 411f80ac's own follow-up finding —
 "the remaining set is not yet the true one") to scan `<repo-root>/bin/` and
 `coordinator/lib/` alongside `coordinator/bin/`: the live set was narrower
-than claude-klabauter's real fleet-exposed oracle surface, so the gate was reporting
-`claude-klabauter-doctor-probe`, `shell-init-guard`, and `resolve-coordinator-clone` as
+than agent-klabauter's real fleet-exposed oracle surface, so the gate was reporting
+`agent-klabauter-doctor-probe`, `shell-init-guard`, and `resolve-coordinator-clone` as
 missing when each has a genuine on-disk oracle outside `coordinator/bin/`.
 
 Further narrowed 2026-07-27 (commit b1bc5789's own follow-up, same day) to cut
 the remaining false-positive surface the scan-side fix left standing:
 `check-fixture-sync`, `coordinator-handoff-archive`, and
 `ensure-coordinator-venv` were reported missing despite none of them being a
-genuine demand on claude-klabauter. Two independent structural filters close this —
+genuine demand on agent-klabauter. Two independent structural filters close this —
 `_is_excluded_from_invocation_surface` (file-class: drop test/fixture
 /archive/changelog/plan-doc `.md` files from the sweep before token-matching)
 and `_is_namespace_qualified_citation` (token-class: require a
@@ -172,7 +172,7 @@ are structurally indistinguishable from a per-consumer-repo convention or a
 retired-artifact backlink). See "Demand" above and the two functions' own
 docstrings for the verified-against-DoE's-tree false positives each one
 closes, and the residual-blind-spots list for the accepted coverage trade
-(`claude-klabauter-doctor-probe`'s bare-only citation).
+(`agent-klabauter-doctor-probe`'s bare-only citation).
 """
 
 from __future__ import annotations
@@ -221,35 +221,35 @@ _DOE_BIN_TOKEN_RE = re.compile(r"\bbin/([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9]
 # citations both live in skill/command/hook/pipeline Markdown). A `.py` test
 # fixture that happens to embed a `coordinator/bin/<name>.sh` path literal
 # (e.g. a regression-guard docstring or an assertion payload) is DoE-internal
-# test scaffolding, never a fenced demand on claude-klabauter's oracle surface — sweep
+# test scaffolding, never a fenced demand on agent-klabauter's oracle surface — sweep
 # only `.md` so that class of file cannot contribute a spurious token.
 _SWEEPABLE_SUFFIX = ".md"
 
 # Namespace-qualifying markers: a `bin/<name>` match is a genuine demand on
-# CLAUDE-KLABAUTER's oracle surface only when it is immediately preceded by one of
-# these two literal path segments (a real reference to claude-klabauter's own
+# AGENT-KLABAUTER's oracle surface only when it is immediately preceded by one of
+# these two literal path segments (a real reference to agent-klabauter's own
 # `coordinator/bin/` or the OSS `templates/bin/` mirror) -- see
 # `_is_namespace_qualified_citation` below for the settings-home-forwarder
 # -seam form (`}/bin/<name>`), the third qualifying shape.
 #
 # 2026-07-27 finding (see spec backlink below): a BARE `bin/<name>` with
-# nothing namespace-specific before it is NOT reliably a claude-klabauter-oracle
+# nothing namespace-specific before it is NOT reliably a agent-klabauter-oracle
 # demand -- it is exactly as often a generic convention DoE's own prose
 # addresses to the READER'S OWN repo (`workday-start.md`'s "Repos with
 # paired cross-repo writers ship a `bin/check-fixture-sync.sh`" -- a
-# per-consumer-repo file, never a claude-klabauter oracle) or a retired-artifact
+# per-consumer-repo file, never a agent-klabauter oracle) or a retired-artifact
 # backlink (`install.md`'s "`bin/ensure-coordinator-venv.sh` no longer
 # exists", `handoff-archival.md`'s "formerly `bin/coordinator-handoff-
 # archive.sh`"). Both shapes are structurally identical to a genuine bare
-# citation of a live claude-klabauter oracle (`workday-start.md`'s own "written by
-# claude-klabauter's `bin/claude-klabauter-doctor-probe.py`") -- there is no regex-visible
+# citation of a live agent-klabauter oracle (`workday-start.md`'s own "written by
+# agent-klabauter's `bin/agent-klabauter-doctor-probe.py`") -- there is no regex-visible
 # feature that tells these two classes apart without interpreting the
 # surrounding prose, which this gate's own doctrine forbids (see module
 # docstring's north-star "discharge test" -- a heuristic that mis-resolves
 # silently is worse than an honest gap). Requiring namespace qualification
 # is a deliberate precision-over-recall trade: a real oracle cited ONLY in
 # bare form, with no qualified citation anywhere in the swept surface, is
-# now invisible to this gate. `claude-klabauter-doctor-probe` is the concrete
+# now invisible to this gate. `agent-klabauter-doctor-probe` is the concrete
 # instance of that residual gap today (see module docstring's blind-spot
 # list) -- accepted because the alternative (treating every bare `bin/`
 # mention as demand) is what produced three false positives in the same
@@ -298,7 +298,7 @@ _GLOB_TRUNCATION_RE = re.compile(r"[-_.]*\*")
 # `coordinator/bin/` gets a generated `.cmd` Windows-launcher twin
 # (`coordinator/bin/gen-launcher-shim.py`); a DoE fence citing the literal
 # `bin/<name>.cmd` form would otherwise normalize to `<name>.cmd` and never
-# match the `.py`-stripped claude-klabauter stem, a false-positive FAIL.
+# match the `.py`-stripped agent-klabauter stem, a false-positive FAIL.
 _KNOWN_ORACLE_EXTENSIONS = (".py", ".js", ".sh", ".cmd")
 
 _SWEEP_SUBDIRS = ("skills", "commands", "hooks", "pipelines")
@@ -377,7 +377,7 @@ def _is_system_path_citation(text: str, bin_start: int) -> bool:
     ABSOLUTE unix system path (`/bin/<name>`, `/usr/bin/<name>`) or a
     generic user-bin path (`~/bin/<name>`, `$HOME/bin/<name>`) — a shebang
     line, or prose naming a real OS/PATH binary like `/bin/bash` or
-    `~/bin/scc` — not a citation of a claude-klabauter `coordinator/bin/` oracle.
+    `~/bin/scc` — not a citation of a agent-klabauter `coordinator/bin/` oracle.
 
     Structural, not name-based: this rejects the SHAPE of these path
     prefixes wherever they occur, so it generalizes to any future binary
@@ -408,7 +408,7 @@ def _is_system_path_citation(text: str, bin_start: int) -> bool:
 
 def _normalize(name: str) -> str:
     """Strip a trailing known oracle extension and lowercase — the common
-    stem both the claude-klabauter-derived name and the DoE-cited token are compared
+    stem both the agent-klabauter-derived name and the DoE-cited token are compared
     on. See module docstring's "Both sides are NORMALIZED" section for why
     extension-exactness is deliberately not part of this gate's contract."""
     for ext in _KNOWN_ORACLE_EXTENSIONS:
@@ -421,16 +421,16 @@ def _normalize(name: str) -> str:
 @dataclass
 class FleetReachabilityResult:
     """ok=True -> no fleet-consumed oracle is missing (or a clean skip);
-    ok=False -> at least one DoE-cited `bin/<name>` has no surviving claude-klabauter
-    oracle. `skipped=True` means no comparison was possible (claude-klabauter root
+    ok=False -> at least one DoE-cited `bin/<name>` has no surviving agent-klabauter
+    oracle. `skipped=True` means no comparison was possible (agent-klabauter root
     and/or coordinator-content-repo root unresolvable) — distinct from a clean zero-missing
     result. `missing` carries the un-normalized DoE-cited tokens (for
-    readability) whose normalized stem has no claude-klabauter match; empty when
+    readability) whose normalized stem has no agent-klabauter match; empty when
     `ok=True`.
 
     `demand_count` (Review: code-reviewer, Finding 1) is `len(doe_demand)` —
     the total number of namespace-qualified fleet citations the sweep found
-    before diffing against claude-klabauter's live oracle surface, on a NON-skipped
+    before diffing against agent-klabauter's live oracle surface, on a NON-skipped
     run (left at its default `0` when `skipped=True`, since nothing was
     swept). It exists so `ok=True` is never indistinguishable from a vacuous
     sweep: `missing == []` is satisfied both by a genuine ~140-citation clean
@@ -447,7 +447,7 @@ class FleetReachabilityResult:
     lines: List[str] = field(default_factory=list)
 
 
-def _claude_klabauter_oracle_names(oracle_dirs: List[Path]) -> Set[str]:
+def _agent_klabauter_oracle_names(oracle_dirs: List[Path]) -> Set[str]:
     """Union the live oracle-name set across every directory in
     `oracle_dirs` (the fixed, finite fleet-exposed surface — see module
     docstring's "Axes compared: Supply" section for the inclusion rule and
@@ -457,7 +457,7 @@ def _claude_klabauter_oracle_names(oracle_dirs: List[Path]) -> Set[str]:
     The raw scan itself (which directories, which scanner, reserved-name
     restoration) is NOT reimplemented here — it is
     `plugin_health.oracle_surface.live_oracle_names()`, the single
-    definition of claude-klabauter's oracle surface `bin_inventory_gate.py` also
+    definition of agent-klabauter's oracle surface `bin_inventory_gate.py` also
     consumes, so the two disappearance-detecting gates can never
     independently drift on what "currently exists" means. See that
     module's own docstring for the shared-surface rationale."""
@@ -514,10 +514,10 @@ def _doe_demand_tokens(content_root: Path) -> Set[str]:
 
 def _doe_self_supplied_names(content_root: Path) -> Set[str]:
     """Normalized oracle names the content root itself supplies: its
-    `coordinator/bin/` (DoE-owned oracles, or oracles ported out of claude-klabauter)
+    `coordinator/bin/` (DoE-owned oracles, or oracles ported out of agent-klabauter)
     and its `coordinator/templates/bin/` (the forwarders DoE installs into
     the settings home, `machine-local` among them). A fence citing one of
-    these is served by DoE itself, so it is not a demand on claude-klabauter's surface.
+    these is served by DoE itself, so it is not a demand on agent-klabauter's surface.
     Reuses the already-resolved `content_root`; holds no path of its own."""
     from coordinator_core.plugin_health.oracle_surface import live_oracle_names
 
@@ -551,7 +551,7 @@ def _ledger_explains_missing(normalized_name: str, ledger_path: Optional[Path]) 
         try:
             entry = find_relocation(f"bin/{normalized_name}{ext}", ledger_path=ledger_path)
         except RuntimeError:
-            # `ledger_path` was omitted and claude-klabauter's own root is unresolvable
+            # `ledger_path` was omitted and agent-klabauter's own root is unresolvable
             # on this machine/harness (e.g. the pytest suite-root home
             # quarantine hiding the registry — see this file's sibling test
             # module for the same shape). No ledger to consult is a skip for
@@ -582,8 +582,8 @@ def check_fleet_reachability(
     """Core gate — used by both `main()` (CLI) and the delete-time pytest
     (`test_fleet_reachability.py`). `agent_bin` / `extra_oracle_dirs` /
     `content_root` / `ledger_path` are explicit overrides for tests; a caller
-    that omits any of them gets the real resolution ladder (claude-klabauter's own
-    `coordinator_claude_klabauter_root()`, `read_content_root()`, and
+    that omits any of them gets the real resolution ladder (agent-klabauter's own
+    `coordinator_agent_klabauter_root()`, `read_content_root()`, and
     `relocation_ledger`'s own `default_ledger_path()` — all registry-first,
     see each resolver's own docstring).
 
@@ -622,7 +622,7 @@ def check_fleet_reachability(
         return FleetReachabilityResult(
             ok=True,
             skipped=True,
-            lines=[f"[skip] {_PROG}: claude-klabauter root (or its coordinator/bin/) unresolvable — nothing to compare"],
+            lines=[f"[skip] {_PROG}: agent-klabauter root (or its coordinator/bin/) unresolvable — nothing to compare"],
         )
 
     resolved_content_root = content_root if content_root is not None else _resolve_content_root()
@@ -636,9 +636,9 @@ def check_fleet_reachability(
             lines=[f"[skip] {_PROG}: coordinator-content-repo root unresolvable — nothing to compare"],
         )
 
-    claude_klabauter_oracles = _claude_klabauter_oracle_names([resolved_agent_bin] + resolved_extra_dirs)
+    agent_klabauter_oracles = _agent_klabauter_oracle_names([resolved_agent_bin] + resolved_extra_dirs)
     doe_demand = _doe_demand_tokens(resolved_content_root)
-    candidate_missing = sorted(doe_demand - claude_klabauter_oracles - _doe_self_supplied_names(resolved_content_root))
+    candidate_missing = sorted(doe_demand - agent_klabauter_oracles - _doe_self_supplied_names(resolved_content_root))
 
     missing_normalized: List[str] = []
     ledger_notes: List[str] = []
@@ -672,7 +672,7 @@ def check_fleet_reachability(
         return FleetReachabilityResult(
             ok=True,
             demand_count=len(doe_demand),
-            lines=[f"[ok] {_PROG}: {len(doe_demand)} fleet-cited oracle(s) all have a surviving claude-klabauter oracle"]
+            lines=[f"[ok] {_PROG}: {len(doe_demand)} fleet-cited oracle(s) all have a surviving agent-klabauter oracle"]
             + ledger_notes,
         )
 
@@ -682,7 +682,7 @@ def check_fleet_reachability(
         demand_count=len(doe_demand),
         lines=[
             f"[fail] {_PROG}: {len(missing_normalized)} fleet-consumed oracle(s) have no surviving "
-            f"claude-klabauter oracle — {', '.join(missing_normalized)}"
+            f"agent-klabauter oracle — {', '.join(missing_normalized)}"
         ]
         + ledger_notes,
     )

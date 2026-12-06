@@ -2,13 +2,13 @@
 
 The rename rewrites the authoring repo key to the published one wherever it appears as a literal.
 A call that passes both keys as keywords collapses to a repeated keyword (SyntaxError) in the
-mirror (round 5 failed this way on `claude_klabauter=..., claude_klabauter=...`). The authoring key
+mirror (round 5 failed this way on `agent_klabauter=..., agent_klabauter=...`). The authoring key
 is therefore built by concatenation in the source.
 """
 import ast
 from pathlib import Path
 
-_AUTHORING = "project_" + "claude-klabauter"
+_AUTHORING = "project_" + "agent-klabauter"
 _PUBLISHED = "claude_" + "klabauter"
 _SRC = Path(__file__).resolve().with_name("test_unimatrix_install.py")
 

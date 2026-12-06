@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from coordinator_core.ops.review_reverify import _read_base_export
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
+PIN = f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n'
 FAIL_ID = "tests/test_a.py::test_fails"
 PASS_ID = "tests/test_a.py::test_passes"
 
@@ -30,6 +32,7 @@ def repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     (root / "tests").mkdir(parents=True)
     (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (root / "coordinator.local.md").write_text(PIN, encoding="utf-8")
     (root / "tests" / "test_a.py").write_text(
         "def test_passes():\n    assert True\n\ndef test_fails():\n    assert 1 == 2\n", encoding="utf-8")
     monkeypatch.chdir(root)
@@ -82,9 +85,9 @@ def test_real_base_measure_fills_pre_existing_and_writes_the_export(repo, tmp_pa
     export = tmp_path / "export.txt"
     _code, data = _main(["--base-sha", base, "--base-export-out", str(export), "--", "tests"], tmp_path / "o.json")
     assert sorted(data["failing"]) == ["tests/test_a.py::test_red_at_base", "tests/test_b.py::test_green_at_base"]
-    assert data["pre_existing"] == ["tests/test_a.py::test_red_at_base"]
+    assert sorted(data["pre_existing"]) == ["tests/test_a.py::test_red_at_base", "tests/test_b.py::test_green_at_base"]
     assert data["passed_at_base"] == ["tests/test_b.py::test_green_at_base"]
-    assert _read_base_export(repo, str(export)) == {"tests/test_a.py::test_red_at_base"}
+    assert _read_base_export(repo, str(export)) == {"tests/test_a.py::test_red_at_base", "tests/test_b.py::test_green_at_base"}
 
 
 @pytest.fixture
@@ -99,6 +102,7 @@ def landing(tmp_path, monkeypatch):
     (root / "pkg").mkdir(parents=True)
     (root / "tests").mkdir()
     (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (root / "coordinator.local.md").write_text(PIN, encoding="utf-8")
     (root / "pkg" / "__init__.py").write_text("", encoding="utf-8")
     (root / "pkg" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
     (root / "tests" / "test_importer.py").write_text(
@@ -311,6 +315,7 @@ def bin_repo(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     (root / "coordinator" / "bin" / "tests").mkdir(parents=True)
     (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (root / "coordinator.local.md").write_text(PIN, encoding="utf-8")
     (root / BIN_TEST).write_text("def test_bin_tool():\n    assert True\n", encoding="utf-8")
     _git(root, "init", "-q")
     monkeypatch.chdir(root / "coordinator" / "bin")

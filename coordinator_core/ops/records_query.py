@@ -1,13 +1,13 @@
 """
 coordinator_core.ops.records_query — JSON-RPC "records.query" operation.
 
-Purpose: COMPUTE_ONLY read op that queries claude-klabauter's own state records
+Purpose: COMPUTE_ONLY read op that queries agent-klabauter's own state records
 (handoffs, archived handoffs, plans) using an equality-AND ``--where``
 filter, returning repo-relative paths or full frontmatter JSON.  Covers
 the bounded subset of ``query-records.js``'s query surface this repo's
 own callers need.
 
-This is a per-repo live-state query surface (claude-klabauter's class per the
+This is a per-repo live-state query surface (agent-klabauter's class per the
 tri-plane ownership boundary).  It does NOT touch rag's fleet relational
 store, does NOT spawn any git subprocess, and does NOT mutate any file.
 
@@ -172,7 +172,7 @@ Negative-spec:
   - Does NOT call any git subprocess (zero-spawn COMPUTE_ONLY SLA).
   - Does NOT use ``read_fm_field`` for equality matching — it returns raw
     YAML text without dequoting, so quoted values like
-    ``roadmap_id: "claude-klabauter-strangler-2026-07-04"`` mis-match.  Uses
+    ``roadmap_id: "agent-klabauter-strangler-2026-07-04"`` mis-match.  Uses
     ``coordinator_core.frontmatter.schema_validate.parse_frontmatter``
     (the byte-parity port of ``schema.js``'s ``parseFrontmatter``/``parseYaml``)
     for a full YAML dict parse of every ``.md`` record, and that same module's
@@ -492,12 +492,12 @@ _SYNTHETIC_TYPES: frozenset[str] = frozenset({'handoff-ledger', 'research-claim'
 # NEGATIVE-SPEC — do NOT widen these globs to absorb a single repo's stray
 # archive location. Fleet-verified 2026-08-11 by example-cockpit-repo-em, who ran
 # `handoff.columns` across all six coordinator repos on this disk and compared
-# served rows against on-disk handoff files: coordinator-content-repo 550/550, claude-klabauter
+# served rows against on-disk handoff files: coordinator-content-repo 550/550, agent-klabauter
 # 431/431, example-retrieval-repo 371/371, example-market-data-repo 194/194, example-cockpit-repo
 # 169/169 — five of six exact on the globs above. The sixth, example-store-repo, served
 # 18 of 25 because seven handoffs sit in a FLAT `state/handoffs/archive/`
 # alongside the canonical month-bucketed `archive/handoffs/<YYYY-MM>/` (verified
-# on disk here, both locations present; claude-klabauter's own tree is clean). That is
+# on disk here, both locations present; agent-klabauter's own tree is clean). That is
 # residue from a one-off manual audit in their repo (example-store-repo `838853f`),
 # not a third live fleet convention.
 #
@@ -683,7 +683,7 @@ def _legacy_prose_signal(worktree_root: Path, record_type: str) -> Optional[dict
 # every record across these types whose ``initiative`` frontmatter is
 # null/absent, spanning queues + roadmap spinoff-stubs + handoffs + plans.
 # This constant is the ENGINE-side definition of which record types can carry
-# an ``initiative`` FK — claude-klabauter owns ``state/initiatives/``, so "which types
+# an ``initiative`` FK — agent-klabauter owns ``state/initiatives/``, so "which types
 # join to an initiative" is engine schema knowledge, not a DoE-side client
 # loop's business. This is why the set lives here rather than being
 # recomputed per-caller.
@@ -1347,7 +1347,7 @@ def _apply_sibling_exclusion(
     (specificity-sorted via ``schema.js``'s ``_byGlob``) and drops a
     collected file whenever some OTHER schema's glob matches it more
     specifically than the queried type's own. Porting that verbatim would
-    make this op depend on the full DoE schema tree at runtime — claude-klabauter's
+    make this op depend on the full DoE schema tree at runtime — agent-klabauter's
     vendored ``coordinator_core/frontmatter/schemas/`` holds only 12 schemas
     and does not include ``research-synthesis``/``gap-report``/
     ``coverage-audit``, and a sibling-checkout dependency is not acceptable
@@ -1710,7 +1710,7 @@ def _entry_is_file(entry) -> bool:
         return False
 
 
-_RECORD_CACHE_PREFIX = 'claude-klabauter-records-query-cache-'
+_RECORD_CACHE_PREFIX = 'agent-klabauter-records-query-cache-'
 _RECORD_CACHE_VERSION = 1
 
 

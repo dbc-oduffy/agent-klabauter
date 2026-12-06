@@ -85,6 +85,13 @@ def _isolated_mirror_markers(tmp_path, monkeypatch):
     monkeypatch.setattr(pr.Router, "mirror_stale_dir", str(tmp_path / "mirror-stale"))
 
 
+@pytest.fixture(autouse=True)
+def _isolated_vibe_home(tmp_path, monkeypatch):
+    # trap: the real VIBE_HOME's live-session registry leaks every live fleet session on the box into
+    # default-adapter discovery and into spawned send CLIs; an empty registry is the quiet-box baseline.
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path / "vibe-home"))
+
+
 @pytest.fixture
 def box():
     d = Path(tempfile.mkdtemp(prefix="pr-", dir="/tmp"))  # AF_UNIX path limit
@@ -239,8 +246,8 @@ def test_native_routes_share_one_process_with_independent_credentials(box, count
                   f"start_process_ms={elapsed:.2f}")
             for peer in peers:
                 post_frame(router.endpoint_of(peer["name"]), frame_to(box, sender.path, "em", peer["target"]))
-            await until(lambda: len(sender.frames) == count)
-            assert {frame["from_name"] for frame in sender.frames} == set(router.faces)
+            await until(lambda: len(sender.frames) == count - 1 and len(log) == count)
+            assert {frame["from_name"] for frame in sender.frames} == set(router.faces) - {peers[0]["name"]}
             assert {name for name, text in log} == set(router.faces)
             if count > 1:
                 face = registrations[0]
@@ -294,14 +301,15 @@ def test_two_senders_two_peers_reply_labelled_to_each_sender(box):
             for sender, name in ((s1, "em-one"), (s2, "em-two")):
                 for peer in ("codex-a", "agy-a"):
                     post_frame(r.endpoint_of(peer), frame_to(box, sender.path, name, f"q-{name}-{peer}"))
-            await until(lambda: len(s1.frames) == 2 and len(s2.frames) == 2)
+            await until(lambda: len(s1.frames) == 1 and len(s2.frames) == 1 and len(log) == 4)
+            await asyncio.sleep(0.3)
             for sender, name in ((s1, "em-one"), (s2, "em-two")):
+                assert len(sender.frames) == 1
                 contents = " ".join(sender.contents())
-                for peer in ("codex-a", "agy-a"):
-                    assert f"[reply] {peer}: " in contents
-                    assert f"q-{name}-{peer}" in contents
+                assert "[reply] agy-a: " in contents and f"q-{name}-agy-a" in contents
+                assert "[reply] codex-a: " not in contents
                 for f in sender.frames:
-                    assert f["provenance"]["vendor"] in ("codex", "agy")
+                    assert f["provenance"]["vendor"] == "agy"
                     assert f["from"] == f"uds:{r.endpoint_of(f['provenance']['peer'])}"
             seen = " ".join(t for _, t in log)
             assert "[em-one] q-em-one-codex-a" in seen
@@ -332,8 +340,8 @@ def test_concurrent_turns_on_one_peer_serialise(box):
         try:
             for i in range(3):
                 post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", f"m{i}"))
-            await until(lambda: len(s.frames) == 3)
-            assert state["calls"] == 3 and state["max"] == 1
+            await until(lambda: state["calls"] == 3 and state["active"] == 0)
+            assert state["max"] == 1 and s.frames == []
         finally:
             s.close()
             await r.stop()
@@ -357,8 +365,8 @@ def test_different_peers_run_concurrently(box):
         try:
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "x"))
             post_frame(r.endpoint_of("agy-a"), frame_to(box, s.path, "em", "y"))
-            await until(lambda: len(s.frames) == 2)
-            assert state["max"] == 2
+            await until(lambda: state["max"] == 2)
+            await until(lambda: state["active"] == 0)
         finally:
             s.close()
             await r.stop()
@@ -374,16 +382,16 @@ def test_adapter_failure_replies_delivery_failed_to_sender(box):
         s = FakeSender(str(box / "s.sock"))
         await r.start()
         try:
-            post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "hi"))
+            post_frame(r.endpoint_of("agy-a"), frame_to(box, s.path, "em", "hi"))
             await until(lambda: len(s.frames) == 1)
-            assert "[reply] codex-a: delivery failed: socket gone" in s.contents()[0]
+            assert "[reply] agy-a: delivery failed: socket gone" in s.contents()[0]
         finally:
             s.close()
             await r.stop()
     run(go())
 
 
-def test_peer_to_peer_send_returns_labelled_reply_on_the_connection(box):
+def test_peer_to_peer_send_to_codex_returns_no_reply_on_the_connection(box):
     async def go():
         log = []
         r = make_router(box, echo_adapters(log))
@@ -392,9 +400,9 @@ def test_peer_to_peer_send_returns_labelled_reply_on_the_connection(box):
             resp = await asyncio.to_thread(pr.request_line, r.ctl,
                                            {"op": "send", "as": "agy-a", "to": "codex-a", "text": "ping"})
             assert resp["ok"] is True
-            assert resp["reply"].startswith("[codex-a] codex saw: ")
-            assert "[agy-a] ping" in resp["reply"]
-            assert "--to agy-a '<your reply>'" in resp["reply"]
+            assert "reply" not in resp
+            assert "codex saw" not in json.dumps(resp)
+            assert "[agy-a] ping" in log[0][1]
             bad = await asyncio.to_thread(pr.request_line, r.ctl, {"op": "send", "to": "nobody", "text": "x"})
             assert bad["ok"] is False and bad["peers"] == ["agy-a", "codex-a"]
         finally:
@@ -440,7 +448,7 @@ def test_frame_from_a_registered_peer_gets_no_reply_back(box):
         try:
             post_frame(r.endpoint_of("codex-a"), frame_to(box, r.endpoint_of("agy-a"), "agy-a", "from agy"))
             await until(lambda: len(log) == 1)
-            post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "from claude"))
+            post_frame(r.endpoint_of("agy-a"), frame_to(box, s.path, "em", "from claude"))
             await until(lambda: len(s.frames) == 1)
             assert len(log) == 2  # the peer-origin frame ran a turn but produced no echo loop
         finally:
@@ -512,6 +520,23 @@ def _agy_state_under_tmp(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
 
 
+class _SpawnedLauncher:
+    def wait(self):
+        return 0
+
+
+@pytest.fixture(autouse=True)
+def pending_leg_spawns(monkeypatch):
+    """Every launcher argv the router would spawn; no test starts a real leg."""
+    argvs = []
+    monkeypatch.setattr(pr._roster(), "spawn", lambda argv, **kw: argvs.append(argv) or _SpawnedLauncher())
+    return argvs
+
+
+def _start_request(argv):
+    return json.loads(argv[argv.index("--request") + 1])
+
+
 def write_leg(legs, conv, pid=None, proc_start="stamp", **extra):
     legs.mkdir(parents=True, exist_ok=True)
     pid = os.getpid() if pid is None else pid
@@ -571,6 +596,171 @@ def test_static_agy_row_is_served_only_while_its_leg_is_live(box):
         finally:
             await r.stop()
     run(go())
+
+
+def _static_router(box, legs, **row):
+    static = {"name": "agy-static", "vendor": "agy", "target": "conv-static", **row}
+    return pr.Router([static], sessions_dir=box / "sessions", state_dir=box / "state",
+                     endpoint_dir=box / "eps", adapters=echo_adapters([]), legs_dir=legs)
+
+
+def test_a_leg_gone_agy_face_starts_one_pending_leg_under_its_name(box, pending_leg_spawns):
+    async def go():
+        legs = box / "legs"
+        r = _static_router(box, legs, cwd="/work/repo")
+        await r.start()
+        try:
+            assert "agy-static" in r.dead_holders and len(pending_leg_spawns) == 1
+            assert _start_request(pending_leg_spawns[0]) == {
+                "conversationId": "conv-static", "name": "agy-static", "cwd": "/work/repo",
+                "pending": True, "routerStarted": True}
+            for _ in range(3):
+                await r.refresh_discovered()
+            assert len(pending_leg_spawns) == 1
+            write_leg(legs, "conv-static")
+            await r.refresh_discovered()
+            write_leg(legs, "conv-static", proc_start="stale-boot")
+            await r.refresh_discovered()
+            assert len(pending_leg_spawns) == 2
+        finally:
+            await r.stop()
+    run(go())
+
+
+def test_one_router_life_starts_once_across_start_pending_demotion_and_pid_death(box, pending_leg_spawns):
+    async def go():
+        legs = box / "legs"
+        face = pr.readable_peer_name("agy", "conv-static")
+        r = _static_router(box, legs, name=face)
+        await r.start()
+        try:
+            assert len(pending_leg_spawns) == 1
+            write_leg(legs, "conv-static", mode="pending", agy_pid=None, name=face)
+            await r.refresh_discovered()
+            assert face not in r.peers and face in r.pending_legs  # demoted through _demote_to_pending
+            write_leg(legs, "conv-static", mode="pending", agy_pid=None, name=face, proc_start="stale-boot")
+            for _ in range(3):
+                await r.refresh_discovered()
+            assert len(pending_leg_spawns) == 1
+        finally:
+            await r.stop()
+    run(go())
+
+
+def test_a_restarted_router_starts_nothing_while_a_live_pending_leg_holds_the_record(box, pending_leg_spawns):
+    async def go():
+        legs = box / "legs"
+        write_leg(legs, "conv-static", mode="pending", agy_pid=None)
+        r = _static_router(box, legs)
+        await r.start()
+        try:
+            assert not pending_leg_spawns
+        finally:
+            await r.stop()
+    run(go())
+
+
+def test_a_new_router_finding_no_live_leg_starts_one(box, pending_leg_spawns):
+    async def go():
+        for _ in range(2):
+            r = _static_router(box, box / "legs")
+            await r.start()
+            await r.stop()
+        assert len(pending_leg_spawns) == 2
+    run(go())
+
+
+def test_a_discovered_live_leg_whose_pid_dies_gets_one_start(box, pending_leg_spawns):
+    async def go():
+        legs = box / "legs"
+        r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state",
+                      endpoint_dir=box / "eps", adapters=echo_adapters([]), legs_dir=legs)
+        await r.start()
+        try:
+            write_leg(legs, "conv-disc")
+            await r.refresh_discovered()
+            name = pr.readable_peer_name("agy", "conv-disc")
+            assert name in r.peers and not pending_leg_spawns
+            write_leg(legs, "conv-disc", proc_start="stale-boot")
+            for _ in range(3):
+                await r.refresh_discovered()
+            assert name not in r.peers and len(pending_leg_spawns) == 1
+            assert _start_request(pending_leg_spawns[0])["name"] == name
+        finally:
+            await r.stop()
+    run(go())
+
+
+def test_a_discovered_leg_whose_agy_session_is_dead_gets_no_start(box, pending_leg_spawns):
+    async def go():
+        legs = box / "legs"
+        r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state",
+                      endpoint_dir=box / "eps", adapters=echo_adapters([]), legs_dir=legs)
+        await r.start()
+        try:
+            write_leg(legs, "conv-disc")
+            await r.refresh_discovered()
+            write_leg(legs, "conv-disc", agy_pid=DEAD_AGY_PID)
+            await r.refresh_discovered()
+            assert not pending_leg_spawns
+        finally:
+            await r.stop()
+    run(go())
+
+
+def test_a_presence_held_conversation_with_no_leg_record_gets_one_start_on_the_second_scan(box, pending_leg_spawns):
+    async def go():
+        legs = box / "legs"
+        r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state",
+                      endpoint_dir=box / "eps", adapters=echo_adapters([]), legs_dir=legs,
+                      presence_dir=pr.default_presence_dir())
+        await r.start()
+        held = _hold_presence("conv-pres")
+        try:
+            await r.refresh_discovered()
+            assert not pending_leg_spawns
+            for _ in range(3):
+                await r.refresh_discovered()
+            assert len(pending_leg_spawns) == 1
+            assert _start_request(pending_leg_spawns[0])["conversationId"] == "conv-pres"
+        finally:
+            held.close()
+            await r.stop()
+    run(go())
+
+
+def test_a_presence_held_conversation_with_a_leg_record_gets_no_start(box, pending_leg_spawns):
+    async def go():
+        legs = box / "legs"
+        r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state",
+                      endpoint_dir=box / "eps", adapters=echo_adapters([]), legs_dir=legs,
+                      presence_dir=pr.default_presence_dir())
+        await r.start()
+        held = _hold_presence("conv-pres")
+        try:
+            write_leg(legs, "conv-pres", mode="pending", agy_pid=None)
+            for _ in range(4):
+                await r.refresh_discovered()
+            assert not pending_leg_spawns
+        finally:
+            held.close()
+            await r.stop()
+    run(go())
+
+
+def test_a_cwd_named_pending_leg_keeps_its_face_name_through_the_next_scan(tmp_path):
+    repo = tmp_path / "projrepo"
+    (repo / ".git").mkdir(parents=True)
+    face = pr.readable_peer_name("agy", "conv-named", str(repo))
+    legs = tmp_path / "legs"
+    write_leg(legs, "conv-named", mode="pending", agy_pid=None, name=face)  # the router-started leg: no cwd recorded
+    pending = {}
+    pr.load_leg_peers(legs, pending_out=pending)
+    assert list(pending) == [face]
+    write_leg(legs, "conv-other", mode="pending", agy_pid=None, name="agy-forged-name")
+    pending = {}
+    pr.load_leg_peers(legs, pending_out=pending)
+    assert "agy-forged-name" not in pending  # only a name embedding this conversation's hash is kept
 
 
 def test_leg_records_become_peers_and_peers_json_wins(tmp_path):
@@ -1309,7 +1499,7 @@ def test_router_with_no_peers_json_registers_locks_and_retires_them_when_release
             await r.refresh_discovered()  # idempotent
             assert sorted(r.faces) == [pr.readable_peer_name("agy", "conv-7"), cxn]
             post_frame(r.endpoint_of(cxn), frame_to(box, s.path, "em", "hello"))
-            await until(lambda: len(s.frames) == 1)
+            await until(lambda: len(log) == 1)
             assert log[0][0] == cxn
             assert r.peers[cxn]["tui"] is True and "tui" not in r.peers[pr.readable_peer_name("agy", "conv-7")]
             ep, entry = r.endpoint_of(cxn), r.faces[cxn].reg.entry
@@ -1358,7 +1548,7 @@ def test_grok_registry_lists_live_entry_as_peer_and_none_for_dead_pid(box, grok_
                       endpoint_dir=box / "eps", adapters=echo_adapters(), grok_home=home)
         await r.start()
         try:
-            want = f"grok-myrepo-0123abcd-on-{_box_slug()}"
+            want = "grok-myrepo"
             assert list(r.peers) == [want]
             assert r.peers[want]["vendor"] == "grok" and r.peers[want]["target"] == sid
             assert r.peers[want]["cwd"] == str(repo) and want in r.faces
@@ -1384,9 +1574,74 @@ def test_live_discovered_scans_grok_registry(tmp_path, grok_root_env):
                          endpoint_dir=tmp_path / "e", grok_home=home)._live_discovered()
 
     live = run(go())
-    assert list(live) == [f"grok-proj-feedbeef-on-{_box_slug()}"]
+    assert list(live) == ["grok-proj"]
     peer = next(iter(live.values()))
     assert peer["vendor"] == "grok" and peer["target"] == sid and peer["cwd"] == str(tmp_path / "proj")
+
+
+def test_grok_short_name_face_carries_target_and_legacy_alias_and_all_three_resolve(box):
+    sid = "01a1c000-1111-2222-3333-444455556666"
+    legacy = "grok-myrepo-01a1c000-on-box"
+    peer = {"name": "grok-myrepo", "vendor": "grok", "target": sid, "aliases": [legacy]}
+
+    async def go():
+        async def grok(p, text):
+            return "grok heard"
+        r = pr.Router([peer], sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",
+                      adapters={**echo_adapters(), "grok": grok})
+        await r.start()
+        try:
+            data = r.faces["grok-myrepo"].reg.data
+            assert data["target"] == sid and data["aliases"] == [legacy]
+            for address in ("grok-myrepo", legacy, sid):
+                assert r.pick_peer(address) == "grok-myrepo", address
+                resp = await r._dispatch({"op": "send", "as": "cli", "to": address, "text": "ping"})
+                assert resp["ok"] is True and "grok heard" in resp["reply"], (address, resp)
+        finally:
+            await r.stop()
+    run(go())
+
+
+def test_grok_alias_refresh_projects_onto_held_peer_and_free_name_drops_taken_alias(box):
+    sid = "01a1c000-1111-2222-3333-444455556666"
+    held = {"name": "grok-myrepo", "vendor": "grok", "target": sid}
+    r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",
+                  adapters=echo_adapters())
+    r.peers["grok-myrepo"] = held
+    r.discovered.add("grok-myrepo")
+    run(r._refresh_native_aliases("grok-myrepo", {**held, "aliases": ["grok-myrepo-01a1c000-on-box"]}))
+    assert held["aliases"] == ["grok-myrepo-01a1c000-on-box"]
+    other = {"name": "other", "vendor": "codex", "target": "t2", "aliases": ["grok-myrepo-2-alias"]}
+    peer = {"name": "grok-myrepo-2", "vendor": "grok", "target": "sid2", "aliases": ["grok-myrepo-2-alias", "free"]}
+    got = r._free_native_name(peer, [other], {}, lambda: set())
+    assert got["name"] == "grok-myrepo-2" and got["aliases"] == ["free"]
+
+
+def test_grok_send_keeps_the_pre_change_receipt_shape(box):
+    async def go():
+        home = box / "grok"
+        home.mkdir()
+        repo = box / "myrepo"
+        (repo / ".git").mkdir(parents=True)
+        sid = "0123abcd-1111-2222-3333-444455556666"
+        (home / "active_sessions.json").write_text(
+            json.dumps([{"session_id": sid, "cwd": str(repo), "pid": os.getpid()}]), encoding="utf-8")
+
+        async def grok(peer, text):
+            return "grok heard"
+        s = FakeSender(str(box / "s.sock"))
+        register_session(box, "em", s.path)
+        r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",
+                      adapters={**echo_adapters(), "grok": grok}, grok_home=home)
+        await r.start()
+        try:
+            resp = await r._dispatch({"op": "send", "as": "em", "to": "grok-myrepo", "text": "hello"})
+            assert resp["ok"] is True and "grok heard" in resp["reply"]
+            assert not {"receipt", "delivered", "native"} & set(resp)
+        finally:
+            s.close()
+            await r.stop()
+    run(go())
 
 
 def test_default_adapters_grok_delivers_to_the_agent_inbox(monkeypatch, tmp_path):
@@ -1469,8 +1724,9 @@ def test_empty_and_ack_frames_are_not_delivered_or_answered(box):
             for body in ("   ", "ok", "Thanks!", "Got it."):
                 post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", body))
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "real question"))
-            await until(lambda: len(s.frames) == 1)
-            assert [t for _, t in log] == [pr.wrap_inbound("em", "real question")]
+            await until(lambda: len(log) == 1)
+            await asyncio.sleep(0.3)
+            assert [t for _, t in log] == [pr.wrap_inbound("em", "real question", vendor="codex")]
             assert (await r._dispatch({"op": "send", "to": "codex-a", "text": "ok"}))["ok"] is False
         finally:
             s.close()
@@ -1487,8 +1743,9 @@ def test_reply_labelled_frame_with_content_is_not_delivered_or_answered(box):
         try:
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "[reply] The answer is 42"))
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "real question"))
-            await until(lambda: len(s.frames) == 1)
-            assert [t for _, t in log] == [pr.wrap_inbound("em", "real question")]
+            await until(lambda: len(log) == 1)
+            await asyncio.sleep(0.3)
+            assert [t for _, t in log] == [pr.wrap_inbound("em", "real question", vendor="codex")]
         finally:
             s.close()
             await r.stop()
@@ -1551,9 +1808,11 @@ def test_harvested_reply_reaches_the_sender_framed_reply_peer_text(box):
         try:
             for peer in ("codex-a", "agy-a"):
                 post_frame(r.endpoint_of(peer), frame_to(box, s.path, "em", "question"))
-            await until(lambda: len(s.frames) == 2)
-            for peer in ("codex-a", "agy-a"):
-                assert sum(f"\n[reply] {peer}: " in c for c in s.contents()) == 1
+            await until(lambda: len(s.frames) == 1)
+            await asyncio.sleep(0.3)
+            assert len(s.frames) == 1
+            assert sum("\n[reply] agy-a: " in c for c in s.contents()) == 1
+            assert sum("\n[reply] codex-a: " in c for c in s.contents()) == 0
         finally:
             s.close()
             await r.stop()
@@ -1628,7 +1887,8 @@ FAR_ROW = {"unimatrixRemote": "user@far-box", "unimatrixFarName": "em"}
 @portable
 def test_peer_send_to_a_far_session_carries_the_peer_name_as_the_reply_address(dirs, monkeypatch):
     r, sent = _frames_sent_to(dirs, monkeypatch, FAR_ROW, "codex-a")
-    assert sent[0]["message"]["content"].startswith(f'<cross-session-message from="codex-a.{pr._contract().local_box()}" from-name="codex-a"')
+    listed = pr._roster().labelled("codex-a", socket.gethostname())
+    assert sent[0]["message"]["content"].startswith(f'<cross-session-message from="{listed}" from-name="codex-a"')
     assert sent[0]["from"] == f"uds:{r.endpoint_of('codex-a')}"
 
 
@@ -1654,7 +1914,8 @@ def test_reply_to_a_far_sender_carries_the_peer_name_as_the_reply_address_and_ta
     assert len(sent) == 1
     endpoint, frame = sent[0]
     assert endpoint == em_sock
-    assert frame["message"]["content"].startswith(f'<cross-session-message from="codex-a.{pr._contract().local_box()}" from-name="codex-a"')
+    listed = pr._roster().labelled("codex-a", socket.gethostname())
+    assert frame["message"]["content"].startswith(f'<cross-session-message from="{listed}" from-name="codex-a"')
 
 
 @portable
@@ -1872,6 +2133,71 @@ def test_transport_capacity_preserves_existing_verified_returns(dirs, monkeypatc
     assert r.transport_origins[face]["source"] == "em"
 
 
+def _live_sessions(dirs, *names):
+    for name in names:
+        (dirs / "sessions" / f"{name}.json").write_text(json.dumps(
+            {"name": name, "pid": os.getpid(), "messagingSocketPath": str(dirs / f"{name}.sock"), "startedAt": 1}))
+
+
+@portable
+def test_transport_listener_cap_evicts_the_least_recently_used_idle_face_and_its_reply_still_routes(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    _live_sessions(dirs, "s1", "s2")
+    monkeypatch.setattr(r, "_spawn_face", lambda name: asyncio.sleep(0))
+    monkeypatch.setattr(pr, "MAX_TRANSPORT_LISTENERS", 2)
+    del r.transport_sources["t"], r.transport_targets["t"]
+    oldest = run(r._transport_face("em", "other"))
+    second = run(r._transport_face("em", "s1"))
+    assert run(r._transport_face("em", "other")) == oldest
+    third = run(r._transport_face("em", "s2"))
+    assert set(r.transport_sources) == {oldest, third} and second not in r.transport_sources
+    assert second in r.transport_origins
+    routed = []
+
+    async def via_transport(sender, to, text):
+        routed.append((sender, to))
+        return {"ok": True, "written": True}
+    monkeypatch.setattr(r, "_transport_send_to_session", via_transport)
+    resp = run(r._dispatch({"op": "send", "as": "s1", "to": second, "text": "reply"}))
+    assert resp["ok"] is True and routed == [("s1", "em")], (resp, routed)
+
+
+@portable
+def test_transport_listener_cap_never_evicts_a_face_with_a_send_in_flight(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    _live_sessions(dirs, "s1", "s2")
+    monkeypatch.setattr(r, "_spawn_face", lambda name: asyncio.sleep(0))
+    monkeypatch.setattr(pr, "MAX_TRANSPORT_LISTENERS", 2)
+    del r.transport_sources["t"], r.transport_targets["t"]
+    busy = run(r._transport_face("em", "other"))
+    idle = run(r._transport_face("em", "s1"))
+    r.transport_sending[busy] = 1
+    third = run(r._transport_face("em", "s2"))
+    assert set(r.transport_sources) == {busy, third} and idle not in r.transport_sources
+    r.transport_sending[third] = 1
+    with pytest.raises(RuntimeError, match="capacity"):
+        run(r._transport_face("s1", "s2"))
+    assert set(r.transport_sources) == {busy, third}
+
+
+@portable
+def test_transport_origin_cap_forgets_the_least_recently_used_unbound_origin_and_its_receipt(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    _live_sessions(dirs, "s1", "s2")
+    monkeypatch.setattr(r, "_spawn_face", lambda name: asyncio.sleep(0))
+    monkeypatch.setattr(pr, "MAX_TRANSPORT_ORIGINS", 2)
+    del r.transport_sources["t"], r.transport_targets["t"]
+    oldest = run(r._transport_face("em", "other"))
+    second = run(r._transport_face("em", "s1"))
+    receipt = dirs / "state" / "transport-origins" / (oldest + ".json")
+    assert receipt.exists()
+    r._release_transport(oldest, forget=False)
+    r._release_transport(second, forget=False)
+    third = run(r._transport_face("em", "s2"))
+    assert set(r.transport_origins) == {second, third}
+    assert not receipt.exists() and oldest not in r.transport_used
+
+
 @portable
 def test_a_transport_face_is_never_a_delivery_target(dirs, monkeypatch):
     r, sent, em_sock = _transport_router(dirs, monkeypatch)
@@ -1901,9 +2227,9 @@ def test_peer_send_to_unknown_session_fails_and_other_senders_turn_still_replies
             assert bad["ok"] is False
             self_send = await r._dispatch({"op": "send", "as": "codex-a", "to": "codex-a", "text": "hi"})
             assert self_send["ok"] is False and "cannot send to self" in self_send["error"]
-            post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em", "question"))
+            post_frame(r.endpoint_of("agy-a"), frame_to(box, s.path, "em", "question"))
             await until(lambda: len(s.frames) == 1)
-            assert "\n[reply] codex-a: " in s.contents()[0]
+            assert "\n[reply] agy-a: " in s.contents()[0]
         finally:
             s.close()
             await r.stop()
@@ -1950,9 +2276,9 @@ def test_list_op_names_peers_and_live_sessions_but_not_the_router_faces(box, mon
             checked = []
             original = r.external_codex_sendable
 
-            def check(entry):
+            def check(entry, **kw):
                 checked.append(entry["name"])
-                return original(entry)
+                return original(entry, **kw)
 
             monkeypatch.setattr(r, "external_codex_sendable", check)
             resp = await r._dispatch({"op": "list"})
@@ -2051,6 +2377,17 @@ def test_list_agents_has_one_row_per_reachable_name_with_box_and_vendor(box):
     run(go())
 
 
+def test_list_agents_carries_a_mistral_peer_target_and_no_other_vendor_target(box):
+    sid = "11111111-2222-3333-4444-555555555555"
+    peers = [{"name": "vibe-row", "vendor": "mistral", "target": sid},
+             {"name": "codex-a", "vendor": "codex", "target": THR_1}]
+    r = make_router(box, echo_adapters(), peers=peers)
+    _, rows = r.roster_rows("cli", {"vibe-row": True, "codex-a": True})
+    by = {a["name"]: a for a in rows}
+    assert by["vibe-row"]["target"] == sid
+    assert "target" not in by["codex-a"]
+
+
 class ReplyServer:
     """A session-socket stand-in that reads one frame, then writes `reply` (or nothing)."""
 
@@ -2127,6 +2464,49 @@ def test_a_relay_pushed_mirror_with_no_bridge_is_listed_mirror_only_and_a_bridge
     run(go())
 
 
+def _list_states(box, monkeypatch, capsys, resp):
+    spec = importlib.util.spec_from_file_location("unimatrix_send_far_live", BIN / "unimatrix-send.py")
+    us = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(us)
+
+    class _Router:
+        ROUTER_ENDPOINT_SEED = "x"
+
+        def endpoint_path(self, seed, d=None):
+            return "ctl"
+
+        def request_line(self, ctl, req):
+            return resp
+
+    monkeypatch.setattr(us, "_session_entries", lambda: [])
+    monkeypatch.setattr(us, "_router", lambda: _Router())
+    assert us.main(["--list"]) == 0
+    rows = [ln.split("\t") for ln in capsys.readouterr().out.strip().split("\n")[1:] if "\t" in ln]
+    return {cols[0]: cols[4] for cols in rows}
+
+
+def test_a_push_only_mirror_with_a_fresh_far_liveness_stamp_lists_as_a_session_and_an_expired_one_stays_mirror_only(box, monkeypatch, capsys):
+    async def go():
+        r = make_router(box, echo_adapters())
+        s1, s2 = FakeSender(str(box / "s1.sock")), FakeSender(str(box / "s2.sock"))
+        try:
+            now = time.time()
+            _mirror_row(box, "fresh", "g-em.machine-a", s1.path, unimatrixMirror=True, unimatrixBox="machine-a",
+                        unimatrixFarLiveAt=now - 30)
+            _mirror_row(box, "stale", "old.machine-a", s2.path, unimatrixMirror=True, unimatrixBox="machine-a",
+                        unimatrixFarLiveAt=now - 3600)
+            resp = await r._dispatch({"op": "list", "as": "cli"})
+            rows = {a["name"]: a for a in resp["agents"]}
+            assert "mirror_only" not in rows["g-em.machine-a"]
+            assert rows["old.machine-a"]["mirror_only"] is True
+            states = _list_states(box, monkeypatch, capsys, resp)
+            assert states["g-em.machine-a"] == "session" and states["old.machine-a"] == "mirror-only"
+        finally:
+            s1.close()
+            s2.close()
+    run(go())
+
+
 def test_a_name_with_a_bridge_row_beside_a_push_row_is_not_mirror_only(box):
     async def go():
         r = make_router(box, echo_adapters())
@@ -2179,7 +2559,7 @@ def test_send_to_a_session_that_refuses_or_resets_or_is_gone_fails_naming_the_re
             gone = await r._dispatch(send)
             assert gone["ok"] is False and "transport delivery to em failed" in gone["error"]
             unknown = await r._dispatch({**send, "to": "nobody"})
-            assert unknown["ok"] is False and "no unique live session named nobody" in unknown["error"]
+            assert unknown["ok"] is False and "no session is registered under the name nobody" in unknown["error"]
         finally:
             await r.stop()
     run(go())
@@ -2278,7 +2658,7 @@ def test_grok_explicit_send_is_stamped_with_its_roster_name_and_replies_route_ba
                       adapters={**echo_adapters(), "grok": grok}, grok_home=home)
         await r.start()
         try:
-            want = f"grok-myrepo-0123abcd-on-{_box_slug()}"
+            want = "grok-myrepo"
             resp = await r._dispatch({"op": "send", "as_target": sid, "as": "cli", "to": "em", "text": "answer"})
             assert resp["ok"] is True and resp["written"] is True
             await until(lambda: len(s.frames) == 1)
@@ -2307,18 +2687,31 @@ def test_transport_send_reports_written_when_delivered(box):
     run(go())
 
 
-def test_send_cli_resolves_own_target_from_host_env():
+def test_send_cli_resolves_own_target_from_host_env(tmp_path):
     import importlib.util as iu
     spec = iu.spec_from_file_location("unimatrix_send", Path(__file__).resolve().parents[1] / "unimatrix-send.py")
     m = iu.module_from_spec(spec)
     spec.loader.exec_module(m)
-    assert m.own_target({"CODEX_THREAD_ID": "thr-9"}) == "thr-9"
-    assert m.own_target({"ANTIGRAVITY_CONVERSATION_ID": "conv-9"}) == "conv-9"
+    # trap: own_target's env argument replaces os.environ wholesale, so each dict pins VIBE_HOME itself —
+    # otherwise the box's live registry owns the test shell and wins over every native id asserted here.
+    home = {"VIBE_HOME": str(tmp_path / "vibe")}
+    assert m.own_target({**home, "CODEX_THREAD_ID": "thr-9"}) == "thr-9"
+    assert m.own_target({**home, "ANTIGRAVITY_CONVERSATION_ID": "conv-9"}) == "conv-9"
     with pytest.raises(ValueError, match="no verified Muse root"):
-        m.own_target({"MUSE_SESSION_ID": "unverified", "CODEX_THREAD_ID": "neighbor"})
-    with pytest.raises(ValueError, match="no matching live Vibe root"):
-        m.own_target({"VIBE_SESSION_ID": "vibe-9"})
-    assert m.own_target({}) == ""
+        m.own_target({**home, "MUSE_SESSION_ID": "unverified", "CODEX_THREAD_ID": "neighbor"})
+    assert m.own_target(dict(home)) == ""
+    live = "f10c0dde-1111-4222-8333-444455556666"
+    active = tmp_path / "vibe" / "logs" / "session" / "active"
+    active.mkdir(parents=True)
+    (active / f"{live}.lock.json").write_text(json.dumps({"session_id": live, "process_id": os.getpid()}),
+                                              encoding="utf-8")
+    held = (active / f"{live}.lock").open("a+b")
+    try:
+        assert pr._core_module("transport").lock_file(held)
+        with pytest.raises(ValueError, match="no matching live Vibe root"):
+            m.own_target({**home, "VIBE_SESSION_ID": "vibe-9"})
+    finally:
+        held.close()
 
 
 @pytest.mark.parametrize("vendor", ["mistral", "muse"])
@@ -2570,7 +2963,7 @@ def test_not_delivered_send_exits_nonzero_with_reason_and_delivered_exits_zero(b
     bad, good = run(go())
     out = capsys.readouterr()
     assert bad == 1 and "not delivered" in out.err
-    assert good == 0 and "codex saw" in out.out
+    assert good == 0 and "sent to codex-a" in out.out and "codex saw" not in out.out
 
 
 def test_list_shows_per_peer_readiness_leg_present_or_not(box, capsys, monkeypatch):
@@ -3063,7 +3456,7 @@ def _relay_router(tmp_path, *rows):
 
 @portable
 def test_relay_target_resolves_the_named_session_not_another_live_one(tmp_path):
-    r, log = _relay_router(tmp_path, ("example-game-workbench-repo-66", "/s/h66.sock"), ("claude-klabauter-a1", "/s/a1.sock"))
+    r, log = _relay_router(tmp_path, ("example-game-workbench-repo-66", "/s/h66.sock"), ("agent-klabauter-a1", "/s/a1.sock"))
     out = r.resolve_relay_target("example-game-workbench-repo-66")
     assert out["ok"] and out["endpoint"] == "/s/h66.sock" and out["name"] == "example-game-workbench-repo-66"
     assert "RELAY-TARGET" in log.read_text()
@@ -3071,10 +3464,12 @@ def test_relay_target_resolves_the_named_session_not_another_live_one(tmp_path):
 
 @portable
 def test_relay_target_unknown_name_is_refused_and_recorded_never_a_fallback(tmp_path):
-    r, log = _relay_router(tmp_path, ("claude-klabauter-a1", "/s/a1.sock"))
+    r, log = _relay_router(tmp_path, ("agent-klabauter-a1", "/s/a1.sock"))
     out = r.resolve_relay_target("example-game-workbench-repo-66")
     assert out["ok"] is False and out["recorded"] is True and "endpoint" not in out
     assert "RELAY-REFUSED example-game-workbench-repo-66" in log.read_text()
+    assert out["error"] == "no session is registered under the name example-game-workbench-repo-66"
+    assert "no unique" not in out["error"]
     assert r.resolve_relay_target("")["ok"] is False
 
 
@@ -3488,7 +3883,7 @@ def test_shutdown_drains_an_in_flight_send_before_the_router_stops(box):
         await asyncio.wait_for(served, 10)
         return resp
     resp = run(go())
-    assert resp["ok"] is True and "late reply" in resp["reply"]
+    assert resp["ok"] is True and "reply" not in resp and "late reply" not in json.dumps(resp)
 
 
 def test_restart_verb_refreshes_installed_copies_from_the_stamp_then_restarts(tmp_path, capsys):
@@ -3583,6 +3978,25 @@ def test_roster_ready_for_live_agy_but_not_holderless_codex(tmp_path, monkeypatc
     finally:
         held.close()
     assert ready["agy-dead"] is True and ready["codex-new"] is False and ready["codex-dead"] is False
+
+
+def test_mistral_peer_is_ready_only_for_a_live_vibe_root(tmp_path, monkeypatch, request):
+    live, dead = "937387b3-0000-4000-8000-0000000000a1", "937387b3-0000-4000-8000-0000000000a2"
+    active = tmp_path / "vibe" / "logs" / "session" / "active"
+    active.mkdir(parents=True)
+    monkeypatch.setenv("VIBE_HOME", str(tmp_path / "vibe"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    for sid, pid in ((live, os.getpid()), (dead, DEAD_AGY_PID)):
+        (active / f"{sid}.lock.json").write_text(json.dumps({"session_id": sid, "process_id": pid}), encoding="utf-8")
+    held = (active / f"{live}.lock").open("a+b")
+    request.addfinalizer(held.close)
+    assert pr._core_module("transport").lock_file(held)
+    peers = [{"name": "vibe-live", "vendor": "mistral", "target": live},
+             {"name": "vibe-dead", "vendor": "mistral", "target": dead},
+             {"name": "loc-leg", "vendor": "mistral", "target": "loc-leg-1"}]
+    (tmp_path / "sessions").mkdir()
+    r = pr.Router(peers, sessions_dir=tmp_path / "sessions", state_dir=tmp_path / "state", adapters={})
+    assert r.peer_readiness() == {"vibe-live": True, "vibe-dead": False, "loc-leg": False}
 
 
 def test_code_digest_equals_the_installers_router_closure_digest():
@@ -3707,7 +4121,8 @@ def test_cli_uses_bound_codex_name_for_both_legs_after_registration(box, legacy_
         other = dict(bound, name="repo-codex-box-43", target=THR_2, session_id=THR_2,
                      provider="codex", box="box", schema_version=1, address_version=1)
         rows = [legacy, bound] if legacy_first else [bound, legacy]
-        r = make_router(box, echo_adapters(), [*rows, other])
+        seen = []
+        r = make_router(box, echo_adapters(seen), [*rows, other])
         r.peers_file = str(box / "peers.json")
         await r.start()
         try:
@@ -3729,8 +4144,12 @@ def test_cli_uses_bound_codex_name_for_both_legs_after_registration(box, legacy_
 
             roster = await cli(THR_2, "--list")
             assert name + "\t" in roster and legacy["name"] + "\t" not in roster
-            assert f"[{name}] outbound proof" in await cli(THR_1, "--to", other["name"], "outbound proof")
-            assert "return proof" in await cli(THR_2, "--to", THR_1, "return proof")
+            routes = json.loads((Path(r.state_dir) / "footer-routes.json").read_text(encoding="utf-8"))
+            assert routes["codex"] == {THR_1: name, THR_2: other["name"]}
+            assert "sent to" in await cli(THR_1, "--to", other["name"], "outbound proof")
+            assert "sent to" in await cli(THR_2, "--to", THR_1, "return proof")
+            assert any(f"[{name}] outbound proof" in text for _, text in seen)
+            assert any("return proof" in text for _, text in seen)
         finally:
             await r.stop()
     run(go())
@@ -3762,9 +4181,270 @@ def test_native_host_control_and_inbound_require_a_confirmed_receipt(tmp_path, v
 
 
 @portable
+@pytest.mark.parametrize("accepted", [True, False])
+def test_relayed_inbound_to_a_muse_whose_cli_accepts_returns_a_delivered_native_row(tmp_path, monkeypatch, accepted):
+    sid = "01a2319b-0000-4000-8000-000000000001"
+    muse = pr._core_module("adapters.muse")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    calls = []
+
+    def run_cli(argv, **kwargs):
+        calls.append((argv, kwargs))
+        status = "accepted" if accepted else "refused"
+        return subprocess.CompletedProcess(argv, 0 if accepted else 1, json.dumps(
+            {"status": status, "target_verification": "verified_linux_registered_process"}))
+
+    monkeypatch.setattr(muse.shutil, "which", lambda name: sys.executable)
+    monkeypatch.setattr(muse.subprocess, "run", run_cli)
+    r = pr.Router([{"name": "muse-root", "vendor": "muse", "target": sid}], sessions_dir=tmp_path,
+                  state_dir=tmp_path / "state")
+    frame = pr._contract().build_frame("/origin", "external", "ping")
+    row = run(r._dispatch({"op": "inbound", "peer": "muse-root", "frame": frame}))
+    assert calls and calls[0][0][1:5] == ["session-message", "send", "--target", sid]
+    if accepted:
+        assert row == {"ok": True, "written": True, "delivery_state": "delivered-native"}
+    else:
+        assert row["ok"] is False and "delivered-native" not in json.dumps(row)
+
+
+@portable
 def test_conflicting_host_sender_targets_never_stamp_another_root(tmp_path):
     sid = "937387b3-0000-4000-8000-000000000001"
     peers = [{"vendor": v, "name": f"{v}-root", "target": sid} for v in ("mistral", "muse")]
     router = pr.Router(peers, sessions_dir=tmp_path, state_dir=tmp_path / "state")
     result = run(router._dispatch({"op": "send", "as_target": sid, "to": "external", "text": "reply"}))
     assert result == {"ok": False, "error": "sender session ID belongs to multiple registered hosts"}
+
+
+def test_failed_pending_leg_launch_is_logged_and_frees_the_target_for_retry():
+    r = pr.Router.__new__(pr.Router)
+    logged = []
+    r.log = lambda *a: logged.append(a)
+    r.leg_started = {"conv-a", "conv-b"}
+
+    class Child:
+        def __init__(self, code):
+            self.returncode = code
+
+        def wait(self):
+            return self.returncode
+
+    r._reap_leg_start("face-a", "conv-a", Child(1))
+    r._reap_leg_start("face-b", "conv-b", Child(0))
+    assert r.leg_started == {"conv-b"}
+    assert logged == [("PENDING-LEG-START-FAILED", "face-a", "launcher-exit", 1)]
+
+
+PROMOTE_CONV = "6a1f0000-aaaa-4bbb-9ccc-0123456789ab"
+
+
+class _FakeLeg:
+    """A listener on the leg endpoint answering each {"text"} line with the live leg's ok reply."""
+
+    def __init__(self, endpoint):
+        self.texts = []
+        self.srv = socket.socket(socket.AF_UNIX)
+        self.srv.bind(endpoint)
+        self.srv.listen(4)
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self.srv.accept()
+            except OSError:
+                return
+            with conn:
+                buf = b""
+                while not buf.endswith(b"\n"):
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                if buf:
+                    self.texts.append(json.loads(buf)["text"])
+                    conn.sendall(b'{"ok": true, "status": 200, "body": ""}\n')
+
+
+class _SidecarLaunch:
+    """The launcher a sidecar hub starts legs through: writes the live record and binds a fake leg."""
+
+    CONV_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+    def __init__(self, endpoint):
+        self.endpoint, self.legs, self.started = endpoint, [], []
+
+    def start(self, req, roster, state):
+        self.started.append(req)
+        self.legs.append(_FakeLeg(self.endpoint(req["conversationId"])))
+        rec = {"pid": os.getpid(), "procStart": roster.proc_start(os.getpid()), "conversation": req["conversationId"],
+               "endpoint": self.endpoint(req["conversationId"]), "ls_address": "127.0.0.1:1", "mode": "live",
+               "agy_pid": req["agyPid"], "agy_proc_start": req["agyProcStart"], "cwd": req.get("cwd")}
+        (state / f"{req['conversationId']}.json").write_text(json.dumps(rec))
+
+
+def _promotion_box(box, tmp_path, monkeypatch, record, sidecar_up):
+    """A router over one pending agy leg record owned by this process; with `sidecar_up`, a real sidecar serve loop answers its handoff."""
+    monkeypatch.setenv("UNIMATRIX_LOOPBACK_SOCKS", str(box / "socks"))
+    (box / "socks").mkdir()
+    legs = pr.default_legs_dir()
+    legs.mkdir(parents=True)
+    me, roster = os.getpid(), pr._roster()
+    stamp = roster.proc_start(me)
+    base = {"mode": "pending", "conversation": PROMOTE_CONV, "agy_pid": me, "agy_proc_start": stamp}
+    (legs / f"{PROMOTE_CONV}.json").write_text(json.dumps({**base, **record(roster, stamp)}))
+    launch = None
+    if sidecar_up:
+        spec = importlib.util.spec_from_file_location("unimatrix_agy_sidecar_promote", BIN / "unimatrix-agy-sidecar.py")
+        sidecar = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sidecar)
+        fresh = importlib.util.spec_from_file_location("unimatrix_roster_promote", BIN / "unimatrix-roster.py")
+        leg_roster = importlib.util.module_from_spec(fresh)
+        fresh.loader.exec_module(leg_roster)
+        launch = _SidecarLaunch(lambda conv: leg_roster.local_endpoint(f"agy-leg-{conv}"))
+        hub = sidecar.Hub(launch, roster, me, "nonce-promote")
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        records = sidecar.record_dir(roster.settings_home())
+        records.mkdir(parents=True, exist_ok=True)
+        sidecar.write_private_json(records / f"{me}.json",
+                                   {"pid": me, "agy_pid": me, "port": srv.getsockname()[1], "nonce": "nonce-promote"})
+        threading.Thread(target=sidecar.serve, args=(hub, srv, lambda pid: True), daemon=True).start()
+    return legs, launch
+
+
+PENDING_SHAPES = {
+    "processless": lambda roster, stamp: {"spooled": True},
+    "leg-process": lambda roster, stamp: {"pid": os.getpid(), "procStart": stamp, "endpoint": "x"},
+}
+
+
+@pytest.mark.parametrize("shape", sorted(PENDING_SHAPES))
+def test_a_send_to_a_live_agy_session_with_a_pending_leg_is_promoted_and_delivered_into_the_live_leg(box, tmp_path, monkeypatch, shape):
+    legs, launch = _promotion_box(box, tmp_path, monkeypatch, PENDING_SHAPES[shape], sidecar_up=True)
+    name = pr.readable_peer_name("agy", PROMOTE_CONV)
+
+    async def go():
+        r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",
+                      adapters=pr.default_adapters(), legs_dir=legs)
+        await r.start()
+        try:
+            assert name in r.pending_legs and name not in r.peers
+            return await r._dispatch({"op": "send", "to": name, "text": "hello live agy", "as": "cli"})
+        finally:
+            await r.stop()
+
+    result = run(go())
+    assert result["ok"] is True and result.get("written") is True and "queued" not in result
+    assert len(launch.started) == 1 and launch.started[0]["conversationId"] == PROMOTE_CONV
+    assert any("hello live agy" in t for t in launch.legs[0].texts)
+    assert json.loads((legs / f"{PROMOTE_CONV}.json").read_text())["mode"] == "live"
+    assert not (legs / f"{PROMOTE_CONV}.queue.jsonl").exists()
+
+
+def test_a_send_to_a_pending_leg_whose_agy_process_has_no_sidecar_is_still_spooled_not_promoted(box, tmp_path, monkeypatch):
+    legs, _ = _promotion_box(box, tmp_path, monkeypatch, PENDING_SHAPES["processless"], sidecar_up=False)
+    name = pr.readable_peer_name("agy", PROMOTE_CONV)
+
+    async def go():
+        r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",
+                      adapters=pr.default_adapters(), legs_dir=legs)
+        await r.start()
+        try:
+            return await r._dispatch({"op": "send", "to": name, "text": "hello spool", "as": "cli"})
+        finally:
+            await r.stop()
+
+    result = run(go())
+    assert result["ok"] is True and result["queued"] is True and "written" not in result
+    assert json.loads((legs / f"{PROMOTE_CONV}.json").read_text())["mode"] == "pending"
+    assert "hello spool" in (legs / f"{PROMOTE_CONV}.queue.jsonl").read_text()
+
+
+@pytest.mark.parametrize("far_name", [
+    "muse-fleet-4f2a9c1b7d-on-gipsy",
+    "refactor-pass",
+    "muse-123e4567-e89b-42d3-a456-426614174000",
+])
+def test_a_remote_muse_session_row_is_listed_and_addressable_on_this_box(box, far_name):
+    """A Muse a far box enrolled arrives as a bridge mirror stamped vendor muse; --list serves it."""
+    async def go():
+        r = make_router(box, echo_adapters())
+        s = FakeSender(str(box / "muse.sock"))
+        try:
+            mirror = f"{far_name}.gipsy"
+            _mirror_row(box, "muse", mirror, s.path, unimatrixMirror=True, unimatrixBox="gipsy",
+                        unimatrixRemote="me@gipsy", macSocketPath="/far-muse.sock", unimatrixFarName=far_name,
+                        vendor="muse", target="123e4567-e89b-42d3-a456-426614174000")
+            reachable, rows = r.roster_rows("cli", {})
+            listed = {row["name"]: row for row in rows}
+            assert mirror in reachable and listed[mirror]["vendor"] == "muse"
+            assert "mirror_only" not in listed[mirror]
+            assert r.resolve_sender(mirror) == s.path
+            resp = await r._dispatch({"op": "list", "as": "cli"})
+            assert mirror in resp["reachable"]
+        finally:
+            s.close()
+    run(go())
+
+
+def test_duplicate_rows_of_one_live_session_bind_the_endpoint_that_exists(box):
+    async def go():
+        receiver = FakeSender(str(box / "claude.sock"))
+        row = {"name": "example-game-repo-92", "sessionId": "native-session", "pid": os.getpid(), "vendor": "claude"}
+        (box / "sessions" / "live.json").write_text(json.dumps({**row, "messagingSocketPath": receiver.path}))
+        (box / "sessions" / "old.json").write_text(json.dumps({**row, "messagingSocketPath": str(box / "gone.sock")}))
+        seen = []
+        r = make_router(box, echo_adapters(seen))
+        await r.start()
+        try:
+            result = await r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
+                                        "to": "agy-a", "text": "nonce-dup"})
+            assert result["ok"] and "--to example-game-repo-92" in seen[0][1]
+        finally:
+            receiver.close()
+            await r.stop()
+    run(go())
+
+
+
+def test_ambiguous_sender_refusal_names_every_candidate_and_the_fix(dirs):
+    row = {"name": "example-game-repo-92", "sessionId": "native-session", "pid": os.getpid(), "vendor": "claude"}
+    (dirs / "sessions" / "one.json").write_text(json.dumps({**row, "messagingSocketPath": "/s/a.sock"}))
+    (dirs / "sessions" / "two.json").write_text(json.dumps({**row, "messagingSocketPath": "/s/b.sock"}))
+    seen = []
+    r = make_router(dirs, echo_adapters(seen))
+    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
+                              "to": "codex-a", "text": "nonce"}))
+    assert not result["ok"] and seen == []
+    assert "example-game-repo-92@/s/a.sock" in result["error"] and "example-game-repo-92@/s/b.sock" in result["error"]
+    assert "SendMessage" in result["error"] and result["error"] != "no unique live sender binding; use native SendMessage"
+
+
+
+def test_unmatched_sender_refusal_names_live_sessions_and_the_fix(dirs):
+    other = {"name": "claude-em", "sessionId": "someone-else", "pid": os.getpid(),
+             "messagingSocketPath": "/s/em.sock", "vendor": "claude"}
+    (dirs / "sessions" / "em.json").write_text(json.dumps(other))
+    r = make_router(dirs, echo_adapters([]))
+    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
+                              "to": "codex-a", "text": "nonce"}))
+    assert not result["ok"]
+    assert "native-session" in result["error"] and "claude-em" in result["error"]
+    assert "restart the session" in result["error"]
+
+
+
+def test_unmatched_sender_refusal_caps_the_live_session_names(dirs):
+    for i in range(11):
+        row = {"name": f"claude-{i:02d}", "sessionId": f"other-{i}", "pid": os.getpid(),
+               "messagingSocketPath": f"/s/{i}.sock", "vendor": "claude"}
+        (dirs / "sessions" / f"s{i:02d}.json").write_text(json.dumps(row))
+    r = make_router(dirs, echo_adapters([]))
+    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": "native-session",
+                              "to": "codex-a", "text": "nonce"}))
+    assert not result["ok"]
+    assert "claude-09" in result["error"] and "claude-10" not in result["error"]
+

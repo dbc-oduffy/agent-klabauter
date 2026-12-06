@@ -53,7 +53,7 @@ plan-coverage-checker's own non-plan-derivable dispatch shapes -- this
 supersession is scoped to the one lens-owned template, not a retraction of the
 general finding. `report_type_map`'s `coordinator:plan-coverage-checker` row
 was deliberately NOT changed to reflect this: C1 overrides the template on the
-Claude-klabauter side via the lens-wins leg without asking DoE to update that mapping,
+Agent-klabauter side via the lens-wins leg without asking DoE to update that mapping,
 so `test_g2_lens_still_resolves_to_the_template_this_finding_assumes` below
 still asserts `review-findings` for that row, and does so correctly -- that
 row is read only by the ordinary `type`-string axis this lens's plan-derivable

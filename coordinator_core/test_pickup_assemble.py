@@ -7,7 +7,7 @@ handoff, memo, spinoff, and archived/swept baton, plus the exit-code
 contract, read-only/idempotency guarantee (AC3), and the archive-fallback
 multi-hit detect-then-fail-loud rule.
 
-Run: cd /Users/example-operator/X/claude-klabauter && python3 -m pytest coordinator_core/test_pickup_assemble.py -q
+Run: cd /Users/example-operator/X/agent-klabauter && python3 -m pytest coordinator_core/test_pickup_assemble.py -q
 """
 from __future__ import annotations
 
@@ -2486,7 +2486,7 @@ class TestTreeQuiescence:
         never silently dropped."""
         repo = tmp_path / "repo"
         _init_repo(repo)
-        prose = "claude-klabauter: coordinator/bin/ (apply entrypoint + auto-fire hook — claude-klabauter direct-commit granted)"
+        prose = "agent-klabauter: coordinator/bin/ (apply entrypoint + auto-fire hook — agent-klabauter direct-commit granted)"
 
         result = pa.compute_tree_quiescence(repo, [prose])
 
@@ -2505,10 +2505,10 @@ class TestTreeQuiescence:
         (sibling / "coordinator_core" / "dag.py").write_text("x\n", encoding="utf-8")
         monkeypatch.setattr(
             pa, "registry_get",
-            lambda key: str(sibling) if key == "repos.claude_klabauter" else None,
+            lambda key: str(sibling) if key == "repos.agent_klabauter" else None,
         )
 
-        result = pa.compute_tree_quiescence(repo, ["claude-klabauter: coordinator_core/dag.py"])
+        result = pa.compute_tree_quiescence(repo, ["agent-klabauter: coordinator_core/dag.py"])
 
         assert result["verdict"] == "dirty"
         sibling_entry = next(r for r in result["repos"] if r["repo"] == str(sibling))
@@ -2545,14 +2545,14 @@ class TestTreeQuiescence:
         import coordinator_core.session.session_facts as session_facts_mod
 
         monkeypatch.setattr(session_facts_mod, "_dirty_paths", fake_dirty_paths)
-        windows_root = "C:\\Users\\test\\X\\claude-klabauter"
+        windows_root = "C:\\Users\\test\\X\\agent-klabauter"
         monkeypatch.setattr(
             pa, "registry_get",
-            lambda key: windows_root if key == "repos.claude_klabauter" else None,
+            lambda key: windows_root if key == "repos.agent_klabauter" else None,
         )
         repo = tmp_path / "repo"
 
-        result = pa.compute_tree_quiescence(repo, ["claude-klabauter: coordinator_core\\dag.py"])
+        result = pa.compute_tree_quiescence(repo, ["agent-klabauter: coordinator_core\\dag.py"])
 
         assert result["verdict"] == "quiet"
         sibling_calls = [c for c in calls if isinstance(c[0], Path) and str(c[0]) == windows_root]
@@ -2593,7 +2593,7 @@ class TestTreeQuiescence:
         assert len(result["repos"]) == 1
 
     def test_sibling_prefix_matches_the_real_no_space_plan_shape(self, tmp_path, monkeypatch):
-        """Real plans write `- claude-klabauter:coordinator_core/x.py` with NO
+        """Real plans write `- agent-klabauter:coordinator_core/x.py` with NO
         space after the colon (YAML: `repo: path` with a space parses as a
         mapping, not the plain string a `scope:` entry needs) — this is the
         shape the regex must match for the sibling-repo branch to ever fire
@@ -2608,10 +2608,10 @@ class TestTreeQuiescence:
         (sibling / "coordinator_core" / "dag.py").write_text("x\n", encoding="utf-8")
         monkeypatch.setattr(
             pa, "registry_get",
-            lambda key: str(sibling) if key == "repos.claude_klabauter" else None,
+            lambda key: str(sibling) if key == "repos.agent_klabauter" else None,
         )
 
-        result = pa.compute_tree_quiescence(repo, ["claude-klabauter:coordinator_core/dag.py"])
+        result = pa.compute_tree_quiescence(repo, ["agent-klabauter:coordinator_core/dag.py"])
 
         assert result["verdict"] == "dirty"
         sibling_entry = next(r for r in result["repos"] if r["repo"] == str(sibling))
@@ -4805,15 +4805,15 @@ class TestSplitArtifactArgsBulletLines:
         # abs-path-ok: verbatim PM-supplied invocation string under test, not
         # a filesystem citation this repo's own code would ever construct.
         raw = (
-            "- C:\\claude-klabauter\\cross-repo\\inbox\\2026-08-11-coordinator-content-repo-em-"
+            "- C:\\agent-klabauter\\cross-repo\\inbox\\2026-08-11-coordinator-content-repo-em-"
             "landed-enum-is-live-declining-deprecate.md\n"
-            "  - C:\\claude-klabauter\\cross-repo\\inbox\\2026-08-11-coordinator-content-repo-em-"
+            "  - C:\\agent-klabauter\\cross-repo\\inbox\\2026-08-11-coordinator-content-repo-em-"
             "problem-set-deliverable-id-is-vendored-vendor-first.md"
         )
         assert pa.split_artifact_args(raw) == [
-            "C:\\claude-klabauter\\cross-repo\\inbox\\2026-08-11-coordinator-content-repo-em-"
+            "C:\\agent-klabauter\\cross-repo\\inbox\\2026-08-11-coordinator-content-repo-em-"
             "landed-enum-is-live-declining-deprecate.md",
-            "C:\\claude-klabauter\\cross-repo\\inbox\\2026-08-11-coordinator-content-repo-em-"
+            "C:\\agent-klabauter\\cross-repo\\inbox\\2026-08-11-coordinator-content-repo-em-"
             "problem-set-deliverable-id-is-vendored-vendor-first.md",
         ]
 
@@ -4878,14 +4878,14 @@ class TestSplitArtifactArgsBraceExpansion:
         # abs-path-ok: verbatim PM-supplied invocation string under test, not a
         # filesystem citation this repo's own code would ever construct.
         raw = (
-            "C:\\claude-klabauter\\cross-repo\\inbox\\2026-08-07-coordinator-content-repo-em-"
+            "C:\\agent-klabauter\\cross-repo\\inbox\\2026-08-07-coordinator-content-repo-em-"
             "{bx17-ssot-command-tool-constant-your-29-sites,\n"
             "  your-44-is-right-my-8-was-wrong-and-correction-2-does-not-hold}.md"
         )
         assert pa.split_artifact_args(raw) == [
-            "C:\\claude-klabauter\\cross-repo\\inbox\\2026-08-07-coordinator-content-repo-em-"
+            "C:\\agent-klabauter\\cross-repo\\inbox\\2026-08-07-coordinator-content-repo-em-"
             "bx17-ssot-command-tool-constant-your-29-sites.md",
-            "C:\\claude-klabauter\\cross-repo\\inbox\\2026-08-07-coordinator-content-repo-em-"
+            "C:\\agent-klabauter\\cross-repo\\inbox\\2026-08-07-coordinator-content-repo-em-"
             "your-44-is-right-my-8-was-wrong-and-correction-2-does-not-hold.md",
         ]
 
@@ -5072,7 +5072,7 @@ class TestMultiArtifactBrief:
 
     # `test_real_bin_trampoline_subprocess_fans_out_both_not_first_only` is
     # NOT restored alongside the two bullet-list cases above. It shells out to
-    # `coordinator/bin/pickup-assemble.py`, which resolves CLAUDE_KLABAUTER_ROOT before
+    # `coordinator/bin/pickup-assemble.py`, which resolves AGENT_KLABAUTER_ROOT before
     # dispatching to any module at all, and the suite's HOME quarantine leaves
     # nothing for that resolution to find — it exits 3 on the trampoline's own
     # bootstrap, never reaching `split_artifact_args`. Environment-dependent by
@@ -5255,11 +5255,11 @@ class TestRepoBasenameReanchor:
     def test_second_path_with_repo_basename_prefix_reanchors(self, tmp_path):
         # A `/<repo-basename>/<rest>` path (the common paste shape) that does not
         # exist literally re-anchors at the actual repo root and resolves.
-        repo = tmp_path / "claude-klabauter"
+        repo = tmp_path / "agent-klabauter"
         _init_repo(repo)
         _seed_memo(repo, "m2.md")
 
-        result = pb.brief("/claude-klabauter/cross-repo/inbox/m2.md", repo_root=repo)
+        result = pb.brief("/agent-klabauter/cross-repo/inbox/m2.md", repo_root=repo)
 
         assert result.exit_code == pa.EXIT_OK
         assert result.decision_object["artifact"]["classification"] == "memo"
@@ -5279,13 +5279,13 @@ class TestRepoBasenameReanchor:
         assert result.decision_object["artifact"]["path"] == "state/handoffs/h1.md"
 
     def test_and_joined_reanchor_path_resolves(self, tmp_path):
-        repo = tmp_path / "claude-klabauter"
+        repo = tmp_path / "agent-klabauter"
         _init_repo(repo)
         _seed_handoff(repo, "h1.md")
         _seed_memo(repo, "m2.md")
 
         results = pb.brief_multi(
-            "state/handoffs/h1.md AND /claude-klabauter/cross-repo/inbox/m2.md",
+            "state/handoffs/h1.md AND /agent-klabauter/cross-repo/inbox/m2.md",
             repo_root=repo,
         )
 
@@ -5311,7 +5311,7 @@ class TestLineWrappedArtifactPath:
 
 
     def test_absolute_path_wrapped_mid_token_resolves(self, tmp_path):
-        repo = tmp_path / "claude-klabauter"
+        repo = tmp_path / "agent-klabauter"
         _init_repo(repo)
         seeded = _seed_memo(repo, "2026-08-10-carry-gate-validates-the-predecessor.md")
 
@@ -6615,7 +6615,7 @@ class TestCommitOnGrabHaltZoliV2Finding3:
 
         calls = []
 
-        def _fake_scoped_commit(root, artifact_rel_path, class_, basename, landed):
+        def _fake_scoped_commit(root, artifact_rel_path, class_, basename, landed, extra_paths=()):
             calls.append(list(landed))
             return "fakesha-grab-halt"
 

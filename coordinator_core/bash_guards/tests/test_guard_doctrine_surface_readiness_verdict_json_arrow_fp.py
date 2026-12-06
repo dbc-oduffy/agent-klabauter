@@ -15,8 +15,9 @@ JSON = (
 JSON_Q = JSON.replace("'", "'\"'\"'")
 
 
-def _denied(cmd: str) -> bool:
-    return check({"tool_name": "Bash", "tool_input": {"command": cmd}}, ["CLAUDE.md"]) is not None
+def _denied(cmd: str, cwd: str = "") -> bool:
+    payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd}
+    return check(payload, ["CLAUDE.md"]) is not None
 
 
 ALLOWED = [
@@ -50,5 +51,6 @@ def test_readiness_verdict_json_mention_is_admitted(cmd):
 
 
 @pytest.mark.parametrize("cmd", DENIED)
-def test_real_store_write_still_denies(cmd):
-    assert _denied(cmd)
+def test_real_store_write_still_denies(cmd, tmp_path):
+    (tmp_path / "CLAUDE.md").write_text("existing\n")
+    assert _denied(cmd, str(tmp_path))

@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Collection, Optional, Sequence
 
@@ -42,6 +43,8 @@ from coordinator_core.ops import reverify_base_measure, reverify_scope
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
 from coordinator_core.ops.dispatch_emit import test_leg_freshness
+from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY
+from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
 from coordinator_core.ops.review_reverify import _RED_LINE
 from coordinator_core import pyresolve, temp_layout
 from coordinator_core.testing import leg_batch, scoped_pytest
@@ -56,9 +59,10 @@ EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_TIMEOUT = 3
 ZERO_RUN_NO_REPO = "repo-root-unresolved"
+ZERO_RUN_PIN_DEFECT = "interpreter-pin-defect"
 USAGE = ("usage: test_leg_run [--base-sha <sha>] [--head-sha <sha>] [--base-export-out <path>] "
          "[--budget-s N] [--touched <path>]... [--repo-root <path>] --out <path> -- <ids and test files...>")
-_PYTEST = ["-rfE", "-p", "no:cacheprovider"]
+_PYTEST = ["-rA", "-p", "no:cacheprovider"]
 _PYTEST_ENCODING = "utf-8"
 _PYTEST_STDOUT_LIMIT = 16384
 #: Runs pytest over the ids listed one per line in `sys.argv[1]`, with `sys.argv[2:]` as its flags: argv carries
@@ -105,6 +109,31 @@ def _python(root: Path) -> str:
     """The interpreter every pytest of this leg runs under: the shared resolver the clean-overlay gate uses,
     so an engine interpreter without pytest never zeroes the leg."""
     return pyresolve.pytest_python(root)
+
+
+def _stamp_unpinned(result: dict) -> None:
+    """Names the undeclared pin when the leg ran an unpinned foreign repo's tests, so a red from a missing repo
+    dependency is readable as one."""
+    from coordinator_core.ops.dispatch_emit import interpreter_pin as pin_mod
+
+    if not _LEG_ROOT or not pin_mod.is_foreign(_LEG_ROOT[0]):
+        return
+    if pin_mod.resolve_test_runner_python(_LEG_ROOT[0]).source == pin_mod.SOURCE_PATH:
+        result["interpreter_note"] = f"no `{pin_mod.SOURCE_KEY}` pin is declared; {pin_mod.remedy_for(_LEG_ROOT[0])}"
+
+
+def _stamp_pin_defect(result: dict, exc: InterpreterPinDefect, touched: Collection[str]) -> None:
+    """No pytest ran: record the foreign repo's pin defect as the zero-run cause. `interpreter` is the declared
+    pin (None when none), never the engine's own."""
+    message = str(exc)
+    result.update({
+        "status": "error", "status_after": "fail", "tests_run": 0, "tests_failed": 0,
+        ltt.ZERO_RUN_CAUSE_KEY: ZERO_RUN_PIN_DEFECT, "interpreter": exc.pin, "interpreter_defect": exc.defect,
+        "summary": message, "over_budget": False, "cwd": os.getcwd(),
+    })
+    result["failing_detail"] = [*result["failing_detail"], {"node_id": "test_leg_run", "message": message}]
+    if touched:
+        result.setdefault("new_red", [])
 
 
 def _declared_writes(root: Path, run_id: Optional[str]) -> list[str]:
@@ -406,16 +435,30 @@ def _detail(text: str, ids: Sequence[str]) -> dict[str, str]:
             msg = _section_line(lines, i) or msg
         if re.search(r"\bSettingsKeyUnresolved:", msg):
             msg = f"environment: machine-local settings key unreadable ({msg})"
-        out[i] = msg or cov.collection_traceback(text) or "FAILED; pytest printed no exception or assertion detail"
+        out[i] = (msg or cov.collection_traceback(text)
+                  or "\n".join(p for p in ("FAILED; pytest printed no exception or assertion detail", _summary_tail(text)) if p))
     return out
+
+
+_SUMMARY_MARK = "short test summary info"
+
+
+def _summary_tail(text: str) -> str:
+    """pytest's `-rA` summary: from the `short test summary info` frame line to the end of `text`, the last
+    `_PYTEST_STDOUT_LIMIT` characters at most; "" when `text` holds no such section."""
+    at = text.find(_SUMMARY_MARK)
+    if at < 0:
+        return ""
+    return text[text.rfind("\n", 0, at) + 1:].rstrip("\n")[-_PYTEST_STDOUT_LIMIT:]
 
 
 def _no_id_message(rc: object, text: str, tail: str = "") -> str:
     """`pytest exit <rc> with no failing id`, then pytest's collection traceback (stdout's ERRORS section) when
-    the output holds one, then `tail`."""
+    the output holds one, then `tail`, then the `-rA` summary tail unless `tail` already carries it."""
     message = f"pytest exit {rc} with no failing id"
     found = cov.kept_collection_traceback(text, tail).rstrip("\n")
-    return "\n".join(part for part in (message, found, tail) if part)
+    summary = "" if _SUMMARY_MARK in tail else _summary_tail(text)
+    return "\n".join(part for part in (message, found, tail, summary) if part)
 
 
 # An xfailed/xpassed test ran to its expected outcome; a leg whose only test is xfail-marked is not empty.
@@ -493,6 +536,7 @@ def _tally(result: dict, rc: Optional[int], lines: Sequence[str], stderr: Option
     result["tests_failed"] = counts["failed"]
     if _RAN_PY:
         result["interpreter"] = _RAN_PY[0]
+        _stamp_unpinned(result)
     if result.get("status_after") == "pass" and run_n:
         result["status"] = "pass"
     else:
@@ -531,6 +575,7 @@ def _tally(result: dict, rc: Optional[int], lines: Sequence[str], stderr: Option
     result["status"] = "error"
     # Names where pytest ran: interpreter and process cwd, no spawn.
     result["interpreter"], result["cwd"] = (_RAN_PY[0] if _RAN_PY else sys.executable), os.getcwd()
+    _stamp_unpinned(result)
     no_module = next((ln.strip() for ln in lines if _IMPORT_FAIL.match(ln.strip())), None)
     if no_module:
         result["import_error_text"] = no_module
@@ -560,6 +605,7 @@ def _argv(root: Path, dest: Path, basetemp: Path, targets: Sequence[str]) -> lis
     argv = cov._pytest_argv(root, dest, basetemp, targets)
     _RAN_PY[:] = [argv[0]]
     argv.insert(argv.index("--rootdir"), "--continue-on-collection-errors")
+    argv.insert(argv.index("--rootdir"), "-rA")
     flags = argv[3:len(argv) - len(targets)]
     id_file = _write_ids(basetemp.parent, targets)
     return [argv[0], "-c", _IDS_RUNNER, str(id_file), *flags]
@@ -603,6 +649,19 @@ def _can_reconcile_reds(rc: int, lines: Sequence[str]) -> bool:
         return False
     summary = _summary_line("\n".join(lines))
     return not (re.search(r"\b\d+ errors?\b", summary) and not _COUNT.search(summary))
+
+
+def _red_at_head(dest: Path, mroot: Path, root: Path, base: str, post: str, left_ids: Sequence[str]) -> frozenset:
+    """The `left_ids` red at current HEAD when HEAD is not base and does not carry `post`; empty when unmeasured."""
+    if not left_ids:
+        return frozenset()
+    try:
+        head = cov._commit_sha(root, "HEAD")
+        if head == base or not cov._head_apart_from(root, head, post):
+            return frozenset()
+        return cov._base_failing_body(dest, mroot, root, f"test-leg-{os.getpid()}-head", head, left_ids, None)
+    except cov.ExportError:
+        return frozenset()
 
 
 def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], post_rev: str, root: Path,
@@ -659,6 +718,7 @@ def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], 
                 base = cov._commit_sha(root, base_sha)
                 if base != post:
                     at_base = cov._base_failing(dest, mroot, root, f"test-leg-{os.getpid()}", base, ids)
+                    at_base = at_base | _red_at_head(dest, mroot, root, base, post, [i for i in ids if i not in at_base])
         finally:
             if run_holder is not None:
                 shutil.rmtree(run_holder, ignore_errors=True)
@@ -729,6 +789,15 @@ def _merge_phases(rc1: int, lines1: list[str], rc2: int, lines2: list[str]) -> t
     return rc, [*lines1, *lines2, ", ".join(f"{n} {w}" for w, n in counts.items() if n or w in ("passed", "failed")) + " in 0s"]
 
 
+def _current_head(base_sha: str, cwd: str) -> Optional[str]:
+    """Resolved HEAD of `cwd` when it differs from resolved `base_sha`; None otherwise or when unresolvable."""
+    try:
+        head = cov._commit_sha(Path(cwd), "HEAD")
+    except cov.ExportError:
+        return None
+    return head if head != reverify_base_measure._resolve(base_sha, cwd) else None
+
+
 def _settle(result: dict, reds: list[str], cwd: str, base_sha: Optional[str], head_sha: Optional[str],
             base_export_out: Optional[str], left, exported: dict, run_cwd: Optional[str] = None) -> None:
     """Rerun `reds` alone (in `run_cwd`, default `cwd`) and measure them at `base_sha` from `cwd`, folding into
@@ -742,7 +811,8 @@ def _settle(result: dict, reds: list[str], cwd: str, base_sha: Optional[str], he
         result["passed_alone"].extend(n for n in reds if n not in again)
     if not base_sha:
         return
-    measured = reverify_base_measure.measure(base_sha, head_sha, list(reds), cwd, max(left(), 0.0))
+    measured = reverify_base_measure.measure(base_sha, head_sha or _current_head(base_sha, cwd), list(reds), cwd,
+                                             max(left(), 0.0))
     if measured["export"] == "timeout":
         raise subprocess.TimeoutExpired("baseline_export", 0)
     result["pre_existing"].extend(measured["red"])
@@ -843,9 +913,12 @@ def _own_import_error(result: dict, root: Path) -> None:
         err["run_id"] = max(owners)[1]
 
 
-def _run_blob_paths(root: Path, exclude: str, run_id: Optional[str] = None) -> list[str]:
-    """Paths whose worktree bytes are still a blob a run record under `state/warp` wrote, `exclude` left out;
-    with `run_id` only that run's record counts, so a peer run's uncommitted blob never reaches the leg."""
+def _run_blob_paths(root: Path, exclude: str, run_id: Optional[str] = None,
+                    remeasured: Optional[list[str]] = None) -> list[str]:
+    """Paths a run record under `state/warp` lists, `exclude` left out. With `run_id` only that run's record
+    counts, so a peer run's uncommitted blob never reaches the leg: every path it lists whose file exists is kept
+    at its worktree bytes (a path whose recorded blob equals its base is no edit of the run's and stays out), and
+    `remeasured` (when given) receives those whose bytes are no longer the recorded blob. Without `run_id` a path is kept only while its bytes are still a recorded blob."""
     from coordinator_core.ops.dispatch_emit import kept_work, stranded_sibling
 
     owned: dict[str, None] = {}
@@ -853,18 +926,31 @@ def _run_blob_paths(root: Path, exclude: str, run_id: Optional[str] = None) -> l
         if run_id is not None and rid != run_id:
             continue
         for path, entry in rec.items():
-            if path != exclude and entry.get("run") and kept_work.fingerprint(root, path) == entry["run"]:
+            if path == exclude or not entry.get("run") or (run_id is not None and entry["run"] == entry.get("base")):
+                continue
+            now = kept_work.fingerprint(root, path)
+            if run_id is None:
+                if now == entry["run"]:
+                    owned[path] = None
+            elif (root / path).is_file():
                 owned[path] = None
+                if now != entry["run"] and remeasured is not None and path not in remeasured:
+                    remeasured.append(path)
     return list(owned)
 
 
-def _recorded_sources(root: Path, run_id: Optional[str]) -> tuple[list[str], dict[str, bytes]]:
+OWN_TREE_RECORD_UNREAD_KEY = "own_tree_record_unread"
+
+
+def _recorded_sources(root: Path, run_id: Optional[str],
+                      result: Optional[dict] = None) -> tuple[list[str], dict[str, bytes]]:
     """`(paths, overrides)`: paths `run_id`'s own record lists as touched (`touched-blobs.json`, the run's blob
     differing from its base) or withheld (the halt index entry) whose worktree file exists, at their worktree
     bytes even when the path is tracked at HEAD and the record blob no longer matches. A path a live peer run
     also declared stays in, at HEAD plus only the run's own hunks (`overrides`, `cov.own_hunk_overrides`), or
     at its worktree bytes when the hunks cannot be split: it is the run's own write, never dropped to HEAD.
-    Spawn-free; empty with no `run_id` or an unreadable record."""
+    Spawn-free; empty with no `run_id`, and with an unreadable record, which it stamps on `result` as
+    `own_tree_record_unread` (the leg still runs, at HEAD)."""
     if not run_id:
         return [], {}
     try:
@@ -881,13 +967,27 @@ def _recorded_sources(root: Path, run_id: Optional[str]) -> tuple[list[str], dic
                  if p and not p.startswith("-") and not review_edits.out_of_worktree(p) and (root / p).is_file()]
         shared = [p for p in paths if p in sibling]
         return paths, (cov.own_hunk_overrides(root, run_id, shared) if shared else {})
-    except Exception:  # noqa: BLE001 -- the record only widens the mirror; an unreadable one leaves HEAD
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, ImportError, subprocess.SubprocessError) as exc:
+        if result is not None:
+            result[OWN_TREE_RECORD_UNREAD_KEY] = f"{type(exc).__name__}: {exc}"[:300]
         return [], {}
+
+
+def _awaiting_mirror(call: Callable, left: Callable[[], float]):
+    """`call()`, re-entered while every mirror slot stays held and the leg budget `left()` lasts. Each pass
+    sleeps on the slot locks (`cov._mirror_lock`); the last busy answer is raised once the budget is spent."""
+    while True:
+        try:
+            return call()
+        except cov.MirrorBusy:
+            if left() <= 0:
+                raise
 
 
 def _own_tree(stack: contextlib.ExitStack, root: Path, head_sha: Optional[str], result: dict,
               run_id: Optional[str] = None, measured: bool = False,
-              targets: Sequence[str] = (), declared_run: Optional[str] = None) -> str:
+              targets: Sequence[str] = (), declared_run: Optional[str] = None,
+              left: Optional[Callable[[], float]] = None, in_place: bool = False) -> str:
     """The directory the no-touched leg runs pytest in: the shared-clone mirror at `head_sha` (default HEAD) plus
     the run-owned blobs, held under `stack`, so another session's uncommitted edit in `root` never reaches the
     verdict. A non-git `root` has no foreign dirt to exclude and runs in place; a mirror that cannot be prepared
@@ -897,17 +997,22 @@ def _own_tree(stack: contextlib.ExitStack, root: Path, head_sha: Optional[str], 
         if measured:
             raise OSError("measured test requires a Git repository")
         return str(root)
+    if in_place and not measured:
+        result["own_tree_skipped"] = "rerun in place"
+        return str(root)
+    remeasured: list[str] = []
     try:
-        mroot = stack.enter_context(cov._mirror_lock(root, "test-leg-run"))
+        enter = lambda: stack.enter_context(cov._mirror_lock(root, "test-leg-run"))  # noqa: E731
+        mroot = enter() if left is None else _awaiting_mirror(enter, left)
         sha = cov._commit_sha(root, head_sha or "HEAD")
         if measured:
             overlay = []
             dest = cov._prepare_guarded(root, mroot, sha, cov._no_leg, overlay)
         else:
             owned, overrides = _declared_overlay(root, declared_run)
-            recorded, recorded_overrides = _recorded_sources(root, declared_run)
+            recorded, recorded_overrides = _recorded_sources(root, declared_run, result)
             overrides = {**recorded_overrides, **overrides}
-            overlay = list(dict.fromkeys([*_run_blob_paths(root, "", run_id), *owned, *recorded, *overrides]))
+            overlay = list(dict.fromkeys([*_run_blob_paths(root, "", run_id, remeasured), *owned, *recorded, *overrides]))
             carried: list[str] = []
             dest = _prepare_live(root, mroot, sha, overlay, overrides, carried)
             live = _live_only(root, dest, targets, _reviewed_scope(root, declared_run))
@@ -924,7 +1029,8 @@ def _own_tree(stack: contextlib.ExitStack, root: Path, head_sha: Optional[str], 
         return str(root)
     _MIRRORS.add(str(dest))
     stack.callback(_MIRRORS.discard, str(dest))
-    result["own_tree"] = {"at": sha, "overlaid": overlay}
+    result["own_tree"] = {"at": sha, "overlaid": overlay} if measured else {
+        "at": sha, "overlaid": overlay, "remeasured": remeasured}
     return str(dest)
 
 
@@ -943,9 +1049,10 @@ def _overlay_fallback(result: dict, targets: Sequence[str], base_sha: Optional[s
         if left() <= 0:
             raise subprocess.TimeoutExpired("pytest", 0)
         owned, overrides = _declared_overlay(root, declared_run)
-        recorded, recorded_overrides = _recorded_sources(root, declared_run)
+        recorded, recorded_overrides = _recorded_sources(root, declared_run, result)
         overrides = {k: v for k, v in {**recorded_overrides, **overrides}.items() if k != err["path"]}
-        overlay = list(dict.fromkeys([*_run_blob_paths(root, err["path"], run_id),
+        remeasured: list[str] = []
+        overlay = list(dict.fromkeys([*_run_blob_paths(root, err["path"], run_id, remeasured),
                                       *(p for p in [*owned, *recorded, *overrides] if p != err["path"])]))
         with cov._mirror_lock(root, "test-leg-run") as mroot:
             base_rev = cov._commit_sha(root, base_sha)
@@ -980,7 +1087,7 @@ def _overlay_fallback(result: dict, targets: Sequence[str], base_sha: Optional[s
             result["failing_detail"] = [{"node_id": "pytest", "message": _no_id_message(ran.returncode, text)}]
     else:
         result["status_after"] = "pass"
-    result["overlay_rerun"] = {"from": err["path"], "overlaid": overlay}
+    result["overlay_rerun"] = {"from": err["path"], "overlaid": overlay, "remeasured": remeasured}
     _tally(result, ran.returncode, text.splitlines(), ran.stderr)
 
 
@@ -998,20 +1105,129 @@ def _stamp_slow(result: dict, slow: list[dict]) -> None:
            f"{TEST_LEG_MINUTES_BUDGET * 60}s leg cap; split it (test_infra)"} for s in slow)]
 
 
+LEG_INFRA_FAULT_KEY = "leg_infra_fault"
+
+
+def _foreign_dirt_reaches(root: Path, overlaid: Sequence[str], nodes: Sequence[str]) -> bool:
+    """True when uncommitted Python outside `overlaid` is, or is imported by, a file of `nodes`: the live tree then
+    differs from the export by more than the run's own paths, so a pass in place proves nothing."""
+    from coordinator_core.ops.dispatch_emit.worktree_snapshot import changed_python_paths
+
+    owned = {p.replace("\\", "/") for p in overlaid}
+    files = list(dict.fromkeys(_file_part(n) for n in nodes))
+    try:
+        changed = {p.replace("\\", "/") for p in (changed_python_paths(root) or ())}
+    except Exception:  # noqa: BLE001 -- an unreadable worktree cannot vouch for an in-place pass
+        return True
+    return any(f in changed and f not in owned for f in files) or bool(_dirty_closure(root, [*owned, *files]))
+
+
+def _recheck_in_place(result: dict, root: Path, run_id: Optional[str], declared_run: Optional[str],
+                      remaining: float) -> None:
+    """Rerun once in the live `root` (no mirror, no base measure) the reds still failing after `_settle`; an id that
+    passes there failed only in the exported tree, so it moves from `failing` to `leg_infra_fault`. Nothing moves
+    when the rerun spent the budget, exited outside pytest's pass/fail codes or collected no test."""
+    suspects = [n for n in result["failing"] if n not in result["passed_alone"]]
+    if not suspects or remaining <= 0 or _foreign_dirt_reaches(root, result["own_tree"]["overlaid"], suspects):
+        return
+    again = _run_once(suspects, base_sha=None, head_sha=None, base_export_out=None, budget_s=remaining, cwd=str(root),
+                      run_id=run_id, declared_run=declared_run, in_place=True)
+    if again.get("over_budget") or not again.get("tests_run") or again.get("pytest_exit_code") not in (0, 1):
+        return
+    still = set(again.get("failing") or ())
+    infra = [n for n in suspects if n not in still]
+    if not infra:
+        return
+    result[LEG_INFRA_FAULT_KEY] = infra
+    result["failing"] = [n for n in result["failing"] if n not in infra]
+    result["failing_detail"] = [d for d in result["failing_detail"] if d.get("node_id") not in infra]
+
+
+def _stamp_leg_infra(result: dict) -> None:
+    """A leg with `leg_infra_fault` is `test_infra`, never a pass: `status_after` fails, and `status` reads
+    `error` once no real red is left."""
+    if not result.get(LEG_INFRA_FAULT_KEY):
+        return
+    result["leg_type"] = "test_infra"
+    result["status_after"] = "fail"
+    if not result["failing"] or result.get("status") == "pass":
+        result["status"] = "error"
+
+
+_RETRY_ZERO_CAUSES = (ltt.ZERO_RUN_EMPTY, ltt.ZERO_RUN_COLLECTION, ltt.ZERO_RUN_PROCESS_ERROR)
+_EXCLUDED_TIER_MARK = "every collected test is in an excluded tier ("
+LEG_RETRIED_KEY = "leg_retried"
+
+
+def _retry_in_place(result: dict, touched: Sequence[str], measured: bool) -> bool:
+    """True when `result` is a leg whose pytest ran and collected zero tests (an empty selection, a collection
+    failure or a process error with no failing id) and a rerun in the live tree could still answer. A touched
+    leg (its mirror verdict has no `pytest_phases`) is rerun only on `import-error`; a touched empty selection stands."""
+    if measured or result.get("over_budget") or result.get("tests_run") or result.get("failing"):
+        return False
+    cause = result.get(ltt.ZERO_RUN_CAUSE_KEY)
+    if touched:
+        return cause == ltt.ZERO_RUN_IMPORT_ERROR
+    if "pytest_phases" not in result or cause not in _RETRY_ZERO_CAUSES:
+        return False
+    return not any(_EXCLUDED_TIER_MARK in (p.get("stdout") or "") for p in result["pytest_phases"])
+
+
 def run(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
         base_export_out: Optional[str], budget_s: float, cwd: str, touched: Sequence[str] = (),
         run_id: Optional[str] = None, measured: bool = False, measured_tree: bool = False,
         declared_run: Optional[str] = None) -> dict:
+    """`_run_once`, plus one rerun in place (the live tree, no mirror) when the first pass collected zero tests
+    on targets that exist; the rerun's verdict stands and carries `leg_retried`. A rerun that still collects
+    nothing is the leg's red, never a halt cause here."""
+    started = time.monotonic()
+    kwargs = dict(base_sha=base_sha, head_sha=head_sha, base_export_out=base_export_out, cwd=cwd,
+                  touched=touched, run_id=run_id, measured=measured, measured_tree=measured_tree,
+                  declared_run=declared_run)
+    result = _run_once(targets, budget_s=budget_s, **kwargs)
+    again = budget_s - (time.monotonic() - started)
+    if again <= 0 or not _retry_in_place(result, touched, measured or measured_tree):
+        return result
+    second = _run_once(targets, budget_s=again, in_place=True, **kwargs)
+    second[LEG_RETRIED_KEY] = {"first_cause": result.get(ltt.ZERO_RUN_CAUSE_KEY), "in_place": True}
+    for key in ("import_error_text", IMPORT_ERROR_KEY):
+        if key in result and key not in second:
+            second[key] = result[key]
+    if touched:
+        skipped = set(second.get("missing_targets") or ())
+        second.update(new_red=list(second["failing"]), importer_targets=[],
+                      targets_run=[t for t in targets if t not in skipped])
+    second["elapsed_s"] = round(time.monotonic() - started, 3)
+    second["budget_s"] = budget_s
+    return second
+
+
+_COLLECTED_LINE = re.compile(r"^collected (\d+) items?\b", re.MULTILINE)
+
+
+def _collected_before_deadline(credit: Optional[dict]) -> bool:
+    """True when pytest collected at least one test before the deadline, read from output already captured: the
+    reporter's `collected` event (via `credit`) or a `collected N item` line in a finished child's `_RAW` stdout."""
+    if credit and credit.get("collected"):
+        return True
+    return any(int(n) > 0 for _, out in _RAW for n in _COLLECTED_LINE.findall(out or ""))
+
+
+def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
+              base_export_out: Optional[str], budget_s: float, cwd: str, touched: Sequence[str] = (),
+              run_id: Optional[str] = None, measured: bool = False, measured_tree: bool = False,
+              declared_run: Optional[str] = None, in_place: bool = False) -> dict:
     """The `test`-shaped verdict for `targets`; `over_budget` true when the deadline expired. With `touched`
     (the landing's changed paths) the leg runs in the shared-clone mirror instead of `cwd` and adds `new_red`,
     `importer_targets`, `targets_run`; `head_sha` is then the post-land rev (default HEAD). `run_id` limits the run-owned overlay to that run's
     record; None overlays every run record. The untracked paths the manifest of `declared_run` (default `run_id`)
-    declares are overlaid too, sources and tests alike."""
+    declares are overlaid too, sources and tests alike. `in_place` skips the mirror and runs in `cwd`."""
     measured = measured or measured_tree
     decl = declared_run or run_id
     started = time.monotonic()
     _LEG_ROOT[:] = [Path(cwd)]
     _RAN_PY.clear()
+    _RAW.clear()
 
     def left() -> float:
         return budget_s - (time.monotonic() - started)
@@ -1019,14 +1235,15 @@ def run(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
     result: dict = {"status_after": "fail", "failing": [], "failing_detail": [], "pre_existing": [],
                     "reverted": [], "passed_alone": [], "passed_at_base": [], "diff_named": [],
                     "not_a_test": []}
+    mirror_leg = bool(touched) and not in_place
     phase_one: Optional[tuple[int, list[str], str]] = None
     unreached: list[str] = []
     stack = contextlib.ExitStack()
     try:
-        if touched:
+        if mirror_leg:
             try:
-                result.update(_clone_leg(
-                    list(targets), list(touched), base_sha, head_sha or "HEAD", Path(cwd), left, decl))
+                result.update(_awaiting_mirror(lambda: _clone_leg(
+                    list(targets), list(touched), base_sha, head_sha or "HEAD", Path(cwd), left, decl), left))
             except cov.ExportError as exc:
                 result["summary"] = f"clone unavailable: {exc}"
                 result["failing_detail"] = [{"node_id": "test_leg_run", "message": result["summary"]}]
@@ -1040,7 +1257,7 @@ def run(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
             return result
         run_cwd = _own_tree(
             stack, Path(cwd), head_sha, result, run_id,
-            measured=measured, targets=targets, declared_run=decl)
+            measured=measured, targets=targets, declared_run=decl, left=left, in_place=in_place)
         targets, result["not_a_test"] = _split_not_a_test(targets, Path(run_cwd))
         if not targets:
             _tally(result, 5, ())
@@ -1106,8 +1323,11 @@ def run(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
                 joined = "\n".join(lines)
                 message = _no_id_message(rc, joined, joined[-2000:] if rc not in (0, 1) and lines else "")
                 result["failing_detail"] = [{"node_id": "pytest", "message": message}]
+        if "own_tree" in result and not measured and result["failing"]:
+            _recheck_in_place(result, Path(cwd), run_id, decl, left())
         result["over_budget"] = False
         _tally(result, rc, lines, stderr)
+        _stamp_leg_infra(result)
         if batch.get("slow"):
             _stamp_slow(result, batch["slow"])
         if result.get(IMPORT_ERROR_KEY):
@@ -1134,14 +1354,33 @@ def run(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
                 result[ltt.IMPORTER_OVERRUN_KEY] = True
                 result[ltt.TRIPWIRES_NOT_RUN_KEY] = unreached
         result["over_budget"] = True
-        result["summary"] = f"timeout: {budget_s:g}s"
+        if (phase_one is None and getattr(exc, "cmd", None) != "baseline_export"
+                and not result.get("tests_run") and not _collected_before_deadline(credit)):
+            unrun = result.get("unrun_targets") or list(targets)
+            result[ltt.ZERO_RUN_CAUSE_KEY] = ltt.ZERO_RUN_ZERO_COLLECTED
+            result["summary"] = (f"zero tests collected before the {budget_s:g}s deadline"
+                                 + (f": {', '.join(unrun)}" if unrun else ""))
+        else:
+            result["summary"] = f"timeout: {budget_s:g}s"
         result["failing_detail"] = [{"node_id": "test_leg_run", "message": result["summary"]}]
+    except InterpreterPinDefect as exc:
+        _stamp_pin_defect(result, exc, touched)
+    except RuntimeError as exc:
+        if str(exc) != pyresolve.engine_root_unresolved_message():
+            raise
+        result["status_after"] = "fail"
+        result["over_budget"] = False
+        result["summary"] = str(exc)
+        result["engine_root_detail"] = str(exc)
+        result["failing_detail"] = [*result["failing_detail"], {"node_id": "test_leg_run", "message": result["summary"]}]
+        _tally(result, 2, ())
+        result[ltt.ZERO_RUN_CAUSE_KEY] = "test_infra_failure"
     except OSError as exc:
         result["status_after"] = "fail"
         result["over_budget"] = False
         result["summary"] = f"test leg spawn failed: {type(exc).__name__}: {exc}"
         result["failing_detail"] = [*result["failing_detail"], {"node_id": "test_leg_run", "message": result["summary"]}]
-        if touched:
+        if mirror_leg:
             result.setdefault("new_red", [])
         _tally(result, 2, ())
     finally:
@@ -1260,11 +1499,23 @@ def _run_id(args) -> Optional[str]:
 
 def _declared_run(args) -> Optional[str]:
     """The run whose manifest declares the writes the overlay carries: `--run-id`, else the `--out` directory's
-    name when it holds a manifest. Kept apart from `_run_id`, which also narrows the recorded-blob overlay."""
+    name when that directory or the run's record directory (a halted run's record is in `state/warp`) holds a
+    manifest. Kept apart from `_run_id`, which also narrows the recorded-blob overlay."""
     if args.run_id:
         return args.run_id
     out_dir = Path(args.out).resolve().parent
-    return out_dir.name if (out_dir / "manifest.json").is_file() else None
+    if (out_dir / "manifest.json").is_file():
+        return out_dir.name
+    root, _error = _leg_root(args.repo_root)
+    if root is None:
+        return None
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        held = (record_dir(root, out_dir.name) / "manifest.json").is_file()
+    except ValueError:
+        return None
+    return out_dir.name if held else None
 
 
 def main(argv: list[str]) -> int:
@@ -1337,6 +1588,8 @@ def main(argv: list[str]) -> int:
     mirror = result.get("own_tree")
     mirror_at = mirror.get("at") if isinstance(mirror, dict) else None
     result.update(test_leg_freshness.stamp({}, measured_at=measured_at, head_sha=mirror_at or head_at_start))
+    if result.get("tests_run") and result.get("status_after") == "pass" and not result.get("over_budget"):
+        result[TESTS_RAN_AT_KEY] = datetime.now(timezone.utc).isoformat()
     body = json.dumps(result)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

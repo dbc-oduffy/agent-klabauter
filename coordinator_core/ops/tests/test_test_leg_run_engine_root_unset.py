@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 from pathlib import Path
 
@@ -18,7 +19,7 @@ TARGET = "tests/test_sees_engine_root.py::test_child_env_names_the_engine_root"
 @pytest.fixture(autouse=True)
 def _no_ambient_engine_root(monkeypatch):
     monkeypatch.delenv(tlr.ENGINE_ROOT_ENV, raising=False)
-    monkeypatch.delenv("CLAUDE_KLABAUTER_ROOT", raising=False)
+    monkeypatch.delenv("AGENT_KLABAUTER_ROOT", raising=False)
 
 
 def _stamped(monkeypatch, root: str | None) -> list[int]:
@@ -62,7 +63,7 @@ def test_an_unresolved_stamped_install_is_refused_naming_the_registry_key(monkey
     _stamped(monkeypatch, None)
     with pytest.raises(tlr.EngineRootUnresolved) as err:
         tlr._leg_env(tmp_path)
-    assert "repos.claude_klabauter" in str(err.value) and tlr.ENGINE_ROOT_ENV in str(err.value)
+    assert "repos.agent_klabauter" in str(err.value) and tlr.ENGINE_ROOT_ENV in str(err.value)
 
 
 @pytest.fixture
@@ -71,6 +72,8 @@ def repo(tmp_path, monkeypatch):
     (repo / ".git").mkdir(parents=True)
     (repo / "tests").mkdir()
     (repo / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (repo / "coordinator.local.md").write_text(
+        f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n', encoding="utf-8")
     (repo / "tests" / "test_sees_engine_root.py").write_text(
         "import os\n\n\ndef test_child_env_names_the_engine_root():\n"
         "    assert os.environ['COORDINATOR_ENGINE_ROOT'] == os.environ['EXPECTED_ENGINE_ROOT']\n",
@@ -119,6 +122,6 @@ def test_an_unresolvable_engine_root_is_a_typed_zero_collected_fail_naming_argv_
     assert data["tests_run"] == 0 and data["status_after"] == "fail", data
     assert ltt.is_zero_collected(data)
     cause = ltt.zero_collected_cause(data)
-    assert "repos.claude_klabauter" in json.dumps(data)
+    assert "repos.agent_klabauter" in json.dumps(data)
     assert "argv: unrecorded" not in cause and TARGET in cause
     assert f"interpreter: {data['interpreter']}" in cause and f"cwd: {data['cwd']}" in cause

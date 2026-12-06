@@ -1,7 +1,7 @@
 """Characterization tests for coordinator_core.ops.emit_artifact_shape_contract.
 
 Port source: coordinator-content-repo coordinator/bin/emit-artifact-shape-contract.js (retired
-2026-07-24, D1 of docs/plans/2026-07-24-python-ize-claude-klabauter-bin-oracles-doe-forwards-to.md
+2026-07-24, D1 of docs/plans/2026-07-24-python-ize-agent-klabauter-bin-oracles-doe-forwards-to.md
 — zero fleet callers per the fleet-reachability gate, no trampoline). Independently
 re-derives the assertions from coordinator-content-repo coordinator/bin/tests/
 test-emit-artifact-shape-contract.js (not a re-assertion of this module's own

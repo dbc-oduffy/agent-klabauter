@@ -1,0 +1,129 @@
+"""coordinator_core.ops.dispatch_emit.em_family -- the engine-set model family of the invoking EM.
+
+`em_family(repo_root)` names the backend family of the EM session that is emitting or submitting;
+`family_model(family, agent_type, pin)` is the one model an emitted step of that family may carry.
+Neither takes an opt-in: an agent-file pin outside the family never survives, and a caller names no family.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+from coordinator_core.ops.workflow_fire.backends import BACKENDS
+
+# invariant: the aliases the emitted `model:` literals accept; the claude column's fable and mythos tiers are not among them.
+CLAUDE_EMITTABLE = ("haiku", "sonnet", "opus")
+
+
+def interactive_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = None) -> Optional[tuple[str, str]]:
+    """(session id, backend family) of the invoking interactive Muse, Grok or Claude EM, else None.
+
+    A Claude EM qualifies when its principal role is `em`, its env carries `CLAUDECODE` and neither a
+    parent-session nor a worker marker. Muse and Grok qualify only through `_adopt_interactive_muse` / `_adopt_interactive_grok`, keyed on the
+    session's own `MUSE_SESSION_ID` / `GROK_SESSION_ID`. The family comes from the session's registry
+    row provider, else `COORDINATOR_AGENT_PROVIDER`, and must be a member of BACKENDS; a Grok EM with
+    neither names `grok`, a Muse EM stays unresolved. A `claimed_sid` must equal the invoking session."""
+    from coordinator_core.session.caller_env import effective_caller_env
+
+    carried = effective_caller_env()
+    from coordinator_core.ops.workflow_fire import authority
+
+    for key, adopt, default in (
+        ("MUSE_SESSION_ID", authority._adopt_interactive_muse, None),
+        ("GROK_SESSION_ID", authority._adopt_interactive_grok, "grok"),
+        ("ANTIGRAVITY_CONVERSATION_ID", authority._adopt_interactive_agy, "agy"),
+    ):
+        if not carried.get(key):
+            continue
+        principal = authority.caller_principal(str(repo_root) if repo_root else None)
+        if principal.role != "em":
+            principal = adopt(principal)
+        if principal.role != "em" or not principal.session_id or (claimed_sid is not None and claimed_sid != principal.session_id):
+            continue
+        if principal.env.get(key) is None:
+            continue
+        try:
+            from coordinator_core.session import external_registry
+
+            row = external_registry.lookup(principal.session_id)
+        except (ImportError, OSError, ValueError, TypeError):
+            row = None
+        for candidate in (row.get("provider") if isinstance(row, dict) else None, principal.env.get("COORDINATOR_AGENT_PROVIDER"), default):
+            if isinstance(candidate, str) and candidate in BACKENDS:
+                return principal.session_id, candidate
+    if carried.get("CLAUDECODE") or carried.get("CLAUDE_CODE_SESSION_ID"):
+        principal = authority.caller_principal(str(repo_root) if repo_root else None)
+        env = principal.env
+        if (principal.role == "em" and principal.session_id and env.get("CLAUDECODE")
+                and not env.get("COORDINATOR_PARENT_SESSION_ID") and not authority._explicit_worker_marker(env)
+                and (claimed_sid is None or claimed_sid == principal.session_id)):
+            if env.get("CODEX_THREAD_ID") == principal.session_id:
+                from coordinator_core.session import external_registry
+
+                row = external_registry.lookup(principal.session_id)
+                if row and row.get("provider") == "codex" and row.get("role") == "em":
+                    return None
+            return principal.session_id, "claude"
+    return None
+
+
+def em_family(repo_root: Optional[Path]) -> Optional[str]:
+    """Backend family of the invoking EM session, from the session and never from a caller parameter; None when no EM resolves.
+
+    Order: an interactive Muse, Grok or Claude EM; a launcher-spawned headless EM whose grant binds
+    `COORDINATOR_SESSION_ID`; a registered native Codex thread EM."""
+    interactive = interactive_em_family(repo_root)
+    if interactive is not None:
+        return interactive[1]
+    from coordinator_core.ops.workflow_fire.headless_em_grant import (
+        HEADLESS_EM_FAMILIES,
+        HEADLESS_EM_TOKEN_ENV,
+        headless_em_grant_matches,
+    )
+    from coordinator_core.session.caller_env import effective_caller_env
+
+    env = effective_caller_env()
+    sid = env.get("COORDINATOR_SESSION_ID")
+    # trap: warm dispatch mirrors a native caller's thread into the generic session slot.
+    if isinstance(sid, str) and sid.strip() and (
+        HEADLESS_EM_TOKEN_ENV in env or sid != env.get("CODEX_THREAD_ID")
+    ):
+        return next((f for f in HEADLESS_EM_FAMILIES if headless_em_grant_matches(env, sid, f) and f in BACKENDS), None)
+    if env.get("CODEX_THREAD_ID") or env.get("CODEX_SESSION_ID"):
+        from coordinator_core.ops.workflow_fire.authority import caller_principal
+
+        principal = caller_principal(str(repo_root) if repo_root else None)
+        thread = principal.env.get("CODEX_THREAD_ID")
+        if thread and principal.session_id == thread and principal.role == "em":
+            return "codex"
+    return None
+
+
+def _family_models(family: str) -> frozenset[str]:
+    from coordinator_core.agent_pipe import model_tiers
+
+    return frozenset(
+        cell for n in model_tiers.TIER_NUMBERS if (cell := model_tiers._TABLE["tiers"][str(n)].get(family)) is not None
+    )
+
+
+def family_model(family: str, agent_type: str, pin: Optional[str] = None) -> str:
+    """The model an emitted step of `family` carries for `agent_type`.
+
+    `pin` (a table or agent-file model) is honoured only when it is a model of `family` per model-tiers.json,
+    and for claude only when it is one of CLAUDE_EMITTABLE; otherwise `model_for_agent(family, agent_type)`,
+    with claude's fable and mythos tiers capped to `opus`. Raises ValueError for an unknown family."""
+    from coordinator_core.agent_pipe.model_tiers import model_for_agent
+
+    if family not in BACKENDS:
+        raise ValueError(f"unknown family {family!r}; known: {', '.join(BACKENDS)}")
+    pinned = pin.strip().lower() if isinstance(pin, str) else ""
+    if family == "claude":
+        if pinned in CLAUDE_EMITTABLE:
+            return pinned
+        model = model_for_agent("claude", agent_type)
+        return model if model in CLAUDE_EMITTABLE else "opus"
+    if pinned and pinned in _family_models(family):
+        return pinned
+    return model_for_agent(family, agent_type)

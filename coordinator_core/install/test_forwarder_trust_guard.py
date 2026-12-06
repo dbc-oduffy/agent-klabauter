@@ -1,35 +1,35 @@
 """
-coordinator_core.install.test_forwarder_trust_guard — resolve-claude-klabauter-bin
+coordinator_core.install.test_forwarder_trust_guard — resolve-agent-klabauter-bin
 contract tests for the ``_write_agent_forwarder`` naked-Python forwarder
 template (coordinator_core/install/substrate.py) and its co-located
-``_resolve_claude_klabauter.py`` ladder module (coordinator/lib/resolve-claude-klabauter/).
+``_resolve_agent_klabauter.py`` ladder module (coordinator/lib/resolve-agent-klabauter/).
 
 ``b644d5a9`` (DoE, 2026-07-22) relocated coordinator-content-repo's entire executable
-surface into claude-klabauter's own ``coordinator/bin/`` — the prior forwarder
+surface into agent-klabauter's own ``coordinator/bin/`` — the prior forwarder
 template still exec'd the now-empty DoE-side tree and the old
 pointer-file/``CLAUDE_PLUGIN_ROOT`` trust-prefix guard this file used to
 test no longer exists (see ``_write_agent_forwarder``'s docstring for why
 that trust posture was deliberately NOT carried forward). This file's
 filename is kept for git-history continuity across the port; its content is
-a full replacement covering the resolve-claude-klabauter-bin ladder instead.
+a full replacement covering the resolve-agent-klabauter-bin ladder instead.
 
 M1 (forwarder-ladder extraction): the ladder moved out of the emitted
-forwarder body and into a single shared ``_resolve_claude_klabauter.py`` module,
+forwarder body and into a single shared ``_resolve_agent_klabauter.py`` module,
 installed alongside every forwarder. ``_write_forwarder`` below now also
-copies the real on-disk ``_resolve_claude_klabauter.py`` into the same tmp_path
+copies the real on-disk ``_resolve_agent_klabauter.py`` into the same tmp_path
 directory as the forwarder, so the subprocess exec below finds it via the
 forwarder's own ``sys.path.insert(0, <own dir>)`` — exactly mirroring how
 the real installer co-locates the two files in bin_dst.
 
 Every test writes the real emitted forwarder body (+ the real
-_resolve_claude_klabauter.py module) to disk and executes the forwarder as a
-subprocess against a fixture ``machine-local/`` + fake claude-klabauter-live-root tree —
+_resolve_agent_klabauter.py module) to disk and executes the forwarder as a
+subprocess against a fixture ``machine-local/`` + fake agent-klabauter-live-root tree —
 not a substring check on the generated source — so a regression in the
 actual resolution/exec behavior fails these tests even if the template text
 still "looks right".
 
 Spec backlink:
-    coordinator-content-repo coordinator/snippets/resolve-claude-klabauter-bin.md (DoE commit ad7fb0d1)
+    coordinator-content-repo coordinator/snippets/resolve-agent-klabauter-bin.md (DoE commit ad7fb0d1)
     cross-repo/inbox/2026-07-22-claude-central-em-forwarder-template-still-execs-dead-doe-bin.md
 """
 
@@ -99,8 +99,8 @@ def _allow_machine_mutation_in_tmp_path(monkeypatch):
     monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
 
 
-_RESOLVE_CLAUDE_KLABAUTER_SRC = (
-    Path(__file__).resolve().parents[2] / "coordinator" / "lib" / "resolve-claude-klabauter" / "_resolve_claude_klabauter.py"
+_RESOLVE_AGENT_KLABAUTER_SRC = (
+    Path(__file__).resolve().parents[2] / "coordinator" / "lib" / "resolve-agent-klabauter" / "_resolve_agent_klabauter.py"
 )
 _BIN_TEMPLATES_MANIFEST_SRC = (
     Path(__file__).resolve().parents[2] / "coordinator" / "lib" / "bin-templates-manifest.py"
@@ -118,12 +118,12 @@ def _write_forwarder(tmp_path: Path, name: str = "cross-repo-memo", target: str 
     # Co-locate the real shared ladder module — the forwarder body imports
     # it via a sys.path insert of its own directory, mirroring the real
     # installer's bin_dst layout.
-    shutil.copyfile(_RESOLVE_CLAUDE_KLABAUTER_SRC, tmp_path / "_resolve_claude_klabauter.py")
+    shutil.copyfile(_RESOLVE_AGENT_KLABAUTER_SRC, tmp_path / "_resolve_agent_klabauter.py")
     return dst
 
 
-def _make_claude_klabauter_fixture(root: Path, target_name: str = "cross-repo-memo", sentinel_executable: bool = True) -> None:
-    """Build a fixture claude-klabauter root: coordinator/bin/ with an executable
+def _make_agent_klabauter_fixture(root: Path, target_name: str = "cross-repo-memo", sentinel_executable: bool = True) -> None:
+    """Build a fixture agent-klabauter root: coordinator/bin/ with an executable
     archive-stamp-cli sentinel and a target CLI stub that echoes a
     distinctive sentinel string to stdout, so a test can positively prove
     exec was reached rather than merely asserting an error string absent.
@@ -146,7 +146,7 @@ def _make_claude_klabauter_fixture(root: Path, target_name: str = "cross-repo-me
     sentinel.write_text("#!/bin/sh\necho SENTINEL\n", encoding="utf-8")
     sentinel.chmod(0o755 if sentinel_executable else 0o644)
     if sentinel_executable and os.name == "nt":
-        # `_resolve_claude_klabauter.py`'s Windows-side executability probe checks
+        # `_resolve_agent_klabauter.py`'s Windows-side executability probe checks
         # PATHEXT extensions, not stat mode bits (NTFS has neither) — the
         # extensionless POSIX sentinel above is invisible to it. The real
         # on-disk archive-stamp-cli ships an actual `.cmd` companion
@@ -187,27 +187,27 @@ def _run(forwarder: Path, ml_dir: Path, extra_env: dict | None = None) -> subpro
 
 
 def _register_root(ml_dir: Path, root: Path | str) -> None:
-    """Point `repos.claude_klabauter` at `root` the way `machine-local set` does."""
+    """Point `repos.agent_klabauter` at `root` the way `machine-local set` does."""
     (ml_dir / "registry.local.toml").write_text(
-        f'"repos.claude_klabauter" = \'{root}\'\n', encoding="utf-8"
+        f'"repos.agent_klabauter" = \'{root}\'\n', encoding="utf-8"
     )
 
 
-def test_claude_klabauter_root_sentinel_file_is_not_a_rung(tmp_path: Path):
-    """The `.claude-klabauter-live-root` pointer rung was deleted (fb4f1dba27): a sentinel
+def test_agent_klabauter_root_sentinel_file_is_not_a_rung(tmp_path: Path):
+    """The `.agent-klabauter-live-root` pointer rung was deleted (fb4f1dba27): a sentinel
     naming a valid root, with no registry key, must fail loud, not resolve."""
     forwarder = _write_forwarder(tmp_path)
     ml_dir = tmp_path / "machine-local"
     ml_dir.mkdir()
 
-    sentinel_root = tmp_path / "sentinel-claude-klabauter"
-    _make_claude_klabauter_fixture(sentinel_root)
-    (ml_dir / ".claude-klabauter-live-root").write_text(str(sentinel_root), encoding="utf-8")
+    sentinel_root = tmp_path / "sentinel-agent-klabauter"
+    _make_agent_klabauter_fixture(sentinel_root)
+    (ml_dir / ".agent-klabauter-live-root").write_text(str(sentinel_root), encoding="utf-8")
 
     result = _run(forwarder, ml_dir)
 
     assert result.returncode == 1
-    assert "no published claude-klabauter engine" in result.stderr
+    assert "no published agent-klabauter engine" in result.stderr
     assert "TARGET_REACHED" not in result.stdout
 
 
@@ -217,8 +217,8 @@ def test_registry_only_resolves(tmp_path: Path):
     ml_dir = tmp_path / "machine-local"
     ml_dir.mkdir()
 
-    registry_root = tmp_path / "registry-claude-klabauter"
-    _make_claude_klabauter_fixture(registry_root)
+    registry_root = tmp_path / "registry-agent-klabauter"
+    _make_agent_klabauter_fixture(registry_root)
     _register_root(ml_dir, registry_root)
 
     result = _run(forwarder, ml_dir)
@@ -235,20 +235,20 @@ def test_missing_both_fails_loud(tmp_path: Path):
     result = _run(forwarder, ml_dir)
 
     assert result.returncode == 1
-    assert "no published claude-klabauter engine" in result.stderr
-    assert "machine-local set repos.claude_klabauter" in result.stderr
+    assert "no published agent-klabauter engine" in result.stderr
+    assert "machine-local set repos.agent_klabauter" in result.stderr
 
 
 def test_traversal_segment_rejected(tmp_path: Path):
     forwarder = _write_forwarder(tmp_path)
     ml_dir = tmp_path / "machine-local"
     ml_dir.mkdir()
-    _register_root(ml_dir, str(tmp_path / "some" / ".." / "claude-klabauter"))
+    _register_root(ml_dir, str(tmp_path / "some" / ".." / "agent-klabauter"))
 
     result = _run(forwarder, ml_dir)
 
     assert result.returncode == 1
-    assert "no published claude-klabauter engine" in result.stderr
+    assert "no published agent-klabauter engine" in result.stderr
     assert "TARGET_REACHED" not in result.stdout
 
 
@@ -260,7 +260,7 @@ def test_root_resolved_but_coordinator_bin_missing_message(tmp_path: Path):
     ml_dir = tmp_path / "machine-local"
     ml_dir.mkdir()
 
-    incomplete_root = tmp_path / "incomplete-claude-klabauter"
+    incomplete_root = tmp_path / "incomplete-agent-klabauter"
     (incomplete_root / "coordinator_core").mkdir(parents=True)
     (incomplete_root / "coordinator_core" / "_engine_stamp").write_text("stamp\n", encoding="utf-8")
     _register_root(ml_dir, str(incomplete_root))
@@ -279,7 +279,7 @@ def test_coordinator_bin_present_but_sentinel_absent_message(tmp_path: Path):
     ml_dir = tmp_path / "machine-local"
     ml_dir.mkdir()
 
-    stale_root = tmp_path / "stale-claude-klabauter"
+    stale_root = tmp_path / "stale-agent-klabauter"
     (stale_root / "coordinator" / "bin").mkdir(parents=True)
     (stale_root / "coordinator_core").mkdir()
     (stale_root / "coordinator_core" / "_engine_stamp").write_text("stamp\n", encoding="utf-8")
@@ -288,7 +288,7 @@ def test_coordinator_bin_present_but_sentinel_absent_message(tmp_path: Path):
     result = _run(forwarder, ml_dir)
 
     assert result.returncode == 1
-    assert "stale or partial claude-klabauter migration" in result.stderr
+    assert "stale or partial agent-klabauter migration" in result.stderr
     assert "has no coordinator/bin/ directory" not in result.stderr
 
 
@@ -299,14 +299,14 @@ def test_non_executable_sentinel_rejected(tmp_path: Path):
     ml_dir = tmp_path / "machine-local"
     ml_dir.mkdir()
 
-    root = tmp_path / "non-exec-sentinel-claude-klabauter"
-    _make_claude_klabauter_fixture(root, sentinel_executable=False)
+    root = tmp_path / "non-exec-sentinel-agent-klabauter"
+    _make_agent_klabauter_fixture(root, sentinel_executable=False)
     _register_root(ml_dir, str(root))
 
     result = _run(forwarder, ml_dir)
 
     assert result.returncode == 1
-    assert "stale or partial claude-klabauter migration" in result.stderr
+    assert "stale or partial agent-klabauter migration" in result.stderr
 
 
 def test_py_suffixed_cli_forwarder_execs_py_target(tmp_path: Path):
@@ -319,8 +319,8 @@ def test_py_suffixed_cli_forwarder_execs_py_target(tmp_path: Path):
     ml_dir = tmp_path / "machine-local"
     ml_dir.mkdir()
 
-    root = tmp_path / "sample-tool-claude-klabauter"
-    _make_claude_klabauter_fixture(root, target_name="sample-tool.py")
+    root = tmp_path / "sample-tool-agent-klabauter"
+    _make_agent_klabauter_fixture(root, target_name="sample-tool.py")
     _register_root(ml_dir, str(root))
 
     result = _run(forwarder, ml_dir)
@@ -375,7 +375,7 @@ def test_forwarder_missing_target_exits_127_without_traceback(tmp_path: Path):
     ml_dir = tmp_path / "machine-local"
     ml_dir.mkdir()
 
-    root = tmp_path / "missing-target-claude-klabauter"
+    root = tmp_path / "missing-target-agent-klabauter"
     bin_dir = root / "coordinator" / "bin"
     bin_dir.mkdir(parents=True)
     (root / "coordinator_core").mkdir(exist_ok=True)
@@ -384,7 +384,7 @@ def test_forwarder_missing_target_exits_127_without_traceback(tmp_path: Path):
     sentinel.write_text("#!/bin/sh\necho SENTINEL\n", encoding="utf-8")
     sentinel.chmod(0o755)
     if os.name == "nt":
-        # See `_make_claude_klabauter_fixture`'s matching comment: the Windows-side
+        # See `_make_agent_klabauter_fixture`'s matching comment: the Windows-side
         # executability probe is PATHEXT-based, not stat-mode-based.
         (bin_dir / "archive-stamp-cli.cmd").write_text("@echo SENTINEL\r\n", encoding="utf-8")
     # cross-repo-memo itself deliberately absent from bin_dir.
@@ -555,7 +555,7 @@ def test_derive_agent_helper_names_excludes_reserved_names(tmp_path: Path):
     scan finds a same-named file in coordinator/bin/ (it does, for at least
     machine-local and claude-home), it must NOT surface in the derived set,
     or the agent-helper loop would silently overwrite the real install with
-    a resolve-claude-klabauter-bin forwarder stub."""
+    a resolve-agent-klabauter-bin forwarder stub."""
     agent_bin = tmp_path / "coordinator" / "bin"
     _touch(agent_bin / "machine-local")
     _touch(agent_bin / "machine-local.cmd", executable=False)
@@ -595,7 +595,7 @@ def test_derive_agent_helper_names_missing_agent_bin_returns_empty(tmp_path: Pat
 # a forwarder execing the extensionless (nonexistent) installed name,
 # because _write_agent_forwarder used to re-derive its exec target from the
 # installed name verbatim instead of the real on-disk filename. See
-# cross-repo/inbox/2026-07-23-claude-central-em-claude-klabauter-
+# cross-repo/inbox/2026-07-23-claude-central-em-agent-klabauter-
 # pickup-assemble-heads-up.md § 0.
 # ---------------------------------------------------------------------------
 
@@ -842,10 +842,10 @@ def test_forwarder_trailing_slash_and_crlf_normalized(tmp_path: Path):
     ml_dir = tmp_path / "machine-local"
     ml_dir.mkdir()
 
-    root = tmp_path / "crlf-claude-klabauter"
-    _make_claude_klabauter_fixture(root)
+    root = tmp_path / "crlf-agent-klabauter"
+    _make_agent_klabauter_fixture(root)
     (ml_dir / "registry.local.toml").write_bytes(
-        (f'"repos.claude_klabauter" = \'{root}/\'\r\n').encode("utf-8")
+        (f'"repos.agent_klabauter" = \'{root}/\'\r\n').encode("utf-8")
     )
 
     result = _run(forwarder, ml_dir)
@@ -919,9 +919,9 @@ def test_resolve_agent_cmd_dest_collisions_unresolvable_raises_fatal():
 # test_cross_platform_invocability_gate.py) both test halves where the
 # invariant already held; neither ever calls _install_bin_resolvers or opens
 # an installed .cmd body, so the "generated .cmd body execs a nonexistent
-# claude-klabauter-side .py at the install destination" break survived undetected.
+# agent-klabauter-side .py at the install destination" break survived undetected.
 # This gate runs the REAL install loop into a tmpdir and asserts BOTH halves
-# resolve to a real file THERE — not in claude-klabauter's own coordinator/bin/.
+# resolve to a real file THERE — not in agent-klabauter's own coordinator/bin/.
 # ---------------------------------------------------------------------------
 
 _DP0_TARGET_RE = re.compile(r'"%~dp0([^"]+)"')
@@ -930,32 +930,32 @@ _DP0_TARGET_RE = re.compile(r'"%~dp0([^"]+)"')
 def _make_install_bin_resolvers_fixture(tmp_path: Path) -> "tuple[Path, Path, Path]":
     """Builds a minimal-but-complete fixture tree for a real
     ``_install_bin_resolvers`` call: a synthetic ``coordinator/bin/`` +
-    ``coordinator/lib/resolve-claude-klabauter/`` (the claude-klabauter-side tree,
-    CLAUDE_KLABAUTER_ROOT-pointed), plus ``templates/bin`` (``ml_bin``) and
+    ``coordinator/lib/resolve-agent-klabauter/`` (the agent-klabauter-side tree,
+    AGENT_KLABAUTER_ROOT-pointed), plus ``templates/bin`` (``ml_bin``) and
     ``claude-home`` (``ch_bin``) stub dirs covering every filename
     ``ml_family``/``ch_family`` install. Content is a stub for the
     ml_bin/ch_bin files (this gate asserts on forwarder-pair resolution,
     not on those unrelated resolvers' own behavior) but the
-    ``_resolve_claude_klabauter.py`` copy is the REAL module, keeping the fixture
+    ``_resolve_agent_klabauter.py`` copy is the REAL module, keeping the fixture
     honest against drift in that module's own name/exclusion behavior.
 
-    Returns ``(claude_klabauter_root, ml_bin, ch_bin)``.
+    Returns ``(agent_klabauter_root, ml_bin, ch_bin)``.
     """
-    claude_klabauter_root = tmp_path / "fixture-claude-klabauter"
-    agent_bin = claude_klabauter_root / "coordinator" / "bin"
-    resolve_claude_klabauter_lib = claude_klabauter_root / "coordinator" / "lib" / "resolve-claude-klabauter"
+    agent_klabauter_root = tmp_path / "fixture-agent-klabauter"
+    agent_bin = agent_klabauter_root / "coordinator" / "bin"
+    resolve_agent_klabauter_lib = agent_klabauter_root / "coordinator" / "lib" / "resolve-agent-klabauter"
     agent_bin.mkdir(parents=True)
-    resolve_claude_klabauter_lib.mkdir(parents=True)
-    (claude_klabauter_root / "coordinator_core").mkdir()
-    (claude_klabauter_root / "coordinator_core" / "_engine_stamp").write_text("stamp\n", encoding="utf-8")
-    shutil.copyfile(_RESOLVE_CLAUDE_KLABAUTER_SRC, resolve_claude_klabauter_lib / "_resolve_claude_klabauter.py")
+    resolve_agent_klabauter_lib.mkdir(parents=True)
+    (agent_klabauter_root / "coordinator_core").mkdir()
+    (agent_klabauter_root / "coordinator_core" / "_engine_stamp").write_text("stamp\n", encoding="utf-8")
+    shutil.copyfile(_RESOLVE_AGENT_KLABAUTER_SRC, resolve_agent_klabauter_lib / "_resolve_agent_klabauter.py")
     # `_install_bin_resolvers` loads coordinator/lib/bin-templates-manifest.py
-    # (C12) off the resolved claude-klabauter root before its write loops run — copy
+    # (C12) off the resolved agent-klabauter root before its write loops run — copy
     # the REAL manifest into this fixture root rather than hand-authoring a
     # second copy that could drift from it.
     shutil.copyfile(
         _BIN_TEMPLATES_MANIFEST_SRC,
-        claude_klabauter_root / "coordinator" / "lib" / "bin-templates-manifest.py",
+        agent_klabauter_root / "coordinator" / "lib" / "bin-templates-manifest.py",
     )
 
     # A representative slice: a .py-suffixed CLI, an extensionless CLI, and
@@ -993,7 +993,7 @@ def _make_install_bin_resolvers_fixture(tmp_path: Path) -> "tuple[Path, Path, Pa
     ):
         _touch(ch_bin / f, executable=exec_bit)
 
-    return claude_klabauter_root, ml_bin, ch_bin
+    return agent_klabauter_root, ml_bin, ch_bin
 
 
 def test_install_bin_resolvers_agent_helper_pairs_resolve_at_destination(
@@ -1004,28 +1004,29 @@ def test_install_bin_resolvers_agent_helper_pairs_resolve_at_destination(
     %~dp0<name> target must resolve to a file that actually exists — the
     Unix half's target inside the fixture coordinator/bin/, the .cmd half's
     target inside the SAME install destination dir it was written to (i.e.
-    the co-located Unix-half sibling, never the claude-klabauter-side .py file).
+    the co-located Unix-half sibling, never the agent-klabauter-side .py file).
 
     Against the retired copy-a-source-.cmd approach this fails outright:
     that .cmd body targeted %~dp0<target>.py (e.g. %~dp0sample-tool.py),
-    which is never present at bin_dst — only inside claude-klabauter's
+    which is never present at bin_dst — only inside agent-klabauter's
     own coordinator/bin/. The generator fix makes it pass by construction.
     """
-    claude_klabauter_root, ml_bin, ch_bin = _make_install_bin_resolvers_fixture(tmp_path)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root, ml_bin, ch_bin = _make_install_bin_resolvers_fixture(tmp_path)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     bin_dst = tmp_path / "bin_dst"
     bin_dst.mkdir()
 
-    from coordinator_core.install.substrate import _install_bin_resolvers
+    from coordinator_core.install import substrate
 
-    _install_bin_resolvers(
+    monkeypatch.setattr(substrate, "_door_engine_root", lambda: None)
+    substrate._install_bin_resolvers(
         ml_bin, ch_bin, bin_dst,
         False,
         python3_cmd_resolved_bin="",
     )
 
-    agent_bin = claude_klabauter_root / "coordinator" / "bin"
+    agent_bin = agent_klabauter_root / "coordinator" / "bin"
     mapping = _derive_agent_helper_target_map(agent_bin)
     assert mapping, "fixture produced no agent-helper forwarders — test is vacuous"
 
@@ -1043,7 +1044,7 @@ def test_install_bin_resolvers_agent_helper_pairs_resolve_at_destination(
             assert f'exec_cli("{target}")' in unix_content
             assert (agent_bin / target).is_file(), (
                 f"{name}: Unix-half execs {target!r}, not present in the "
-                f"fixture coordinator/bin/ — claude-klabauter-side target is dead"
+                f"fixture coordinator/bin/ — agent-klabauter-side target is dead"
             )
 
             # NO `.cmd` HALF IS WRITTEN, FOR ANY NAME (PM ruling 2026-08-29:
@@ -1054,7 +1055,7 @@ def test_install_bin_resolvers_agent_helper_pairs_resolve_at_destination(
             # right gate while a trampoline existed. The trampoline is gone,
             # so the gate now proves the installer emits none.
             #
-            # This fixture's root carries no engine stamp, so it is the
+            # `_door_engine_root` is stubbed to None above, so this is the
             # DOORLESS path -- the Unix half asserted above is the whole
             # product here. Door-bearing coverage lives in
             # `install/tests/test_forwarder_routes_through_door.py`.
@@ -1301,7 +1302,7 @@ def test_sweep_against_real_coordinator_bin_derivation_does_not_remove_live_forw
     tmp_path: Path,
 ):
     """Real-derivation coverage (not a synthetic fixture): derive the
-    current forwarder set from claude-klabauter's OWN coordinator/bin/, write real
+    current forwarder set from agent-klabauter's OWN coordinator/bin/, write real
     forwarders for one live name into a scratch dir, and confirm the sweep
     -- run with the REAL derived maps -- does not remove them. Guards
     against the sweep's exclusion checks drifting out of sync with what
@@ -1336,8 +1337,8 @@ def test_install_bin_resolvers_sweeps_orphan_in_install_dir(
     swept by a normal `_install_bin_resolvers` run. (The former
     ``~/.claude/bin/`` compat mirror this test used to also assert against is
     retired -- `_install_bin_resolvers` no longer writes there at all.)"""
-    claude_klabauter_root, ml_bin, ch_bin = _make_install_bin_resolvers_fixture(tmp_path)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root, ml_bin, ch_bin = _make_install_bin_resolvers_fixture(tmp_path)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     bin_dst = tmp_path / "bin_dst"
     bin_dst.mkdir()
@@ -1365,8 +1366,8 @@ def test_install_bin_resolvers_sweep_idempotent_over_two_runs(
     """Two consecutive full install runs against the same destination dirs
     must sweep the orphan exactly once -- the second run reports no
     deletions and produces no churn."""
-    claude_klabauter_root, ml_bin, ch_bin = _make_install_bin_resolvers_fixture(tmp_path)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root, ml_bin, ch_bin = _make_install_bin_resolvers_fixture(tmp_path)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     bin_dst = tmp_path / "bin_dst"
     bin_dst.mkdir()
@@ -1467,14 +1468,14 @@ def test_install_bin_resolvers_sweeps_legacy_marker_orphan_but_keeps_doe_templat
     swept by a real `_install_bin_resolvers` run, while the real,
     installed-every-run `platform-localize.cmd` (which also carries the
     legacy marker) survives untouched."""
-    claude_klabauter_root, ml_bin, ch_bin = _make_install_bin_resolvers_fixture(tmp_path)
+    agent_klabauter_root, ml_bin, ch_bin = _make_install_bin_resolvers_fixture(tmp_path)
     # Fixture's platform-localize.cmd stub predates real content -- give it
     # a legacy-marker body so this test actually exercises the collision
     # the completeness check exists to prevent.
     (ml_bin / "platform-localize.cmd").write_text(
         f"@echo off\nsetlocal\nREM {_LEGACY_CMD_MARKER}\n", encoding="utf-8",
     )
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     bin_dst = tmp_path / "bin_dst"
     bin_dst.mkdir()
@@ -1601,8 +1602,8 @@ def test_install_bin_resolvers_prunes_retired_static_name_across_two_runs(
     real run, but absent from the CURRENT run's static+agent-helper
     write-set, is pruned by `_install_bin_resolvers`'s Step 3e — without a
     hand-added literal anywhere."""
-    claude_klabauter_root, ml_bin, ch_bin = _make_install_bin_resolvers_fixture(tmp_path)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root, ml_bin, ch_bin = _make_install_bin_resolvers_fixture(tmp_path)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     bin_dst = tmp_path / "bin_dst"
     bin_dst.mkdir()
@@ -1631,8 +1632,8 @@ def test_install_bin_resolvers_prune_never_touches_operator_file_never_in_manife
     operator's own file sharing bin_dst, with no manifest recording it as
     ours, survives a real `_install_bin_resolvers` run even though its name
     is outside every current write-set."""
-    claude_klabauter_root, ml_bin, ch_bin = _make_install_bin_resolvers_fixture(tmp_path)
-    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(claude_klabauter_root))
+    agent_klabauter_root, ml_bin, ch_bin = _make_install_bin_resolvers_fixture(tmp_path)
+    monkeypatch.setenv("COORDINATOR_ENGINE_ROOT", str(agent_klabauter_root))
 
     bin_dst = tmp_path / "bin_dst"
     bin_dst.mkdir()

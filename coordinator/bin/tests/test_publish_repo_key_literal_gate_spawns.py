@@ -36,7 +36,7 @@ publish = _load_publish_module()
 _SOURCE = 'KEY = "repos.x"\n'
 
 
-_KROW = "claude-klabauter-row"
+_KROW = "agent-klabauter-row"
 
 
 def _git_source(tmp_path: Path, tracked: "dict[str, str]") -> Path:
@@ -54,7 +54,7 @@ def _git_source(tmp_path: Path, tracked: "dict[str, str]") -> Path:
 
 def _install_md_run(src: Path, allowlist: str = "INSTALL.md") -> bool:
     target = SimpleNamespace(name="row", source_dir=src, allowlist=allowlist)
-    ctx = SimpleNamespace(engine_claude_klabauter=object())
+    ctx = SimpleNamespace(engine_agent_klabauter=object())
     section = {"hooks": ["substitute"], "substitute": [{"key": "repos.x", "value": "repos.y"}]}
     return publish.dispatch_end_of_run_repo_key_literal_gate(ctx, [(target, section)])
 

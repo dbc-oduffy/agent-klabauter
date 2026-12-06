@@ -33,7 +33,7 @@ def _write_hooks_json(checkout: Path, command: str) -> None:
 
 @pytest.fixture
 def checkout(tmp_path: Path) -> Path:
-    root = tmp_path / "coordinator-content-repo"
+    root = tmp_path / "DoE-claude"
     (root / "coordinator" / "hooks").mkdir(parents=True)
     return root
 
@@ -96,7 +96,7 @@ def test_no_readable_hooks_doc_is_unknown_not_ok(tmp_path: Path, monkeypatch: py
 
     Pins `MACHINE_LOCAL_REPOS_CONTENT_ROOT` to an empty throwaway tree (never deletes/unsets it) — an unset
     var falls through to this box's own sibling-resolution rungs, which would find the real
-    checked-out coordinator-content-repo repo next to claude-klabauter and defeat the "no readable doc" case
+    checked-out coordinator-content-repo repo next to agent-klabauter and defeat the "no readable doc" case
     this test means to exercise."""
     empty_checkout = tmp_path / "coordinator-content-repo-empty"
     empty_checkout.mkdir()

@@ -21,7 +21,7 @@ from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_objects import PackReadDeadline, retry_past_stall
 from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
 from coordinator_core.ops.dispatch_emit.ask_contract import ASK_SOURCE_PM, HALT_PLAN_FIELD, RUN_DIR_ROOT, record_dir
-from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR, bind_script_literals
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR, deliver_script
 
 COMPOSED_SCRIPT_FILE = "resume-script.workflow.mjs"
 REFUSAL_BACKOFF_S = 300
@@ -56,16 +56,6 @@ def _landed_state_sha(root: Path, plan_rel: Optional[str]) -> Optional[str]:
     return (landed.checkpoint_shas[0] if landed.checkpoint_shas else None) or landed.ledger_sha
 
 
-def _run_session_id(root: Path, run_id: str) -> str:
-    """The run record's canonical-UUID `session_id`, else "" (absent or malformed stays omitted)."""
-    from coordinator_core.git.commit_trailers import _UUID_RE
-    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
-
-    stage = read_run_stage(root, run_id) or {}
-    sid = stage.get("session_id")
-    return sid if isinstance(sid, str) and _UUID_RE.fullmatch(sid) else ""
-
-
 def build(root, run_id: str) -> Optional[dict]:
     """Compute the halted run's resume work and write its record; the record, or None when the run
     has no `halted` marker naming a sizing. A gate refusal is recorded as the verdict (no script)."""
@@ -94,7 +84,7 @@ def build(root, run_id: str) -> Optional[dict]:
     except OSError:
         pass  # the hint only serves a refire whose halted-run lookup stalls
     run_base = halted_run.halted_run_base(rd)
-    session_id = _run_session_id(root, run_id)
+    session_id = hrr.recorded_session_id(root, run_id)
     stop_after = hrr.inherited_stop_after(root, rd)
 
     verdict: dict = {}
@@ -144,7 +134,7 @@ def build(root, run_id: str) -> Optional[dict]:
             for name, text in fragments.items():
                 _write_staged_prompt(staged_dir / f"{name}.md", text.encode("utf-8"))
         target = rd / COMPOSED_SCRIPT_FILE
-        atomic_write_bytes(target, bind_script_literals(script).encode("utf-8"))
+        atomic_write_bytes(target, deliver_script(script).encode("utf-8"))
         from coordinator_core.ops.dispatch_emit.emission_receipt import _write_emission_receipt
 
         _write_emission_receipt(target, resume_plan_rel or plan_rel, {}, {"session_id": session_id})
@@ -159,6 +149,8 @@ def build(root, run_id: str) -> Optional[dict]:
     landed = _landed_state_sha(root, resume_plan_rel or plan_rel)
     effective_plan = hrr.resolve_fingerprint_plan(root, rd, sizing_rel)
     fingerprint = hrr.fingerprint_for_run(root, rd, sizing_rel, effective_plan, landed)
+    # invariant: fingerprint the ID captured before composition, even if the stage changed meanwhile.
+    fingerprint["session_id"] = session_id
     record = hrr.build_record(
         resume_plan_rel=effective_plan,
         composed_script_rel=script_rel,
@@ -173,24 +165,25 @@ def build(root, run_id: str) -> Optional[dict]:
     return record
 
 
-def _composed_by_running_engine(rd: Path) -> bool:
-    """True when `rd`'s resume record stamps the running engine's sha; no record, a stalled read or
-    another engine's stamp is False (the kept script is then stale)."""
+def _stored_script_is_current(root: Path, rd: Path) -> bool:
     record = hrr.read(rd, hrr.JSON_READ_DEADLINE_MS)
     if not isinstance(record, dict):
         return False
     stored = record.get("fingerprint")
     if not isinstance(stored, dict) or not stored.get("engine_sha"):
         return False
-    return stored["engine_sha"] == hrr.engine_sha()
+    return (
+        stored["engine_sha"] == hrr.engine_sha()
+        and stored.get("session_id") == hrr.recorded_session_id(root, rd.name)
+    )
 
 
 def recompose_script(root, run_id: str) -> tuple[Optional[str], str]:
     """The run script for a run that lost its scratch script, as ``(text, "")``; ``(None, reason)`` when
     it cannot be had (no halted marker, a gate refusal, an unreadable result). A readable
     ``COMPOSED_SCRIPT_FILE`` already under the run dir is returned as is only when the run's resume
-    record names the running engine's sha; a kept script composed by another engine, or with no
-    record, runs `build` inline, which persists the resume record, the receipt and that file
+    record names the running engine's sha and current session ID; a stale or missing
+    record runs `build` inline, which persists the resume record, the receipt and that file
     (overwriting them). A pack-read stall retries once; a persisting one returns a reason starting
     ``STALL_REASON_PREFIX``, which a caller must read as retryable, not as a refusal. Call it only on a
     path that already lost its script."""
@@ -198,7 +191,7 @@ def recompose_script(root, run_id: str) -> tuple[Optional[str], str]:
     try:
         rd = record_dir(root, run_id)
         kept = rd / COMPOSED_SCRIPT_FILE
-        if kept.is_file() and _composed_by_running_engine(rd):
+        if kept.is_file() and _stored_script_is_current(root, rd):
             return kept.read_text(encoding="utf-8"), ""
     except (OSError, UnicodeDecodeError):
         pass  # an unreadable kept script falls through to a fresh build

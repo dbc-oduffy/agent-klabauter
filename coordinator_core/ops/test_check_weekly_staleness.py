@@ -105,21 +105,21 @@ def test_resolve_state_root_sibling_repo_uses_git_root_state(monkeypatch: pytest
     assert cws._resolve_state_root() == str(tmp_path / "state")
 
 
-def test_resolve_state_root_meta_repo_routes_to_claude_klabauter(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_resolve_state_root_meta_repo_routes_to_agent_klabauter(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("CWS_TEST_STATE_ROOT", raising=False)
     monkeypatch.setattr(cws, "_git_root", lambda: str(tmp_path))
     monkeypatch.setattr(cws, "_claude_home", lambda: str(tmp_path))
-    monkeypatch.setattr(cws, "_claude_klabauter_root", lambda: "/claude-klabauter/root")
-    assert cws._resolve_state_root() == str(Path("/claude-klabauter/root") / "state")
+    monkeypatch.setattr(cws, "_agent_klabauter_root", lambda: "/agent-klabauter/root")
+    assert cws._resolve_state_root() == str(Path("/agent-klabauter/root") / "state")
 
 
-def test_resolve_state_root_meta_repo_unresolvable_claude_klabauter_returns_none(
+def test_resolve_state_root_meta_repo_unresolvable_agent_klabauter_returns_none(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.delenv("CWS_TEST_STATE_ROOT", raising=False)
     monkeypatch.setattr(cws, "_git_root", lambda: str(tmp_path))
     monkeypatch.setattr(cws, "_claude_home", lambda: str(tmp_path))
-    monkeypatch.setattr(cws, "_claude_klabauter_root", lambda: None)
+    monkeypatch.setattr(cws, "_agent_klabauter_root", lambda: None)
     assert cws._resolve_state_root() is None
 
 

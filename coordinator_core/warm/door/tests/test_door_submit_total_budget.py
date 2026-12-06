@@ -52,7 +52,8 @@ def test_the_total_clamp_binds_the_submit_op_alone(source):
     text = _text(source)
     left = _function(text, "static DWORD door_hook_total_left_ms(void) {" if source is DOOR_WINDOWS_C
                      else "static int door_hook_total_left_ms(void) {")
-    assert "DOOR_SUBMIT_ASK_OP" in left and "g_door_hook_mode" in left
+    assert "door_hook_op_is_submit(g_hook_op)" in left and "g_door_hook_mode" in left
+    assert "DOOR_SUBMIT_ASK_OP" not in left
     assert "DOOR_HOOK_SUBMIT_TOTAL_MS" in left
 
 

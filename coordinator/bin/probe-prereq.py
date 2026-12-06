@@ -73,7 +73,7 @@ def _ensure_repo_root() -> Path:
     try:
         return Path(require_colocated_engine_on_path(__file__))
     except RuntimeError as _exc:
-        print(f"{Path(__file__).name}: CLAUDE_KLABAUTER_ROOT resolution failed: {_exc}", file=sys.stderr)
+        print(f"{Path(__file__).name}: AGENT_KLABAUTER_ROOT resolution failed: {_exc}", file=sys.stderr)
         sys.exit(1)
 
 

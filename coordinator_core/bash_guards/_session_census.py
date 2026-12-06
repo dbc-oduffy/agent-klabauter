@@ -64,9 +64,17 @@ def _is_grok(stem: str) -> bool:
     return stem.startswith("grok-") and stem[5:6].isdigit()
 
 
+def _is_muse_vibe(stem: str) -> bool:
+    # trap: muse-coordinator and vibe-coordinator are the launchers above the image and are not sessions.
+    # A Vibe running as a python image has no `vibe` name in a name-only ProcRow and is not admitted.
+    # vibe 3.2.0's binary is `vibe-rs` (measured on machine-b 2026-12-02): the session host,
+    # unlike vibe-coordinator/vibe-app-server, which stay launchers and are never anchors.
+    return stem in ("muse", "vibe", "vibe-rs") or stem.startswith("muse-bin")
+
+
 def _is_session_host(name: str) -> bool:
     stem = _stem(name)
-    return _is_claude(name) or stem == "codex" or _is_grok(stem)
+    return _is_claude(name) or stem == "codex" or _is_grok(stem) or _is_muse_vibe(stem)
 
 
 def _payload_pid(payload: Mapping[str, Any]) -> Optional[int]:
@@ -84,7 +92,7 @@ def resolve_anchor(
     primitives: ProcessPrimitives,
     snapshot: Optional[Sequence[ProcRow]] = None,
 ) -> Optional[ProcRow]:
-    """Nearest Claude, Codex, or Grok ancestor of payload["pid"], or None (the guard then denies).
+    """Nearest Claude, Codex, Grok, Muse, or Vibe ancestor of payload["pid"], or None (the guard then denies).
 
     None on: no usable pid, unreadable snapshot, a missing hop, a hop whose parent is not older
     than its child (pid reuse), a cycle, or no session host ancestor.

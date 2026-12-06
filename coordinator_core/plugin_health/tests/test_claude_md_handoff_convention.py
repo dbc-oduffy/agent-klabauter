@@ -22,6 +22,14 @@ def test_retired_path_is_flagged(tmp_path: Path) -> None:
     assert mod.REMEDY in out[0]
 
 
+def test_agents_md_alone_is_flagged_and_both_files_are_scanned(tmp_path: Path) -> None:
+    root = _repo(tmp_path, "a", "Write notes into .claude/handoffs/today.md\n", rel="AGENTS.md")
+    out = mod.report({"a": root})
+    assert len(out) == 1 and out[0].startswith("a: AGENTS.md:1:")
+    (root / "CLAUDE.md").write_text("Write notes into .claude/handoffs/today.md\n", encoding="utf-8")
+    assert [line.split(":")[1].strip() for line in mod.report({"a": root})] == ["AGENTS.md", "CLAUDE.md"]
+
+
 def test_negated_mention_is_not_flagged(tmp_path: Path) -> None:
     root = _repo(tmp_path, "a", "The retired .claude/handoffs path is gone.\nNever write a handoff to disk by hand.\n")
     assert mod.report({"a": root}) == []

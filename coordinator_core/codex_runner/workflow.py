@@ -6,12 +6,14 @@ configured default. Caller identity is lineage, never a child's own session ID.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from contextlib import nullcontext
 import json
 import hashlib
 import stat
 import math
 import os
+import sqlite3
 import re
 import shutil
 import subprocess
@@ -27,12 +29,15 @@ from typing import Any, Callable
 
 import jsonschema
 
+from coordinator_core.agent_pipe.start_context import (depth_reduction, depth_reduction_env, profile_for,
+                                                       reduction, reduction_env)
 from coordinator_core.codex_runner.agy import AgyUnavailable, resolve_agy
 from coordinator_core.codex_runner.grok import GrokUnavailable, resolve_grok
 from coordinator_core.codex_runner.capture_provider import captured_usage, spawn_collector
+from coordinator_core.codex_runner.usage_index import IndexNeedsPreparation, open_usage_index
 from coordinator_core.codex_runner.codex_spawn_env import shape_codex_child, writeback_codex_auth
 from coordinator_core.codex_runner.resolve import (
-    codex_family_stage_argv, darwin_observed_exec, preflight_auth, resolve_codex,
+    codex_family_stage_argv, darwin_observed_exec, preflight_auth, resolve_codex, resolve_native_cli,
 )
 from coordinator_core.codex_runner.sandbox_preflight import (
     SandboxSetupRefused,
@@ -47,11 +52,16 @@ from coordinator_core import tenant_priority
 from coordinator_core.bash_guards import _heavy_command_class as capacity
 from coordinator_core.group_em import admission_post, slot_grant, slot_wait
 from coordinator_core.agent_pipe.agy import family_stage_argv
-from coordinator_core.agent_pipe.model_tiers import GROK_EFFORTS, model_for_tier
+from coordinator_core.agent_pipe.mistral import MistralAdapter
+from coordinator_core.agent_pipe.model_tiers import (
+    AGY_EFFORTS, CLAUDE_ALIASES, CLAUDE_EFFORTS, GROK_EFFORTS, MISTRAL_ROLE_EFFORTS, MUSE_EFFORTS,
+    ZAI_GLM_REASONING_LEVELS, ModelSlotBlocked, effort_for_role, resolve,
+)
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV
-from coordinator_core.ops.workflow_fire.headless_agents import fill_omitted_nullable, unwrap_rpc_envelope
+from coordinator_core.ops.workflow_fire.headless_agents import (AgentPolicyDenied, fill_omitted_nullable,
+                                                               policy_denial, unwrap_rpc_envelope, _first_json_value, clamp_max_length)
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
-from coordinator_core._settings_home import settings_home
+from coordinator_core._settings_home import settings_home, settings_home_basename
 from coordinator_core.locked_write import LockTimeout, held_lock
 
 DEFAULT_AGENT_PEAK_GIB = 1.0
@@ -70,6 +80,12 @@ class StructuredReplyInvalid(AgentFailed):
     """A schema-bound reply stayed unparseable after local repair and one re-ask; the raw reply is on disk."""
 
     cause = "structured_reply_invalid"
+
+
+class StructuredReplyAmbiguous(StructuredReplyInvalid):
+    """A reply holds a complete JSON object and a second one in its trailing text; neither is chosen."""
+
+    cause = "structured_reply_ambiguous"
 
 
 class StageStalled(AgentFailed):
@@ -362,7 +378,8 @@ def _native_child_facts(proc, repo_root, parent_session_id, fire_id, request_id,
     expected = Path(expected_argv[0]).resolve(strict=True)
     if not executable.samefile(expected):
         raise AgentFailed('native identity executable differs from trusted launcher executable')
-    executable_sha256 = hashlib.sha256(executable.read_bytes()).hexdigest()
+    with executable.open("rb") as image:
+        executable_sha256 = hashlib.file_digest(image, "sha256").hexdigest()
     if (child.name().lower().removesuffix('.exe') != 'codex'
             or not observed_cli_launch(argv).get('exec_worker')
             or child.ppid() != os.getpid() or proc.poll() is not None
@@ -706,21 +723,103 @@ def _persona(agent_type: str | None) -> str:
     raise AgentFailed(f"agent definition missing: {agent_type}")
 
 
-def _codex_model(options: dict) -> str | None:
-    explicit = options.get("codexModel")
+_TIER_OF_ALIAS = {alias: number for number, alias in CLAUDE_ALIASES.items()}
+_TIER_RESOLVED_BACKENDS = ("codex", "grok", "claude", "agy", "muse", "mistral")
+_EXPLICIT_MODEL_KEY = {"codex": "codexModel", "grok": "grokModel", "agy": "agyModel"}
+
+
+def _requested_tier(options: dict) -> int | None:
+    """options.tier (an int), else the tier of the claude-column alias in options.model; None when neither is set."""
+    tier = options.get("tier")
+    if tier is not None:
+        if isinstance(tier, bool) or not isinstance(tier, int):
+            raise AgentFailed(f"tier must be an integer tier number, got {tier!r}")
+        return tier
+    alias = options.get("model")
+    if alias is None:
+        return None
+    if not isinstance(alias, str) or alias.strip() not in _TIER_OF_ALIAS:
+        raise AgentFailed(f"model must be an explicit known Workflow tier, got {alias!r}")
+    return _TIER_OF_ALIAS[alias.strip()]
+
+
+def _resolve_launch(family: str, options: dict) -> tuple[int | None, str]:
+    """(resolved_tier, model) for a codex, grok or claude launch.
+
+    An explicit codexModel or grokModel is the named bypass: resolved_tier is None and the model is
+    the id asked for. Otherwise the tier comes from _requested_tier and the model from the numbered
+    table via resolve(); an absent tier is the table's fallback tier, a null cell resolves down.
+    """
+    key = _EXPLICIT_MODEL_KEY.get(family)
+    explicit = options.get(key) if key else None
     if explicit is not None:
         if not isinstance(explicit, str) or not explicit.strip():
-            raise AgentFailed("codexModel must be a non-empty native model ID")
-        return explicit
-    tier = options.get("model")
-    if tier is None:
+            raise AgentFailed(f"{key} must be a non-empty native model ID")
+        return None, explicit
+    try:
+        return resolve(family, _requested_tier(options))
+    except ModelSlotBlocked as exc:
+        raise AgentFailed(str(exc)) from exc
+
+
+def _resolved_stamp(backend: str, options: dict) -> tuple[int | None, str | None]:
+    """The (resolved_tier, resolved_model) a receipt records; (None, None) for a backend the table does not route here."""
+    if backend not in _TIER_RESOLVED_BACKENDS:
+        return None, None
+    try:
+        return _resolve_launch(backend, options)
+    except AgentFailed:
+        return None, None
+
+
+_AGY_EFFORT_LEVELS = frozenset({"minimal", "low", "medium", "high", "xhigh", "max"})
+_AGY_EFFORT_SUFFIX = re.compile(r"-(" + "|".join(sorted(_AGY_EFFORT_LEVELS)) + r")$")
+_AGY_PAREN_EFFORT = re.compile(r"\(([^)]+)\)\s*$")
+
+
+def _normalize_agy_model(model: str) -> str:
+    base = re.sub(r"\s*\([^)]*\)\s*$", "", model).strip().lower().replace(" ", "-")
+    return _AGY_EFFORT_SUFFIX.sub("", base)
+
+
+def _agy_model_effort(model: str | None) -> str | None:
+    if not isinstance(model, str) or not model.strip():
         return None
-    if not isinstance(tier, str) or not tier.strip():
-        raise AgentFailed("model must be an explicit known Workflow tier")
-    model = model_for_tier("codex", tier)
-    if not model:
-        raise AgentFailed(f"no verified Codex model mapping for Workflow tier {tier!r}")
-    return model
+    paren = _AGY_PAREN_EFFORT.search(model)
+    if paren:
+        cand = paren.group(1).strip().lower()
+        if cand in _AGY_EFFORT_LEVELS:
+            return cand
+    suffix = _AGY_EFFORT_SUFFIX.search(model.strip().lower())
+    return suffix.group(1) if suffix else None
+
+
+def _model_matches(backend: str, resolved: str, observed: str) -> bool:
+    """Observed model equals the resolved id; a claude alias also matches the full id that contains it."""
+    if observed == resolved:
+        return True
+    if backend == "grok":
+        # external-constraint: the grok CLI reports the build variant it serves (grok-4.5 -> grok-4.5-build).
+        return observed.lower().replace("-build", "", 1) == resolved.lower().replace("-build", "", 1)
+    if backend == "agy":
+        # external-constraint: agy's --log-file and transcript report display/effort forms ('Gemini 4 Neon (Medium)', 'gemini-4-neon-medium').
+        return _normalize_agy_model(observed) == _normalize_agy_model(resolved)
+    return backend == "claude" and resolved.lower() in observed.lower()
+
+
+def _halt_on_model_mismatch(receipt: dict) -> None:
+    """Raise AgentFailed when the spawn observably ran a model other than the table-resolved one; an unobserved model, or an explicit codexModel/grokModel bypass (resolved_tier None), never halts."""
+    resolved, observed = receipt.get("resolved_model"), receipt.get("observed_model")
+    if receipt.get("resolved_tier") is None or not resolved or not observed or _model_matches(receipt.get("backend"), resolved, observed):
+        return
+    raise AgentFailed(
+        f"{receipt.get('backend')} agent ran model {observed!r} but the tier table resolved "
+        f"{resolved!r} (tier {receipt.get('resolved_tier')})"
+    )
+
+
+def _codex_model(options: dict) -> str:
+    return _resolve_launch("codex", options)[1]
 
 
 def _codex_effort(options: dict, model: str | None, env: dict) -> str | None:
@@ -749,22 +848,9 @@ def _codex_effort(options: dict, model: str | None, env: dict) -> str | None:
     return effort
 
 
-def _grok_model(options: dict) -> str | None:
-    """Native Grok id for a Workflow tier, or an explicit grokModel. Omitted tier keeps the CLI default."""
-    explicit = options.get("grokModel")
-    if explicit is not None:
-        if not isinstance(explicit, str) or not explicit.strip():
-            raise AgentFailed("grokModel must be a non-empty native model ID")
-        return explicit
-    tier = options.get("model")
-    if tier is None:
-        return None
-    if not isinstance(tier, str) or not tier.strip():
-        raise AgentFailed("model must be an explicit known Workflow tier")
-    model = model_for_tier("grok", tier)
-    if not model:
-        raise AgentFailed(f"no verified Grok model mapping for Workflow tier {tier!r}")
-    return model
+def _grok_model(options: dict) -> str:
+    """Native Grok id from the numbered tier table, or an explicit grokModel."""
+    return _resolve_launch("grok", options)[1]
 
 
 def _grok_effort(options: dict) -> str | None:
@@ -799,7 +885,7 @@ def _grok_envelope(raw: str) -> dict:
         envelope = json.loads(raw)
     except ValueError:
         envelope = None
-    if isinstance(envelope, dict) and "type" not in envelope:
+    if isinstance(envelope, dict) and envelope.get("type") in (None, "result"):
         return envelope
     chunks = []
     for line in raw.splitlines():
@@ -814,7 +900,7 @@ def _grok_envelope(raw: str) -> dict:
             chunks.append(event["data"])
         elif kind == "end":
             return {**event, "text": "".join(chunks) if chunks else None}
-    raise ValueError("grok emitted no terminal end event")
+    raise ValueError(_NO_END_EVENT)
 
 
 def _grok_envelope_model(raw: str) -> str | None:
@@ -845,6 +931,63 @@ def _agy_log_model(log: Path) -> str | None:
     return found[-1].strip() or None if found else None
 
 
+def _agy_transcript_path(conv_id: str) -> Path:
+    app_data = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
+    base = (Path(app_data) if app_data
+            else Path(os.environ.get("HOME") or os.environ.get("USERPROFILE") or Path.home()) / ".gemini" / "antigravity-cli")
+    return base / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+
+
+def _agy_transcript_usage(
+    conv_id: str, fallback_model: str, fallback_effort: str, service_tier: str | None,
+) -> tuple[list[dict], list[dict], str | None, str | None]:
+    usages: list[dict] = []
+    observations: list[dict] = []
+    last_model: str | None = None
+    last_effort: str | None = None
+    try:
+        raw = _agy_transcript_path(conv_id).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return usages, observations, None, None
+    for line in raw.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("type") != "PLANNER_RESPONSE":
+            continue
+        inp = row.get("input_tokens")
+        out = row.get("output_tokens")
+        cache_read = row.get("cache_read_tokens", 0)
+        cache_write = row.get("cache_creation_tokens", 0)
+        if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in (inp, out, cache_read, cache_write)):
+            continue
+        u = {
+            "input_tokens": inp,
+            "output_tokens": out,
+            "cache_read_input_tokens": cache_read,
+            "cache_creation_input_tokens": cache_write,
+        }
+        raw_model = row.get("model")
+        row_model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else None
+        row_effort = _agy_model_effort(row_model) or (None if fallback_effort == "unknown" else fallback_effort)
+        if row_model:
+            last_model = row_model
+        if row_effort:
+            last_effort = row_effort
+        step_idx = row.get("step_index")
+        usages.append(u)
+        observations.append({
+            "usage": u,
+            "model": row_model or fallback_model,
+            "effort": row_effort or fallback_effort,
+            "service_tier": service_tier,
+            "native_turn_id": f"step:{step_idx}" if isinstance(step_idx, int) and not isinstance(step_idx, bool) else None,
+            "native_total_usage": None,
+        })
+    return usages, observations, last_model, last_effort
+
+
 def _event_provenance(path: Path, backend: str) -> dict:
     """Observe actual CLI output only; requested models and parent IDs are not evidence."""
     result: dict = {
@@ -852,8 +995,11 @@ def _event_provenance(path: Path, backend: str) -> dict:
         "native_total_usage": "unknown", "model": "unknown", "effort": "unknown",
         "usage": "unknown", "observed_turn_usage_total": "unknown", "service_tier": None,
     }
-    usages = []
     try:
+        if backend == "codex":
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                lines = (line for chunk in stream for line in chunk.splitlines())
+                return _observe_provenance(lines, backend, result.copy())
         raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return result
@@ -862,6 +1008,15 @@ def _event_provenance(path: Path, backend: str) -> dict:
         result["model"] = _grok_envelope_model(raw) or "unknown"
     elif backend == "agy":
         result["model"] = _agy_log_model(path.with_name(_AGY_LOG_NAME)) or "unknown"
+        if result["model"] != "unknown":
+            result["effort"] = _agy_model_effort(result["model"]) or "unknown"
+    elif backend == "muse":
+        result["model"] = _muse_event_model(lines) or "unknown"
+    return _observe_provenance(lines, backend, result)
+
+
+def _observe_provenance(lines: Iterable[str], backend: str, result: dict) -> dict:
+    usages = []
     for line in lines:
         try:
             event = json.loads(line)
@@ -871,6 +1026,8 @@ def _event_provenance(path: Path, backend: str) -> dict:
             continue
         if backend in _FAMILY_BACKENDS and result["model"] == "unknown":
             result["model"] = _family_event_model(event) or "unknown"
+            if backend == "agy" and result["model"] != "unknown" and result["effort"] == "unknown":
+                result["effort"] = _agy_model_effort(result["model"]) or "unknown"
         kind = event.get("type")
         if kind == "thread.started":
             identity = event.get("thread_id")
@@ -878,6 +1035,14 @@ def _event_provenance(path: Path, backend: str) -> dict:
             identity = event.get("session_id")
         elif backend == "grok":
             identity = event.get("sessionId") or event.get("session_id")
+        elif backend == "agy":
+            identity = event.get("conversation_id")
+            if not isinstance(identity, str):
+                for sub in ("result", "init", "session", "step_update"):
+                    holder = event.get(sub)
+                    if isinstance(holder, dict) and isinstance(holder.get("conversation_id"), str):
+                        identity = holder["conversation_id"]
+                        break
         else:
             identity = None
         if isinstance(identity, str):
@@ -900,6 +1065,17 @@ def _event_provenance(path: Path, backend: str) -> dict:
                 "usage": event["usage"], "model": event.get("model", result["model"]),
                 "effort": result["effort"], "service_tier": event.get("service_tier", result["service_tier"]),
                 "native_turn_id": event.get("turn_id"), "native_total_usage": event.get("total_token_usage")})
+    if backend == "agy" and result["native_thread_id"] != "unknown" and not usages:
+        t_usages, t_obs, t_model, t_effort = _agy_transcript_usage(
+            result["native_thread_id"], result["model"], result["effort"], result["service_tier"],
+        )
+        if t_usages:
+            usages.extend(t_usages)
+            result.setdefault("usage_observations", []).extend(t_obs)
+        if result["model"] == "unknown" and t_model:
+            result["model"] = t_model
+        if result["effort"] == "unknown" and t_effort:
+            result["effort"] = t_effort
     if usages:
         # Preserve the event shapes (including cache counters) and sum numeric
         # token counters across completed turns without inventing missing fields.
@@ -953,7 +1129,7 @@ def _join_startup_model(receipt: dict) -> None:
         return
 
 
-def _append_canonical_usage(receipt: dict) -> dict:
+def _append_canonical_usage(receipt: dict, *, prepare=False) -> dict:
     """Publish complete observed counters once per broker request under a kernel lock.
 
     This telemetry cannot change the worker's result. Missing native counters
@@ -969,7 +1145,7 @@ def _append_canonical_usage(receipt: dict) -> dict:
         return {'status': 'incomplete', 'reason': 'stable broker fire/request identity unavailable'}
     backend = receipt.get('backend')
     events = receipt.get('usage_events')
-    if backend not in ('codex', 'claude', 'grok') or not isinstance(events, list) or not events:
+    if backend not in ('codex', 'claude', 'grok', 'agy') or not isinstance(events, list) or not events:
         return {'status': 'incomplete', 'reason': 'native usage events unavailable'}
     cached_key, written_key = ('cached_input_tokens', 'cache_write_input_tokens') if backend == 'codex' else (
         'cache_read_input_tokens', 'cache_creation_input_tokens')
@@ -1017,50 +1193,46 @@ def _append_canonical_usage(receipt: dict) -> dict:
     try:
         path = (settings_home() / 'state' / 'codex-usage' / f'{parent}.jsonl').resolve()
         path.parent.mkdir(parents=True, exist_ok=True)
+        if prepare:
+            with held_lock(path, timeout=0.05), open_usage_index(path, rebuild=True):
+                pass
         with held_lock(path, timeout=0.05):
-            with path.open('a+', encoding='utf-8', newline='\n') as stream:
-                stream.seek(0)
-                prior = stream.read(4 * 1024 * 1024 + 1)
-                if len(prior) > 4 * 1024 * 1024:
-                    raise ValueError('usage ledger exceeds bounded duplicate-check budget')
-                seen = {}
-                for line in prior.splitlines(keepends=True):
-                    if not line.endswith('\n'):
-                        raise ValueError('usage ledger has an incomplete final line')
-                    previous = json.loads(line)
-                    previous_payload = previous.get('payload', {}) if isinstance(previous, dict) else {}
-                    if isinstance(previous, dict) and previous.get('type') == 'coordinator_usage':
-                        seen[(previous_payload.get('session_id'), previous_payload.get('request_id'))] = previous_payload
-                child_history = [p for (sid, _), p in seen.items() if sid == child]
+            with open_usage_index(path) as index:
+                latest_child = index.latest(child)
+                missing = []
                 for event in records:
                     payload = event['payload']
-                    prior_payload = seen.get((child, payload['request_id']))
+                    prior_payload = index.request(child, payload['request_id'])
                     if prior_payload and payload.get('model_evidence', {}).get('source') == 'provider_terminal_response':
                         if prior_payload.get('model') != payload['model']:
                             raise ValueError('existing provider response has a different served model')
                     original = payload.get('exec_thread_total', payload['usage'])
-                    if prior_payload and payload.get('model_evidence', {}).get('source') == 'provider_terminal_response':
-                        if prior_payload.get('model') != payload['model']:
-                            raise ValueError('existing provider response has a different served model')
                     if prior_payload and prior_payload.get('exec_thread_total', prior_payload.get('usage')) != original:
                         raise ValueError('existing request has different counters; legacy aggregate or conflicting replay')
-                    if not prior_payload and child_history and 'exec_thread_total' in payload:
-                        previous_total = child_history[-1].get('exec_thread_total')
+                    if not prior_payload and latest_child is not None and 'exec_thread_total' in payload:
+                        previous_total = latest_child.get('exec_thread_total')
                         if not previous_total or original.keys() != previous_total.keys() or any(original[k] < previous_total[k] for k in original):
                             return {'status': 'incomplete', 'reason': 'Codex thread has no comparable previous total'}
                         delta = {k: value - previous_total[k] for k, value in original.items()}
                         if delta.get('ttl_12h_tokens', 0) > delta['cache_creation_input_tokens']:
                             return {'status': 'incomplete', 'reason': '12h writes exceed incremental writes'}
                         payload['usage'] = delta
-                missing = [event for event in records if (child, event['payload']['request_id']) not in seen]
-                for event in missing:
-                    stream.write(json.dumps(event, ensure_ascii=False) + '\n')
-                stream.flush()
-                os.fsync(stream.fileno())
+                    if prior_payload is None:
+                        missing.append(event)
+                index.append(missing)
         return {'status': 'appended' if missing else 'duplicate', 'path': str(path), 'request_id': stable_request,
                 'request_ids': [event['payload']['request_id'] for event in records]}
+    except IndexNeedsPreparation as exc:
+        return {'status': 'failed', 'reason': str(exc), 'needs_index_preparation': True}
     except Exception as exc:
         return {'status': 'failed', 'reason': f'{type(exc).__name__}: {exc}'}
+
+
+def _publish_canonical_usage(receipt):
+    result = _append_canonical_usage(receipt)
+    if result.get('needs_index_preparation'):
+        return _append_canonical_usage(receipt, prepare=True)
+    return result
 
 
 def _journal_captured_usage(path, receipt, artifact_dir):
@@ -1080,7 +1252,7 @@ def _journal_captured_usage(path, receipt, artifact_dir):
             continue
         observations.append({"provider_response_id": uid, "model": response.get("model")})
         events.append(counters)
-    result = _append_canonical_usage(dict(receipt, usage_events=events, usage_observations=observations,
+    result = _publish_canonical_usage(dict(receipt, usage_events=events, usage_observations=observations,
                                          model_evidence={"source": "provider_terminal_response"}))
     if missing:
         result.update(status="incomplete", missing_response_ids=missing)
@@ -1098,18 +1270,29 @@ def _record_execution(parent, fire, request, phase, *, receipt=None) -> None:
             usage = receipt.get('canonical_usage', {})
             payload.update(session_id=receipt.get('native_thread_id'), usage_status=usage.get('status'),
                            usage_request_ids=usage.get('request_ids', []))
-        path = settings_home() / 'state' / 'codex-usage' / f'{parent}.jsonl'
+        path = (settings_home() / 'state' / 'codex-usage' / f'{parent}.jsonl').resolve()
         path.parent.mkdir(parents=True, exist_ok=True)
         with held_lock(path, timeout=0.05):
-            with path.open('a', encoding='utf-8', newline='\n') as stream:
-                stream.write(json.dumps({'type': 'coordinator_execution', 'payload': payload}) + '\n')
-                stream.flush()
-                os.fsync(stream.fileno())
+            event = {'type': 'coordinator_execution', 'payload': payload}
+            with ExitStack() as stack:
+                try:
+                    index = stack.enter_context(open_usage_index(path, rebuild=phase == 'started'))
+                except (OSError, ValueError, sqlite3.Error):
+                    with path.open('a+b') as stream:
+                        if stream.tell():
+                            stream.seek(-1, os.SEEK_END)
+                            if stream.read(1) != b'\n':
+                                return
+                        stream.write((json.dumps(event) + '\n').encode('utf-8'))
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                else:
+                    index.append([event])
     except Exception:
         return
 
 
-_FAMILY_BACKENDS = ("grok", "agy")
+_FAMILY_BACKENDS = ("grok", "agy", "muse", "mistral")
 _AGY_LOG_NAME = "agy.log"
 _AGY_OK = frozenset({"success", "ok", "completed", "done"})
 _FENCE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
@@ -1203,6 +1386,38 @@ def _trailing_json(text: str):
         raise whole_error
 
 
+def _codex_reply_value(text: str) -> tuple[object, str]:
+    """Parse a codex structured reply as (value, trailing_text).
+
+    The first complete JSON value wins; text after it is returned for a warning. Trailing text that
+    itself holds a complete JSON object makes the choice ambiguous and raises
+    StructuredReplyAmbiguous naming both. Any other parse failure raises JSONDecodeError unchanged.
+    """
+    try:
+        return json.loads(text, strict=False), ""
+    except json.JSONDecodeError as exc:
+        if exc.msg != "Extra data":
+            return _first_json_value(text, strict=False, trailing_prose_only=True), ""
+        decoder = json.JSONDecoder(strict=False)
+        lead = len(text) - len(text.lstrip())
+        value, end = decoder.raw_decode(text, lead)
+        trailing = text[end:]
+        start = trailing.find("{")
+        while start != -1:
+            try:
+                second, _end = decoder.raw_decode(trailing, start)
+            except ValueError:
+                second = None
+            if isinstance(second, dict):
+                raise StructuredReplyAmbiguous(
+                    f"{StructuredReplyAmbiguous.cause}: reply holds two JSON objects; "
+                    f"first={json.dumps(value, ensure_ascii=False)[:200]} "
+                    f"second={json.dumps(second, ensure_ascii=False)[:200]}"
+                ) from exc
+            start = trailing.find("{", start + 1)
+        return value, trailing.strip()
+
+
 _OP_RELAY_AGENT_TYPE = "coordinator:op-relay"
 _SIZING_SCOUT_AGENT_TYPE = "coordinator:sizing-scout"
 _COMMIT_AGENT_TYPE = "coordinator:git-commit-agent"
@@ -1231,42 +1446,76 @@ _WINDOWS_CALL_FORM = {
 }
 
 
-_SETTINGS_HOME_INVOKE = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.coordinator-claude-settings}/bin/coordinator-invoke"'
+def _settings_home_invoke() -> str:
+    return f'"${{COORDINATOR_SETTINGS_HOME:-$HOME/{settings_home_basename()}}}/bin/coordinator-invoke"'
+
+
 _OP_ID = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*")
 
 
-def _operation_allow(options: dict) -> list[str]:
+_STAGED_PROMPT_PTR = re.compile(
+    r"(?<![/\w])((?:/[\w.@+-]+)+/(?:state|scratch)/warp/[A-Za-z0-9][A-Za-z0-9._-]*/prompts/[A-Za-z0-9._-]+\.md)")
+
+
+def _operation_allow(options: dict, prompt: str | None = None) -> list[str]:
     """`--allowedTools` argv for a Claude child whose agent options declare one engine `op_id`; none when undeclared.
 
     Two rules admit `coordinator-invoke <op_id>` and nothing else: the bare command word and the quoted
     settings-home path ask_compose's `_INVOKE` emits (a prefix rule on the bare word never matches it).
-    A malformed `op_id` fails the agent.
+    A malformed `op_id` fails the agent. A staged prompt (`ask_staged_prompts`) is a pointer the agent
+    must Read, so every record-dir prompt file the prompt itself names is admitted exactly - the
+    halt-commit leg burned with "read_file on .../prompts/halt-commit.md was denied by approval
+    policy" (fire 744ddb55, run ask-20261202T231245-13ce60), leaving the land_run command unread.
     """
     op_id = options.get("op_id")
     if op_id is None:
         return []
     if not isinstance(op_id, str) or not _OP_ID.fullmatch(op_id):
         raise AgentFailed(f"invalid op_id: {op_id!r}")
-    return [flag for word in ("coordinator-invoke", _SETTINGS_HOME_INVOKE)
-            for flag in ("--allowedTools", f"Bash({word} {op_id}:*)")]
+    allow = [flag for word in ("coordinator-invoke", _SETTINGS_HOME_INVOKE)
+             for flag in ("--allowedTools", f"Bash({word} {op_id}:*)")]
+    for pointer in sorted(set(_STAGED_PROMPT_PTR.findall(prompt or ""))):
+        allow += ["--allowedTools", f"Read({pointer})"]
+    return allow
 
 
-def _agy_model(options: dict) -> str | None:
-    """Native Agy id for a Workflow tier, or an explicit agyModel. Omitted tier keeps the CLI default."""
-    explicit = options.get("agyModel")
-    if explicit is not None:
-        if not isinstance(explicit, str) or not explicit.strip():
-            raise AgentFailed("agyModel must be a non-empty native model ID")
-        return explicit
-    tier = options.get("model")
-    if tier is None:
-        return None
-    if not isinstance(tier, str) or not tier.strip():
-        raise AgentFailed("model must be an explicit known Workflow tier")
-    model = model_for_tier("agy", tier)
-    if not model:
-        raise AgentFailed(f"no verified Agy model mapping for Workflow tier {tier!r}")
-    return model
+READ_ONLY_ALLOWED_TOOLS = ("Read", "Grep", "Glob")
+READ_ONLY_DISALLOWED_TOOLS = ("Write", "Edit", "NotebookEdit", "Bash")
+
+
+def _read_only_declared(options: dict) -> bool:
+    """True when the child declares `read_only`; AgentFailed for a non-boolean or one combined with an `op_id`.
+
+    The claude and codex backends honour it; a grok, agy, muse or mistral child declaring it is refused
+    in run_agent. A `read_only` child that also declares an `op_id` is refused: that op needs the Bash
+    tool this denies.
+    """
+    flag = options.get("read_only")
+    if flag is None or flag is False:
+        return False
+    if flag is not True:
+        raise AgentFailed(f"read_only must be a boolean: {flag!r}")
+    if options.get("op_id") is not None:
+        raise AgentFailed("read_only and op_id are mutually exclusive")
+    return True
+
+
+def _read_only_tools(options: dict) -> list[str]:
+    """`--allowedTools`/`--disallowedTools` argv for a Claude child declared `read_only`; none when undeclared.
+
+    The allowed set is the read tools alone; the four write-capable file and shell tools are denied by
+    name. Any other tool (an MCP tool, a subagent tool) stays under the headless default and the
+    caller's own allow rules; this option does not deny it.
+    """
+    if not _read_only_declared(options):
+        return []
+    return ([a for tool in READ_ONLY_ALLOWED_TOOLS for a in ("--allowedTools", tool)]
+            + [a for tool in READ_ONLY_DISALLOWED_TOOLS for a in ("--disallowedTools", tool)])
+
+
+def _agy_model(options: dict) -> str:
+    """Native Agy id from the numbered tier table, or an explicit agyModel."""
+    return _resolve_launch("agy", options)[1]
 
 
 def _agy_effort(options: dict) -> str | None:
@@ -1274,14 +1523,75 @@ def _agy_effort(options: dict) -> str | None:
     effort = options.get("effort")
     if effort is None:
         return None
-    if not isinstance(effort, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", effort):
-        raise AgentFailed("effort must be a non-empty native reasoning effort name")
+    if not isinstance(effort, str) or effort not in AGY_EFFORTS:
+        raise AgentFailed(f"effort must be an Agy reasoning effort: {', '.join(sorted(AGY_EFFORTS))}")
     return effort
 
 
+def _claude_effort(options: dict) -> str | None:
+    """A named `claude --effort` level. Omitted effort is not invented."""
+    effort = options.get("effort")
+    if effort is None:
+        return None
+    if not isinstance(effort, str) or effort not in CLAUDE_EFFORTS:
+        raise AgentFailed(f"effort must be a Claude reasoning effort: {', '.join(sorted(CLAUDE_EFFORTS))}")
+    return effort
+
+
+def _muse_event_model(lines: list[str]) -> str | None:
+    """Model id muse's run.model.configured event reports."""
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        payload = event.get("payload") if isinstance(event, dict) else None
+        if isinstance(event, dict) and event.get("payload_type") == "run.model.configured" and isinstance(payload, dict):
+            model = payload.get("model_id")
+            if isinstance(model, str) and model.strip():
+                return model.strip()
+    return None
+
+
+def _mapped_model(family: str, options: dict) -> str:
+    """Native model for muse or mistral from the numbered tier table; an omitted tier runs the fallback tier."""
+    return _resolve_launch(family, options)[1]
+
+
+def _muse_effort(options: dict) -> str | None:
+    """A named muse --reasoning-effort level; omitted effort is not invented."""
+    effort = options.get("effort")
+    if effort is None:
+        return None
+    if not isinstance(effort, str) or effort not in MUSE_EFFORTS:
+        raise AgentFailed(f"effort must be a muse reasoning effort: {', '.join(sorted(MUSE_EFFORTS))}")
+    return effort
+
+
+def _mistral_effort(options: dict, model: str) -> str:
+    """Keep supported Vibe thinking overrides and use the stage role's level otherwise."""
+    effort = options.get("effort")
+    if effort is not None:
+        if not isinstance(effort, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", effort):
+            raise AgentFailed("effort must be a non-empty native thinking level name")
+        if not model.startswith("zai-glm-") or effort in ZAI_GLM_REASONING_LEVELS:
+            return effort
+
+    agent_type = options.get("agentType") or ""
+    role = agent_type.rpartition(":")[2]
+    if agent_type == _SIZING_SCOUT_AGENT_TYPE:
+        role = "scout"
+    elif role not in MISTRAL_ROLE_EFFORTS:
+        role = "reviewer" if profile_for(agent_type) == "read" else "executor"
+    return effort_for_role("mistral", role)
+
+
 def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None,
-                 model: str | None = None, effort: str | None = None) -> list[str]:
-    """Write-capable argv for a grok/agy stage (prompt via file for grok, stdin for agy).
+                 model: str | None = None, effort: str | None = None, tier: int | None = None) -> list[str]:
+    """Write-capable argv for a grok/agy/muse/mistral stage (prompt via file for grok, muse and vibe; stdin for agy).
+
+    muse and vibe run in the child's cwd (the repo root); vibe carries --auto-approve, muse keeps its own approval and sandbox; a backend
+    outside _FAMILY_BACKENDS raises AgentFailed.
 
     Never carries grok.FORBIDDEN_FLAGS; the agy arm delegates to family_stage_argv (single builder)
     and runs unrestricted (--dangerously-skip-permissions, no sandbox, shell and file permission
@@ -1289,22 +1599,25 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
     matching Codex's separation of model and effort. A grok stage with a Workflow tier gets that
     tier's native model and, when set, its reasoning effort. Omitted model and effort stay with the
     CLI. Stages stay single-agent. A grok op-relay or commit-stage child gets only a
-    coordinator-invoke allow rule.
+    coordinator-invoke allow rule. Every arm appends start_context.reduction(family, profile_for(agent_type));
+    a mistral arm with a resolved Workflow tier also appends that tier's start-context depth
+    (start_context.depth_reduction), selected once here so the run's start context is constant.
     """
     try:
         if backend == "grok":
             # acceptEdits still prompts for a shell command, and a headless run cannot
             # ask. A general stage therefore uses bypassPermissions. An invoke-only
             # child keeps one coordinator-invoke rule: the absolute launcher on POSIX,
-            # because the prompt rewrite expands ${COORDINATOR_SETTINGS_HOME:-...}/bin/<cli>
-            # and a bare-name rule does not match that path.
+            # because the prompt rewrite expands the settings-home default into the
+            # bin directory's cli path, and a bare-name rule does not match that path. The commit
+            # prompt emits the bare name, so the bare-name rule rides alongside.
             if agent_type in _INVOKE_ONLY_AGENT_TYPES:
                 permission_mode = "acceptEdits"
                 if os.name == "nt":
                     allows = (_RELAY_ALLOW,)
                 else:
                     launcher = (settings_home() / "bin" / "coordinator-invoke").as_posix()
-                    allows = (f"Bash({launcher}:*)",)
+                    allows = (f"Bash({launcher}:*)", _RELAY_ALLOW)
             else:
                 permission_mode = "bypassPermissions"
                 # A sizing scout only reads the tree and runs the sizing tools; a code stage is
@@ -1317,20 +1630,48 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
             argv = [*resolve_grok(), "--prompt-file", str(artifact_dir / "prompt.txt"),
                     "--output-format", output_format, "--permission-mode", permission_mode,
                     *[flag for rule in allows for flag in ("--allow", rule)],
-                    "--no-subagents", "--no-auto-update"]
+                    "--no-subagents", "--no-auto-update", *reduction("grok", profile_for(agent_type))]
             if model:
                 argv += ["--model", model]
             if effort:
                 argv += ["--reasoning-effort", effort]
             return argv
-        return family_stage_argv(
+        if backend == "muse":
+            argv = [*_resolve_family_cli("muse"), "exec", "--json", "--contributor-mode", "off",
+                    "--prompt-file", str(artifact_dir / "prompt.txt"), *reduction("muse", profile_for(agent_type))]
+            if model:
+                argv += ["--model", model]
+            if effort:
+                argv += ["--reasoning-effort", effort]
+            return argv
+        if backend == "mistral":
+            argv = [*_resolve_family_cli("mistral"), "--prompt-file", str(artifact_dir / "prompt.txt"),
+                    "--output", "streaming", "--auto-approve", "--trust",
+                    *reduction("mistral", profile_for(agent_type)),
+                    *depth_reduction("mistral", profile_for(agent_type), tier)]
+            if model:
+                argv += ["--model", model]
+            if effort:
+                argv += ["--thinking", effort]
+            return argv
+        if backend != "agy":
+            raise AgentFailed(f"unknown family backend: {backend}")
+        return [*family_stage_argv(
             resolve_agy(),
             log_file=str(artifact_dir / _AGY_LOG_NAME),
             model=model,
             effort=effort,
-        )
+        ), *reduction("agy", profile_for(agent_type))]
     except (GrokUnavailable, AgyUnavailable) as exc:
         raise AgentFailed(f"{backend} executable unavailable: {exc}") from exc
+
+
+def _resolve_family_cli(family: str) -> list[str]:
+    """[executable] for muse or mistral (vibe), honouring COORDINATOR_<FAMILY>_CLI; AgentFailed when absent."""
+    found = resolve_native_cli(family)
+    if not found:
+        raise AgentFailed(f"{family} executable unavailable: not found on PATH or in its home bin dir")
+    return [found]
 
 
 def _grok_child_path(env: dict[str, str]) -> str:
@@ -1362,15 +1703,80 @@ def _stderr_note(stderr: Path | None) -> str:
     return f": {note[-1000:]}" if note else ""
 
 
-def _family_text(backend: str, stdout: Path, stderr: Path | None = None) -> str:
-    """Final response text from a Grok or Agy receipt."""
+_NO_END_EVENT = "grok emitted no terminal end event"
+_DECLARED_ARTIFACT = re.compile(r"^(?:output_path|found_path):[ \t]*(\S.*?)[ \t]*$", re.MULTILINE)
+
+
+def _declared_artifacts(prompt: str, repo_root: Path) -> list[Path]:
+    """Files a stage prompt declares as its outputs (`output_path:` / `found_path:` lines), resolved against repo_root."""
+    return [repo_root / match for match in _DECLARED_ARTIFACT.findall(prompt)]
+
+
+def _artifacts_written(declared: list[Path]) -> bool:
+    """True when at least one artifact is declared and every declared one is a non-empty file."""
+    try:
+        return bool(declared) and all(path.is_file() and path.stat().st_size > 0 for path in declared)
+    except OSError:
+        return False
+
+
+def _grok_text_chunks(raw: str) -> str:
+    """Concatenated `text` events of a native grok stream."""
+    chunks = []
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "text" and isinstance(event.get("data"), str):
+            chunks.append(event["data"])
+    return "".join(chunks)
+
+
+def _family_text(backend: str, stdout: Path, stderr: Path | None = None, declared: list[Path] | None = None) -> str:
+    """Final response text from a grok, agy, muse or mistral receipt; an unknown backend raises AgentFailed.
+
+    A grok stream with no terminal end event is complete only when `declared` is non-empty and every declared file exists non-empty.
+    """
+    if backend not in _FAMILY_BACKENDS:
+        raise AgentFailed(f"unknown family backend: {backend}")
     raw = stdout.read_text(encoding="utf-8", errors="replace")
+    if backend == "muse":
+        terminal = None
+        for line in raw.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and str(event.get("payload_type", "")).startswith("run.terminal."):
+                terminal = event
+        if terminal is None:
+            raise ValueError("muse emitted no terminal event" + _stderr_note(stderr))
+        if terminal["payload_type"] != "run.terminal.completed":
+            payload = terminal.get("payload") if isinstance(terminal.get("payload"), dict) else {}
+            raise ValueError(f"muse ended {terminal['payload_type']}: {payload.get('reason')}{_stderr_note(stderr)}")
+        text = (terminal.get("payload") or {}).get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("muse completed with no reply text" + _stderr_note(stderr))
+        return text
+    if backend == "mistral":
+        adapter, reply = MistralAdapter(), None
+        for line in raw.splitlines():
+            parsed = adapter.parse_line(line)
+            if parsed is not None:
+                reply = parsed[1]
+        if reply is None:
+            raise ValueError("vibe emitted no assistant reply" + _stderr_note(stderr))
+        return reply
     if backend == "grok":
         if not raw.strip():
             raise ValueError("grok wrote nothing to stdout" + _stderr_note(stderr))
         try:
             envelope = _grok_envelope(raw)
         except ValueError as exc:
+            if str(exc) == _NO_END_EVENT and _artifacts_written(declared or []):
+                paths = ", ".join(str(path) for path in declared or [])
+                return _grok_text_chunks(raw).strip() or f"DONE {paths}"
             raise ValueError(f"{exc}{_stderr_note(stderr)}") from exc
         text = envelope.get("text")
         if not isinstance(text, str) or not text.strip():
@@ -1431,12 +1837,18 @@ def _save_process(artifact_dir: Path, proc, backend: str, options: dict, request
         **_event_provenance(artifact_dir / "stdout.jsonl", backend),
     }
     _join_startup_model(receipt)
+    resolved_tier, resolved_model = _resolved_stamp(backend, options)
+    observed = receipt.get("model")
+    receipt.update(
+        resolved_tier=resolved_tier, resolved_model=resolved_model,
+        observed_model=observed.strip() if isinstance(observed, str) and observed.strip() not in ("", "unknown") else None,
+    )
     if pending_capture:
         receipt['canonical_usage'] = {'status': 'incomplete', 'reason': 'provider collector still draining'}
     elif provider_trace is not None:
         receipt['canonical_usage'] = _journal_captured_usage(provider_trace, receipt, artifact_dir)
     else:
-        receipt['canonical_usage'] = _append_canonical_usage(receipt)
+        receipt['canonical_usage'] = _publish_canonical_usage(receipt)
     private_audit = artifact_dir / 'private-cli.json'
     if private_audit.exists():
         receipt['private_cli'] = _private_json(private_audit, 1024*1024)
@@ -1651,6 +2063,20 @@ def _restricted_worker_argv(native_cli, policy_file, repo_root, last, *, commit_
     ]
 
 
+_LENGTH_RULES = {"maxLength", "minLength", "maxItems", "minItems", "maxProperties", "minProperties"}
+
+
+def _reply_diagnostic(exc: BaseException) -> str:
+    """Bounded diagnostic; a schema violation leads with field path, rule, limit and actual length so the offending value cannot push them out."""
+    if not isinstance(exc, jsonschema.ValidationError):
+        return str(exc)[:400]
+    path = "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in exc.absolute_path).lstrip(".") or "<root>"
+    head = f"field {path} violates {exc.validator} {json.dumps(exc.validator_value, default=str)[:80]}"
+    if exc.validator in _LENGTH_RULES and hasattr(exc.instance, "__len__"):
+        head += f" (actual length {len(exc.instance)})"
+    return f"{head}: {exc.message}"[:400]
+
+
 def run_agent(
     prompt: str,
     options: dict[str, Any] | None,
@@ -1687,6 +2113,9 @@ def run_agent(
     if not repo_root.is_dir():
         raise AgentFailed(f"agent cwd does not exist: {repo_root}")
     schema = options.get("schema")
+    read_only = _read_only_declared(options)
+    if read_only and backend in _FAMILY_BACKENDS:
+        raise AgentFailed(f"read_only is not supported on the {backend} backend: it has no no-write mode")
     codex_gate = (backend == "codex" and schema is not None
                   and options.get("label") == "gate" and options.get("phase") == "gate")
     codex_structured_reply = backend == "codex" and schema is not None
@@ -1810,7 +2239,7 @@ def run_agent(
             shape_codex_child(env, writable_root=repo_root, worker_home_root=worker_home_root)
         except SandboxSetupRefused as exc:
             raise AgentFailed(str(exc)) from exc
-        if _gate_reask:
+        if _gate_reask or read_only:
             argv = [
                 *native_cli, "exec", "--json", "--ephemeral", "--ignore-user-config",
                 "--sandbox", "read-only", "--disable", "shell_tool", "--disable", "unified_exec",
@@ -1827,10 +2256,11 @@ def run_agent(
                 commit_worker=options.get("agentType") == _COMMIT_AGENT_TYPE, overlay_verifier=overlay_verifier,
             )
         else:
-            argv = codex_family_stage_argv(native_cli, "--ephemeral", "-o", str(last))
+            argv = codex_family_stage_argv(
+                native_cli, "--ephemeral", "-o", str(last), *reduction("codex", profile_for(options.get("agentType"))))
         capture_root = os.environ.get("COORDINATOR_PROVIDER_EVIDENCE_DIR")
         if capture_root:
-            selected_policy = os.environ.get("COORDINATOR_CODEX_WORKER_POLICY_FILE") if _gate_reask else (
+            selected_policy = os.environ.get("COORDINATOR_CODEX_WORKER_POLICY_FILE") if (_gate_reask or read_only) else (
                 policy_file if "COORDINATOR_CODEX_WORKER_POLICY_FILE" in os.environ else None)
             root = Path(capture_root).resolve()
             if not selected_policy or not root.is_dir() or root.is_relative_to(repo_root):
@@ -1862,25 +2292,41 @@ def run_agent(
             argv += ["-c", "model_reasoning_effort=" + json.dumps(effort)]
         argv += ["-"]
     elif backend == "claude":
+        claude_effort = _claude_effort(options)
         executable = shutil.which("claude", path=env.get("PATH"))
         if not executable:
             raise AgentFailed("claude executable unavailable")
         argv = [executable, "-p", "--output-format", "json"]
         if schema is not None:
             argv += ["--json-schema", json.dumps(schema)]
-        if options.get("model"):
-            argv += ["--model", str(options["model"])]
-        argv += _operation_allow(options)
+        claude_model = _resolve_launch("claude", options)[1]
+        argv += ["--model", claude_model]
+        if claude_effort is not None:
+            argv += ["--effort", claude_effort]
+        argv += _operation_allow(options, prompt)
+        argv += _read_only_tools(options)
     elif backend in _FAMILY_BACKENDS:
-        family_model = _agy_model(options) if backend == "agy" else _grok_model(options) if backend == "grok" else None
-        family_effort = _agy_effort(options) if backend == "agy" else _grok_effort(options) if backend == "grok" else None
-        argv = _family_argv(backend, artifact_dir, options.get("agentType"), family_model, family_effort)
+        family_model = {"agy": _agy_model, "grok": _grok_model,
+                        "muse": lambda o: _mapped_model("muse", o),
+                        "mistral": lambda o: _mapped_model("mistral", o)}[backend](options)
+        family_tier = _resolve_launch("mistral", options)[0] if backend == "mistral" else None
+        if backend == "mistral":
+            family_effort = _mistral_effort(options, family_model)
+        else:
+            family_effort = {"agy": _agy_effort, "grok": _grok_effort, "muse": _muse_effort}[backend](options)
+        argv = _family_argv(backend, artifact_dir, options.get("agentType"), family_model, family_effort,
+                            family_tier)
+        env.update(reduction_env(backend, profile_for(options.get("agentType"))))
+        if backend == "mistral":
+            # invariant: the depth is selected once, from the same tier resolution that picked the
+            # model, so every turn of the run resends a byte-identical trimmed start context.
+            env.update(depth_reduction_env("mistral", profile_for(options.get("agentType")), family_tier))
     else:
         raise AgentFailed(f"unknown agent backend: {backend}")
     stdin_text = full_prompt
     if backend == "agy":
         stdin_text = json.dumps({"event": "user", "message": {"content": full_prompt}}) + "\n"
-    elif backend == "grok":
+    elif backend in ("grok", "muse", "mistral"):
         stdin_text = ""
     stall_window_s = None
     if backend in ("codex", "agy"):
@@ -1923,7 +2369,8 @@ def run_agent(
     finally:
         if backend == "codex":
             writeback_codex_auth(env)
-    requested_model = model if backend == "codex" else (family_model if backend in ("agy", "grok") and family_model is not None else options.get("model"))
+    requested_model = (model if backend == "codex" else claude_model if backend == "claude"
+                       else family_model if backend in _FAMILY_BACKENDS and family_model is not None else options.get("model"))
     receipt = _save_process(artifact_dir, proc, backend, options, requested_model,
                   broker_root_session_id=parent_session_id, broker_request_id=request_id,
                   broker_fire_id=fire_id, usage_owner_session_id=usage_owner_session_id, provider_trace=provider_trace)
@@ -1933,6 +2380,7 @@ def run_agent(
             f"{backend} agent exited {proc.returncode}; see {artifact_dir / 'stderr.txt'} "
             f"and {artifact_dir / 'stdout.jsonl'}"
         )
+    _halt_on_model_mismatch(receipt)
     text = None
     try:
         if backend == "claude":
@@ -1947,16 +2395,32 @@ def run_agent(
                 cancelled = _grok_cancellation(artifact_dir / "stdout.jsonl", artifact_dir / "stderr.txt")
                 if cancelled:
                     raise AgentFailed(cancelled)
-            text = _family_text(backend, artifact_dir / "stdout.jsonl", artifact_dir / "stderr.txt")
-            if schema is not None:
-                value = (_grok_schema_value(
-                    (artifact_dir / "stdout.jsonl").read_text(encoding="utf-8", errors="replace"), text, schema,
-                ) if backend == "grok" else _trailing_json(text))
-            else:
+            text = _family_text(backend, artifact_dir / "stdout.jsonl", artifact_dir / "stderr.txt",
+                                _declared_artifacts(prompt, repo_root) if schema is None else None)
+            if schema is None:
                 value = text
+            elif backend == "grok":
+                value = _grok_schema_value(
+                    (artifact_dir / "stdout.jsonl").read_text(encoding="utf-8", errors="replace"), text, schema,
+                )
+            elif backend == "mistral":
+                value = _first_json_value(text)
+            else:
+                value = _trailing_json(text)
         else:
             text = last.read_text(encoding="utf-8")
-            value = json.loads(text, strict=False) if schema is not None else text
+            if schema is not None and not codex_gate:
+                value, trailing = _codex_reply_value(text)
+                warning_path = artifact_dir / "reply-warnings.json"
+                if trailing:
+                    warning_path.write_text(json.dumps({
+                        "warning": "trailing_text_after_json", "trailing": trailing[:400],
+                        "trailing_chars": len(trailing),
+                    }, ensure_ascii=False), encoding="utf-8")
+                else:
+                    warning_path.unlink(missing_ok=True)
+            else:
+                value = _first_json_value(text, strict=False, trailing_prose_only=True) if schema is not None else text
             if codex_gate:
                 value = _bind_gate_manifest_digest(
                     _gate_envelope_result(value), repo_root, options.get("gateManifestRunId"),
@@ -1964,11 +2428,20 @@ def run_agent(
         if schema is not None:
             if not codex_gate:
                 value = fill_omitted_nullable(unwrap_rpc_envelope(value, schema), schema)
+                value = clamp_max_length(value, schema)
             jsonschema.validate(value, schema)
     except (OSError, ValueError, KeyError, jsonschema.ValidationError) as exc:
+        # A family worker whose tool calls the harness refused stops without a reply; its
+        # prose then quotes the denial, and the first JSON candidate is the denial object,
+        # not the reply. That is a policy stop, not a malformed answer: a reask cannot fix
+        # it (probe 021b24c8, agent 18), so it outranks both the generic failure and reask.
+        if backend in _FAMILY_BACKENDS:
+            _denial = policy_denial(artifact_dir)
+            if _denial:
+                raise AgentPolicyDenied(_denial) from exc
         if not codex_structured_reply or _gate_reask:
-            raise AgentFailed(f"{backend} returned no schema-valid result: {exc}") from exc
-        diagnostic = (exc.message if isinstance(exc, jsonschema.ValidationError) else str(exc))[:400]
+            raise AgentFailed(f"{backend} returned no schema-valid result: {_reply_diagnostic(exc)}") from exc
+        diagnostic = _reply_diagnostic(exc)
         raw_path = None
         if text:
             # last.txt is unlinked on a reused directory; the journal needs a path that outlives it.

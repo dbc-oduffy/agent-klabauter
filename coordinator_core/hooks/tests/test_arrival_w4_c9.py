@@ -351,51 +351,63 @@ def test_bdsi_denies_imperative_suite_command_through_the_wrapped_envelope():
     assert hso["permissionDecision"] == "deny"
 
 
-def test_bwua_reroutes_unmodeled_agent_without_a_transcript():
+def test_bwua_pins_unmodeled_agent_without_a_transcript():
     result = bwua._handler(
         {"tool_name": "Workflow", "tool_input": {"script": "agent('do the thing')"}}
     )
     hso = result["hookSpecificOutput"]
     assert "permissionDecision" not in hso
-    assert "model: 'sonnet'" in hso["updatedInput"]["script"]
-    assert "rerouted to sonnet" in hso["additionalContext"]
+    assert "agent('do the thing', __agentTier({}))" in hso["updatedInput"]["script"]
+    assert "additionalContext" not in hso
 
 
-def test_bwua_allows_fully_modeled_script():
-    result = bwua._handler(
-        {"tool_name": "Workflow", "tool_input": {"script": "agent('x', {model: 'sonnet'})"}}
-    )
-    assert result == {}
-
-
-def test_bwua_partial_modeled_reroutes_only_the_unmodeled_call():
+def test_bwua_passed_model_is_still_routed_through_the_tier_function():
     script = "agent('a', {model: 'sonnet'}); agent('b');"
     hso = bwua._handler(
         {"tool_name": "Workflow", "tool_input": {"script": script}}
     )["hookSpecificOutput"]
-    assert hso["updatedInput"]["script"] == "agent('a', {model: 'sonnet'}); agent('b', { model: 'sonnet' });"
-    assert "1 agent() call(s)" in hso["additionalContext"]
+    assert hso["updatedInput"]["script"].startswith(
+        "agent('a', __agentTier({model: 'sonnet'})); agent('b', __agentTier({}));"
+    )
+    assert "additionalContext" not in hso
 
 
-def test_bwua_pinned_definition_call_is_left_alone(tmp_path, monkeypatch):
+def test_bwua_already_pinned_script_is_left_alone(tmp_path, monkeypatch):
     agents = tmp_path / "agents"
     agents.mkdir()
     (agents / "repo-scout.md").write_text("---\nname: repo-scout\nmodel: haiku\n---\nbody\n", encoding="utf-8")
     monkeypatch.setattr(bwua, "_agents_dir", lambda: agents)
-    script = "agent('a', {model: 'sonnet'}); agent('b', {agentType: 'coordinator:repo-scout'});"
-    result = bwua._handler({"tool_name": "Workflow", "tool_input": {"script": script}})
-    assert result == {}
+    script, _ = bwua.pin_agent_tiers("agent('b', {agentType: 'coordinator:repo-scout'});", bwua.agent_tier_table())
+    assert '"coordinator:repo-scout": {"model": "haiku", "tier": 1}' in script
+    assert bwua._handler({"tool_name": "Workflow", "tool_input": {"script": script}}) == {}
 
 
-def test_bwua_env_override_suppresses():
-    result = bwua._handler(
+def test_bwua_pm_key_forces_one_model_over_an_emitted_table():
+    emitted, _ = bwua.pin_agent_tiers("agent('x', {model: 'opus'})", {"coordinator:staff-eng": {"tier": 3, "model": "opus"}})
+    hso = bwua._handler(
         {
             "tool_name": "Workflow",
-            "tool_input": {"script": "agent('x')"},
+            "tool_input": {"script": emitted},
+            "env": {"COORDINATOR_OVERRIDE_WORKFLOW_MODEL_GUARD": "haiku"},
+        }
+    )["hookSpecificOutput"]
+    script = hso["updatedInput"]["script"]
+    assert script.count("function __agentTier(") == 1
+    assert "model:'haiku'" in script and "staff-eng" not in script
+    assert "additionalContext" not in hso
+
+
+def test_bwua_pm_key_ignores_a_non_model_value():
+    script = "agent('x')"
+    plain = bwua._handler({"tool_name": "Workflow", "tool_input": {"script": script}})
+    keyed = bwua._handler(
+        {
+            "tool_name": "Workflow",
+            "tool_input": {"script": script},
             "env": {"COORDINATOR_OVERRIDE_WORKFLOW_MODEL_GUARD": "1"},
         }
     )
-    assert result == {}
+    assert keyed == plain
 
 
 def test_bwua_count_agent_modeled_matches_ground_truth():

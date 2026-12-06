@@ -122,7 +122,7 @@ class RoadmapSummary(BaseModel):
     """
     roll_up: _RoadmapRollUp | None
     """
-    Derived-at-emit single-initiative scalar roll-up computed by claude-klabauter's
+    Derived-at-emit single-initiative scalar roll-up computed by agent-klabauter's
     roadmap_dag.py over all stubs belonging to this roadmap. Null when the
     DAG is not computed for this roadmap (no stubs resolved, or DAG pass not
     run).
@@ -137,7 +137,7 @@ class RoadmapSummary(BaseModel):
     """
     Ordered longest-chain stub_id list representing the critical path through
     the roadmap DAG — the sequence of stubs whose sequential dependency chain
-    has the maximum length. Derived at emit by claude-klabauter's roadmap_dag.py; null
+    has the maximum length. Derived at emit by agent-klabauter's roadmap_dag.py; null
     when the DAG is not computed for this roadmap.
 
     Spec backlinks:
@@ -178,7 +178,7 @@ class RoadmapSummary(BaseModel):
     content_hash: ContentHash | None = None
     """
     R5 content-hash change-signal (optional; sibling of provenance). Omitted by
-    claude-klabauter for records with no resolvable single source file (rolled-up aggregates,
+    agent-klabauter for records with no resolvable single source file (rolled-up aggregates,
     empty-path computed records). Version-neutral optional — absent on all existing
     records. Spec: producer-contract § 3.3.
     """

@@ -3,10 +3,10 @@
 Spec backlink: pln-the-claim-index-the-commit-gat-5d33ee § C5 / AC7
 
 Prior text (BOTH `cc_invoke()` and `cc_invoke_bare()` TimeoutExpired branches, cc_invoke.py)
-read "Verify CLAUDE_KLABAUTER_ROOT (<path>) and coordinator_core installation" on every timeout — wrong
+read "Verify AGENT_KLABAUTER_ROOT (<path>) and coordinator_core installation" on every timeout — wrong
 on a demonstrably healthy engine, and independently reproduced on coverage.gate
 and ceremony.wsc_tail (neither lock-related). This module asserts, at BOTH call sites:
-  1. the emitted text never mentions CLAUDE_KLABAUTER_ROOT or "installation" (the misleading half), and
+  1. the emitted text never mentions AGENT_KLABAUTER_ROOT or "installation" (the misleading half), and
   2. the emitted text DOES contain the COMPUTED ceiling value itself — a text-only fix that
      omits the number it actually resolved to must fail this, per the plan's own negative spec.
 
@@ -252,9 +252,9 @@ class TestOpTimeoutCeilingIsEngineDerived(_ComputedCeilingFixture):
 class TestTimeoutExceededMessageShape(_ComputedCeilingFixture):
     """Direct unit coverage of `_timeout_exceeded_message` — the shared remedy builder."""
 
-    def test_no_claude_klabauter_root_or_installation_language(self) -> None:
+    def test_no_agent_klabauter_root_or_installation_language(self) -> None:
         msg = _mod._timeout_exceeded_message(_OP, _COMPUTED_CEILING)
-        self.assertNotIn("CLAUDE_KLABAUTER_ROOT", msg)
+        self.assertNotIn("AGENT_KLABAUTER_ROOT", msg)
         self.assertNotIn("installation", msg)
 
     def test_contains_computed_ceiling_value(self) -> None:
@@ -413,7 +413,7 @@ class TestBothCallSitesEmitFixedRemedy(_ComputedCeilingFixture):
 
     def _patched(self):
         return (
-            unittest.mock.patch.object(_mod, "_resolve_claude_klabauter_root", return_value="/fake/mr"),
+            unittest.mock.patch.object(_mod, "_resolve_agent_klabauter_root", return_value="/fake/mr"),
             unittest.mock.patch.object(_mod, "_build_subprocess_env", return_value={}),
             unittest.mock.patch(
                 "subprocess.run",
@@ -426,7 +426,7 @@ class TestBothCallSitesEmitFixedRemedy(_ComputedCeilingFixture):
         with p1, p2, p3, self.assertRaises(RuntimeError) as ctx:
             _mod.cc_invoke(_OP, {}, "/repo")
         msg = str(ctx.exception)
-        self.assertNotIn("CLAUDE_KLABAUTER_ROOT", msg)
+        self.assertNotIn("AGENT_KLABAUTER_ROOT", msg)
         self.assertNotIn("installation", msg)
         self.assertIn(str(_COMPUTED_CEILING), msg)
 
@@ -435,7 +435,7 @@ class TestBothCallSitesEmitFixedRemedy(_ComputedCeilingFixture):
         with p1, p2, p3, self.assertRaises(RuntimeError) as ctx:
             _mod.cc_invoke_bare(_OP, {}, "/repo")
         msg = str(ctx.exception)
-        self.assertNotIn("CLAUDE_KLABAUTER_ROOT", msg)
+        self.assertNotIn("AGENT_KLABAUTER_ROOT", msg)
         self.assertNotIn("installation", msg)
         self.assertIn(str(_COMPUTED_CEILING), msg)
 
@@ -450,7 +450,7 @@ class TestIsTimeoutError(unittest.TestCase):
     def test_false_for_engine_wont_start_message(self) -> None:
         exc = RuntimeError(
             "cc_invoke: engine will not import/start (op=session.boot_sweep, rc=1)\n"
-            "  ImportError — verify CLAUDE_KLABAUTER_ROOT and coordinator_core installation:"
+            "  ImportError — verify AGENT_KLABAUTER_ROOT and coordinator_core installation:"
         )
         self.assertFalse(_mod.is_timeout_error(exc))
 
@@ -493,7 +493,7 @@ class TestAppendGoalEventUsesSharedTimeoutMessage(_ComputedCeilingFixture):
 
     def test_no_subprocess_timeout_wrapper_remains_on_the_in_process_path(self) -> None:
         with unittest.mock.patch.object(
-            _age, "_resolve_claude_klabauter_root", return_value="/fake/mr"
+            _age, "_resolve_agent_klabauter_root", return_value="/fake/mr"
         ), unittest.mock.patch(
             "subprocess.run",
             side_effect=subprocess.TimeoutExpired(["python3"], timeout=_COMPUTED_CEILING),
@@ -530,7 +530,7 @@ class TestMachineLocalGetDistinguishesTimeoutFromAbsent(unittest.TestCase):
 
     def test_oserror_still_returns_none(self) -> None:
         with unittest.mock.patch("subprocess.run", side_effect=OSError("no such file")):
-            self.assertIsNone(_mod._machine_local_get("repos.claude_klabauter"))
+            self.assertIsNone(_mod._machine_local_get("repos.agent_klabauter"))
 
     def test_timeout_raises_registry_read_timeout(self) -> None:
         with unittest.mock.patch(
@@ -538,11 +538,11 @@ class TestMachineLocalGetDistinguishesTimeoutFromAbsent(unittest.TestCase):
             side_effect=subprocess.TimeoutExpired(["python3"], timeout=10),
         ):
             with self.assertRaises(_mod._RegistryReadTimeout):
-                _mod._machine_local_get("repos.claude_klabauter")
+                _mod._machine_local_get("repos.agent_klabauter")
 
 
 class TestRegistryReadTimeoutToken(unittest.TestCase):
-    """AC3b: the literal token both rungs (cc_invoke.py here, claude_klabauter_root.py in C2) must
+    """AC3b: the literal token both rungs (cc_invoke.py here, agent_klabauter_root.py in C2) must
     agree on, pinned so drift fails loudly."""
 
     def test_token_literal(self) -> None:
@@ -553,13 +553,13 @@ class TestRegistryReadTimeoutToken(unittest.TestCase):
 
 class TestRegistryReadTimeoutDistinguishedFromAbsentKey(unittest.TestCase):
     """AC1/AC2a/AC3: end-to-end through `route()` — a registry-read timeout at
-    `_resolve_claude_klabauter_root`'s Rung 2+ (with Rung 3 self-location also missing) must reach
+    `_resolve_agent_klabauter_root`'s Rung 2+ (with Rung 3 self-location also missing) must reach
     `_state1_remediation_message` as a distinguishable outcome, not the generic
     clone/register text a genuinely absent key gets."""
 
     def _route_with_resolve_side_effect(self, exc: Exception) -> str:
         with unittest.mock.patch.object(
-            _mod, "_resolve_claude_klabauter_root", side_effect=exc
+            _mod, "_resolve_agent_klabauter_root", side_effect=exc
         ), self.assertRaises(RuntimeError) as ctx:
             _mod.route("some.op", {}, "/repo", legacy_fn=lambda: (_ for _ in ()).throw(
                 RuntimeError("legacy stub: no bash fallback")
@@ -570,7 +570,7 @@ class TestRegistryReadTimeoutDistinguishedFromAbsentKey(unittest.TestCase):
         msg = self._route_with_resolve_side_effect(
             _mod._RegistryReadTimeout(
                 f"{_mod._REGISTRY_READ_TIMEOUT_TOKEN} (10s bound) resolving "
-                "repos.claude_klabauter, and self-location also missed."
+                "repos.agent_klabauter, and self-location also missed."
             )
         )
         self.assertIn(_mod._REGISTRY_READ_TIMEOUT_TOKEN, msg)
@@ -581,7 +581,7 @@ class TestRegistryReadTimeoutDistinguishedFromAbsentKey(unittest.TestCase):
         # AC2a — regression guard: the genuinely-absent-key path through
         # _state1_remediation_message(op, None) is unchanged, byte for byte.
         #
-        # Repointed 2026-08-21 from the `CLAUDE_KLABAUTER_ROOT` spelling. This pin had been red on a
+        # Repointed 2026-08-21 from the `AGENT_KLABAUTER_ROOT` spelling. This pin had been red on a
         # clean checkout since the engine-root rename (docs/plans/2026-08-20-an-engine-
         # root-is-not-named-for-the-repo.md § C14) moved `_state1_remediation_message` to
         # `COORDINATOR_ENGINE_ROOT` without updating it. The byte-identical property is
@@ -590,20 +590,20 @@ class TestRegistryReadTimeoutDistinguishedFromAbsentKey(unittest.TestCase):
         # IPC-timeout ladder, and this is the machine-local registry-read ladder the
         # module docstring keeps deliberately separate.
         expected = (
-            "cc_invoke: native seam unavailable for op='some.op' — claude-klabauter is a mandatory "
+            "cc_invoke: native seam unavailable for op='some.op' — agent-klabauter is a mandatory "
             "coordinator dependency in every environment (W0.5 Option B+C, 2026-07-19); there is "
             "no bash fallback under the big-bang cutover.\n"
             "  COORDINATOR_ENGINE_ROOT could not be resolved via any rung below.\n"
             "  Resolution ladder (in order):\n"
             "    1. COORDINATOR_ENGINE_ROOT environment variable\n"
-            "    2. <settings-home>/machine-local/.claude-klabauter-root pointer file\n"
-            "    3. `machine-local get repos.claude_klabauter` registry entry\n"
+            "    2. <settings-home>/machine-local/.agent-klabauter-root pointer file\n"
+            "    3. `machine-local get repos.agent_klabauter` registry entry\n"
             "    4. coordinator_core.invoke importable from the resolved root\n"
-            "  Remediation: clone claude-klabauter as a sibling repo "
-            "(git clone https://github.com/dbc-oduffy/claude-klabauter) and register it — "
+            "  Remediation: clone agent-klabauter as a sibling repo "
+            "(git clone https://github.com/dbc-oduffy/agent-klabauter) and register it — "
             "set $COORDINATOR_ENGINE_ROOT, write the settings-home pointer file, or run "
-            "`machine-local set repos.claude_klabauter /path/to/claude-klabauter` — then retry. "
-            "See docs/install/AGENT.md § Fail-loud claude-klabauter resolution, or run /coordinator:setup."
+            "`machine-local set repos.agent_klabauter /path/to/agent-klabauter` — then retry. "
+            "See docs/install/AGENT.md § Fail-loud agent-klabauter resolution, or run /coordinator:setup."
         )
         msg = self._route_with_resolve_side_effect(RuntimeError("generic unresolvable root"))
         self.assertEqual(msg, expected)
@@ -617,7 +617,7 @@ class TestRegistryReadTimeoutDistinguishedFromAbsentKey(unittest.TestCase):
         self.assertIsInstance(exc, RuntimeError)
         self.assertFalse(_mod.is_timeout_error(exc))
 
-    def test_resolve_claude_klabauter_root_raises_registry_read_timeout_on_timeout_and_missed_self_locate(
+    def test_resolve_agent_klabauter_root_raises_registry_read_timeout_on_timeout_and_missed_self_locate(
         self,
     ) -> None:
         with unittest.mock.patch.object(
@@ -634,7 +634,7 @@ class TestRegistryReadTimeoutDistinguishedFromAbsentKey(unittest.TestCase):
                 "builtins.open", side_effect=OSError("no pointer file")
             ):
                 with self.assertRaises(_mod._RegistryReadTimeout) as ctx:
-                    _mod._resolve_claude_klabauter_root()
+                    _mod._resolve_agent_klabauter_root()
         self.assertIn(_mod._REGISTRY_READ_TIMEOUT_TOKEN, str(ctx.exception))
 
 

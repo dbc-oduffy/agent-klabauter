@@ -37,13 +37,13 @@ def test_addressed_daemon_send_requires_exact_attended_root(tmp_path, monkeypatc
     router = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(router)
     target = "01234567-89ab-4def-8123-456789abcdef"
-    name = "claude-klabauter-codex-test-126"
+    name = "agent-klabauter-codex-test-126"
     peer = {"name": name, "target": target, "vendor": "codex", "provider": "codex",
             "schema_version": 1, "address_version": 1, "session_id": target, "box": "test",
             "codexPid": 10, "codexProcStart": "daemon start", "aliases": ["legacy"]}
     binding = {**peer, "role": "em", "pid": 10}
     if case == "wrong-binding":
-        binding["name"] = "claude-klabauter-codex-test-127"
+        binding["name"] = "agent-klabauter-codex-test-127"
     if case == "ended":
         binding["ended_at"] = 1
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
@@ -147,7 +147,7 @@ def test_terminal_listener_checks_exact_title_foreground_and_owned_port(monkeypa
         from _unimatrix import proc, terminal_tabs
     finally:
         sys.path.pop(0)
-    name = "claude-klabauter-codex-test-126"
+    name = "agent-klabauter-codex-test-126"
     tabs = [("/dev/ttys001", name + " · model")]
     monkeypatch.setattr(terminal_tabs, "terminal_tab_snapshot", lambda: tabs)
     monkeypatch.setattr(proc, "os", types.SimpleNamespace(stat=lambda _: types.SimpleNamespace(st_rdev=5)))
@@ -361,6 +361,70 @@ def test_held_queue_uses_only_a_correlated_native_enqueue_or_legacy_fallback(tmp
         assert spawned[0][0:2] == ["legacy-codex", "--remote"]
         assert spawned[0][2].startswith("unix:///tmp/cx") and spawned[0][2].endswith("/s.sock")
         assert spawned[0][3:] == ["queue", "--thread", thread, "--message", message]
+
+
+@posix_only
+@pytest.mark.parametrize("state", ["active", "idle", "ambiguous"])
+def test_local_codex_delivery_uses_the_recipient_private_socket(monkeypatch, state):
+    calls = []
+    enqueued = []
+    closed = []
+
+    class Socket:
+        @classmethod
+        async def connect(cls, endpoint, *, path):
+            assert path == "/rpc"
+            calls.append(("connect", endpoint))
+            return cls()
+
+        @property
+        def writer(self):
+            return self
+
+        def close(self):
+            closed.append(True)
+
+        async def call(self, method, params):
+            calls.append((method, params))
+            if method == "thread/turns/list":
+                return {"data": [] if state == "idle" else [{"id": "turn-1", "status": "inProgress"}]}
+            assert method == "turn/steer"
+            return {"turnId": "other-turn" if state == "ambiguous" else "turn-1"}
+
+    async def initialize(_socket):
+        return None
+
+    async def queue(thread_id, text, timeout, *, on_queued, on_echoed, sock):
+        calls.append(("queue", (thread_id, text, sock)))
+        on_queued()
+        return pcx.NO_REPLY
+
+    monkeypatch.setattr(pcx, "_native_sender_thread", lambda text: "local-sender")
+    monkeypatch.setattr(pcx, "_private_session_socket", lambda thread_id: "/recipient")
+    monkeypatch.setattr(pcx, "_initialize_native", initialize)
+    monkeypatch.setattr(pcx, "WsClient", Socket)
+    monkeypatch.setattr(pcx, "queue_turn", queue)
+
+    def deliver():
+        return asyncio.run(pcx.codex_turn(
+            "/shared", "recipient", "probe", tui_held=True, on_queued=lambda: enqueued.append(True),
+        ))
+
+    if state == "ambiguous":
+        with pytest.raises(RuntimeError, match="delivery is uncertain"):
+            deliver()
+    elif state == "idle":
+        assert deliver() == pcx.NO_REPLY
+        assert calls[-1] == ("queue", ("recipient", "probe", "/recipient"))
+    else:
+        assert "accepted by active turn turn-1" in deliver()
+        assert calls[-1] == ("turn/steer", {
+            "threadId": "recipient", "expectedTurnId": "turn-1",
+            "input": [{"type": "text", "text": "probe"}],
+        })
+    assert calls[0] == ("connect", "/recipient")
+    assert sum(method == "queue" for method, _ in calls) == int(state == "idle")
+    assert closed == [True] and len(enqueued) == int(state != "ambiguous")
 
 
 @posix_only
@@ -651,7 +715,7 @@ def test_queue_resolves_package_native_with_stripped_path(
 
     def run(argv, **kwargs):
         calls.append(argv)
-        return type("Result", (), {"returncode": 0})()
+        return type("Result", (), {"returncode": 0, "stderr": ""})()
 
     monkeypatch.setattr(pcx.subprocess, "run", run)
     message = "space ; $(echo unsafe) & 'quoted'"
@@ -1081,3 +1145,71 @@ def test_stream_accepts_only_its_started_thread_and_turn(status, expected):
                       item("mine-thread", "mine-turn", "comment", phase="commentary"),
                       item("foreign", "mine-turn", "wrong"), completed("mine-thread", "mine-turn", status)])
     assert asyncio.run(pcx.turn_reply(ws, "mine-thread", "ask", 1)) == expected
+
+
+def _scripted_queue(monkeypatch, tmp_path, platform, queue_stderrs, start_rc=0):
+    """Drive queue_turn with `codex queue` failing per queue_stderrs (the last one repeats); record argv."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(pcx.sys, "platform", platform)
+    monkeypatch.setattr(pcx, "codex_binary", lambda: "codex")
+    monkeypatch.setattr(pcx, "RolloutTail", lambda thread_id: (_ for _ in ()).throw(OSError("no rollout")))
+
+    async def no_native(*args):
+        return None
+
+    monkeypatch.setattr(pcx, "enqueue_native", no_native)
+    queued = iter(queue_stderrs)
+    last = [queue_stderrs[-1]]
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(argv[1:])
+        if "queue" in argv:
+            last[0] = next(queued, last[0])
+            return subprocess.CompletedProcess(argv, 1, "", last[0])
+        return subprocess.CompletedProcess(argv, start_rc, "", "")
+
+    monkeypatch.setattr(pcx.subprocess, "run", fake_run)
+    return calls
+
+
+DEAD_SOCKET_REASONS = [
+    "Error: connect to unix://C:\\Users\\x\\.codex\\app-server-control\\app-server-control.sock refused (os error 10061)",
+    "error: connect to unix:///home/x/.codex/app-server-control/app-server-control.sock: Connection refused (os error 111)",
+    "error: connect to unix:///home/x/.codex/app-server-control/app-server-control.sock: No such file or directory (os error 2)",
+]
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+@pytest.mark.parametrize("reason", DEAD_SOCKET_REASONS)
+def test_refused_socket_starts_the_daemon_once_and_requeues_once(tmp_path, monkeypatch, platform, reason):
+    calls = _scripted_queue(monkeypatch, tmp_path, platform, [reason, reason], start_rc=1)
+    with pytest.raises(pcx.QueueFailed, match="no live Codex app-server") as raised:
+        asyncio.run(pcx.queue_turn("thr-1", "hi"))
+    assert reason in str(raised.value) and "delivery is uncertain" not in str(raised.value)
+    assert [c[0] if c[0] != "--remote" else "queue" for c in calls] == ["queue", "app-server", "queue"]
+    assert calls[1] == ["app-server", "daemon", "start"]
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_stale_socket_recovers_when_the_started_daemon_accepts_the_requeue(tmp_path, monkeypatch, platform):
+    calls = _scripted_queue(monkeypatch, tmp_path, platform, [DEAD_SOCKET_REASONS[0], ""], start_rc=1)
+
+    def accepted(argv, **kw):
+        calls.append(argv[1:])
+        if "queue" in argv:
+            dead = sum(1 for c in calls if "queue" in c) == 1
+            return subprocess.CompletedProcess(argv, 1 if dead else 0, "", DEAD_SOCKET_REASONS[0] if dead else "")
+        return subprocess.CompletedProcess(argv, 1, "", "already running")
+
+    monkeypatch.setattr(pcx.subprocess, "run", accepted)
+    assert asyncio.run(pcx.queue_turn("thr-1", "hi")) == pcx.NO_REPLY
+    assert [c[0] for c in calls].count("app-server") == 1 and len(calls) == 3
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_missing_file_without_a_connect_failure_starts_no_daemon(tmp_path, monkeypatch, platform):
+    calls = _scripted_queue(monkeypatch, tmp_path, platform, ["error: rollout: No such file or directory (os error 2)"])
+    with pytest.raises(RuntimeError, match="delivery is uncertain"):
+        asyncio.run(pcx.queue_turn("thr-1", "hi"))
+    assert len(calls) == 1 and not any("app-server" in c for c in calls)

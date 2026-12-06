@@ -4,8 +4,8 @@ mis-channelled-box`'s detection contract to real assertions.
 Spec: docs/plans/2026-08-16-one-engine-for-the-whole-box.md, chunk C29.
 
 Every external boundary the subcommand touches is stubbed:
-`_resolve_claude_klabauter.resolve_claude_klabauter_root_with_class`,
-`_resolve_claude_klabauter.resolve_engine_target`, and the zero-spawn `.git/HEAD`
+`_resolve_agent_klabauter.resolve_agent_klabauter_root_with_class`,
+`_resolve_agent_klabauter.resolve_engine_target`, and the zero-spawn `.git/HEAD`
 read (`_read_current_branch_boot`, exercised directly against a real
 tmp_path tree rather than stubbed, since it is pure-Python and the whole
 point of the port is that it never spawns `git`). No real registry file or
@@ -53,19 +53,19 @@ def _make_git_head(tmp_path: Path, branch: str | None) -> Path:
 
 def _stub_resolution(monkeypatch, *, root, resolution_class):
     monkeypatch.setattr(
-        _mod._resolve_claude_klabauter,
-        "resolve_claude_klabauter_root_with_class",
+        _mod._resolve_agent_klabauter,
+        "resolve_agent_klabauter_root_with_class",
         lambda: (root, resolution_class),
     )
 
 
 def _stub_declared(monkeypatch, value):
-    monkeypatch.setattr(_mod._resolve_claude_klabauter, "resolve_engine_target", lambda: value)
+    monkeypatch.setattr(_mod._resolve_agent_klabauter, "resolve_engine_target", lambda: value)
 
 
 def test_mismatch_is_reported(tmp_path, monkeypatch):
     tree = _make_git_head(tmp_path, "main")
-    _stub_resolution(monkeypatch, root=str(tree), resolution_class=_mod._resolve_claude_klabauter.RESOLUTION_RESOLVED_ENGINE)
+    _stub_resolution(monkeypatch, root=str(tree), resolution_class=_mod._resolve_agent_klabauter.RESOLUTION_RESOLVED_ENGINE)
     _stub_declared(monkeypatch, "candidate")
 
     err = io.StringIO()
@@ -82,7 +82,7 @@ def test_mismatch_is_reported(tmp_path, monkeypatch):
 
 def test_match_is_silent(tmp_path, monkeypatch):
     tree = _make_git_head(tmp_path, "candidate")
-    _stub_resolution(monkeypatch, root=str(tree), resolution_class=_mod._resolve_claude_klabauter.RESOLUTION_RESOLVED_ENGINE)
+    _stub_resolution(monkeypatch, root=str(tree), resolution_class=_mod._resolve_agent_klabauter.RESOLUTION_RESOLVED_ENGINE)
     _stub_declared(monkeypatch, "candidate")
 
     err = io.StringIO()
@@ -95,7 +95,7 @@ def test_match_is_silent(tmp_path, monkeypatch):
 
 def test_absent_target_is_silent(tmp_path, monkeypatch):
     tree = _make_git_head(tmp_path, "main")
-    _stub_resolution(monkeypatch, root=str(tree), resolution_class=_mod._resolve_claude_klabauter.RESOLUTION_RESOLVED_ENGINE)
+    _stub_resolution(monkeypatch, root=str(tree), resolution_class=_mod._resolve_agent_klabauter.RESOLUTION_RESOLVED_ENGINE)
     _stub_declared(monkeypatch, None)
 
     err = io.StringIO()
@@ -108,7 +108,7 @@ def test_absent_target_is_silent(tmp_path, monkeypatch):
 
 def test_live_working_tree_is_out_of_scope(tmp_path, monkeypatch):
     tree = _make_git_head(tmp_path, "main")
-    _stub_resolution(monkeypatch, root=str(tree), resolution_class=_mod._resolve_claude_klabauter.RESOLUTION_LIVE_WORKING_TREE)
+    _stub_resolution(monkeypatch, root=str(tree), resolution_class=_mod._resolve_agent_klabauter.RESOLUTION_LIVE_WORKING_TREE)
     _stub_declared(monkeypatch, "candidate")
 
     err = io.StringIO()
@@ -123,7 +123,7 @@ def test_resolution_failure_degrades_to_pass(monkeypatch):
     def _raise():
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(_mod._resolve_claude_klabauter, "resolve_claude_klabauter_root_with_class", _raise)
+    monkeypatch.setattr(_mod._resolve_agent_klabauter, "resolve_agent_klabauter_root_with_class", _raise)
 
     assert _mod.cmd_mis_channelled_box([]) == 0
 
@@ -132,7 +132,7 @@ def test_detached_head_is_undeterminable_and_degrades_to_pass(tmp_path, monkeypa
     tree = tmp_path / "klabauter"
     (tree / ".git").mkdir(parents=True)
     (tree / ".git" / "HEAD").write_text("deadbeef" * 5 + "\n", encoding="utf-8")
-    _stub_resolution(monkeypatch, root=str(tree), resolution_class=_mod._resolve_claude_klabauter.RESOLUTION_RESOLVED_ENGINE)
+    _stub_resolution(monkeypatch, root=str(tree), resolution_class=_mod._resolve_agent_klabauter.RESOLUTION_RESOLVED_ENGINE)
     _stub_declared(monkeypatch, "candidate")
 
     err = io.StringIO()

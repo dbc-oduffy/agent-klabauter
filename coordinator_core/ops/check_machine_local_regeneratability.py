@@ -62,15 +62,15 @@ Negative-spec (do NOT "fix" while porting):
       Do NOT "helpfully" resync this against the live registry.toml — any drift is a
       separate reconciliation change, not something this port should silently absorb.
       EXCEPTION (docs/plans/2026-08-07-two-tier-engine-root-adopt-dr132.md AC8, chunk C6b):
-      ``repos.claude_klabauter`` was added deliberately — claude-klabauter's own installer writes
-      this key (``register_claude_klabauter_root()``, DR-261 gives claude-klabauter klabauter publishing), so
-      it is claude-klabauter-owned and belongs on the canonical list. This is the one reviewed,
+      ``repos.agent_klabauter`` was added deliberately — agent-klabauter's own installer writes
+      this key (``register_agent_klabauter_root()``, DR-261 gives agent-klabauter klabauter publishing), so
+      it is agent-klabauter-owned and belongs on the canonical list. This is the one reviewed,
       authorized reconciliation edit; it does not reopen the list to further drift-sync.
       SECOND EXCEPTION (PM correction to fleet-env re-resolve e765c6d7d2, 2026-09-18):
       ``repos.fifa_26wcle_data`` is retired from the canonical list — the repo it named
       is deleted, so the key can never again be a live, classifiable coordinator-owned
       entry. Reviewed, authorized reconciliation edit, same footing as the
-      ``claude_klabauter`` addition above; it does not reopen the list to further
+      ``agent_klabauter`` addition above; it does not reopen the list to further
       drift-sync. The list is now 13 keys.
     - Check 1's key match is exact-string, plus two named family-prefix arms (see
       ``_key_matches_regen_entry`` below) — NOT a general glob. The ``plugin.mirrors``
@@ -87,7 +87,7 @@ Negative-spec (do NOT "fix" while porting):
       and DoE owns its regeneratability answer; this module only supplies the arm that can
       match a family entry, not the key or the classification.
       Reachability note (review-flagged 2026-08-07): the ``engine.working_repos`` arm has
-      NO production call-site in claude-klabauter today. Check 1 in ``main()`` only iterates
+      NO production call-site in agent-klabauter today. Check 1 in ``main()`` only iterates
       ``COORDINATOR_OWNED_KEYS``, and ``engine.working_repos``/``engine.working_repos.*``
       is deliberately absent from that list (see above) — so no ``canon_key`` the
       production loop produces can ever reach the ``regen_key == family`` branch for
@@ -151,13 +151,13 @@ COORDINATOR_OWNED_KEYS: List[str] = [
     "repos.experiments",
     "repos.project_opticon",
     "repos.delphios",
-    "repos.claude_klabauter",
+    "repos.agent_klabauter",
 ]
 
 # Family-prefix match arms (AC8, docs/plans/2026-08-07-two-tier-engine-root-adopt-dr132.md
 # chunk C6b): a bare family entry in [regeneratability] satisfies any dotted key that has
 # it as a strict dotted-prefix. Named and bounded — not a general glob (see module
-# docstring negative-spec). "engine.working_repos" is DoE-declared on their plane; claude-klabauter
+# docstring negative-spec). "engine.working_repos" is DoE-declared on their plane; agent-klabauter
 # only supplies the arm that can match it, not the key itself (COORDINATOR_OWNED_KEYS is
 # deliberately NOT extended with any engine.working_repos.* spelling).
 FAMILY_PREFIX_ENTRIES: List[str] = [
@@ -166,7 +166,7 @@ FAMILY_PREFIX_ENTRIES: List[str] = [
     "external_workspaces",
 ]
 # "external_workspaces" is DoE-declared (bare [regeneratability] entry for the
-# external_workspaces.<name>.{path,kind,vcs,p4_client} namespace); claude-klabauter supplies only the arm.
+# external_workspaces.<name>.{path,kind,vcs,p4_client} namespace); agent-klabauter supplies only the arm.
 
 
 def _key_matches_regen_entry(canon_key: str, regen_key: str) -> bool:
@@ -334,7 +334,7 @@ def _declared_owned_keys(ml_dir: Path) -> List[str]:
 
     ``engine.working_repos`` is deliberately absent from
     ``COORDINATOR_OWNED_NAMESPACES``: that namespace is DoE-authored (see this
-    module's own docstring), and claude-klabauter supplies only the family-prefix match
+    module's own docstring), and agent-klabauter supplies only the family-prefix match
     arm for it, never the key."""
     declared: set[str] = set()
     for toml_file in _tracked_toml_files(ml_dir):

@@ -12,7 +12,7 @@ spec.loader.exec_module(relay)
 
 @pytest.mark.parametrize("name", [
     "a", "_", "-", "codex-01a1b630-6d3a-7861-ae89-44e2b9b4cfaa",
-    "codex-Project_ClaudeKlabauter-12-on-MacMini", "group-em-09.192.168.0.175",
+    "codex-Project_AgentKlabauter-12-on-MacMini", "group-em-09.192.168.0.175",
     "A" * 64, "a.b", "Case_Sensitive-1",
 ])
 def test_accepts_native_names_and_64_character_boundary(name):

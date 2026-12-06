@@ -70,7 +70,7 @@ def _fm(text: str) -> dict:
 class _RepoCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
-        root = Path(self._tmp.name) / "claude-klabauter"
+        root = Path(self._tmp.name) / "agent-klabauter"
         (root / ".git").mkdir(parents=True)
         (root / "docs" / "plans").mkdir(parents=True)
         self.plans = root / "docs" / "plans"
@@ -98,17 +98,17 @@ class NestTest(_RepoCase):
         self.assertTrue(after.endswith("# Plan\n"))
 
     def test_nest_and_bare_sha_compose(self):
-        _, after = self.upgrade(_MISNESTED.format(ref="claude-klabauter@f36fb6e4"))
+        _, after = self.upgrade(_MISNESTED.format(ref="agent-klabauter@f36fb6e4"))
         fal = _fm(after)["prime_exit_criterion"]["falsifier"]
         self.assertEqual(fal["baseline_ref"], "f36fb6e4")
-        self.assertIn("# was: claude-klabauter@f36fb6e4", after)
+        self.assertIn("# was: agent-klabauter@f36fb6e4", after)
 
 
 class BaselineRefTest(_RepoCase):
     def test_own_repo_or_unqualified_single_sha_is_reduced(self):
         for ref, sha in [
             ("HEAD 051b74401", "051b74401"),
-            ("claude-klabauter@06da09b0d4", "06da09b0d4"),
+            ("agent-klabauter@06da09b0d4", "06da09b0d4"),
             ("60569a7cd6 (HEAD at authoring, work/machine-a/2026-09-06to11)", "60569a7cd6"),
         ]:
             with self.subTest(ref=ref):
@@ -119,10 +119,10 @@ class BaselineRefTest(_RepoCase):
     def test_ambiguous_refs_decline_and_stay_byte_identical(self):
         for ref in [
             "coordinator-content-repo 0263bc9a6",  # another repo's sha
-            "claude-klabauter cc63e10d; coordinator-content-repo HEAD 1649952d2",
+            "agent-klabauter cc63e10d; coordinator-content-repo HEAD 1649952d2",
             "HEAD of work/machine-a/2026-09-06to11 at authoring time",
             "HEAD 6fcd7b7b65 (re-run of the 4338d10ab2 baseline)",
-            "claude-klabauter @ bbbfb0de (first taken at 9954721197)",
+            "agent-klabauter @ bbbfb0de (first taken at 9954721197)",
             "1e076f3a2 (example-retrieval-repo-ue-addon)",
         ]:
             with self.subTest(ref=ref):

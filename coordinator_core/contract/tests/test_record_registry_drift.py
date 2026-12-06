@@ -329,3 +329,19 @@ def test_join_to_unknown_field_is_refused() -> None:
         err._attach_joins(doc_types, [("a", "x", "b", "nope", "equals")])
     with pytest.raises(ValueError, match="unknown doc_type"):
         err._attach_joins(doc_types, [("a", "x", "zzz", "y", "equals")])
+
+
+def test_write_lands_through_the_atomic_writer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = tmp_path / "nested" / _KEY
+    calls: list[Path] = []
+    real = err.atomic_write_bytes
+
+    def spy(target, data, **kw):
+        calls.append(Path(target))
+        return real(target, data, **kw)
+
+    monkeypatch.setattr(err, "OUTPUTS", {_KEY: p})
+    monkeypatch.setattr(err, "atomic_write_bytes", spy)
+    assert err.main([]) == 0
+    assert calls == [p], "write bypassed atomic_write_bytes"
+    assert p.read_bytes() == _rendered()[_KEY].encode("utf-8") and b"\r" not in p.read_bytes()

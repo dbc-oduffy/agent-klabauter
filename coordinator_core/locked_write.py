@@ -448,7 +448,8 @@ def _legacy_lock_dir_path(anchor_root: Path) -> "Path | None":
 
 
 def _acquire_legacy_sidecar(
-    repo_root: Path, filename: str, flags: int, deadline: float
+    repo_root: Path, filename: str, flags: int, deadline: float,
+    open_deadline: "float | None" = None,
 ) -> "int | None":
     """Open and lock the legacy sidecar so a locked_rmw from before the relocation still
     excludes this one. Returns the locked fd, or None when the repo is bare or its .git
@@ -462,7 +463,9 @@ def _acquire_legacy_sidecar(
         return legacy
 
     try:
-        fd = _open_sidecar_bounded(_mkdir, filename, flags, 0, denial_final=True)
+        fd = _open_sidecar_bounded(
+            _mkdir, filename, flags, 0, denial_final=True, deadline=open_deadline
+        )
     except (PermissionError, LockTimeout):
         return None
     except OSError as exc:
@@ -683,10 +686,11 @@ def _open_sidecar_bounded(
     flags: int,
     timeout: float,
     denial_final: bool = False,
+    deadline: "float | None" = None,
 ) -> int:
     """mkdir + open the lock sidecar on a daemon thread; return the fd.
 
-    Raises LockTimeout past ``SIDECAR_OPEN_DEADLINE_SECS``: nothing has been read,
+    Raises LockTimeout past ``deadline`` (default ``SIDECAR_OPEN_DEADLINE_SECS``): nothing has been read,
     mutated or written, so the refusal is exact. "filesystem stalled" means the open itself never
     returned; an open that kept returning EACCES is refused naming the holder or the denial
     (`_sidecar_denial_message`). Any other error propagates unchanged. An fd
@@ -698,13 +702,14 @@ def _open_sidecar_bounded(
     box: dict = {}
     guard = threading.Lock()
     done = threading.Event()
+    wait = SIDECAR_OPEN_DEADLINE_SECS if deadline is None else deadline
 
     def _work() -> None:
         # Windows reports a sharing violation from a concurrent holder as EACCES on open: that
         # is contention, retried inside the same open deadline. POSIX EACCES is a real refusal.
         # denial_final callers (the optional legacy sidecar) retry only briefly: a sandboxed
         # denial must skip fast, a Windows sharing violation clears within it.
-        retry_until = time.monotonic() + (0.25 if denial_final else SIDECAR_OPEN_DEADLINE_SECS)
+        retry_until = time.monotonic() + (0.25 if denial_final else wait)
         sleep_for = 0.005
         while True:
             try:
@@ -738,7 +743,6 @@ def _open_sidecar_bounded(
     threading.Thread(target=_work, name="lock-sidecar-open", daemon=True).start()
     # Never min(timeout, ...): a try-once caller passes timeout=0 for lock *contention*, and an
     # open is not contention -- a 0s wait refused every such lock as a stalled filesystem.
-    wait = SIDECAR_OPEN_DEADLINE_SECS
     if not done.wait(wait):
         with guard:
             if "fd" not in box and "err" not in box:
@@ -843,6 +847,7 @@ def locked_rmw(
     repo_root: Path,
     timeout: float = LOCK_TIMEOUT_SECS,
     missing_ok: bool = False,
+    sidecar_open_deadline: "float | None" = None,
 ) -> str:
     """Read-modify-write *target* under an exclusive cross-process flock.
 
@@ -885,6 +890,9 @@ def locked_rmw(
     missing_ok:
         If True and *target* does not exist, mutate receives "".  If False (default)
         and *target* is absent, FileNotFoundError is raised before calling mutate.
+    sidecar_open_deadline:
+        Seconds to wait for the sidecar open before LockTimeout; None keeps
+        SIDECAR_OPEN_DEADLINE_SECS.
 
     Returns
     -------
@@ -910,7 +918,8 @@ def locked_rmw(
     # and keeps the historical O_WRONLY.
     _open_flags = os.O_CREAT | (os.O_WRONLY if _FCNTL_AVAILABLE else os.O_RDWR)
     lock_fd = _open_sidecar_bounded(
-        lambda: _lock_dir(repo_root), f"{key}.lock", _open_flags, timeout
+        lambda: _lock_dir(repo_root), f"{key}.lock", _open_flags, timeout,
+        deadline=sidecar_open_deadline,
     )
     try:
         deadline = time.monotonic() + timeout
@@ -918,7 +927,8 @@ def locked_rmw(
         # Second lock, always after the first: the pre-relocation sidecar, so a peer still
         # locking there is excluded too. None when bare or .git is write-denied.
         legacy_fd = _acquire_legacy_sidecar(
-            repo_root, f"{key}.lock", _open_flags, deadline
+            repo_root, f"{key}.lock", _open_flags, deadline,
+            open_deadline=None if sidecar_open_deadline is None else sidecar_open_deadline / 2,
         )
         # Locks are held from here through the write (or abort).
         try:

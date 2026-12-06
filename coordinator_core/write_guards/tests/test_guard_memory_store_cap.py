@@ -422,7 +422,7 @@ class TestRowLengthDenyNamesWhatItCounted:
     def test_the_deny_stays_inside_the_prose_budget(self) -> None:
         rows = ["- [" + "z" * 200 + "](f.md)"] * 9
 
-        assert len(guard._deny_reason_row_length("claude-klabauter", rows).encode()) <= 220
+        assert len(guard._deny_reason_row_length("agent-klabauter", rows).encode()) <= 220
 
     def test_a_short_row_is_quoted_whole(self) -> None:
         row = "- [Short](f.md) — hook"

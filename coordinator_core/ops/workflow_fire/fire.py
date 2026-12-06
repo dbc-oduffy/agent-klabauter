@@ -12,7 +12,7 @@ callers receive IS this registry record, not an in-memory pid a later,
 cold-spawned invocation of this engine could never see again.
 
 Every flag choice here is a measured fact, not a preference — see
-docs/research/spike-verdicts/2026-08-18-claude-klabauter-fires-an-emitted-workflow.md:
+docs/research/spike-verdicts/2026-08-18-agent-klabauter-fires-an-emitted-workflow.md:
   - probe 4: ``--bg`` is refused alongside ``-p`` by design (``--bg`` starts
     an attachable interactive session; an engine must never do that). Fire
     via ordinary detached ``Popen``, never ``--bg``.
@@ -64,7 +64,7 @@ docs/research/2026-08-19-what-a-fired-runs-driver-summary-cannot-tell-you.md
 for the measurements and for why the engine records the pointer rather
 than reading that store itself).
 
-Spec backlink: docs/plans/2026-08-18-claude-klabauter-fires-the-workflows-it-emits.md
+Spec backlink: docs/plans/2026-08-18-agent-klabauter-fires-the-workflows-it-emits.md
 § C4
 
 Negative-spec:
@@ -99,6 +99,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -140,9 +141,7 @@ DEFAULT_MAX_TURNS = 4
 #: failing loud.
 _TURNS_PER_PHASE = 1
 
-#: EM-set default, not a measured value (see this chunk's brief) -- trivial
-#: to move, deliberately a named constant rather than inlined at call sites.
-DEFAULT_CONCURRENCY_CAP = 3
+DEFAULT_CONCURRENCY_CAP = None
 
 #: Session-wide grant for the fired child -- the OUTER gate only. Every
 #: agent the fired workflow spawns inherits this, so it must be wide
@@ -594,10 +593,36 @@ def _write_record(path: Path, record: dict) -> dict:
     the file holds (Review: coordinator:code-reviewer, double-annotate)."""
     record = _annotate_record(record)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f".tmp{os.getpid()}-{uuid.uuid4().hex}")
-    tmp.write_text(json.dumps(record, indent=2, sort_keys=True), encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    from coordinator_core.ops.workflow_fire.fire_owner_index import write_record
+
+    data = json.dumps(record, indent=2, sort_keys=True).encode("utf-8")
+    write_record(path, record, lambda: _publish_receipt_bytes(path, data))
     return record
+
+
+def _publish_receipt_bytes(path: Path, data: bytes) -> bytes:
+    tmp = path.with_suffix(path.suffix + f".tmp{os.getpid()}-{uuid.uuid4().hex}")
+    try:
+        tmp.write_bytes(data)
+        _replace_receipt(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return data
+
+
+def _replace_receipt(source: Path, target: Path) -> None:
+    for delay in (0.002, 0.004, 0.008, None):
+        try:
+            os.replace(source, target)
+            return
+        except OSError as error:
+            if delay is None or os.name != "nt" or getattr(error, "winerror", None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
 
 
 def _read_record(path: Path) -> Optional[dict]:
@@ -822,6 +847,14 @@ def _iso(epoch_seconds) -> Optional[str]:
         return None
 
 
+def _pair_iso_twin(record: dict) -> dict:
+    """Keep the recorded wall-clock string in sync with the observation epoch."""
+    observed_at = record.get("status_checked_at")
+    if observed_at is not None:
+        record["status_checked_at_iso"] = _iso(observed_at)
+    return record
+
+
 def _read_log_window(log_path: str) -> Optional[str]:
     """Head + tail of a child's log, each capped at
     ``_LOG_SCAN_WINDOW_BYTES``. Returns ``None`` if the log cannot be read.
@@ -858,14 +891,12 @@ def _read_log_window(log_path: str) -> Optional[str]:
 
 
 def _terminal_envelope(text: str) -> Optional[dict]:
-    """The child's own ``--output-format json`` result envelope, or ``None``.
+    """The Claude driver's own JSON terminal envelope."""
+    return next(_native_results(text, "claude"), None)
 
-    Its presence is the child's last act, and the only in-band evidence that
-    the driver reached its own end rather than being killed mid-run. Its
-    ``session_id`` is the one field lifted onto the record (see
-    ``_annotate_record``) -- every other field in it describes the DRIVER,
-    which is exactly the thing a reader must not mistake for the workflow.
-    """
+
+def _native_results(text: str, provider: str):
+    kinds = {"claude": ("result",), "codex": ("turn.failed",)}.get(provider, ())
     for line in text.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -874,9 +905,89 @@ def _terminal_envelope(text: str) -> Optional[dict]:
             parsed = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(parsed, dict) and parsed.get("type") == "result":
-            return parsed
-    return None
+        if isinstance(parsed, dict) and parsed.get("type") in kinds:
+            yield parsed
+
+
+_QUOTA_MESSAGE = re.compile(
+    r"(?i)^(?:you(?:'ve| have) hit your (?:weekly |session |usage )?limit|usage limit reached)\b"
+)
+
+
+def _apply_quota_result(record: dict, result: dict, provider: str) -> None:
+    """Apply quota evidence from the native driver envelope, never the workflow return value."""
+    fire_id, repo, run_id = record.get("fire_id"), record.get("repo_root"), record.get("run_id")
+    if not all(isinstance(value, str) and value for value in (fire_id, repo, run_id)):
+        return
+    quota = result.get("quotaLimits")
+    quota = quota if isinstance(quota, dict) else {}
+    refusal = record.get("quota_limit")
+    if quota.get("status") == "allowed":
+        scope, event_id = quota.get("scopeId"), quota.get("eventId")
+        if (result.get("type") == "result" and result.get("is_error") is False
+                and result.get("apiErrorStatus") != 429
+                and isinstance(refusal, dict) and not record.get("quota_clear")
+                and refusal.get("status") == "rejected" and refusal.get("provider") == provider
+                and _quota_id(scope) and scope == refusal.get("scope")
+                and _quota_id(event_id) and quota.get("refusalId") == refusal.get("id")
+                and quota.get("repoRoot") == repo and quota.get("fireId") == fire_id):
+            record["quota_clear"] = {
+                "status": "cleared", "id": event_id, "refusal_id": refusal["id"],
+                "scope": scope, "provider": provider, "repo_root": repo, "fire_id": fire_id,
+            }
+        return
+    detail = result.get("error") if provider == "codex" else result.get("result")
+    message = detail.get("message") if isinstance(detail, dict) else detail
+    typed = quota.get("status") == "rejected" and (
+        result.get("apiErrorStatus") == 429 or result.get("error") == "rate_limit"
+    )
+    terminal_error = result.get("is_error") is True or result.get("type") == "turn.failed"
+    if refusal or not (typed or terminal_error and isinstance(message, str) and _QUOTA_MESSAGE.match(message)):
+        return
+    if quota.get("repoRoot", repo) != repo or quota.get("fireId", fire_id) != fire_id:
+        return
+    scope, refusal_id = quota.get("scopeId"), quota.get("refusalId")
+    record["quota_limit"] = {
+        "status": "rejected", "id": refusal_id if _quota_id(refusal_id) else fire_id,
+        "scope": scope if typed and _quota_id(scope) and _quota_id(refusal_id) else None,
+        "provider": provider, "repo_root": repo, "fire_id": fire_id,
+    }
+
+
+def _quota_id(value: object) -> bool:
+    return isinstance(value, str) and value not in (".", "..") and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", value) is not None
+
+
+def _observe_quota_log(record: dict, path: str, provider: str) -> None:
+    """Read the launcher's bounded native result log and apply results in order."""
+    if provider not in ("claude", "codex"):
+        return
+    text = _read_log_window(path)
+    if text is not None:
+        for result in _native_results(text, provider):
+            _apply_quota_result(record, result, provider)
+
+
+def refresh_bound_quota(path: Path, record: dict) -> dict:
+    """Refresh native driver evidence after the warm dispatcher verifies the fire binding."""
+    from coordinator_core.locked_write import LockTimeout, held_lock
+
+    try:
+        if (record.get("executor") == "headless" or record.get("quota_clear")
+                or _log_size_bytes(record.get("log_path", "")) == record.get("_quota_log_size")):
+            return record
+        with held_lock(path.resolve(), timeout=0, holder_label="workflow.fire quota evidence"):
+            current = _read_record(path)
+            if isinstance(current, dict) and all(
+                current.get(key) == record.get(key) for key in ("repo_root", "run_id", "fire_id")
+            ):
+                updated = _refresh_record_state(current)
+                if updated is not current:
+                    return _write_record(path, updated)
+                return current
+    except (OSError, RuntimeError, ValueError, LockTimeout):
+        pass
+    return record
 
 
 _NOT_ENDED_BASIS = "the run has not been observed to end"
@@ -1008,6 +1119,11 @@ def _annotate_record(record: dict) -> dict:
     single re-classification a ``_ANNOTATION_VERSION`` bump forces.
     """
     annotated = dict(record)
+    if (record.get("executor") != "headless" and record.get("run_id")
+            and record.get("state") != "pending" and not record.get("quota_clear")
+            and record.get("log_size_bytes") != record.get("_quota_log_size")):
+        _observe_quota_log(annotated, record.get("log_path", ""), "claude")
+        annotated["_quota_log_size"] = record.get("log_size_bytes")
     annotated["_readme"] = _STALENESS_NOTE
     annotated["status_checked_at_iso"] = _iso(
         record.get("status_checked_at", record.get("reserved_at"))
@@ -1147,7 +1263,7 @@ def reserve_fire(
     script_sha256: str,
     *,
     expected: Optional[str] = None,
-    concurrency_cap: int = DEFAULT_CONCURRENCY_CAP,
+    concurrency_cap: Optional[int] = DEFAULT_CONCURRENCY_CAP,
     notify_to: Optional[str] = None,
     refire: bool = False,
 ) -> tuple[Path, str, Path, dict]:
@@ -1179,11 +1295,12 @@ def reserve_fire(
                         continue
                     hint = {"refire_hint": REFIRE_HINT} if terminal else {}
                     return registry_dir, previous["fire_id"], previous_path, {**refreshed, "already_fired": True, **hint}
-        live = count_live_fires(resolved_cwd, notify=False)
-        if live >= concurrency_cap:
-            raise ConcurrencyCapExceededError(
-                f"workflow.fire: {live} fire(s) already in flight, at or above cap {concurrency_cap}"
-            )
+        if concurrency_cap is not None:
+            live = count_live_fires(resolved_cwd, notify=False)
+            if live >= concurrency_cap:
+                raise ConcurrencyCapExceededError(
+                    f"workflow.fire: {live} fire(s) already in flight, at or above cap {concurrency_cap}"
+                )
         saved = _write_record(record_path, {
             "fire_id": fire_id,
             "state": "pending",
@@ -1204,7 +1321,7 @@ def fire_workflow(
     claude_bin: str = "claude",
     model: str = DEFAULT_MODEL,
     max_turns: Optional[int] = None,
-    concurrency_cap: int = DEFAULT_CONCURRENCY_CAP,
+    concurrency_cap: Optional[int] = DEFAULT_CONCURRENCY_CAP,
     *,
     prompt: Optional[str] = None,
     session_id: Optional[str] = None,
@@ -1304,6 +1421,15 @@ def fire_workflow(
         except OSError:
             max_turns = DEFAULT_MAX_TURNS
 
+    if run_id and not notify_to:
+        from coordinator_core.ops.dispatch_emit.failed_fire_halt import submitter_of
+
+        notify_to = submitter_of(Path(resolved_cwd), run_id)
+        if notify_to:
+            from coordinator_core.ops.workflow_fire.notify import ensure_firer_binding
+
+            ensure_firer_binding(notify_to)
+
     registry_dir, fire_id, record_path, reservation = reserve_fire(
         script, resolved_cwd, script_sha256, expected=expected,
         concurrency_cap=concurrency_cap, notify_to=notify_to, refire=refire,
@@ -1358,6 +1484,11 @@ def fire_workflow(
     finally:
         log_handle.close()
 
+    if run_id:
+        from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_fire
+
+        stamp_run_fire(Path(resolved_cwd), run_id, fire_id)
+
     exit_code = None
     for _ in range(_LIVENESS_POLL_ATTEMPTS):
         exit_code = process.poll()
@@ -1396,6 +1527,7 @@ def fire_workflow(
     }
     if run_id:
         record["run_id"] = run_id
+        record["halt_on_exit"] = True
     if exit_code is not None:
         record["startup_exit"] = True
         record["startup_log_tail"] = _startup_log_tail(log_path)
@@ -1405,7 +1537,7 @@ def fire_workflow(
         record["status_checked_at"] = time.time()
         record["log_size_bytes"] = _log_size_bytes(str(log_path))
     saved = _write_record(record_path, record)
-    if record["state"] == "exited" and notify_to:
+    if record["state"] == "exited" and (notify_to or run_id):
         from coordinator_core.ops.workflow_fire.notify import refresh_record
 
         return refresh_record(record_path, saved)
@@ -1461,4 +1593,4 @@ def fire_status(fire_id: str, cwd: Optional[str] = None) -> Optional[dict]:
         return None
     from coordinator_core.ops.workflow_fire.notify import refresh_record
 
-    return refresh_record(path, record)
+    return _pair_iso_twin(dict(refresh_record(path, record, observe_live=True)))

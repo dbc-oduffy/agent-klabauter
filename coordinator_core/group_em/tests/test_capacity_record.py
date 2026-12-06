@@ -149,7 +149,8 @@ def test_stamp_carries_saturated_and_top_cpu_as_pid_comm_pct(tmp_path: Path) -> 
     capacity_record.stamp(dict(SAMPLE, saturated=True, top_cpu=top), home, now=1.0)
     got = capacity_record.read(row, now=1.0)
     assert got["saturated"] is True
-    assert got["top_cpu"] == [{"pid": 7, "comm": "find", "pct": 99.0}, {"pid": 8, "comm": "x", "pct": 3.0}]
+    none = {"session": None, "repo": None}
+    assert got["top_cpu"] == [{"pid": 7, "comm": "find", "pct": 99.0, **none}, {"pid": 8, "comm": "x", "pct": 3.0, **none}]
 
 
 def test_stamp_memory_merges_and_keeps_the_cpu_fields_and_ts(tmp_path: Path) -> None:
@@ -200,7 +201,8 @@ def test_saturated_boxes_reads_a_fresh_remote_stamp_without_ssh(tmp_path: Path) 
     assert [r["box_id"] for r in rows] == [peer_id]
     got = rows[0]
     assert got["stale"] is False and got["saturated"] is True and got["mem_critical"] is True
-    assert got["paused"] == 3 and got["top_cpu"] == [{"pid": 7, "comm": "find", "pct": 99.0}]
+    assert got["paused"] == 3 and got["top_cpu"] == [{"pid": 7, "comm": "find", "pct": 99.0, "session": None, "repo": None}]
+    assert (got["sampled_at"], got["os"], got["cpu_pct"], got["cores"]) == (1000.0, "Windows", 12.5, 24)
 
 
 def test_saturated_boxes_a_stale_record_is_not_saturated(tmp_path: Path) -> None:
@@ -235,7 +237,7 @@ def test_saturated_boxes_reads_a_far_box_from_the_live_snapshot(tmp_path: Path, 
     got = capacity_record.saturated_boxes(home, local, now=1.0)
     assert [r["box_id"] for r in got] == ["Mac-mini"]
     assert got[0]["alias"] == "mini" and got[0]["saturated"] is True and got[0]["paused"] == 2
-    assert got[0]["top_cpu"] == [{"pid": 4, "comm": "find", "pct": 88.0}]
+    assert got[0]["top_cpu"] == [{"pid": 4, "comm": "find", "pct": 88.0, "session": None, "repo": None}]
     rows[0]["stale"] = True
     stale = capacity_record.saturated_boxes(home, local, now=1.0)[0]
     assert stale["stale"] is True and stale["saturated"] is False and stale["mem_critical"] is False
@@ -250,3 +252,84 @@ def test_local_verdicts_reads_this_boxes_own_stamp(tmp_path: Path) -> None:
     got = capacity_record.local_verdicts(home, now=1010.0)
     assert (got["saturated"], got["mem_critical"], got["paused"]) == (True, True, 2)
     assert capacity_record.local_verdicts(tmp_path / "nobody", now=1.0)["saturated"] is False
+
+
+MAC_ROW = {
+    "box": "Mac-mini", "alias": "mini", "state": "ok", "stale": False, "os": "Darwin", "cores": 10,
+    "cpu_pct": 12.0, "load5": 38.5, "sampled_at": 900.0,
+    "top_cpu": [{"pid": 9, "comm": "node", "pcpu": 400.0, "session": "s-1", "repo": "agent-klabauter"}],
+}
+
+
+def _mac_home(tmp_path: Path):
+    home = tmp_path / "local"
+    local = box_registry.ensure_identity(home)
+    box_registry.register("far/root", {}, box_id="Mac-mini",
+                          transport={"kind": "ssh", "host": "u@Mac-mini.local"},
+                          directory=home / "state" / "group-em")
+    return home, local
+
+
+def test_saturated_boxes_carries_the_measured_row_shape_from_the_snapshot(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.group_em import fleet_live
+
+    home, local = _mac_home(tmp_path)
+    monkeypatch.setattr(fleet_live, "read_live_snapshot", lambda *a, **k: [dict(MAC_ROW)])
+    got = capacity_record.saturated_boxes(home, local, now=1000.0)[0]
+    assert got["box_id"] == "Mac-mini" and got["alias"] == "mini" and got["stale"] is False
+    assert (got["sampled_at"], got["os"], got["cpu_pct"], got["load5"], got["cores"]) == (
+        900.0, "Darwin", 12.0, 38.5, 10)
+    assert got["top_cpu"] == [{"pid": 9, "comm": "node", "pct": 400.0, "session": "s-1", "repo": "agent-klabauter"}]
+
+
+def test_saturated_boxes_does_not_measure_a_failed_snapshot_row(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.group_em import fleet_live
+
+    home, local = _mac_home(tmp_path)
+    monkeypatch.setattr(fleet_live, "read_live_snapshot", lambda *a, **k: [dict(MAC_ROW, state="timed_out")])
+    got = capacity_record.saturated_boxes(home, local, now=1000.0)[0]
+    assert (got["sampled_at"], got["cpu_pct"], got["load5"], got["cores"], got["top_cpu"]) == (
+        None, None, None, None, [])
+
+
+def test_saturated_boxes_counts_a_roster_only_box(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.group_em import fleet_live
+
+    home = tmp_path / "local"
+    local = box_registry.ensure_identity(home)
+    (home / "state").mkdir(parents=True, exist_ok=True)
+    (home / "state" / "box-specs.json").write_text(json.dumps({"peers": ["zzmini"]}), encoding="utf-8")
+    monkeypatch.setattr(fleet_live, "read_live_snapshot",
+                        lambda *a, **k: [dict(MAC_ROW, box="zzmini", alias="zzmini")])
+    got = capacity_record.saturated_boxes(home, local, now=1000.0)
+    assert [r["box_id"] for r in got] == ["zzmini"]
+    assert got[0]["load5"] == 38.5 and got[0]["stale"] is False
+
+
+def test_saturated_boxes_stale_stamp_falls_back_to_the_snapshot_row(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.group_em import fleet_live
+
+    home, local, peer_home, peer_id = _fleet(tmp_path)
+    capacity_record.stamp(SAMPLE, peer_home, now=1000.0)
+    late = 1000.0 + capacity_record.TTL_S + 1
+    row = dict(MAC_ROW, box=peer_id, alias="peer", sampled_at=late - 5)
+    monkeypatch.setattr(fleet_live, "read_live_snapshot", lambda *a, **k: [row])
+    got = capacity_record.saturated_boxes(home, local, now=late)[0]
+    assert got["stale"] is False and got["load5"] == 38.5 and got["sampled_at"] == late - 5
+    fresh = capacity_record.saturated_boxes(home, local, now=1010.0)[0]
+    assert fresh["sampled_at"] == 1000.0 and fresh["cpu_pct"] == 12.5 and fresh["load5"] is None
+
+
+def test_saturated_boxes_refuses_this_boxes_stamp_read_through_a_same_root_peer(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.group_em import fleet_live
+
+    home = tmp_path / "local"
+    local = box_registry.ensure_identity(home)
+    box_registry.register(home, {}, box_id="peer-b", transport={"kind": "ssh", "host": "u@peer-b.example"},
+                          directory=home / "state" / "group-em")
+    capacity_record.stamp(dict(SAMPLE, saturated=True), home, now=1000.0)
+    monkeypatch.setattr(fleet_live, "read_live_snapshot", lambda *a, **k: [])
+    got = capacity_record.saturated_boxes(home, local, now=1005.0)
+    assert [r["box_id"] for r in got] == ["peer-b"]
+    assert got[0]["stale"] is True and got[0]["saturated"] is False and got[0]["cpu_pct"] is None
+

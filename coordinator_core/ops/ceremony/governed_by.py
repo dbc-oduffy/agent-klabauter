@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 
 import re
+import sys
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence
 
@@ -46,14 +47,18 @@ def governing_commits(root: Path, paths: Sequence[str]) -> List[dict]:
     wanted = [p.replace("\\", "/") for p in paths if p]
     if not wanted:
         return []
-    from coordinator_core.git.run import run_git
+    from coordinator_core.git.run import LOCAL_PLUMBING_BUDGET_SECS, run_git
 
     res = run_git(
         [
             "-C", str(root), "-c", "core.quotepath=off", "log", f"--max-count={_PLAN_HISTORY_DEPTH}",
             f"--format={_RS}%H{_US}%cI", "--name-only", "--no-renames", "--", *wanted,
-        ]
+        ],
+        wall_cap=LOCAL_PLUMBING_BUDGET_SECS,
     )
+    if res.timed_out:
+        print("governed_by: git log timed out; Governed-By trailer skipped", file=sys.stderr)
+        return []
     if res.returncode != 0:
         return []
     found: dict = {}

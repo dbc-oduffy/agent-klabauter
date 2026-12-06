@@ -429,6 +429,7 @@ def test_reap_skipped_when_owner_unresolvable(tmp_path, capsys, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.delenv("MUSE_SESSION_ID", raising=False)
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
     monkeypatch.setattr(cs_liveness, "live_session_ids", lambda cwd=None: frozenset({"peer-sid"}))
 

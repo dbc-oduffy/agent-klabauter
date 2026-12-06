@@ -1,5 +1,5 @@
 """
-coordinator_core.tests.test_doctor_tiers — Tests for the claude-klabauter doctor envelope reducer.
+coordinator_core.tests.test_doctor_tiers — Tests for the agent-klabauter doctor envelope reducer.
 
 Covers:
   C0 — verdict-envelope reducer (worst-of; required-SKIP→DEGRADED;
@@ -10,7 +10,7 @@ Covers:
 DR-215 note: Tier-1 UDS cold-spawn+ping liveness tests (TestTier1Liveness) were
 deleted.  coordinator_core is a command-type engine — no resident UDS server exists.
 The prose-based doctor rebuild is tracked in the spinoff
-state/handoffs/2026-07-06_135806_claude_klabauter-doctor-prose-based-command-type.md.
+state/handoffs/2026-07-06_135806_agent_klabauter-doctor-prose-based-command-type.md.
 
 Test-name discipline: names in this file do NOT overlap with the six stranded
 engine tests awaiting relocation (test_ping, test_wire_protocol, test_lifecycle,
@@ -19,7 +19,7 @@ test_coverage_gate, test_handoff_children, test_mcp_shim).
 All async op handlers are exercised via asyncio.run() in plain sync test functions
 to avoid the pytest-asyncio dependency (engine is stdlib-only; no test-infra additions).
 
-Spec backlink: pln-claude-klabauter-install-doctor-system-f-537d61 § C8
+Spec backlink: pln-agent-klabauter-install-doctor-system-f-537d61 § C8
 """
 
 from __future__ import annotations

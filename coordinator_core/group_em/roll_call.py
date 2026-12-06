@@ -1,8 +1,10 @@
 """Roll call: who must be asked, the templated ask, and the per-id reply record.
 
 One record per roll call at ``<gem-home>/roll-call/<roll_call_id>.json``, shaped ``{roll_call_id,
-text, created, deadline, addressees: {local, far, excluded}, replies: {<session_key>: {goals,
-received_at, late}}, deliveries: {<far key>: {ok, reason, at}}}``. A reply is per goal (goal_id,
+text, created, deadline, deadlines: {checkin, scout}, addressees: {local, far, excluded},
+replies: {<session_key>: {<phase>: {goals, report, received_at, late}}}, deliveries: {<far key>:
+{ok, reason, at}}}``. ``deadline`` equals ``deadlines.checkin``; a v1 reply entry (no phase keys)
+reads as the ``checkin`` phase. A reply is per goal (goal_id,
 target, measured_now, gap, next_lever, expected_gain, owner, eta, optional blocked_on); a reply
 missing a field, naming TBD or lacking an ISO-date ETA is refused whole and stores nothing.
 Free-form ``activity`` goes only to ``<roll_call_id>.log.jsonl`` beside the record, never into the
@@ -48,6 +50,10 @@ GOAL_FIELDS = (
     "goal_id", "target", "measured_now", "gap", "next_lever", "expected_gain", "owner", "eta",
 )
 BLOCKED_FIELDS = ("what", "owner", "date")
+PHASES = ("checkin", "scout")
+REPORT_FIELDS = (
+    "goal", "slice_evidence", "remaining_distance", "next_action", "blocker_owner", "pause_changed",
+)
 _ID_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")
 _ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _TBD_RE = re.compile(r"\btbd\b", re.IGNORECASE)
@@ -200,7 +206,8 @@ def render_ask(
         "",
         "1. Prune your Tasks list: drop finished or stale items so it holds only live work.",
         "2. Refocus on your goals: re-read them and re-point the remaining work at them.",
-        "3. Set a long /loop so you keep working after you answer.",
+        "3. Only if you have work that needs a later check, run /loop 2h <goal> (fixed "
+        "interval, never a bare /loop); otherwise no loop.",
         "4. Reply with the groupem.roll_call_reply op (roll_call_id, session_key, goals, "
         "priority_goal_id, optional activity"
         + (", origin_box" if origin_box else "")
@@ -215,6 +222,10 @@ def render_ask(
         "   Put done/next narrative in activity; it goes to the log, not the brief.",
         "   No goals? Reply with jobs (id, pid, cores, hard stop), queued (what waits on the G-EM) "
         "and eta; session_key defaults to your own session.",
+        "5. Answer in two phases, each its own reply with phase set: phase=checkin now (the goals "
+        "above), then phase=scout later with scout evidence as a report carrying all of:",
+        "   - " + ", ".join(REPORT_FIELDS),
+        "   Each phase has its own deadline; a missing or late phase is shown per phase.",
     ]
     if origin_box:
         lines += [f"   origin_box: pass {origin_box} so the reply reaches the issuing box."]
@@ -230,9 +241,12 @@ def open_roll_call(
     deadline_minutes: Optional[float] = None,
     now: Optional[float] = None,
     home: Optional[Path] = None,
+    scout_deadline_minutes: Optional[float] = None,
 ) -> dict:
     """Create the record and return it; an id already on disk returns the existing record unchanged."""
-    return open_roll_call_once(roll_call_id, addressees, text, deadline_minutes, now, home)[0]
+    return open_roll_call_once(
+        roll_call_id, addressees, text, deadline_minutes, now, home, scout_deadline_minutes
+    )[0]
 
 
 def open_roll_call_once(
@@ -242,10 +256,17 @@ def open_roll_call_once(
     deadline_minutes: Optional[float] = None,
     now: Optional[float] = None,
     home: Optional[Path] = None,
+    scout_deadline_minutes: Optional[float] = None,
 ) -> tuple[dict, bool]:
-    """`open_roll_call` plus `created`: True only for the one caller that wrote the record."""
+    """`open_roll_call` plus `created`: True only for the one caller that wrote the record.
+
+    ``deadlines`` holds one deadline per phase: check-in at ``deadline_minutes``, scout at
+    ``scout_deadline_minutes`` (default twice ``deadline_minutes``); ``deadline`` equals the
+    check-in deadline.
+    """
     when = time.time() if now is None else now
     minutes = DEFAULT_DEADLINE_MINUTES if deadline_minutes is None else deadline_minutes
+    scout_minutes = 2 * minutes if scout_deadline_minutes is None else scout_deadline_minutes
     path = record_path(roll_call_id, home)
     with atomic_record.holder_lock(path):
         existing = atomic_record.read_json_tolerant(path)
@@ -256,6 +277,7 @@ def open_roll_call_once(
             "text": text,
             "created": when,
             "deadline": when + minutes * 60,
+            "deadlines": {"checkin": when + minutes * 60, "scout": when + scout_minutes * 60},
             "addressees": {
                 "local": list(addressees.get("local", [])),
                 "far": list(addressees.get("far", [])),
@@ -376,6 +398,40 @@ def _normalize_goals(goals: list) -> list:
     return out
 
 
+def _report_problems(report: Any) -> list:
+    if not isinstance(report, dict):
+        return [{"goal_id": None, "field": "report", "reason": "not_an_object"}]
+    out: list = []
+    for field in REPORT_FIELDS:
+        problem = _field_problem(report.get(field))
+        if problem:
+            out.append({"goal_id": None, "field": f"report.{field}", "reason": problem})
+    return out
+
+
+def _normalize_report(report: dict) -> dict:
+    return {f: (report[f].strip() if isinstance(report[f], str) else report[f]) for f in REPORT_FIELDS}
+
+
+def phase_entries(reply: Any) -> dict:
+    """``{phase: entry}`` of one ``replies[session_key]`` value; a v1 entry (no phase key) is ``checkin``."""
+    if not isinstance(reply, dict):
+        return {}
+    if any(p in reply for p in PHASES):
+        return {p: reply[p] for p in PHASES if isinstance(reply.get(p), dict)}
+    return {"checkin": reply}
+
+
+def phase_deadline(record: dict, phase: str) -> float:
+    """The deadline of ``phase`` in ``record``; a v1 record has the check-in ``deadline`` only."""
+    deadlines = record.get("deadlines")
+    if isinstance(deadlines, dict) and deadlines.get(phase) is not None:
+        return deadlines[phase]
+    if phase == "checkin":
+        return record.get("deadline", float("inf"))
+    return float("inf")
+
+
 def upsert_reply(
     roll_call_id: str,
     session_key: str,
@@ -390,14 +446,21 @@ def upsert_reply(
     queued: Any = None,
     eta: Any = None,
     create_if_missing: bool = False,
+    phase: str = "checkin",
+    report: Any = None,
 ) -> dict:
-    """Validate then store ``goals`` under ``session_key``; ``activity`` goes to the log only.
+    """Validate then store ``goals`` under ``session_key`` and ``phase``; ``activity`` goes to the log only.
+
+    ``phase`` is one of ``PHASES`` (ValueError otherwise); each phase keeps its own entry, so a
+    scout reply never overwrites the check-in, and ``late`` is judged against that phase's deadline.
+    ``report`` is the scout evidence: a dict naming every ``REPORT_FIELDS`` entry non-empty and not
+    ``TBD``, refused whole otherwise; it counts toward the minimal reply below.
 
     ``goals`` are optional: a reply with none is the minimal reply, ``jobs`` (live jobs: id, pid,
-    cores, hard stop), ``queued`` (what waits on the G-EM) and ``eta`` (non-empty string), at least
-    one of the four required, and ``priority_goal_id`` is then not required. ``create_if_missing``
-    opens an addressee-less record when the id is not on disk (a reply that could not reach its
-    issuing box).
+    cores, hard stop), ``queued`` (what waits on the G-EM), ``eta`` (non-empty string) and
+    ``report``, at least one of the five required, and ``priority_goal_id`` is then not required.
+    ``create_if_missing`` opens an addressee-less record when the id is not on disk (a reply that
+    could not reach its issuing box).
 
     ``origin_box`` (the minting box) and ``forwarded_by`` (the replying box of a far reply) are
     stamped on a stored reply when given.
@@ -413,12 +476,16 @@ def upsert_reply(
     """
     if not isinstance(session_key, str) or not session_key:
         raise ValueError("session_key must be a non-empty string")
+    if phase not in PHASES:
+        raise ValueError(f"phase must be one of {PHASES}, got {phase!r}")
     has_goals = goals is not None and goals != []
     extras = {"jobs": jobs, "queued": queued, "eta": eta}
     refusals = _minimal_problems(extras)
+    if report is not None:
+        refusals += _report_problems(report)
     if has_goals:
         refusals += validate_reply(goals) + _priority_problems(goals, priority_goal_id)
-    elif all(v is None for v in extras.values()):
+    elif report is None and all(v is None for v in extras.values()):
         refusals.append({"goal_id": None, "field": "reply", "reason": "missing"})
     if refusals:
         raise RollCallReplyRefused(roll_call_id, session_key, refusals)
@@ -426,6 +493,9 @@ def upsert_reply(
     accepted = _normalize_goals(goals) if has_goals else []
     priority = priority_goal_id.strip() if has_goals else None
     carried = {k: (v.strip() if isinstance(v, str) else v) for k, v in extras.items() if v is not None}
+    if report is not None:
+        carried["report"] = _normalize_report(report)
+    compared = (*extras, "report")
     path = record_path(roll_call_id, home)
     with atomic_record.holder_lock(path):
         record = atomic_record.read_json_tolerant(path)
@@ -437,31 +507,40 @@ def upsert_reply(
                 "text": None,
                 "created": when,
                 "deadline": when + DEFAULT_DEADLINE_MINUTES * 60,
+                "deadlines": {
+                    "checkin": when + DEFAULT_DEADLINE_MINUTES * 60,
+                    "scout": when + 2 * DEFAULT_DEADLINE_MINUTES * 60,
+                },
                 "addressees": {"local": [], "far": [], "excluded": []},
                 "replies": {},
                 "deliveries": {},
                 "orphan": True,
             }
         replies = record.setdefault("replies", {})
-        prior = replies.get(session_key)
+        slots = phase_entries(replies.get(session_key))
+        prior = slots.get(phase)
         if (
             prior is not None
             and prior.get("goals") == accepted
             and prior.get("priority_goal_id") == priority
-            and all(prior.get(k) == carried.get(k) for k in extras)
+            and all(prior.get(k) == carried.get(k) for k in compared)
         ):
             return {"ok": True, "result": "unchanged", "late": bool(prior.get("late"))}
-        late = when > record.get("deadline", float("inf"))
+        late = when > phase_deadline(record, phase)
         entry = {"goals": accepted, "priority_goal_id": priority, "received_at": when, "late": late}
         entry.update(carried)
         if origin_box:
             entry["origin_box"] = origin_box
         if forwarded_by:
             entry["forwarded_by"] = forwarded_by
-        replies[session_key] = entry
+        slots[phase] = entry
+        replies[session_key] = slots
         atomic_record.write_json_atomic(path, record)
         if activity is not None:
-            _append_log(path, {"session_key": session_key, "at": when, "late": late, "activity": activity})
+            _append_log(
+                path,
+                {"session_key": session_key, "phase": phase, "at": when, "late": late, "activity": activity},
+            )
         return {"ok": True, "result": "stored", "late": late}
 
 
@@ -481,7 +560,11 @@ def record_deliveries(
     now: Optional[float] = None,
     home: Optional[Path] = None,
 ) -> dict:
-    """Merge ``{far key: {ok, reason}}`` delivery outcomes into the record, stamping ``at``."""
+    """Merge ``{far key: {ok, reason, state}}`` delivery outcomes into the record, stamping ``at``.
+
+    ``state`` defaults to ``"confirmed"`` when ``ok`` and ``"failed"`` otherwise; an outcome's
+    ``message_id`` (the mailbox message a not-yet-drained claude row was sent) is kept.
+    """
     when = time.time() if now is None else now
     path = record_path(roll_call_id, home)
     with atomic_record.holder_lock(path):
@@ -490,11 +573,15 @@ def record_deliveries(
             return {"ok": False, "reason": "unknown_roll_call"}
         deliveries = record.setdefault("deliveries", {})
         for key, outcome in outcomes.items():
+            ok = bool(outcome.get("ok"))
             deliveries[key] = {
-                "ok": bool(outcome.get("ok")),
+                "ok": ok,
                 "reason": outcome.get("reason"),
+                "state": outcome.get("state") or ("confirmed" if ok else "failed"),
                 "at": when,
             }
+            if outcome.get("message_id"):
+                deliveries[key]["message_id"] = outcome["message_id"]
         atomic_record.write_json_atomic(path, record)
         return {"ok": True, "recorded": len(outcomes)}
 
@@ -512,7 +599,14 @@ def _addressee_ids(addressees: dict) -> list:
 
 
 def status(roll_call_id: str, home: Optional[Path] = None) -> dict:
-    """``{goals, replied, missing, deliveries}`` for one roll call; reads one file, never writes.
+    """``{phases, goals, replied, missing, undelivered, deliveries}`` for one roll call; reads one file, never writes.
+
+    ``phases`` is ``{<phase>: {replied, missing, late, deadline}}`` for each of ``PHASES``
+    (``late`` lists the reply keys received after that phase's deadline); every other key is
+    computed over the ``checkin`` phase.
+
+    ``undelivered`` lists ``{key, name, state, reason}`` for each addressee with no reply whose
+    delivery state is not ``confirmed`` (``unsent`` when no delivery was recorded).
 
     ``goals`` is the progress-to-goals brief, one row per goal: ``{goal_id, owner, target,
     measured_now, gap, next_lever, expected_gain, eta, blocked_on, session_key, late, priority}``
@@ -524,7 +618,11 @@ def status(roll_call_id: str, home: Optional[Path] = None) -> dict:
     record = atomic_record.read_json_tolerant(record_path(roll_call_id, home))
     if record is None:
         return {"ok": False, "reason": "unknown_roll_call"}
-    replies = record.get("replies", {})
+    by_phase = {
+        p: {key: slots[p] for key, rep in record.get("replies", {}).items() if p in (slots := phase_entries(rep))}
+        for p in PHASES
+    }
+    replies = by_phase["checkin"]
     addressees = record.get("addressees", {})
     names = {}
     for row in addressees.get("local", []):
@@ -536,6 +634,15 @@ def status(roll_call_id: str, home: Optional[Path] = None) -> dict:
         for key, ids in _addressee_ids(addressees)
         if not (ids & set(replies))
     ]
+    deliveries = record.get("deliveries", {})
+    undelivered = []
+    for key, ids in _addressee_ids(addressees):
+        if ids & set(replies):
+            continue
+        row = deliveries.get(key) or {}
+        state = row.get("state") or ("confirmed" if row.get("ok") else ("failed" if row else "unsent"))
+        if state != "confirmed":
+            undelivered.append({"key": key, "name": names.get(key), "state": state, "reason": row.get("reason")})
     brief = [
         {
             "goal_id": g["goal_id"],
@@ -559,15 +666,29 @@ def status(roll_call_id: str, home: Optional[Path] = None) -> dict:
         for key, rep in replies.items()
         if any(k in rep for k in ("jobs", "queued", "eta"))
     ]
+    phases = {}
+    for p, got in by_phase.items():
+        phases[p] = {
+            "replied": list(got),
+            "missing": [
+                {"key": key, "name": names.get(key)}
+                for key, ids in _addressee_ids(addressees)
+                if not (ids & set(got))
+            ],
+            "late": [key for key, entry in got.items() if entry.get("late")],
+            "deadline": phase_deadline(record, p),
+        }
     return {
         "ok": True,
         "roll_call_id": roll_call_id,
         "deadline": record.get("deadline"),
+        "phases": phases,
         "goals": brief,
         "reports": reports,
         "replied": list(replies),
         "missing": missing,
-        "deliveries": record.get("deliveries", {}),
+        "undelivered": undelivered,
+        "deliveries": deliveries,
     }
 
 

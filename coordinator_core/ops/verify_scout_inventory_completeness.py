@@ -36,7 +36,7 @@ split), shared across any linked worktree of the same repo. The engine
 delivers the git common dir as `repo_root`; the worktree root is derived
 via `coordinator_core.ops.fleet._common.main_worktree_root`, never via
 `params.repo_root` directly — a cross-repo/cross-worktree caller supplying
-only relative paths must resolve against ITS OWN worktree, not claude-klabauter's.
+only relative paths must resolve against ITS OWN worktree, not agent-klabauter's.
 Registration on the three shared surfaces (`_EAGER_OP_MODULES`,
 `_OP_KEY_SCOPE`, `_registry_map.py`) lands in the EM-serial registration
 pass; this module carries only its own `register_op` call.

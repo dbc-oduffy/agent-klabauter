@@ -66,8 +66,23 @@ def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dic
     total_pruned = 0
     lines: list[str] = []
 
-    existing_queues = [q for q in queues if (repo_root / q).is_file()]
-    any_legacy_present = bool(existing_queues)
+    failures: list[str] = []
+    skipped: list[str] = []
+    yaml_kinds = {kind for kind, _ in _YAML_QUEUE_FAMILIES}
+    existing_queues = []
+    for q in queues:
+        if not (repo_root / q).is_file():
+            continue
+        kind = Path(q).stem
+        if kind in yaml_kinds and Path(record_homes.home_dir(str(repo_root), kind)).is_dir():
+            skipped.append(
+                f"skipped legacy {q}: superseded by YAML family {record_homes.home_rel(kind)}/ "
+                f"(migrate or delete {q}; it is no longer pruned)"
+            )
+            continue
+        existing_queues.append(q)
+    lines.extend(skipped)
+    any_legacy_present = bool(existing_queues) or bool(skipped)
     before_counts = {
         q: sum(1 for _ in (repo_root / q).open("r", encoding="utf-8", errors="replace"))
         for q in existing_queues
@@ -85,6 +100,10 @@ def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dic
                 if proc is None or proc.returncode != 0:
                     overall_fail = True
                     lines.append(f"prune FAILED for {queue}")
+                    first_err = next(
+                        (ln.strip() for ln in (proc.stderr or "").splitlines() if ln.strip()), "no stderr"
+                    ) if proc is not None else "could not be spawned"
+                    failures.append(f"{queue}: {first_err}")
         else:
             # The default callee prunes N queue files independently in one call
             # and reports each failure on stderr, so the sweep is one in-process
@@ -99,6 +118,10 @@ def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dic
                 overall_fail = True
                 stderr_lines = [ln for ln in (proc.stderr or "").splitlines() if ln.strip()]
                 lines.extend(stderr_lines or ["prune FAILED (nonzero exit, no stderr detail)"])
+                named = [q for q in existing_queues if any(q in ln or str(repo_root / q) in ln for ln in stderr_lines)]
+                failures.append(
+                    f"{', '.join(named or existing_queues)}: {stderr_lines[0] if stderr_lines else 'no stderr'}"
+                )
 
     for queue in existing_queues:
         queue_path = repo_root / queue
@@ -119,6 +142,7 @@ def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dic
         if not cli_path.is_file():
             overall_fail = True
             lines.append(f"YAML prune CLI missing for {family_dir}: {cli_path}")
+            failures.append(f"{family_dir}: prune CLI missing ({cli_path})")
             continue
         # A nonzero exit (partial-archive failure) must not collapse into CLEAN:
         # fold it into overall_fail like the legacy markdown leg above.
@@ -127,6 +151,11 @@ def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dic
             overall_fail = True
             exit_desc = "could not be spawned" if yaml_proc is None else f"exit {yaml_proc.returncode}"
             lines.append(f"YAML prune FAILED for {family_dir} ({exit_desc})")
+            yaml_err = next(
+                (ln.strip() for ln in ((yaml_proc.stderr if yaml_proc is not None else "") or "").splitlines() if ln.strip()),
+                "no stderr",
+            )
+            failures.append(f"{family_dir}: {exit_desc}: {yaml_err}")
 
     if not any_legacy_present and not any_yaml_present:
         return GateResult(
@@ -139,9 +168,9 @@ def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dic
         return GateResult(
             "11i-queue-prune-sweep",
             GateVerdict.FINDING,
-            "queue prune failed loud on unexpected structure — must not be bypassed",
+            "queue prune failed (must not be bypassed): " + "; ".join(failures),
             Severity.BLOCKING,
-            detail={"lines": lines},
+            detail={"lines": lines, "failures": failures},
         )
     if total_pruned:
         return GateResult(
@@ -150,6 +179,14 @@ def _gate_queue_prune_sweep(repo_root: Path, settings_home: Path, overrides: dic
             f"pruned {total_pruned} resolved-state line(s)",
             Severity.INFORMATIONAL,
             detail={"lines": lines, "total_pruned": total_pruned},
+        )
+    if skipped:
+        return GateResult(
+            "11i-queue-prune-sweep",
+            GateVerdict.FINDING,
+            "; ".join(skipped),
+            Severity.INFORMATIONAL,
+            detail={"lines": lines, "skipped": skipped},
         )
     return GateResult("11i-queue-prune-sweep", GateVerdict.CLEAN, "queue prune clean (no resolved bloat found)")
 

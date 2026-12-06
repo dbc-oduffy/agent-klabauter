@@ -4,7 +4,7 @@ Pytest for coordinator_core.ops.workday_complete_backfill_scan.
 Port of: workday-complete-backfill-scan.test.sh (DoE 3a561713, 2026-07-22) —
 mirrors the load-bearing subset of that bash fixture suite. This pytest exercises
 the SAME logic paths natively in-process via `main()` so the port has its own
-fast, claude-klabauter-resident regression net.
+fast, agent-klabauter-resident regression net.
 
 De-machined 2026-07-19 (docs/plans/2026-07-19-de-machine-backfill-scan-per-day.md
 § C2): the per-machine apparatus (TM1 per-machine-row, TM5 reconcile-only

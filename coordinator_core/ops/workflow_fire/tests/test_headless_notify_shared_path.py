@@ -3,11 +3,11 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 import threading
 from types import SimpleNamespace
-from uuid import NAMESPACE_URL, uuid5
 
 import psutil
 import pytest
 
+from coordinator_core.agent_pipe import bridge
 from coordinator_core.ops.workflow_fire import fire, headless, notify
 from pathlib import Path
 
@@ -20,7 +20,8 @@ def record(**extra):
 
 
 @pytest.fixture(autouse=True)
-def preserve_headless_semantics(monkeypatch: pytest.MonkeyPatch) -> None:
+def preserve_headless_semantics(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.setattr(fire, "_refresh_record_state", lambda *a: pytest.fail("Claude log classification"))
     monkeypatch.setattr(fire, "_write_record", lambda *a: pytest.fail("Claude annotation on write"))
 
@@ -30,7 +31,7 @@ def test_live_writer_defers_shared_delivery_without_record_changes(tmp_path: Pat
     value = record(pid=os.getpid(), pid_birth=psutil.Process().create_time())
     headless._save(path, value)
     before = path.read_bytes()
-    monkeypatch.setattr(notify.bridge, "route", lambda *a: pytest.fail("notified before owner release"))
+    monkeypatch.setattr(bridge, "route", lambda *a: pytest.fail("notified before owner release"))
     assert notify.refresh_record(path, value) == value
     assert path.read_bytes() == before
 
@@ -40,14 +41,44 @@ def test_released_writer_uses_existing_stable_id_and_preserves_landing(tmp_path:
     value = record(notify_owner_pid=os.getpid(), notify_owner_released=True)
     headless._save(path, value)
     delivered = []
-    monkeypatch.setattr(notify.bridge, "route", lambda msg: delivered.append(msg) or SimpleNamespace(status="queued"))
+    monkeypatch.setattr(bridge, "route", lambda msg: delivered.append(msg) or SimpleNamespace(status="queued"))
     result = notify.refresh_record(path, value)
     assert result["notified_at"] and result["result"] == value["result"] and result["landing"] == value["landing"]
-    assert delivered[0].id == uuid5(NAMESPACE_URL, "workflow.fire:fixture:codex-parent").hex
     assert "actual-sha" in delivered[0].content and "actual-journal" in delivered[0].content
     assert "driver-done" not in delivered[0].content
     notify.refresh_record(path, result)
+    notify.refresh_record(path, fire._read_record(path))
     assert len(delivered) == 1
+
+
+def test_unchanged_delivered_outcome_stays_silent_without_notified_at_and_changed_outcome_sends(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "fire.json"
+    value = record(notify_owner_released=True, exit_code=None, outcome="unknown", landing=None)
+    headless._save(path, value)
+    delivered = []
+    monkeypatch.setattr(bridge, "route", lambda msg: delivered.append(msg) or SimpleNamespace(status="queued"))
+    first = notify.refresh_record(path, value)
+    assert first["notified_at"] and len(delivered) == 1
+    headless._save(path, {k: v for k, v in first.items() if k not in ("notified_at", "notify_status")})
+    again = notify.refresh_record(path, fire._read_record(path))
+    assert again["notified_at"] and len(delivered) == 1
+    headless._save(path, {**again, "exit_code": 0, "outcome": "clean", "landing": {"sha": "s"}})
+    changed = notify.refresh_record(path, fire._read_record(path))
+    assert len(delivered) == 2 and delivered[1].id != delivered[0].id and changed["notified_at"]
+
+
+def test_changed_outcome_refused_clears_notified_at_so_it_retries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "fire.json"
+    value = record(notify_owner_released=True)
+    headless._save(path, value)
+    monkeypatch.setattr(bridge, "route", lambda msg: SimpleNamespace(status="queued"))
+    first = notify.refresh_record(path, value)
+    changed = {**first, "landing": {"sha": "other"}}
+    headless._save(path, changed)
+    monkeypatch.setattr(bridge, "route", lambda msg: SimpleNamespace(status="refused", reason="paused"))
+    held = notify.refresh_record(path, changed)
+    assert "notified_at" not in held and "paused" in held["notify_error"]
 
 
 def test_post_owner_read_keeps_final_checkpoint_written_during_death_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -59,21 +90,124 @@ def test_post_owner_read_keeps_final_checkpoint_written_during_death_probe(tmp_p
         headless._save(path, final)
         raise psutil.NoSuchProcess(pid)
     monkeypatch.setattr(psutil, "Process", completed)
-    monkeypatch.setattr(notify.bridge, "route", lambda *a: pytest.fail("replayed completed writer"))
+    monkeypatch.setattr(bridge, "route", lambda *a: pytest.fail("replayed completed writer"))
+    monkeypatch.setattr(headless, "_refresh_owner_workflow", lambda *a: pytest.fail("replayed the driver's title"))
     assert notify.refresh_record(path, stale) == final
     assert fire._read_record(path) == final
 
 
 def test_dead_before_terminal_write_reports_incomplete_without_claude_envelope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.locked_write import held_lock
+
     path = tmp_path / "fire.json"
     value = record(state="running")
     headless._save(path, value)
-    delivered = []
-    monkeypatch.setattr(notify.bridge, "route", lambda msg: delivered.append(msg) or SimpleNamespace(status="queued"))
+    delivered, titles = [], []
+
+    def refresh(checkpoint):
+        with held_lock(path.resolve(), timeout=0):
+            assert fire._read_record(path)["state"] == "exited"
+        titles.append(checkpoint)
+
+    monkeypatch.setattr(headless, "_refresh_owner_workflow", refresh)
+    monkeypatch.setattr(bridge, "route", lambda msg: delivered.append(msg) or SimpleNamespace(status="queued"))
     result = notify.refresh_record(path, value)
     assert result["outcome"] == "unknown" and result["exit_code"] is None
     assert result["result"] == value["result"] and result["landing"] == value["landing"]
     assert "Workflow incomplete" in delivered[0].content and "driver-done" not in delivered[0].content
+    notify.refresh_record(path, value)
+    assert len(titles) == 1 and titles[0]["outcome"] == "unknown"
+
+
+def test_delivery_checkpoint_failure_preserves_durable_exit_and_title(tmp_path, monkeypatch):
+    path = tmp_path / "fire.json"
+    original = record(state="running")
+    headless._save(path, original)
+    save_record = headless._save_record
+    titles = []
+
+    def save(target, checkpoint):
+        if checkpoint.get("notified_at"):
+            raise OSError("fixture: delivery checkpoint failed")
+        save_record(target, checkpoint)
+
+    monkeypatch.setattr(headless, "_save_record", save)
+    monkeypatch.setattr(headless, "_refresh_owner_workflow", titles.append)
+    monkeypatch.setattr(notify, "notify_terminal", lambda value: {**value, "notified_at": "fixture-delivered"})
+
+    result = notify.refresh_record(path, original)
+
+    assert result["state"] == "exited" and "delivery checkpoint failed" in result["notify_error"]
+    assert titles == [fire._read_record(path)]
+    assert "notified_at" not in titles[0]
+
+
+VALIDATION = {"em_duty": "Confirm from the evidence that the stated task succeeded; the run ending does not establish it.",
+              "stated_task": "ship the widget", "exit_criterion": "widget test passes [unaccepted]",
+              "ran": ["leg a: ran"], "not_checked": ["leg b: queued"]}
+
+
+def _delivered_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **extra) -> str:
+    path = tmp_path / "fire.json"
+    value = record(notify_owner_released=True, **extra)
+    headless._save(path, value)
+    delivered = []
+    monkeypatch.setattr(bridge, "route", lambda msg: delivered.append(msg) or SimpleNamespace(status="queued"))
+    notify.refresh_record(path, value)
+    assert len(delivered) == 1
+    return delivered[0].content
+
+
+@pytest.mark.parametrize("extra, label", [
+    ({}, "Workflow completed"),
+    ({"exit_code": 1, "outcome": "failed"}, "Workflow failed"),
+    ({"exit_code": None, "outcome": "unknown", "landing": None}, "Workflow incomplete"),
+])
+def test_result_validation_ends_the_notice_for_clean_failed_and_incomplete(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: dict, label: str) -> None:
+    text = _delivered_text(tmp_path, monkeypatch, result={"validation": VALIDATION}, **extra)
+    assert label in text
+    last = text.splitlines()[-1]
+    assert last.startswith("Validation: Confirm from the evidence that the stated task succeeded")
+    assert "Task: ship the widget" in last and "widget test passes [unaccepted]" in last
+    assert "Ran: leg a: ran" in last and "Not checked: leg b: queued" in last
+
+
+def test_landing_close_validation_is_read_when_the_result_holds_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    text = _delivered_text(tmp_path, monkeypatch, landing={"sha": "s", "close": {"validation": VALIDATION}})
+    assert "Task: ship the widget" in text.splitlines()[-1]
+
+
+@pytest.mark.parametrize("extra", [
+    {},
+    {"result": {"validation": "garbage"}, "landing": {"close": {"validation": ["x"]}}},
+    {"result": {"validation": {"ran": 5, "not_checked": {"a": 1}, "stated_task": 7}}},
+])
+def test_missing_or_malformed_validation_reads_not_held_and_still_delivers(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: dict) -> None:
+    text = _delivered_text(tmp_path, monkeypatch, **extra)
+    last = text.splitlines()[-1]
+    assert last.startswith("Validation: ") and "Confirm from the evidence" in last
+    assert "Ran: not held" in last and "Not checked: not held" in last
+    assert "Workflow completed" in text
+
+
+def test_preflight_failure_keeps_its_text_without_a_validation_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    text = _delivered_text(tmp_path, monkeypatch, outcome="failed", exit_code=1, error="boom",
+                           outcome_basis="headless preflight failed before execution")
+    assert text == "Workflow failed before execution: fire_id=fixture error=boom"
+
+
+def test_outcome_delivered_before_the_block_existed_is_not_resent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "fire.json"
+    value = record(notify_owner_released=True, notified_at="earlier", notify_status="queued")
+    headless._save(path, value)
+    from coordinator_core.agent_pipe import notice_ledger
+    old = notify._text(value, validation=False)
+    notice_ledger._set(notice_ledger._path("fixture", notify.FROM_IDENTITY, "codex-parent"), {},
+                       notice_ledger._sha(old), notice_ledger.DELIVERED, "m1")
+    monkeypatch.setattr(bridge, "route", lambda *a: pytest.fail("resent a delivered outcome for the added block"))
+    assert notify.refresh_record(path, value) == value
 
 
 def test_shared_kernel_claim_serializes_owner_and_recovery_actors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -87,7 +221,7 @@ def test_shared_kernel_claim_serializes_owner_and_recovery_actors(tmp_path: Path
         entered.set()
         assert release.wait(2)
         return SimpleNamespace(status="queued")
-    monkeypatch.setattr(notify.bridge, "route", deliver)
+    monkeypatch.setattr(bridge, "route", deliver)
     with ThreadPoolExecutor(max_workers=1) as pool:
         first = pool.submit(notify.refresh_record, path, value)
         try:

@@ -73,7 +73,7 @@ override is inert rather than wrong.
 Reading a gate-off registry therefore does NOT license "nothing local can
 be done". `coordinator/bin/claude-author.py` already defaults the variable
 on for every session it launches. What is still unexplained, and is a
-Claude-klabauter defect rather than a remote-flag fact, is that the default has not
+Agent-klabauter defect rather than a remote-flag fact, is that the default has not
 yet produced a bound inbox on the interactive path: measured 2026-08-15,
 45 records started after that launcher default landed and 0 of them carry
 `messaging_socket_path`. Until that is chased down, a `False` from
@@ -202,7 +202,7 @@ Negative-spec:
       clean errors — the `busy` precision figure and the staleness
       distribution do not depend on that threshold.
 
-      RULING (EM ruling, claude-klabauter-em, 2026-08-14, in response to DoE's
+      RULING (EM ruling, agent-klabauter-em, 2026-08-14, in response to DoE's
       memo `cross-repo/inbox/2026-08-13-coordinator-content-repo-em-session-state-surface-findings.md`):
       DoE's observation was correct — the ban IS broader than the 1465s
       `updatedAt` measurement alone supports — and it is kept broad
@@ -239,7 +239,7 @@ Negative-spec:
       apparently-orphaned claim — rests that mutual-exclusion verdict on
       this module's basis. Their live sample: 18 candidates, 9 live-peer,
       9 stale-claim, the takeover-authorizing half. Corroborated the same
-      day by a claude-klabauter pickup brief carrying the same two fields. Second
+      day by a agent-klabauter pickup brief carrying the same two fields. Second
       named cross-repo consumer after C1's; whether the ban widens to
       cover it stays a PM scope call, unchanged by this note.
 
@@ -419,7 +419,7 @@ class RegistryRecord:
     `pickup_assemble.compute_repo_identity_gate`'s containment + plausibility
     check) — this module stays a pure parser.
 
-    `name` is the harness-rendered peer label (e.g. `"claude-klabauter-57"`,
+    `name` is the harness-rendered peer label (e.g. `"agent-klabauter-57"`,
     ONE cryptographically-random-byte suffix over `slug(basename(cwd))` —
     see `coordinator_core.session.reachability`, which does not attempt to
     derive or validate it). `messaging_socket_path` is the opaque string the
@@ -465,6 +465,32 @@ class ExternalRegistryRecord(RegistryRecord):
     # A validated router alias for Unimatrix sends.
     unimatrix_address: str | None = None
     unimatrix_ready: bool = False
+
+
+@dataclass(frozen=True)
+class VendorFaceRecord(RegistryRecord):
+    """A router face, far mirror or transport record; the router's columns, no verdict.
+
+    invariant: no `provider` field; `peer_roster._role_of` reads that name to find engine bindings.
+    `far` is a mirror field or another box, never the vendor alone.
+    """
+
+    vendor: str | None = None
+    box: str | None = None
+    target: str | None = None
+    aliases: tuple[str, ...] = ()
+    far: bool = False
+    transport: bool = False
+    leg_mode: str | None = None
+
+
+_FAR_FACE_KEYS = ("unimatrixRemote", "macSocketPath", "unimatrixMirror", "farPid")
+
+
+def _box_label(raw: str) -> str:
+    """First dot label, lowercased, less a trailing `-lan`: the router's `box_id` rule."""
+    label = raw.rpartition("@")[2].partition(".")[0].lower()
+    return label[:-4] if label.endswith("-lan") else label
 
 
 def _in_sanity_band(epoch: float) -> bool:
@@ -525,7 +551,9 @@ def _proc_start_to_epoch(raw) -> float | None:
     its face (it could in principle be a mis-shaped ctime/ISO value) and
     this ordering is what lets the genuine date-string shapes claim it
     first, matching how the `int` leg already refuses to treat a numeric
-    string as its own case. A float or a non-digits string always falls
+    string as its own case. An all-digit string that ISO-8601 parses (Py3.11+
+    reads it as a compact date) to an out-of-band instant is also retried as
+    a FILETIME. A float or a non-digits string always falls
     through past every FILETIME leg entirely.
 
     Raises nothing — every failure mode (non-numeric, non-date string,
@@ -546,23 +574,32 @@ def _proc_start_to_epoch(raw) -> float | None:
             try:
                 dt = datetime.fromisoformat(raw)
             except ValueError:
-                if raw.isascii() and raw.isdigit():
-                    try:
-                        epoch = int(raw) / _FILETIME_TICKS_PER_SEC - _FILETIME_EPOCH_OFFSET_SEC
-                    except (ValueError, OverflowError):
-                        return None
-                    if not _in_sanity_band(epoch):
-                        epoch = _linux_boot_ticks_to_epoch(raw)
-                else:
+                dt = None
+                if not (raw.isascii() and raw.isdigit()):
                     return None
-            else:
-                if dt.tzinfo is None:
-                    try:
+            if dt is not None:
+                try:
+                    if dt.tzinfo is None:
                         epoch = dt.replace(tzinfo=timezone.utc).timestamp()
-                    except (ValueError, OverflowError):
+                    else:
+                        epoch = dt.timestamp()
+                except (ValueError, OverflowError):
+                    epoch = None
+                    if not (raw.isascii() and raw.isdigit()):
                         return None
-                else:
-                    epoch = dt.timestamp()
+            # trap: Py3.11+ fromisoformat accepts an all-digit FILETIME as a
+            # compact date (1344-05-27), so an out-of-band ISO result retries as FILETIME.
+            if (
+                (epoch is None or not _in_sanity_band(epoch))
+                and raw.isascii()
+                and raw.isdigit()
+            ):
+                try:
+                    epoch = int(raw) / _FILETIME_TICKS_PER_SEC - _FILETIME_EPOCH_OFFSET_SEC
+                except (ValueError, OverflowError):
+                    return None
+                if not _in_sanity_band(epoch):
+                    epoch = _linux_boot_ticks_to_epoch(raw)
 
     if epoch is None:
         return None
@@ -644,15 +681,42 @@ def _parse_one(path: Path, *, codex_faces=None) -> tuple[str, RegistryRecord] | 
         raw_waiting_for if isinstance(raw_waiting_for, str) and raw_waiting_for else None
     )
 
-    record = RegistryRecord(
-        pid=pid,
-        start_epoch=start_epoch,
-        cwd=cwd,
-        name=name,
-        messaging_socket_path=messaging_socket_path,
-        status=status,
-        waiting_for=waiting_for,
-    )
+    raw_vendor = data.get("vendor")
+    vendor = raw_vendor if isinstance(raw_vendor, str) and raw_vendor else None
+    raw_box = data.get("box")
+    box = raw_box if isinstance(raw_box, str) and raw_box else None
+    mirror_field = any(data.get(key) for key in _FAR_FACE_KEYS)
+    other_box = box is not None and _box_label(box) != _box_label(socket.gethostname())
+    if (vendor not in (None, "claude")) or mirror_field or other_box:
+        raw_target = data.get("target")
+        raw_aliases = data.get("aliases")
+        raw_leg_mode = data.get("leg_mode")
+        record = VendorFaceRecord(
+            pid=pid,
+            start_epoch=start_epoch,
+            cwd=cwd,
+            name=name,
+            messaging_socket_path=messaging_socket_path,
+            status=status,
+            waiting_for=waiting_for,
+            vendor=vendor,
+            box=box,
+            target=raw_target if isinstance(raw_target, str) and raw_target else None,
+            aliases=tuple(a for a in raw_aliases if isinstance(a, str)) if isinstance(raw_aliases, list) else (),
+            far=mirror_field or other_box,
+            transport=bool(data.get("unimatrixTransport")) or vendor == "transport",
+            leg_mode=raw_leg_mode if isinstance(raw_leg_mode, str) and raw_leg_mode else None,
+        )
+    else:
+        record = RegistryRecord(
+            pid=pid,
+            start_epoch=start_epoch,
+            cwd=cwd,
+            name=name,
+            messaging_socket_path=messaging_socket_path,
+            status=status,
+            waiting_for=waiting_for,
+        )
     if codex_faces is not None and data.get("vendor") == "codex" and data.get("nameSource") == "engine":
         codex_faces.append((data, record))
     return session_id, record

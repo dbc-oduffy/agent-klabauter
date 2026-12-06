@@ -28,7 +28,10 @@ ROUTE_REVIEW_ONLY = "review-only"
 ROUTE_REVISE = "revise"
 ROUTE_ADOPT = "adopt"
 ROUTE_LANDED = "landed"
-EXIT_ROUTES = (ROUTE_REVIEW_ONLY, ROUTE_REVISE, ROUTE_ADOPT, ROUTE_LANDED)
+ROUTE_HEADLESS = "headless"
+EXIT_ROUTES = (ROUTE_REVIEW_ONLY, ROUTE_REVISE, ROUTE_ADOPT, ROUTE_LANDED, ROUTE_HEADLESS)
+# invariant: equals the literal in research_belt_legs' `_beltLeg` catch (a test pins it).
+CAUSE_ENGINE_OP_UNAVAILABLE = "engine_op_unavailable"
 # Twin of review_mint.execute_review.NO_SLICES_HALT (this leaf cannot import it); a test pins equality.
 NO_SLICES_HALT_PREFIX = "review prep returned no slices"
 # plan-blitz's `agentIncidents[].kind` for a roster it could not read: a refire re-enters the same read.
@@ -244,7 +247,6 @@ def _carries_hand_repair(text: object) -> bool:
 
 
 INVOKE_SUBMIT = "coordinator-invoke engine_ask.submit"
-RESUME_RUN_ID_ARG = "resume_run_id"
 # `Workflow(...)` has no counterpart on a host without the Workflow tool; the engine-ask refire there is the CLI submit.
 _ENGINE_ASK_WORKFLOW_CALL = re.compile(r'Workflow\(\{name: "coordinator:engine-ask", args: (\{.*\})\}\)', re.S)
 
@@ -267,8 +269,8 @@ def detect_host(env: dict | None = None) -> str | None:
 def host_native_call(call: str, host: str | None) -> str:
     """`call` as the host runs it: an engine-ask `Workflow(...)` call becomes the CLI submit on a Workflow-less host.
 
-    Any other call, or a Claude host, comes back unchanged. `resume_run_id` is not an `engine_ask.submit` param
-    and is dropped; the halted run resumes through `workflow.revise`.
+    Any other call, or a Claude host, comes back unchanged. `resume_run_id` rides into the submit
+    (`engine_ask_submit._EXTRA_KEYS`), which resumes the halted run.
     """
     from coordinator_core.warp_fire import NO_WORKFLOW_HOSTS
 
@@ -281,7 +283,6 @@ def host_native_call(call: str, host: str | None) -> str:
         return call
     if not isinstance(args, dict):
         return call
-    args.pop(RESUME_RUN_ID_ARG, None)
     return f"{INVOKE_SUBMIT} '{json.dumps(args, separators=(',', ':'))}'"
 
 
@@ -357,8 +358,8 @@ def reviewer_unready_js(blitz_js: str, retry_re_js: str) -> str:
     )
 
 
-def _exit_route_js(run_id_js: str) -> str:
-    """JS `_exitRoute(refused)` returning the exit object for a NON_REFIRE refusal."""
+def _exit_route_js(run_id_js: str, sizing_js: str = "_sizingRel") -> str:
+    """JS `_exitRoute(refused)` for a NON_REFIRE refusal, plus the cause-unchanged exits `_rosterExit` and `_headlessExit`."""
     j = json.dumps
     return "\n".join(
         [
@@ -379,11 +380,18 @@ def _exit_route_js(run_id_js: str) -> str:
             "      reason: 'The run produced no review, so its commit refuses as unreviewed. A refire reproduces the refusal: re-emit it review-only.' };",
             "  };",
             "  const _causeUnchangedByRefire = () => [_halted.blitz, _halted.blitz && _halted.blitz.regate].some((_b) =>",
-            f"    _b && Array.isArray(_b.agentIncidents) && _b.agentIncidents.some((_i) => _i && _i.kind === {j(ROSTER_UNREADABLE_KIND)}));",
-            "  const _emptyPrepLandedExit = () => ({",
-            f"    kind: {j(EXIT_KIND)}, route: {j(ROUTE_LANDED)},",
-            f"    call: 'dispatch.record_halted_run_landed {{run_id: ' + {run_id_js} + ', sha: <landing sha>}}',",
-            "    reason: 'Review prep froze an empty diff with no error: the product is already at HEAD. A refire reproduces the halt; record the run landed.' });",
+            f"    _b && Array.isArray(_b.agentIncidents) && _b.agentIncidents.some((_i) => _i && _i.kind === {j(ROSTER_UNREADABLE_KIND)}))",
+            f"    || _halted.cause === {j(CAUSE_ENGINE_OP_UNAVAILABLE)};",
+            "  const _headlessExit = () => {",
+            "    const _args = {};",
+            f"    const _s = {sizing_js};",
+            "    if (typeof _s === 'string' && _s) _args.sizing = _s;",
+            "    if (typeof _writes !== 'undefined' && Array.isArray(_writes) && _writes.length) _args.writes = _writes;",
+            f"    _args.resume_run_id = {run_id_js};",
+            f"    return {{ kind: {j(EXIT_KIND)}, route: {j(ROUTE_HEADLESS)},",
+            f"      call: {j(INVOKE_SUBMIT + ' ')} + \"'\" + JSON.stringify(_args) + \"'\",",
+            "      reason: 'This run has no engine op to run the research-belt gate (a native Workflow-tool run binds none), and the agent relay is gone. A Workflow refire throws the same error: resume the run through the headless runner, which binds the engine op.' };",
+            "  };",
             "  const _rosterExit = () => ({",
             f"    kind: {j(EXIT_KIND)}, route: {j(ROUTE_REVISE)},",
             f"    call: 'workflow.revise {{run_id: ' + {run_id_js} + ', note: <name the plan_review roster fix>}}',",
@@ -441,7 +449,6 @@ _HOST_NATIVE_JS = "\n".join(
         "  let _a;",
         "  try { _a = JSON.parse(_m[1]); } catch (_e) { return _call; }",
         "  if (!_a || typeof _a !== 'object' || Array.isArray(_a)) return _call;",
-        f"  delete _a[{json.dumps(RESUME_RUN_ID_ARG)}];",
         f"  return {json.dumps(INVOKE_SUBMIT + ' ')} + \"'\" + JSON.stringify(_a) + \"'\";",
         "}",
     ]
@@ -475,19 +482,13 @@ def refire_next_action_js(
             *([_HOST_NATIVE_JS] if native else []),
             "function _refireNextAction() {",
             "  if (!_halted || typeof _halted !== 'object') return;",
-            _exit_route_js(run_id_js),
+            _exit_route_js(run_id_js, sizing_js),
             f"  if ({j(list(NON_REFIRE_REFUSALS))}.includes(_halted.refused)) {{",
             f"    if (!(_halted.next_action && _halted.next_action.kind === {j(EXIT_KIND)})) _halted['next_action'] = _exitRoute(_halted.refused);",
             "    return;",
             "  }",
             "  if (_causeUnchangedByRefire()) {",
-            f"    if (!(_halted.next_action && _halted.next_action.kind === {j(EXIT_KIND)})) _halted['next_action'] = _rosterExit();",
-            "    return;",
-            "  }",
-            f"  if (String(_halted.halted ?? '').startsWith({j(NO_SLICES_HALT_PREFIX)}) && _halted.prep && !_halted.prep.error && "
-            "(_halted.prep.product_files ?? 0) === 0 && "
-            "!(Array.isArray(_halted.prep.slices) ? _halted.prep.slices : []).some((_s) => (_s?.files ?? []).length)) {",
-            f"    if (!(_halted.next_action && _halted.next_action.kind === {j(EXIT_KIND)})) _halted['next_action'] = _emptyPrepLandedExit();",
+            f"    if (!(_halted.next_action && _halted.next_action.kind === {j(EXIT_KIND)})) _halted['next_action'] = _halted.cause === {j(CAUSE_ENGINE_OP_UNAVAILABLE)} ? _headlessExit() : _rosterExit();",
             "    return;",
             "  }",
             f"  let _hk = {kind_js};",

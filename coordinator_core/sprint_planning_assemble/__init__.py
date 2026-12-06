@@ -26,8 +26,9 @@ shape `roadmap_planning_assemble` resolves (every entryB/entryC/entryD
 census row is `seam: spine` only; none is `seam: sprint` or `both`). Both
 `run_id` and `sprint_id` are required.
 
-Consumes manifest (sprint/both-seam subset of the corrected 13-op
-manifest): `dispatch-cluster-scout` (both), `coordinator-doc-new` (sprint,
+Consumes manifest (sprint/both-seam subset of the corrected 12-op
+manifest; `dispatch-cluster-scout` was gravestoned, see
+docs/decisions/DR-cluster-scout-planner-gravestone.md): `coordinator-doc-new` (sprint,
 two loci — stub scaffold and origin-provenance frontmatter fill),
 `stamp-sizing-object-field` (sprint), `detect-pm-gate-signal` (sprint),
 `reject-path-shaped-gate-dependency` (sprint). This module names candidate
@@ -123,7 +124,6 @@ from coordinator_core.contract.decision_object.judgment import (
 )
 
 _SPRINT_CANDIDATE_OPS: dict[str, str] = {
-    "p1.5.1-dispatch-scouts": "dispatch-cluster-scout",
     "p2.1-scaffold-stub": "coordinator-doc-new",
     "p2.1a-carry-size": "stamp-sizing-object-field",
     "p2.5-pm-gates": "detect-pm-gate-signal",
@@ -196,7 +196,7 @@ def _sprint_mechanical_directives(run_id: str, sprint_id: str) -> list[dict[str,
     directives.append(
         _directive(
             "d-dispatch-cluster-scout",
-            _SPRINT_CANDIDATE_OPS["p1.5.1-dispatch-scouts"],
+            None,
             ["--run-id", run_id, "--sprint-id", sprint_id],
             None,
             False,

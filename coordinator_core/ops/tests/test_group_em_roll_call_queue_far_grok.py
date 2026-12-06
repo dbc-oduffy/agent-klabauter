@@ -36,6 +36,16 @@ HEAVY = "dispatch.land_run"
 ROLL_CALL = "groupem.roll_call"
 
 
+class _EveryMessage:
+    """A receipt store that holds a receipt for any message id, so the claude row confirms at once."""
+
+    def __contains__(self, _message_id: object) -> bool:
+        return True
+
+
+_EVERY_MESSAGE_RECEIPTED = _EveryMessage()
+
+
 def _far_sid(box: str) -> str:
     return f"{box}-em"
 
@@ -66,6 +76,7 @@ def fleet(monkeypatch, tmp_path):
         )
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(homes[ISSUER]))
     monkeypatch.setattr(gem_home, "resolve_home", lambda: homes[ISSUER] / "gem")
+    monkeypatch.setattr(gem_home, "gem_holder", lambda: {"session_id": CALLER, "live": True})
 
     issuer_dir = box_registry._group_em_dir(homes[ISSUER])
     now = time.time()
@@ -113,7 +124,7 @@ def _real_roll_call_body(release: threading.Event):
 
 def _roll_call_through_warm_dispatch(headroom, fleet, tmp_path, monkeypatch) -> dict:
     release = threading.Event()
-    headroom(rig._headroom(pool_sizing.RAM_RESERVE_MB // 2))
+    headroom(rig._headroom(pool_sizing.RAM_RESERVE_MB // 2, ncpu=1))
     engine_root = tmp_path / "ctx"
     engine_root.mkdir()
     ctx, heavy = rig._ctx(engine_root, monkeypatch, release, hook_io_blocked=False)
@@ -166,7 +177,12 @@ def test_deliver_binds_the_grok_session_and_reaches_the_far_boxes(headroom, flee
 
     appended: list = []
     assert roster.resolve(GROK_NAME) == {"kind": "grok", "id": GROK_SID, "token": None, "argv": None}
-    result = roll_call_deliver.deliver(Path(out["record_path"]), append=appended.append, route=route)
+    result = roll_call_deliver.deliver(
+        Path(out["record_path"]),
+        append=appended.append,
+        route=route,
+        receipts=lambda _rc_id: _EVERY_MESSAGE_RECEIPTED,
+    )
     assert result["ok"] is True
 
     rows = group_em_roll_call_status(out["roll_call_id"])["deliveries"]
@@ -178,7 +194,7 @@ def test_deliver_binds_the_grok_session_and_reaches_the_far_boxes(headroom, flee
         if box == DOWN:
             assert row["ok"] is False and row["reason"] == "box_unreachable"
         else:
-            assert row["ok"] is True
+            assert row["ok"] is False and row["state"] == "unconfirmed" and row["reason"] == "enqueued_unconfirmed"
             assert [line["text"] for line in box_send.read_inbox(_far_sid(box), home=fleet.homes[box])] == [out["text"]]
     assert set(rows) == {CLAUDE_SID, GROK_SID} | {f"{box}:{_far_sid(box)}" for box in FARS}
 
@@ -190,9 +206,10 @@ def test_an_unbound_non_claude_name_still_reports_no_binding(headroom, fleet, tm
         Path(out["record_path"]),
         append=lambda m: None,
         route=lambda m: SimpleNamespace(status="delivered", reason=None, wait=lambda t: None),
+        receipts=lambda _rc_id: _EVERY_MESSAGE_RECEIPTED,
     )
     rows = group_em_roll_call_status(out["roll_call_id"])["deliveries"]
-    assert rows[GROK_SID] == {"ok": False, "reason": "no_binding", "at": rows[GROK_SID]["at"]}
+    assert rows[GROK_SID] == {"ok": False, "reason": "no_binding", "state": "failed", "at": rows[GROK_SID]["at"]}
 
 
 def group_em_roll_call_status(roll_call_id: str) -> dict:

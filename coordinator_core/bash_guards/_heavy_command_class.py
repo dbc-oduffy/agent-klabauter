@@ -402,11 +402,54 @@ def _pytest_args(argv: Sequence[str]) -> Optional[Sequence[str]]:
     return None
 
 
+_SPLIT_DRIVE_FLAG_RE = re.compile(r"^(?:-[^=]*=)?[A-Za-z]$")
+
+
+def _rejoin_split_drive_flags(args: Sequence[str]) -> List[str]:
+    # trap: the PowerShell tokenizer cuts a drive-letter path into `<letter>`, `:`, `<rest>`, with or
+    # without a `--flag=` prefix (`--flag F : /rest` is the space-separated value form).
+    out: List[str] = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if (
+            _SPLIT_DRIVE_FLAG_RE.match(tok)
+            and i + 2 < len(args)
+            and args[i + 1] == ":"
+            and args[i + 2][:1] in ("\\", "/")
+        ):
+            out.append(tok + ":" + args[i + 2])
+            i += 3
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
+def _rejoin_split_node_ids(args: Sequence[str]) -> List[str]:
+    # trap: the PowerShell tokenizer cuts `file.py::test` at its colons (`file.py`, `:`, `:test`; `file.py:`, `:test`).
+    out: List[str] = []
+    for tok in args:
+        prev = out[-1] if out else ""
+        if (
+            prev
+            and not prev.startswith("-")
+            and prev.split("::", 1)[0].rstrip(":").lower().endswith(".py")
+            and tok
+            and not tok.startswith("-")
+            and (tok.startswith(":") or prev.endswith(":"))
+        ):
+            out[-1] = prev + tok
+        else:
+            out.append(tok)
+    return out
+
+
 def _pytest_targets(args: Sequence[str]) -> List[str]:
     targets: List[str] = []
     skip = False
     after_dashdash = False
-    for tok in args:
+    for tok in _rejoin_split_node_ids(_rejoin_split_drive_flags(args)):
         if after_dashdash:
             targets.append(tok)
         elif skip:
@@ -614,7 +657,7 @@ class SpawnAdmission:
 
 def _load_box_memory_host() -> Any:
     """`box_memory_host` by file path: it lives in bin/lib, which is not a package. Tries the
-    claude-klabauter layout (`coordinator/bin/lib`) then the OSS mirror layout (`bin/lib`)."""
+    agent-klabauter layout (`coordinator/bin/lib`) then the OSS mirror layout (`bin/lib`)."""
     import importlib.util
     import sys
     from pathlib import Path
@@ -822,7 +865,8 @@ def _admit_local(
                 # A host without the CPU axis (older box_memory_host) degrades to memory-only.
                 with_cpu = getattr(host, "_with_cpu_axis", None)
                 reserved_cores = getattr(host, "reserved_cores", None)
-                if with_cpu is not None and reserved_cores is not None:
+                ordinary_workflow = getattr(host, "is_workflow_process", lambda _: False)(key)
+                if not ordinary_workflow and with_cpu is not None and reserved_cores is not None:
                     # TRAP: a stage registers the pid its driver already reserved under; leaving the driver's row in
                     # makes the run refuse itself. A host predating `exclude_pid` counts it (the old behaviour).
                     try:

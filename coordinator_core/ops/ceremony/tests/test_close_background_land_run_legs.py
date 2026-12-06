@@ -540,12 +540,24 @@ def test_baton_ship_needs_a_discharging_criterion_and_notes_the_batons_it_wrote(
     import coordinator_core.ops.dispatch_emit.run_close_baton_ship as shipper
 
     monkeypatch.setattr(shipper, "baton_ship_leg", lambda *a: seen.append(a) or LegResult("ran", "shipped"))
-    unmet = _ctx(root, batons=[BATON], terminal_sha=sha, record={"criterion": {"status": "not_met"}})
+    unmet = _ctx(root, batons=[BATON], terminal_sha=sha, record={"criterion": {"status": "not_met"}, "plan_rel": PLAN})
     assert cb._baton_ship(unmet).detail == "criterion not_met: batons not shipped" and seen == []
-    met = _ctx(root, batons=[BATON], terminal_sha=sha, record={"criterion": {"status": "met"}})
+    met = _ctx(root, batons=[BATON], terminal_sha=sha, record={"criterion": {"status": "met"}, "plan_rel": PLAN})
     assert cb._baton_ship(met).status == "ran" and met.written == [BATON] and seen[0][3] == sha
-    ledger = _ctx(root, batons=[BATON], terminal_sha=sha, record={"criterion": None, "inputs": {"ledger_met": "ok"}})
+    ledger = _ctx(
+        root, batons=[BATON], terminal_sha=sha,
+        record={"criterion": None, "inputs": {"ledger_met": "ok"}, "plan_rel": PLAN},
+    )
     assert cb._baton_ship(ledger).status == "ran"
+    foreign = "state/handoffs/20260827-foreign.md"
+    _write(root, foreign, _baton_text().replace(DID, "dlv-another-runs-aaaaaa"))
+    mixed = _ctx(root, batons=[foreign, BATON], terminal_sha=sha, record={"criterion": {"status": "met"}, "plan_rel": PLAN})
+    seen.clear()
+    result = cb._baton_ship(mixed)
+    assert result.status == "ran" and mixed.written == [BATON] and seen[0][2] == [BATON]
+    assert foreign in result.detail and "left unshipped" in result.detail
+    only_foreign = _ctx(root, batons=[foreign], terminal_sha=sha, record={"criterion": {"status": "not_met"}, "plan_rel": PLAN})
+    assert cb._baton_ship(only_foreign).status == "not-applicable" and only_foreign.written == []
     assert cb._baton_ship(_ctx(root, terminal_sha=sha)).status == "not-applicable"
 
 

@@ -76,7 +76,7 @@ def _run_real_gate(
     everything downstream (the four consumer-side checks, the census-shaped
     mapping, the `oversized` mapping) runs as the real, unmirrored script."""
 
-    def fake_invoke_op(claude_klabauter_root, op, params):
+    def fake_invoke_op(agent_klabauter_root, op, params):
         assert op == "cartography.chunk_table"
         emitted: dict[str, Any] = {
             "chunk_table_path": "fixture/leg-a-hermetic/chunk_table.json",
@@ -91,7 +91,7 @@ def _run_real_gate(
 
     config = {
         "repo_root": "unused-hermetic-repo-root",
-        "claude_klabauter_root": "unused-hermetic-claude-klabauter-live-root",
+        "agent_klabauter_root": "unused-hermetic-agent-klabauter-live-root",
         "run_id": "leg-a-hermetic",
         "census_buckets": census_buckets,
     }

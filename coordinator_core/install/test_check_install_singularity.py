@@ -390,3 +390,136 @@ def test_doe_authoring_tree_with_marketplace_fallback(home, tmp_path, monkeypatc
     rc, text = _run()
     assert rc == 1, text
     assert "accidental split" in text
+
+
+# ===========================================================================
+# Stale cache live_path and the guide-prescribed clone CLAUDE_PLUGIN_ROOT.
+# Every named tree exists on disk with a plugin.json: an absent tree is never
+# counted, so a fixture that omits one proves nothing.
+# ===========================================================================
+
+
+def _cache_tree(home, version: str) -> Path:
+    path = home["fake_home"] / ".claude" / "plugins" / "cache" / "agent-coordinator" / "coordinator" / version
+    return _make_tree(path)
+
+
+def _record(home, *install_paths: Path) -> None:
+    plugins = home["fake_home"] / ".claude" / "plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    records = [{"scope": "user", "installPath": str(p)} for p in install_paths]
+    (plugins / "installed_plugins.json").write_text(
+        json.dumps({"version": 2, "plugins": {"coordinator@agent-coordinator": records}}),
+        encoding="utf-8",
+    )
+
+
+def _set_live(home, path: Path) -> None:
+    home["reg_file"].write_text(
+        f'[plugin.mirrors.coordinator-claude]\nlive_path = "{path.as_posix()}"\n', encoding="utf-8"
+    )
+
+
+def _clone(path: Path) -> Path:
+    (path / ".git").mkdir(parents=True)
+    (path / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+    (path / ".claude-plugin" / "plugin.json").write_text('{"name": "coordinator"}', encoding="utf-8")
+    (path / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "agent-coordinator", "plugins": [{"name": "coordinator", "source": "./"}]}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _drop_flat(home) -> None:
+    import shutil
+
+    shutil.rmtree(home["flat_path"])
+
+
+def test_stale_cache_live_path_with_clone_plugin_root_passes(home, tmp_path, monkeypatch) -> None:
+    _drop_flat(home)
+    stale = _cache_tree(home, "4.6.13")
+    current = _cache_tree(home, "0.1.0")
+    _record(home, current)
+    _set_live(home, stale)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(_clone(tmp_path / "agent-coordinator")))
+    rc, text = _run()
+    assert rc == 0, text
+    assert "single canonical tree" not in text
+
+
+def test_stale_cache_live_path_with_recorded_cache_plugin_root_passes(home, monkeypatch) -> None:
+    _drop_flat(home)
+    stale = _cache_tree(home, "4.6.13")
+    current = _cache_tree(home, "0.1.0")
+    _record(home, current)
+    _set_live(home, stale)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(current))
+    rc, text = _run()
+    assert rc == 0, text
+
+
+def test_current_cache_live_path_with_clone_plugin_root_passes(home, tmp_path, monkeypatch) -> None:
+    _drop_flat(home)
+    current = _cache_tree(home, "0.1.0")
+    _record(home, current)
+    _set_live(home, current)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(_clone(tmp_path / "agent-coordinator")))
+    rc, text = _run()
+    assert rc == 0, text
+    assert "single canonical tree" not in text
+
+
+def test_two_clones_fail(home, tmp_path, monkeypatch) -> None:
+    _drop_flat(home)
+    current = _cache_tree(home, "0.1.0")
+    _record(home, current)
+    other = _clone(tmp_path / "other-clone")
+    _make_tree(other / "coordinator")
+    _set_live(home, other)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(_clone(tmp_path / "agent-coordinator")))
+    rc, text = _run()
+    assert rc == 1, text
+    assert "accidental split" in text
+
+
+def test_flat_tree_beside_clone_plugin_root_fails(home, tmp_path, monkeypatch) -> None:
+    current = _cache_tree(home, "0.1.0")
+    _record(home, current)
+    _set_live(home, current)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(_clone(tmp_path / "agent-coordinator")))
+    rc, text = _run()
+    assert rc == 1, text
+    assert "accidental split" in text
+
+
+def test_non_clone_stray_plugin_root_beside_stale_live_path_fails(home, tmp_path, monkeypatch) -> None:
+    _drop_flat(home)
+    stale = _cache_tree(home, "4.6.13")
+    _record(home, _cache_tree(home, "0.1.0"))
+    _set_live(home, stale)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(_make_tree(tmp_path / "stray" / "coordinator-claude")))
+    rc, text = _run()
+    assert rc == 1, text
+    assert "accidental split" in text
+
+
+def test_cache_live_path_with_no_record_is_still_a_tree(home, tmp_path, monkeypatch) -> None:
+    _drop_flat(home)
+    _set_live(home, _cache_tree(home, "4.6.13"))
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(_clone(tmp_path / "agent-coordinator")))
+    rc, text = _run()
+    assert rc == 1, text
+    assert "accidental split" in text
+
+
+def test_live_path_named_by_an_earlier_record_is_not_stale(home, monkeypatch) -> None:
+    _drop_flat(home)
+    first = _cache_tree(home, "0.0.9")
+    last = _cache_tree(home, "0.1.0")
+    _record(home, first, last)
+    _set_live(home, first)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(first))
+    rc, text = _run()
+    assert rc == 0, text

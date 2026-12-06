@@ -271,8 +271,8 @@ def _collect_all_hits() -> list[tuple[str, str, int]]:
 # 95 converted, 8 remain.
 #
 #   assert-cwd.py -- portability, not oversight. Its own docstring pins "no
-#     coordinator_core / claude-klabauter import ... resolvable from any git worktree
-#     without a claude-klabauter checkout on PATH", and DoE's new-project ceremony
+#     coordinator_core / agent-klabauter import ... resolvable from any git worktree
+#     without a agent-klabauter checkout on PATH", and DoE's new-project ceremony
 #     invokes it from OTHER repos. Importing the seam breaks the contract
 #     the file exists to hold.
 #
@@ -284,7 +284,7 @@ def _collect_all_hits() -> list[tuple[str, str, int]]:
 #     `show_prefix()` spawns too, so routing it through trades a spawn for a
 #     spawn plus an indirection.
 #
-#   remove-claude-klabauter-precommit-hook.py -- portability, not oversight. Its own
+#   remove-agent-klabauter-precommit-hook.py -- portability, not oversight. Its own
 #     docstring pins "no coordinator_core import, no engine-root resolution":
 #     it is the remediation for clones whose engine-side installer has been
 #     deleted, so it must keep running with nothing but pathlib/subprocess.
@@ -314,7 +314,7 @@ KNOWN_UNCONVERTED_SITES: frozenset[str] = frozenset(
         "coordinator/bin/assert-cwd.py:main",
         "coordinator/bin/check-bin-sh-polyglot.py:_show_toplevel",
         "coordinator/bin/cross-repo-memo.py:_receiver_repo_unusable_reason",
-        "coordinator/bin/remove-claude-klabauter-precommit-hook.py:_git_common_dir",
+        "coordinator/bin/remove-agent-klabauter-precommit-hook.py:_git_common_dir",
         "coordinator_core/git_scope.py:_probe_foreign_repo",
     }
 )

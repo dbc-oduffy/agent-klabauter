@@ -10,7 +10,7 @@ pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cade
 RELAY = Path(__file__).resolve().parents[1] / "unimatrix-relay.py"
 
 
-@pytest.mark.parametrize("cmd", ["launch claude_klabauter", "wake group-em"])
+@pytest.mark.parametrize("cmd", ["launch agent_klabauter", "wake group-em"])
 def test_relay_main_exits_usage_and_spawns_nothing(cmd, tmp_path):
     r = subprocess.run([sys.executable, str(RELAY)], capture_output=True, text=True, timeout=30,
                        env={"SSH_ORIGINAL_COMMAND": cmd, "COORDINATOR_SETTINGS_HOME": str(tmp_path),

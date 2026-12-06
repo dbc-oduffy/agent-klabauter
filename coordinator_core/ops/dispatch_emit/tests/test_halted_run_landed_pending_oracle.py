@@ -60,6 +60,10 @@ def launches(monkeypatch):
 def halted(tmp_path):
     """A repo whose committed halt marker blocks on R1 and R2 and names a plan; two commits follow the halt."""
     _git(tmp_path, "init", "-q")
+    (tmp_path / "verify.py").write_text(
+        "from pathlib import Path\nimport sys\nprint(Path(sys.argv[1]).read_text())\n", encoding="utf-8",
+    )
+    _git(tmp_path, "add", "--", "verify.py")
     _commit(tmp_path, "before")
     marker = tmp_path / "state" / "warp" / SOLO / "halted.json"
     marker.parent.mkdir(parents=True)
@@ -83,6 +87,10 @@ def _call(root, **params):
 
 def _record(marker: Path) -> dict:
     return json.loads(marker.read_text(encoding="utf-8"))
+
+
+def _credit(sha: str, filename: str) -> dict:
+    return {"sha": sha, "command": f"python3 verify.py {filename}", "observed": filename}
 
 
 def _flags(root: Path) -> list:
@@ -195,7 +203,7 @@ def test_a_passing_closing_check_credits_the_row_and_closes_the_run(halted, laun
     first = _call(root, sha=after2, met_by={"R2": after1}, pending_oracle={"R1": _entry()})
     assert not first["ok"] and launches == []
     (root / SENTINEL).write_text("closed by the oracle", encoding="utf-8")
-    out = _call(root, sha=after2, met_by={"R2": after1})
+    out = _call(root, sha=after2, met_by={"R2": _credit(after1, "after1")})
     assert out["ok"], out
     assert set(out["met_by_oracle"]) == {"R1"} and out["met_by_oracle"]["R1"]["owner"] == "oracle-team"
     record = _record(marker)
@@ -273,26 +281,24 @@ def _with_sizing(marker: Path) -> None:
     marker.write_text(json.dumps({**data, "sizing_rel": "state/sizings/s.yaml"}), encoding="utf-8")
 
 
-def test_a_pending_refusal_spools_the_resume_refire_once_per_attempt(halted):
+def test_a_pending_refusal_reports_the_blocker_before_spooling(halted):
     root, marker, _, after2 = halted
     _with_sizing(marker)
     out = _call(root, sha=after2, pending_oracle={"R1": _entry()})
-    assert not out["ok"] and out["refire"] == {"resume_run_id": SOLO, "spooled": True}, out
-    (payload,) = _spooled(root)
-    args = payload["tool_input"]["args"]
-    assert args["resume_run_id"] == SOLO and args["sizing"] == "state/sizings/s.yaml"
-    assert _record(marker)["oracle_refires"] == 1
+    assert not out["ok"] and out["refire"] == {"resume_run_id": SOLO}, out
+    assert out["pending_oracle_rows"] == ["R1"]
+    assert _spooled(root) == []
 
 
-def test_the_automatic_refire_is_capped_and_the_run_stays_halted(halted):
+def test_repeated_checks_of_an_unchanged_oracle_leave_the_run_waiting(halted):
     root, marker, _, after2 = halted
     _with_sizing(marker)
     _call(root, sha=after2, pending_oracle={"R1": _entry()})
-    for _ in range(pending_oracle.MAX_AUTO_REFIRES + 2):
+    for _ in range(6):
         out = _call(root, sha=after2)
         assert not out["ok"] and out["pending_oracle_rows"] == ["R1"]
-    assert len(_spooled(root)) == pending_oracle.MAX_AUTO_REFIRES
-    assert _record(marker)["oracle_refires"] == pending_oracle.MAX_AUTO_REFIRES
+    assert _spooled(root) == []
+    assert "oracle_refires" not in _record(marker)
     assert _record(marker)["status"] == "halted"
     assert out["refire"] == {"resume_run_id": SOLO}
 
@@ -307,7 +313,7 @@ def test_a_passing_check_spools_no_refire(halted):
     root, marker, after1, after2 = halted
     _with_sizing(marker)
     (root / SENTINEL).write_text("closed", encoding="utf-8")
-    out = _call(root, sha=after2, met_by={"R2": after1}, pending_oracle={"R1": _entry()})
+    out = _call(root, sha=after2, met_by={"R2": _credit(after1, "after1")}, pending_oracle={"R1": _entry()})
     assert out["ok"], out
     assert _spooled(root) == []
 
@@ -325,6 +331,6 @@ def test_a_landed_under_credit_spawns_one_closing_check_per_pending_row(halted, 
 def test_a_landing_with_no_pending_row_spawns_no_closing_check(halted, monkeypatch):
     root, _, after1, after2 = halted
     seen = _counting_run(monkeypatch)
-    out = _call(root, sha=after2, met_by={"R1": after1, "R2": after2})
+    out = _call(root, sha=after2, met_by={"R1": _credit(after1, "after1"), "R2": _credit(after2, "after2")})
     assert out["ok"], out
-    assert seen == []
+    assert [command[1:] for command in seen] == [["verify.py", "after1"], ["verify.py", "after2"]]

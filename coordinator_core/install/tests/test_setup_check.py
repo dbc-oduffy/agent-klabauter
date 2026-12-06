@@ -74,12 +74,67 @@ def test_statusline_accepts_the_launcher_form_only_with_the_launcher_present(tmp
     assert not setup_check.check_statusline(tmp_path).ok
 
 
+def test_statusline_launcher_form_expands_a_tilde_claude_dir(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(setup_check.shutil, "which", lambda name: "x")
+    command = "python ~/.claude/statusline-launch.py || python3 ~/.claude/statusline-launch.py"
+    _write_settings(home / ".claude", {"statusLine": {"type": "command", "command": command}})
+    tilde_dir = Path("~/.claude")
+    assert not setup_check.check_statusline(tilde_dir).ok
+    (home / ".claude" / "statusline-launch.py").write_text("")
+    assert setup_check.check_statusline(tilde_dir).ok
+
+
 def test_statusline_fails_on_a_pinned_plugin_cache_copy(tmp_path):
     stale = ('S="$(ls -d "$HOME"/.claude/plugins/cache/coordinator-claude/coordinator/*/bin/'
              'statusline.py | sort -V | tail -1)"; python3 "$S"')
     _write_settings(tmp_path, {"statusLine": {"type": "command", "command": stale}})
     item = setup_check.check_statusline(tmp_path)
     assert not item.ok and "live plugin" in item.detail
+
+
+def _tilde_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / "sh" / "bin").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home / "sh" / "bin" / "statusline"
+
+
+def test_statusline_resolves_a_leading_tilde_head(tmp_path, monkeypatch):
+    target = _tilde_home(tmp_path, monkeypatch)
+    claude = tmp_path / "claude"
+    _write_settings(claude, {"statusLine": {"type": "command", "command": "~/sh/bin/statusline"}})
+    assert not setup_check.check_statusline(claude).ok
+    target.write_text("")
+    assert setup_check.check_statusline(claude).ok
+
+
+def test_guards_resolve_a_leading_tilde_hook_head(tmp_path, monkeypatch):
+    target = _tilde_home(tmp_path, monkeypatch)
+    root = tmp_path / "root"
+    (root / "coordinator_core" / "bash_guards").mkdir(parents=True)
+    (root / "coordinator_core" / "bash_guards" / "dispatch.py").write_text("")
+    claude = tmp_path / "claude"
+    hook = {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "~/sh/bin/statusline"}]}]}}
+    _write_settings(claude, hook)
+    assert not setup_check.check_guards(root, claude).ok
+    target.write_text("")
+    assert setup_check.check_guards(root, claude).ok
+
+
+def test_unresolvable_tilde_user_falls_through_to_which(monkeypatch):
+    def boom(_):
+        raise RuntimeError("no such user")
+
+    monkeypatch.setattr(setup_check.os.path, "expanduser", boom)
+    monkeypatch.setattr(setup_check.shutil, "which", lambda name: "x")
+    assert setup_check._resolves("~nobody/bin/x")
+    monkeypatch.setattr(setup_check.shutil, "which", lambda name: None)
+    assert not setup_check._resolves("~nobody/bin/x")
 
 
 def test_guards_flag_unresolvable_hook_command(tmp_path):
@@ -191,9 +246,36 @@ def test_setup_check_cli_fails_on_a_bare_settings_home(tmp_path):
         "MACHINE_LOCAL_REGISTRY_DIR": str(tmp_path / "reg"),
     }
     proc = subprocess.run(
-        ["python3", str(REPO_ROOT / "scripts" / "setup.py"), "--check", "--claude-klabauter-live-root", str(engine_root)],
+        ["python3", str(REPO_ROOT / "scripts" / "setup.py"), "--check", "--agent-klabauter-live-root", str(engine_root)],
         capture_output=True, text=True, env=env, timeout=120, check=False, **no_console_creationflags(),
     )
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "FAIL [door]" in proc.stdout
     assert "FAIL [statusline]" in proc.stdout
+
+
+def test_statusline_resolves_an_extensionless_head_through_pathext_on_windows(tmp_path, monkeypatch):
+    target = _tilde_home(tmp_path, monkeypatch)
+    claude = tmp_path / "claude"
+    _write_settings(claude, {"statusLine": {"type": "command", "command": "~/sh/bin/statusline"}})
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(setup_check, "_is_windows", lambda: True)
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    assert not setup_check.check_statusline(claude).ok
+    exe = target.with_name("statusline.exe")
+    exe.write_text("")
+    assert not target.exists()
+    assert setup_check.check_statusline(claude).ok
+
+
+def test_statusline_does_not_try_pathext_off_windows(tmp_path, monkeypatch):
+    target = _tilde_home(tmp_path, monkeypatch)
+    claude = tmp_path / "claude"
+    _write_settings(claude, {"statusLine": {"type": "command", "command": "~/sh/bin/statusline"}})
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(setup_check, "_is_windows", lambda: False)
+    exe = target.with_name("statusline.exe")
+    exe.write_text("")
+    assert not setup_check.check_statusline(claude).ok
+    target.write_text("")
+    assert setup_check.check_statusline(claude).ok

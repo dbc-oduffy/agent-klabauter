@@ -670,7 +670,7 @@ class DialCounter:
 
 #: This module now lives INSIDE coordinator_core (`coordinator_core/warm/http_hook_forwarder.py`),
 #: not in a DoE hook script reaching for a sibling checkout, so the "where is the engine"
-#: question that `_engine_root.resolve_claude_klabauter_root_with_provenance` used to answer via a
+#: question that `_engine_root.resolve_agent_klabauter_root_with_provenance` used to answer via a
 #: machine-local registry read collapses to the module's own tree -- exactly the "engine" path
 #: class in docs/plans/2026-09-18-doe-holds-no-scripts.md § Path resolution:
 #: `Path(__file__).parents[2]` **is** the engine root here, the same computation
@@ -956,7 +956,7 @@ def _evaluate_cold(body: bytes) -> Optional[bytes]:
         return None
 
 
-def _proceed_body(hook_event_name: str, cause: str) -> bytes:
+def _proceed_body(hook_event_name: str, cause: str, session_id: Optional[str] = None) -> bytes:
     """RUNG 3 -- the act proceeds, said out loud.
 
     NOT AN AFFIRMATIVE `permissionDecision: "allow"`, AND THE DIFFERENCE IS THE WHOLE CARE TAKEN
@@ -975,8 +975,12 @@ def _proceed_body(hook_event_name: str, cause: str) -> bytes:
     vanishing -- loudness is a DR-402 requirement, not a nicety, and the durable row in
     `degrade_log_path()` is its other half.
     """
-    payload = {
-        "hookSpecificOutput": {
+    payload: Dict[str, Any] = {
+        "systemMessage": _proceed_message(hook_event_name, cause, session_id),
+        "suppressOutput": False,
+    }
+    if hook_event_name not in _CONTINUATION_EVENTS:
+        payload["hookSpecificOutput"] = {
             "hookEventName": hook_event_name,
             "additionalContext": (
                 "COORDINATOR GUARD DEGRADED (rung 3 of 3, proceeding): {0}, and the in-process "
@@ -988,8 +992,27 @@ def _proceed_body(hook_event_name: str, cause: str) -> bytes:
                 "engine's warm listener is down and wants fixing.".format(cause, degrade_log_path())
             ),
         }
-    }
     return json.dumps(payload).encode("utf-8")
+
+
+#: `hook_http._CONTINUATION_EVENTS`, inlined: this module must answer when `hook_http` cannot be imported.
+_CONTINUATION_EVENTS = frozenset({"Stop", "SubagentStop"})
+
+
+def _proceed_message(hook_event_name: str, reason: str, session_id: Optional[str]) -> str:
+    """The plain `systemMessage` of a rung-3 answer: `hook_http.failure_message` when the engine
+    imports, else the same wording for an unreachable engine naming this module's own log."""
+    kind = "engine_error" if reason == REFUSED_REASON else "not_found"
+    try:
+        from coordinator_core.warm.hook_http import failure_message
+
+        return failure_message(hook_event_name, kind, reason, session_id=session_id)
+    except Exception:  # noqa: BLE001 -- the answer must not depend on the import that may have failed
+        return (
+            "coordinator: guard did not run -- the coordinator engine was not found or is not "
+            "running. Nothing was blocked and your work is not affected; the check was skipped. "
+            "To fix it, reinstall or update the coordinator plugin. Details: %s." % degrade_log_path()
+        )
 
 
 def _ladder_response(
@@ -1032,7 +1055,16 @@ def _ladder_response(
         hook_event_name,
         detail="cold evaluation unavailable",
     )
-    return _proceed_body(hook_event_name, reason), RUNG_PROCEED
+    return _proceed_body(hook_event_name, reason, _session_id_of(body)), RUNG_PROCEED
+
+
+def _session_id_of(body: bytes) -> Optional[str]:
+    try:
+        event = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    sid = event.get("session_id") if isinstance(event, dict) else None
+    return sid if isinstance(sid, str) else None
 
 
 def _extract_cwd(body: bytes) -> Optional[str]:
@@ -1144,7 +1176,7 @@ def _wait_for_discovery(
     downstream of four conditions that already establish a bootable transport: the routing header
     resolved to a real clone on disk, the engine root resolved, `coordinator_core` imported, and
     `is_engine_root` passed. A host with no engine returns `None` above this, at no cost. Nor is
-    the transport Windows-only: read at `claude-klabauter` branch `candidate`, commit `32d80e15`,
+    the transport Windows-only: read at `agent-klabauter` branch `candidate`, commit `32d80e15`,
     `warm/http_listener.py` and `warm/supervisor.py` carry no platform guard at all, and
     `warm/election.py` exposes TWO election doors rather than one branching function -- `elect`
     (Windows) at :282 and `elect_unix_socket` (POSIX, holding a real `fcntl.flock` across
@@ -1914,7 +1946,7 @@ def publish_door_discovery(port: int) -> bool:
     THROUGH THE ENGINE'S OWN WRITER, never by hand-writing the JSON.
     `front_door.write_discovery` is the sole publisher and stamps `health_path` and
     `door_protocol_version` from the same constants `probe_existing_holder` reads, so the
-    two surfaces cannot drift. Confirmed as the sanctioned route by claude-klabauter-em,
+    two surfaces cannot drift. Confirmed as the sanctioned route by agent-klabauter-em,
     2026-08-30, along with every field below.
 
     `engine_sha=None` DELIBERATELY. It is `Optional[str]`, no consumer reads it today, and

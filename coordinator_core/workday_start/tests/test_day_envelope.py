@@ -73,14 +73,14 @@ def test_rag_staleness_missing_stale_fresh_and_consumer(tmp_path, author, monkey
 
 def test_bin_sentinel_present_missing_and_unreadable_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "_BIN_DIR", tmp_path / "bin")
-    assert _ids(mod._bin_sentinel(tmp_path)) == (["d-claude-klabauter-bin-sentinel"], [])
+    assert _ids(mod._bin_sentinel(tmp_path)) == (["d-agent-klabauter-bin-sentinel"], [])
     (tmp_path / "bin").mkdir()
-    assert _ids(mod._bin_sentinel(tmp_path)) == (["d-claude-klabauter-bin-sentinel"], [])
+    assert _ids(mod._bin_sentinel(tmp_path)) == (["d-agent-klabauter-bin-sentinel"], [])
     (tmp_path / "bin" / "archive-stamp-cli.py").write_text("x", encoding="utf-8")
     assert mod._bin_sentinel(tmp_path) == ([], [])
 
 
-def _engine_tree(root: Path, repo_id: str = "claude-klabauter") -> None:
+def _engine_tree(root: Path, repo_id: str = "agent-klabauter") -> None:
     manifest = root / "docs" / "install" / "agent-install-manifest.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_text(json.dumps({"repo_id": repo_id}), encoding="utf-8")
@@ -114,7 +114,7 @@ def test_working_repo_registration_silent_on_a_klabauter_mirror(tmp_path, monkey
     from coordinator_core import machine_resolver
 
     _engine_tree(tmp_path)
-    (tmp_path / "AGENTS.md").write_text("# claude-klabauter\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text("# agent-klabauter\n", encoding="utf-8")
     monkeypatch.setattr(machine_resolver, "registry_get", lambda key: None)
     assert mod._working_repo_registration(tmp_path) == ([], [])
 
@@ -442,7 +442,7 @@ def _full_envelope(monkeypatch, tmp_path, *, profile_author: bool) -> dict:
 
 
 EXPECTED_DIRECTIVES = {
-    "d-addon-health-1", "d-rag-staleness-regen", "d-worktree-reap-1", "d-claude-klabauter-bin-sentinel",
+    "d-addon-health-1", "d-rag-staleness-regen", "d-worktree-reap-1", "d-agent-klabauter-bin-sentinel",
     "d-working-repo-registration", "d-hook-currency", "d-git-perf-currency", "d-close-origin-stub-1",
 }
 

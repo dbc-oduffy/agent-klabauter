@@ -19,7 +19,7 @@ Cascade (mirrors the bash oracle verbatim):
                       continuation handoffs inherit the predecessor's initiative FK
                       when the plan doesn't carry one)
 
-Composes two already-ported claude-klabauter ops in-process (no subprocess re-invocation of
+Composes two already-ported agent-klabauter ops in-process (no subprocess re-invocation of
 their standalone CLI trampolines):
   coordinator_core.ops.read_frontmatter_field.read_frontmatter_field
   coordinator_core.ops.mint_deliverable_id.mint
@@ -115,7 +115,7 @@ def _import_ops():
     from cc_invoke import require_dispatch_engine_on_path
 
     try:
-        _claude_klabauter_root = require_dispatch_engine_on_path()
+        _agent_klabauter_root = require_dispatch_engine_on_path()
         from coordinator_core.ops.deliverable_carry import (
             DivergentDeliverableIdError as _DivergentDeliverableIdError,
             DroppedDeliverableJoinError as _DroppedDeliverableJoinError,
@@ -129,7 +129,7 @@ def _import_ops():
 
     if _IMPORT_ERROR is not None:
         raise _IMPORT_ERROR
-    claude_klabauter_root = require_dispatch_engine_on_path()
+    agent_klabauter_root = require_dispatch_engine_on_path()
     from coordinator_core.ops.read_frontmatter_field import read_frontmatter_field
     from coordinator_core.ops.mint_deliverable_id import mint
 

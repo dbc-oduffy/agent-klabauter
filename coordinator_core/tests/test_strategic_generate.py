@@ -3,7 +3,7 @@ coordinator_core.tests.test_strategic_generate — Regression net for the "strat
 JSON-RPC op (coordinator_core.ops.strategic_generate) and its Track A / Track B / draft-writer
 helper modules.
 
-Tests map to the plan's ACs (docs/plans/2026-07-11-claude-klabauter-strategic-self-description-generation-leg.md):
+Tests map to the plan's ACs (docs/plans/2026-07-11-agent-klabauter-strategic-self-description-generation-leg.md):
   - AC2 (Track A): tag-less week-changelog derivation, typed-empty degrade.
   - AC3 (Track B): snapshot-diff derivation with/without inputs, no 'relationship' key.
   - AC4 (non-clobber): canonical self-description.yaml is never touched; clean-tree case only
@@ -18,7 +18,7 @@ Handlers use asyncio.run() in sync test functions — no pytest-asyncio dependen
 as coordinator_core/tests/test_dispatch_message.py). Wire-level dispatch uses a PYTHONPATH-injected
 subprocess (same pattern as coordinator_core/tests/test_invoke_main.py).
 
-Spec backlink: pln-claude-klabauter-generation-leg-machine--127c81 § C6
+Spec backlink: pln-agent-klabauter-generation-leg-machine--127c81 § C6
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ pytestmark = [
 ]
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-_CLAUDE_KLABAUTER_ROOT = _PROJECT_ROOT  # this repo IS the claude-klabauter repo under test
+_AGENT_KLABAUTER_ROOT = _PROJECT_ROOT  # this repo IS the agent-klabauter repo under test
 _FROZEN_SCHEMA_PATH = (
     Path(resolve_content_root() or "/content-root-unresolved")
     / "coordinator" / "schemas" / "strategic-self-description.schema.json"
@@ -436,7 +436,7 @@ def test_synthetic_generated_draft_conforms_structurally_to_frozen_schema_subset
     subset (no jsonschema library — structural stdlib assertions only).
 
     CORRECTION (was: test_dogfood_draft_conforms_structurally_to_frozen_schema_subset):
-    the original version read claude-klabauter's own live
+    the original version read agent-klabauter's own live
     ``state/strategic/self-description.draft.yaml`` off disk. That file is an artifact of
     ``/coordinator:strategic-self-description-refresh`` having (or not having) been run in
     this working tree — a transient dogfood side-effect, not a permanent invariant. Commit
@@ -446,7 +446,7 @@ def test_synthetic_generated_draft_conforms_structurally_to_frozen_schema_subset
     correctness. Fixed by driving the actual ``strategic.generate`` handler end-to-end
     (real changelog + snapshot fixtures -> real Track A/B derivation -> real
     ``write_draft``) against a synthetic ``tmp_path`` repo, so the assertion is independent
-    of whether claude-klabauter's own strategic-self-description ceremony has ever been run.
+    of whether agent-klabauter's own strategic-self-description ceremony has ever been run.
     """
     schema = _load_frozen_schema()
 

@@ -315,12 +315,12 @@ def _cr_pinned_repo(repo):
     _git(repo, "commit", "-q", "-m", "ignore build")
 
 
-def test_cr_bearing_path_is_refused_unless_ignored_or_withheld_control(repo):
+def test_cr_bearing_path_is_measured_to_gits_own_blob(repo):
     _cr_pinned_repo(repo)
     (repo / "edit.txt").write_bytes(b"new\n")
     (repo / "loose.bin").write_bytes(b"a\r\nb\x00\r\n")
-    with pytest.raises(mr.MeasuredRevRefused, match="CR bytes"):
-        mr.measured_rev("run-cr0", ["edit.txt", "loose.bin"], repo_root=repo)
+    out = mr.measured_rev("run-cr0", ["edit.txt", "loose.bin"], repo_root=repo)
+    assert out["blobs"]["loose.bin"] == _git(repo, "hash-object", "--", "loose.bin").strip()
 
 
 def test_ignored_untracked_cr_binary_in_the_paths_is_never_measured(repo):

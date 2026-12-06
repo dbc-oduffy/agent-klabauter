@@ -51,7 +51,7 @@ def init_tmp_git_repo(root: Path, *, identity: str = "tmp-git-repo-test") -> Non
     if (resolved / ".git").is_dir():
         return
     tmp_git(resolved, "init", "-b", "main")
-    tmp_git(resolved, "config", "user.email", f"{identity}@claude-klabauter.test")
+    tmp_git(resolved, "config", "user.email", f"{identity}@agent-klabauter.test")
     tmp_git(resolved, "config", "user.name", identity)
     tmp_git(resolved, "config", "commit.gpgsign", "false")
     (resolved / ".gitkeep").write_text("", encoding="utf-8")

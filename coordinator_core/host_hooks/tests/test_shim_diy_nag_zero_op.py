@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 
 import pytest
 
 from coordinator_core import warp_fire
+from coordinator_core._data_root import engine_data_root
 from coordinator_core.host_hooks import shim
 from coordinator_core.session import op_dispatch_nag as nag
 from coordinator_core.warm import telemetry
@@ -15,6 +17,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 NAG = "NAG-TEXT"
+REAL_NAG_TEXT = warp_fire.nag_text
 
 
 def _git(root, *args):
@@ -31,15 +34,17 @@ def repo(tmp_path, monkeypatch):
         (root / f"f{i}.txt").write_text("a\n" * 5)
     _git(root, "add", ".")
     _git(root, "commit", "-q", "-m", "base")
+    base = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
+                          creationflags=_NO_WINDOW).stdout.strip()
     for i in range(3):
         (root / f"f{i}.txt").write_text("b\n" * 40)
     monkeypatch.setattr(nag.xs_lane_budget, "lane_path", lambda r, sid: tmp_path / "hub" / sid / "lane.json")
     # The dirt above is every session's own hand edit: the lane record attributes it to the caller.
     monkeypatch.setattr(
         nag.xs_lane_budget, "read_lane",
-        lambda r, sid: {"kind": "xs", "state": "open", "base_sha": "x", "paths": ["f0.txt", "f1.txt", "f2.txt"]},
+        lambda r, sid: {"kind": "xs", "state": "open", "base_sha": base, "paths": ["f0.txt", "f1.txt", "f2.txt"]},
     )
-    monkeypatch.setattr(warp_fire, "nag_text", lambda sid, sizing_rel=None, state_dir=None, host=None, edit_size=None, edit_size_truncated=False: NAG)
+    monkeypatch.setattr(warp_fire, "nag_text", lambda *args, **kwargs: NAG)
     for key in ("COORDINATOR_AGENT_PROVIDER", "COORDINATOR_AGENT_VENDOR", "COORDINATOR_AGENT_ROLE",
                 "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "AGY_SESSION_ID", "COORDINATOR_SESSION_ID"):
         monkeypatch.delenv(key, raising=False)
@@ -71,9 +76,40 @@ def test_zero_op_session_gets_advisory_then_throttled(monkeypatch, repo, host, e
     shim.mark_if_delivered(shim.take_pending_nag(), first)
     spawns = []
     real = subprocess.run
-    monkeypatch.setattr(nag.subprocess, "run", lambda *a, **k: spawns.append(a) or real(*a, **k))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: spawns.append(a) or real(*a, **k))
     second = shim.run(host, json.dumps(_payload(host, repo, "zero-op")))
     assert not _shows_nag(host, second), second
+    assert spawns == []
+
+
+@pytest.mark.parametrize("issued", [False, True])
+def test_codex_zero_op_delivers_the_shared_submit_command(monkeypatch, tmp_path, repo, issued):
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    monkeypatch.chdir(foreign)
+    monkeypatch.setattr(warp_fire, "_platform", "darwin")
+    monkeypatch.delenv("COORDINATOR_HOST_SUBMIT_SOCKET", raising=False)
+    if issued:
+        monkeypatch.setenv("COORDINATOR_HOST_SUBMIT_SOCKET", str(tmp_path / "submit.sock"))
+    monkeypatch.setattr(warp_fire, "nag_text", REAL_NAG_TEXT)
+    monkeypatch.setattr(warp_fire, "_counter_dir", lambda: tmp_path / "counters")
+    monkeypatch.setattr(shim, "_dial", lambda request: {"result": {}})
+    spawns = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: spawns.append(args))
+    payload = json.dumps(_payload("codex", repo, "ordinary-em"))
+    first = shim.run("codex", payload)
+    output = first["hookSpecificOutput"]
+    assert output.get("permissionDecision", "allow") == "allow"
+    assert spawns == []
+    text = output["additionalContext"]
+    if issued:
+        assert "`coordinator-invoke engine_ask.submit --params-file .coordinator-local/em-submit.json`" in text
+        assert '"ask_source":"pm"' not in text
+    else:
+        assert warp_fire.codex_ask_command("<verbatim PM ask>", "<CODEX_SESSION_ID>") in text
+        assert '"ask_source":"pm"' in text
+    shim.mark_if_delivered(shim.take_pending_nag(), first)
+    assert "engine_ask.submit" not in str(shim.run("codex", payload))
     assert spawns == []
 
 
@@ -238,3 +274,62 @@ def test_host_guard_timeout_writes_no_nag_and_no_stamp(monkeypatch, repo, tmp_pa
         release.set()
     assert not _shows_nag("grok", out)
     assert not _stamp(tmp_path, "guard-timeout").exists()
+
+
+_MUSE_MISTRAL_TOOL = {"muse": "bash", "mistral": "file_system.bash"}
+
+
+def _muse_mistral_payload(host, root, sid):
+    return {"hook_event_name": "pre_tool" if host == "mistral" else "PreToolUse", "session_id": sid,
+            "cwd": str(root), "tool_name": _MUSE_MISTRAL_TOOL[host], "tool_input": {"command": "ls"}}
+
+
+@pytest.fixture
+def isolated_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
+    monkeypatch.setenv("MACHINE_LOCAL_PATHS_ENGINE_DATA_ROOT", str(tmp_path / "data-root"))
+    return tmp_path
+
+
+@pytest.mark.parametrize("engine", ["down", "allow"])
+@pytest.mark.parametrize("host", ["muse", "mistral"])
+def test_muse_and_mistral_zero_op_session_gets_the_advisory_and_no_deny(monkeypatch, repo, isolated_state, host, engine):
+    monkeypatch.setattr(shim, "_dial", lambda request: None if engine == "down" else {"result": {}})
+    out = shim.run(host, json.dumps(_muse_mistral_payload(host, repo, "mm-" + host)))
+    assert NAG in str(out) and "deny" not in str(out), out
+    if host == "mistral":
+        assert out == {"decision": "allow", "reason": NAG}
+        stash = isolated_state / "settings-home" / "unimatrix" / "vibe-advisories" / "mm-mistral"
+        assert [p.read_text(encoding="utf-8") for p in stash.glob("*.txt")] == [NAG]
+
+
+@pytest.mark.parametrize("host", ["muse", "mistral"])
+def test_first_muse_or_mistral_call_records_the_launch_anchor_once(monkeypatch, repo, isolated_state, host):
+    from coordinator_core.bash_guards import _write_bump_session_start as anchor
+
+    monkeypatch.setattr(shim, "_dial", lambda request: {"result": {}})
+    sid = "anchor-" + host
+    record = engine_data_root(os.environ) / "write-bump-anchor" / sid / "write_bump_launch_cwd"
+    assert not record.exists()
+    shim.run(host, json.dumps(_muse_mistral_payload(host, repo, sid)))
+    assert record.read_text(encoding="utf-8") == str(repo)
+    calls = []
+    monkeypatch.setattr(anchor, "write_session_start_record", lambda *a, **k: calls.append(a))
+    shim.run(host, json.dumps(_muse_mistral_payload(host, repo / "sub", sid)))
+    assert calls == []
+
+
+@pytest.mark.parametrize("host", ["codex", "agy", "grok"])
+def test_other_hosts_never_write_the_launch_anchor(monkeypatch, repo, isolated_state, host):
+    monkeypatch.setattr(shim, "_dial", lambda request: {"result": {}})
+    shim.run(host, json.dumps(_payload(host, repo, "no-anchor-" + host)))
+    assert not (engine_data_root(os.environ) / "write-bump-anchor").exists()
+
+
+def test_a_raising_anchor_writer_never_breaks_the_answer(monkeypatch, repo, isolated_state):
+    from coordinator_core.bash_guards import _write_bump_session_start as anchor
+
+    monkeypatch.setattr(shim, "_dial", lambda request: {"result": {"additionalContext": "OLD"}})
+    monkeypatch.setattr(anchor, "write_session_start_record", lambda *a, **k: 1 / 0)
+    out = shim.run("muse", json.dumps(_muse_mistral_payload("muse", repo, "boom-sid")))
+    assert "OLD" in str(out)

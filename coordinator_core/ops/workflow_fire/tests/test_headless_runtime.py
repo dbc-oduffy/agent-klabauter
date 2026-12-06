@@ -1,16 +1,280 @@
 """Real Node runtime/broker tests; no vendor harness or model spend."""
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
+from coordinator_core.hooks.tests.test_submit_engine_ask_real_emit import repo  # noqa: F401
+
 NODE = shutil.which("node")
 RUNTIME = Path(__file__).parents[1] / "runtime.mjs"
 pytestmark = pytest.mark.skipif(NODE is None, reason="Node is required for Workflow execution")
+
+
+@pytest.mark.parametrize("smoke_root", [True, False], ids=["smoke", "composed-ask"])
+def test_refire_after_emitted_root_failure(repo, monkeypatch, tmp_path, smoke_root):
+    from coordinator_core.hooks.submit_engine_ask import _premint_marker
+    from coordinator_core.ops.dispatch_emit import ask_compose, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
+    from coordinator_core.ops.dispatch_emit.deferred_emit_script import write_deferred_script
+    from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
+    from coordinator_core.ops.workflow_fire import authority, fire, headless
+    from coordinator_core.ops.workflow_fire.op import _workflow_fire, _workflow_fire_status
+    from coordinator_core.ops.workflow_fire.receipt import read_host_fire
+
+    caller = "11111111-2222-3333-4444-555555555555"
+    monkeypatch.setattr(authority, "caller_principal", lambda cwd: authority.Principal(caller, "em", {}))
+    engine = tmp_path / "engine"
+    stamp = engine / "coordinator_core" / "_engine_stamp"
+    stamp.parent.mkdir(parents=True)
+    stamp.write_text("sha:" + "a" * 40, encoding="utf-8")
+    monkeypatch.setattr(headless, "_worker_engine_root", lambda: engine)
+    monkeypatch.setattr(headless, "_executor_root", lambda: engine)
+    if smoke_root:
+        monkeypatch.setattr(
+            ask_compose, "compose_ask_script",
+            lambda **kwargs: "export const meta = {}; return await agent('Offline smoke', { label: 'smoke' });",
+        )
+
+    emit = {"ask": "Do the offline refire smoke task", "ask_source": "relayed", "session_id": caller}
+    run_id = _premint_marker(emit, repo)["run_id"]
+    write_halt_marker(record_dir(repo, run_id), halted="run_failed", sizing_rel=None, reason="prior attempt failed")
+    launcher = write_deferred_script(repo, {**emit, "preminted_run_id": run_id})
+    params = {
+        "script_path": str(launcher), "expected": hashlib.sha256(launcher.read_bytes()).hexdigest(),
+        "backend": "codex", "caller_session_id": caller, "run_id": run_id, "timeout_s": 10,
+    }
+    root = repo / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
+    receipt = root.with_name(root.name + ".emitted.json")
+    reached = []
+    workers = []
+    bindings = []
+    check_root = headless._emitted_host_root
+    stage = "smoke" if smoke_root else "size"
+
+    def observe_binding(result, record):
+        live = run_token._read_rec(repo, run_id) or {}
+        escrow = run_token._read_rec(repo, run_id, escrow=True) or {}
+        path = (repo / result["path"]).resolve()
+        bindings.append({
+            "escrow_present": bool(escrow),
+            "token_matches": bool(escrow and run_token.escrowed(repo, run_id)),
+            "live": run_token.is_live(repo, run_id),
+            "claimed": run_token._present(repo, run_id, claimed=True),
+            "record_path": str((repo / live["script_path"]).resolve()) if live.get("script_path") else None,
+            "emitted_path": str(path),
+            "caller": record["caller_session_id"],
+            "reply_digest": result["sha256"],
+            "receipt_digest": json.loads(receipt.read_text(encoding="utf-8"))["sha256"],
+        })
+        return check_root(result, record)
+
+    monkeypatch.setattr(headless, "_emitted_host_root", observe_binding)
+
+    def agent(prompt, options, *, backend, fire_id, **kwargs):
+        assert backend == "codex"
+        assert root.is_file() and receipt.is_file()
+        assert read_host_fire(repo, root) == {
+            "fire_id": fire_id, "script_sha256": hashlib.sha256(root.read_bytes()).hexdigest(),
+            "minted_at": run_token.minted_at(repo, run_id),
+        }
+        reached.append((fire_id, options["label"]))
+        if len(reached) == 1:
+            raise RuntimeError("injected failure after root emission")
+        return {"smoke": "recovered"} if smoke_root else {"exec_status": "not_run"}
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        class Worker:
+            pid = os.getpid()
+
+            def __init__(self, command, **kwargs):
+                self.future = pool.submit(headless.execute, Path(command[-1]), agent_runner=agent)
+                workers.append(self)
+
+            def poll(self):
+                return self.future.result()["exit_code"] if self.future.done() else None
+
+        monkeypatch.setattr(headless, "_spawn_worker", Worker)
+
+        def fire_and_wait(request):
+            started = _workflow_fire(request, repo)
+            assert started["executor"] == "headless" and started["backend"] == "codex"
+            assert not started.get("already_fired")
+            workers[-1].future.result(timeout=15)
+            return _workflow_fire_status({"fire_id": started["fire_id"]}, repo)
+
+        first = fire_and_wait(params)
+        assert first["state"] == "exited" and first["outcome"] == "failed"
+        assert "injected failure after root emission" in first["error"]
+        assert reached == [(first["fire_id"], stage)]
+        assert root.is_file() and receipt.is_file()
+        digest = hashlib.sha256(root.read_bytes()).hexdigest()
+        expected_binding = {
+            "escrow_present": True, "token_matches": True, "live": True, "claimed": False,
+            "record_path": str(root.resolve()), "emitted_path": str(root.resolve()), "caller": caller,
+            "reply_digest": digest, "receipt_digest": digest,
+        }
+        assert bindings == [expected_binding] * 2
+
+        second = fire_and_wait({**params, "refire": True})
+        assert second["fire_id"] != first["fire_id"]
+        assert bindings == [expected_binding] * 4, second.get("error")
+        assert reached == [(first["fire_id"], stage), (second["fire_id"], stage)]
+        if smoke_root:
+            assert second["outcome"] == "clean", second.get("error")
+            assert second["result"] == {"smoke": "recovered"}
+        else:
+            # The actual ask proceeds to sizing. End the offline fixture at that agent boundary.
+            assert "the scout could not run sizing-assemble" in second["error"]
+        assert second["emitted_root"]["run_id"] == run_id
+        assert fire.fire_status(first["fire_id"], cwd=str(repo))["outcome"] == "failed"
+
+    emitted = {"path": str(root), "run_id": run_id, "sha256": digest}
+    with pytest.raises(ValueError, match="caller binding mismatch"):
+        check_root(emitted, {**second, "caller_session_id": "someone-else"})
+    with pytest.raises(ValueError, match="script digest mismatch"):
+        check_root({**emitted, "sha256": "0" * 64}, second)
+    with pytest.raises(ValueError, match="run binding mismatch"):
+        check_root(emitted, {**second, "run_id": "another-run"})
+    other = repo / root.name
+    other.write_bytes(root.read_bytes())
+    other.with_name(receipt.name).write_bytes(receipt.read_bytes())
+    with pytest.raises(ValueError, match="live run binding mismatch"):
+        check_root({**emitted, "path": str(other)}, second)
+    assert run_token.escrow(repo, run_id, "invalid")
+    with pytest.raises(ValueError, match="live run binding mismatch"):
+        check_root(emitted, second)
+
+
+def test_refire_recovers_the_state_a_failed_refire_left(repo, monkeypatch, tmp_path):
+    """The live two-receipt lifecycle: a fire fails after its emit, and the refire of that failed
+    fire fails too (the state the diagnosed box held: the run record re-minted by an attempt that
+    never reached its stage, the escrow consumed by it, the emitted root and receipt in place).
+    The next refire must recover the run through the real fire, host runtime and dispatch.emit
+    handlers. The kept node's single deterministic re-emit never observes the record and escrow
+    state a failed refire leaves behind; this node drives the retry against exactly that state."""
+    from coordinator_core.hooks.submit_engine_ask import _premint_marker
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
+    from coordinator_core.ops.dispatch_emit.deferred_emit_script import write_deferred_script
+    from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
+    from coordinator_core.ops.workflow_fire import authority, fire, headless
+    from coordinator_core.ops.workflow_fire.op import _workflow_fire, _workflow_fire_status
+
+    caller = "11111111-2222-3333-4444-555555555555"
+    monkeypatch.setattr(authority, "caller_principal", lambda cwd: authority.Principal(caller, "em", {}))
+    engine = tmp_path / "engine"
+    stamp = engine / "coordinator_core" / "_engine_stamp"
+    stamp.parent.mkdir(parents=True)
+    stamp.write_text("sha:" + "a" * 40, encoding="utf-8")
+    monkeypatch.setattr(headless, "_worker_engine_root", lambda: engine)
+    monkeypatch.setattr(headless, "_executor_root", lambda: engine)
+
+    emit = {"ask": "Recover the run a failed refire left behind", "ask_source": "relayed", "session_id": caller}
+    run_id = _premint_marker(emit, repo)["run_id"]
+    write_halt_marker(record_dir(repo, run_id), halted="run_failed", sizing_rel=None,
+                      reason="prior attempt failed")
+    launcher = write_deferred_script(repo, {**emit, "preminted_run_id": run_id})
+    params = {
+        "script_path": str(launcher), "expected": hashlib.sha256(launcher.read_bytes()).hexdigest(),
+        "backend": "codex", "caller_session_id": caller, "run_id": run_id, "timeout_s": 10,
+    }
+    root = repo / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
+    receipt = root.with_name(root.name + ".emitted.json")
+    reached = []
+    workers = []
+    bindings = []
+    check_root = headless._emitted_host_root
+
+    def observe_binding(result, record):
+        live = run_token._read_rec(repo, run_id) or {}
+        escrow = run_token._read_rec(repo, run_id, escrow=True) or {}
+        path = (repo / result["path"]).resolve()
+        bindings.append({
+            "escrow_present": bool(escrow),
+            "record_path": str((repo / live["script_path"]).resolve()) if live.get("script_path") else None,
+            "emitted_path": str(path),
+            "caller": record["caller_session_id"],
+            "reply_digest": result["sha256"],
+            "receipt_digest": json.loads(receipt.read_text(encoding="utf-8"))["sha256"],
+        })
+        return check_root(result, record)
+
+    monkeypatch.setattr(headless, "_emitted_host_root", observe_binding)
+
+    def agent(prompt, options, *, backend, fire_id, **kwargs):
+        assert backend == "codex"
+        assert root.is_file() and receipt.is_file()
+        reached.append((fire_id, options["label"]))
+        if len(reached) <= 2:
+            raise RuntimeError(f"injected failure after root emission {len(reached)}")
+        return {"exec_status": "not_run"}
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        class Worker:
+            pid = os.getpid()
+
+            def __init__(self, command, **kwargs):
+                self.future = pool.submit(headless.execute, Path(command[-1]), agent_runner=agent)
+                workers.append(self)
+
+            def poll(self):
+                return self.future.result()["exit_code"] if self.future.done() else None
+
+        monkeypatch.setattr(headless, "_spawn_worker", Worker)
+
+        def fire_and_wait(request):
+            started = _workflow_fire(request, repo)
+            assert started["executor"] == "headless" and started["backend"] == "codex"
+            assert not started.get("already_fired")
+            workers[-1].future.result(timeout=15)
+            return _workflow_fire_status({"fire_id": started["fire_id"]}, repo)
+
+        first = fire_and_wait(params)
+        assert first["state"] == "exited" and first["outcome"] == "failed"
+        assert "injected failure after root emission 1" in first["error"]
+        assert root.is_file() and receipt.is_file()
+        first_token = run_token.escrowed(repo, run_id)
+        assert first_token and all(b["escrow_present"] for b in bindings)
+        assert all(b["record_path"] == str(root.resolve()) for b in bindings)
+
+        # The live two-receipt shape: the refire of the failed fire fails too, leaving the
+        # run re-minted with its escrow consumed by the failed attempt.
+        second = fire_and_wait({**params, "refire": True})
+        assert second["fire_id"] != first["fire_id"]
+        assert "injected failure after root emission 2" in second["error"]
+        assert root.is_file() and receipt.is_file()
+        second_token = run_token.escrowed(repo, run_id)
+        assert second_token and second_token != first_token
+        assert all(b["record_path"] == str(root.resolve()) for b in bindings)
+
+        # The retry against that left-behind state recovers the run.
+        third = fire_and_wait({**params, "refire": True})
+        assert third["fire_id"] not in (first["fire_id"], second["fire_id"])
+        assert "emitted root live run binding mismatch" not in (third.get("error") or ""), third.get("error")
+        # The actual ask proceeds to sizing. End the offline fixture at that agent boundary.
+        assert "the scout could not run sizing-assemble" in third["error"]
+        assert third["emitted_root"]["run_id"] == run_id
+        assert len(reached) == 3 and reached[-1][0] == third["fire_id"]
+        assert all(b["escrow_present"] and b["record_path"] == str(root.resolve())
+                   and b["emitted_path"] == str(root.resolve()) for b in bindings)
+        assert all(b["reply_digest"] == b["receipt_digest"] for b in bindings)
+        third_token = run_token.escrowed(repo, run_id)
+        assert third_token and third_token not in (first_token, second_token)
+        # Every re-mint carried the same-path prior: the failed attempts' tokens still admit.
+        assert run_token.admits(repo, run_id, first_token, str(root))
+        assert run_token.admits(repo, run_id, second_token, str(root))
+        assert run_token.admits(repo, run_id, third_token, str(root))
+        assert not run_token.admits(repo, run_id, third_token, str(root.with_name("other.workflow.mjs")))
+        assert fire.fire_status(first["fire_id"], cwd=str(repo))["outcome"] == "failed"
+        assert fire.fire_status(second["fire_id"], cwd=str(repo))["outcome"] == "failed"
 
 
 def run_script(tmp_path, source, answer=lambda request: request["prompt"], args=None):

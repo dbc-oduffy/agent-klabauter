@@ -1,8 +1,8 @@
 """test_publish_state_exclusion.py — PM ruling 2026-08-12 ("`state`
 shouldn't be in the mirror at all"): asserts, from CONFIG and MECHANISM
 rather than from a hardcoded incident filename, that no
-`publish-mirror:claude_klabauter` row in `setup/publish-targets.portable`
-can carry claude-klabauter's own `state/` working substrate into the mirror.
+`publish-mirror:agent_klabauter` row in `setup/publish-targets.portable`
+can carry agent-klabauter's own `state/` working substrate into the mirror.
 
 Two distinct incidents motivate this file, per the row audit below:
 
@@ -24,7 +24,7 @@ Two distinct incidents motivate this file, per the row audit below:
      function, with a synthetic path, to prove the mechanism itself (not
      this test's paraphrase of it) rejects `state/`.
 
-  One row (`claude-klabauter-publish-repo-toplevel`) carries NO allowlist —
+  One row (`agent-klabauter-publish-repo-toplevel`) carries NO allowlist —
   it is a flat-mirror sourced from `dist/klabauter-toplevel/`, a curated
   staging directory that structurally does not contain `state/` on disk.
   `check_working_data_paths` is NOT wired for allowlist-less rows (`if
@@ -58,7 +58,7 @@ import pytest
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _BIN_DIR = os.path.dirname(_TESTS_DIR)
 _COORDINATOR_DIR = os.path.dirname(_BIN_DIR)
-_CLAUDE_KLABAUTER_ROOT = Path(_COORDINATOR_DIR).parent
+_AGENT_KLABAUTER_ROOT = Path(_COORDINATOR_DIR).parent
 
 _COORDINATOR_LIB_DIR = os.path.join(_COORDINATOR_DIR, "lib")
 if _COORDINATOR_LIB_DIR not in sys.path:
@@ -67,14 +67,14 @@ if _COORDINATOR_LIB_DIR not in sys.path:
 from percolate import allowlist as allowlist_mod  # noqa: E402
 from percolate import ignore as ignore_mod  # noqa: E402
 
-_DEST_SIGIL = "publish-mirror:claude_klabauter"
-_PORTABLE_PATH = _CLAUDE_KLABAUTER_ROOT / "setup" / "publish-targets.portable"
+_DEST_SIGIL = "publish-mirror:agent_klabauter"
+_PORTABLE_PATH = _AGENT_KLABAUTER_ROOT / "setup" / "publish-targets.portable"
 
 
 def _load_klabauter_rows() -> list[list[str]]:
     """Parse the real `setup/publish-targets.portable` and return every
     row (as its pipe-split fields) whose dest sigil (field index 2) is
-    `publish-mirror:claude_klabauter`. Comments/blank lines skipped exactly
+    `publish-mirror:agent_klabauter`. Comments/blank lines skipped exactly
     as `targets.load_targets` skips them."""
     text = _PORTABLE_PATH.read_text(encoding="utf-8")
     rows = []
@@ -90,7 +90,7 @@ def _load_klabauter_rows() -> list[list[str]]:
 
 # ---------------------------------------------------------------------------
 # Mechanism 1 — fail-closed allowlist: `state` must never be an admitted
-# entry on any allowlisted claude_klabauter row.
+# entry on any allowlisted agent_klabauter row.
 # ---------------------------------------------------------------------------
 
 
@@ -99,39 +99,39 @@ def test_all_klabauter_rows_present():
     per-row audit below (this file + the dispatch report) is stale and must
     be re-walked, not silently trusted."""
     rows = _load_klabauter_rows()
-    # Re-audited 2026-08-26: `claude-klabauter-coordinator-lib` was added
-    # alongside the pre-existing `claude-klabauter-lib` row (same source,
+    # Re-audited 2026-08-26: `agent-klabauter-coordinator-lib` was added
+    # alongside the pre-existing `agent-klabauter-lib` row (same source,
     # `coordinator/lib`, mirrored to a second destination path,
     # `coordinator/lib`, rather than the legacy flat `lib`) — an additional
     # allowlisted row, same fail-closed mechanism, not a state/-carrying
     # change. 8 -> 9.
-    # Re-audited 2026-09-02: `claude-klabauter-coordinator-tests` was added in
+    # Re-audited 2026-09-02: `agent-klabauter-coordinator-tests` was added in
     # 2f6e8d4825 (2026-08-30), source and destination both `coordinator/tests`,
     # declaring a 6-entry allowlist. Walked all ten rows rather than bumping the
     # count: sources are dist/klabauter-toplevel, docs/reference, docs/install,
     # bin, scripts, coordinator/lib (x2), coordinator/bin, coordinator/tests and
     # coordinator_core; no inclusion entry in any of the nine allowlists is
     # `state`. Same fail-closed mechanism, not a state/-carrying change. 9 -> 10.
-    # Re-audited 2026-10-28: `claude-klabauter-guard-routes` is the only row added
+    # Re-audited 2026-10-28: `agent-klabauter-guard-routes` is the only row added
     # since the 2026-09-02 walk (source and destination `docs/reference/guard-routes`,
     # no allowlist, flat folder with no `state` entry on disk). The other ten rows
-    # are the same rows, but four of them (`claude-klabauter`,
-    # `claude-klabauter-coordinator-bin`, `claude-klabauter-coordinator-lib`,
-    # `claude-klabauter-lib`) gained allowlist entries; none is a top-level `state`
+    # are the same rows, but four of them (`agent-klabauter`,
+    # `agent-klabauter-coordinator-bin`, `agent-klabauter-coordinator-lib`,
+    # `agent-klabauter-lib`) gained allowlist entries; none is a top-level `state`
     # or a `state/` path. Of the eleven, nine declare an allowlist and two
     # (publish-repo-toplevel, guard-routes) deliberately do not. 10 -> 11.
-    # Re-audited 2026-11-04: `claude-klabauter-guard-routes` is withheld from
+    # Re-audited 2026-11-04: `agent-klabauter-guard-routes` is withheld from
     # `setup/publish-targets.portable` (1ca342e602, 00efcc0523: wave-1 and wave-2 releases).
     # The other ten rows are unchanged and none admits `state`. 11 -> 10.
-    # Re-audited 2026-11-04: `claude-klabauter-coordinator-templates-unimatrix`
+    # Re-audited 2026-11-04: `agent-klabauter-coordinator-templates-unimatrix`
     # (source and destination `coordinator/templates/unimatrix`, allowlist
     # `peer-doctrine.md`) was added; it admits no `state`. 10 -> 11.
-    # Re-audited 2026-11-17: `claude-klabauter-coordinator-scripts` (source and
+    # Re-audited 2026-11-17: `agent-klabauter-coordinator-scripts` (source and
     # destination `coordinator/scripts`, allowlist `normalize-env.py`,
     # `normalize-env.cmd`, `normalize-env.ps1`) was added in 60053280c0. Walked all
     # twelve rows; it admits no `state`, and no other row changed. 11 -> 12.
     assert len(rows) == 12, (
-        f"expected 12 publish-mirror:claude_klabauter rows, found {len(rows)}: "
+        f"expected 12 publish-mirror:agent_klabauter rows, found {len(rows)}: "
         f"{[r[0] for r in rows]} — re-audit this file's row-by-row rationale"
     )
 
@@ -159,14 +159,14 @@ def test_no_klabauter_allowlist_admits_state():
         inclusion_entries = {e for e in entries if not e.startswith("!")}
         assert "state" not in inclusion_entries, (
             f"row {name!r} allowlist admits a top-level 'state' entry — "
-            f"this would carry claude-klabauter's working substrate into the mirror"
+            f"this would carry agent-klabauter's working substrate into the mirror"
         )
 
-    # Re-audited 2026-11-17: `claude-klabauter-coordinator-scripts` declares a
+    # Re-audited 2026-11-17: `agent-klabauter-coordinator-scripts` declares a
     # three-name allowlist and none is `state`. 10 -> 11 of 12.
     assert checked_allowlisted == 11, (
-        f"expected 11 of the 12 claude_klabauter rows to declare an allowlist "
-        f"(claude-klabauter-publish-repo-toplevel "
+        f"expected 11 of the 12 agent_klabauter rows to declare an allowlist "
+        f"(agent-klabauter-publish-repo-toplevel "
         f"deliberately has none), found {checked_allowlisted} — row shape has drifted, re-audit"
     )
 
@@ -252,7 +252,7 @@ def test_build_allowlisted_source_excludes_unlisted_state_directory(tmp_path):
 
 
 def test_toplevel_row_source_dir_has_no_state_entry_on_disk():
-    source_dir = _CLAUDE_KLABAUTER_ROOT / "dist" / "klabauter-toplevel"
+    source_dir = _AGENT_KLABAUTER_ROOT / "dist" / "klabauter-toplevel"
     assert source_dir.is_dir(), f"expected {source_dir} to exist"
     assert not (source_dir / "state").exists(), (
         "dist/klabauter-toplevel/state must never exist — this row has no "
@@ -262,7 +262,7 @@ def test_toplevel_row_source_dir_has_no_state_entry_on_disk():
 
 
 def test_toplevel_row_percolate_ignore_blocks_a_future_state_entry():
-    ignore_file = _CLAUDE_KLABAUTER_ROOT / "dist" / "klabauter-toplevel" / ".percolate-ignore"
+    ignore_file = _AGENT_KLABAUTER_ROOT / "dist" / "klabauter-toplevel" / ".percolate-ignore"
     patterns = ignore_mod.load_percolate_ignore(ignore_file)
     # Arbitrary filename, any depth under state/ — proves the pattern, not
     # one basename.
@@ -274,8 +274,8 @@ def test_toplevel_row_percolate_ignore_blocks_a_future_state_entry():
 
 
 def test_guard_routes_row_source_dir_has_no_state_entry_on_disk():
-    """`claude-klabauter-guard-routes` is a flat-mirror with no allowlist and
+    """`agent-klabauter-guard-routes` is a flat-mirror with no allowlist and
     no secondary gate, so a staged `state` entry in its source would publish."""
-    source_dir = _CLAUDE_KLABAUTER_ROOT / "docs" / "reference" / "guard-routes"
+    source_dir = _AGENT_KLABAUTER_ROOT / "docs" / "reference" / "guard-routes"
     assert source_dir.is_dir(), f"expected {source_dir} to exist"
     assert not (source_dir / "state").exists()

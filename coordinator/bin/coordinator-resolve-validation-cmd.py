@@ -100,7 +100,7 @@ def _bootstrap_engine() -> None:
     import — mirrors `close-origin-stub-on-ship.py :: _bootstrap_cos`'s
     identical guard.
 
-    coordinator_core is co-located in this same repo (claude-klabauter) —
+    coordinator_core is co-located in this same repo (agent-klabauter) —
     resolvable only from the repo root, which is NOT on sys.path when this
     file is run directly (its own dir is) or loaded via
     importlib.util.spec_from_file_location by a sibling script (e.g.

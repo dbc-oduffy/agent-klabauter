@@ -1,6 +1,6 @@
 """test_stub_file_gate — pytest tests for coordinator/bin/stub-file-gate.py.
 
-Spec backlink: scratchpad/scout-D-claude-klabauter-sizing.md § Item 7a (deep-research
+Spec backlink: scratchpad/scout-D-agent-klabauter-sizing.md § Item 7a (deep-research
 GATE_FAIL block, repo-driver.md:338).
 
 Coverage:

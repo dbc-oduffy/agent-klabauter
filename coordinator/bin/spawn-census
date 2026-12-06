@@ -50,7 +50,7 @@
 #   assert mode: 0 — no unsanctioned sites found.
 #                1 — one or more unsanctioned sites found.
 #   2 — CLI usage error.
-#   3 — the census could not complete: CLAUDE_KLABAUTER_ROOT resolution failure,
+#   3 — the census could not complete: AGENT_KLABAUTER_ROOT resolution failure,
 #       coordinator_core import failure, or a SpawnParseError on a file it was
 #       asked to scan. All transport-class, deliberately NOT folded into 1 —
 #       in assert mode 1 is a business verdict ("unsanctioned sites found")
@@ -73,7 +73,7 @@ from pathlib import Path
 _LIB_DIR = str(Path(__file__).resolve().parent / "lib")
 if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
-from cc_invoke import require_colocated_engine_on_path, resolve_colocated_claude_klabauter_root  # noqa: E402
+from cc_invoke import require_colocated_engine_on_path, resolve_colocated_agent_klabauter_root  # noqa: E402
 
 # AC3 budget lever: below this file count, ProcessPoolExecutor's per-task
 # fork/pickle overhead exceeds the win, so small repos (and every fixture
@@ -128,7 +128,7 @@ def _chunk_evenly(items: list, n_chunks: int) -> list[list]:
     return [items[i : i + size] for i in range(0, len(items), size)]
 
 
-def _parse_chunk(claude_klabauter_root: str, chunk: list[tuple[str, str]]) -> list:
+def _parse_chunk(agent_klabauter_root: str, chunk: list[tuple[str, str]]) -> list:
     """ProcessPoolExecutor worker entry point: read + AST-parse one chunk of
     files. Top-level (picklable) and self-sufficient — a fresh worker
     interpreter under the default 'spawn' start method does not inherit the
@@ -136,8 +136,8 @@ def _parse_chunk(claude_klabauter_root: str, chunk: list[tuple[str, str]]) -> li
     """
     import sys as _sys
 
-    if claude_klabauter_root not in _sys.path:
-        _sys.path.insert(0, claude_klabauter_root)
+    if agent_klabauter_root not in _sys.path:
+        _sys.path.insert(0, agent_klabauter_root)
     from coordinator_core.spawn_policy import sites_in_source
 
     sites = []
@@ -152,7 +152,7 @@ def _walk_repo_parallel(
     *,
     exclude: tuple[str, ...],
     workers: int,
-    claude_klabauter_root: str,
+    agent_klabauter_root: str,
     discover,
 ) -> tuple[list, _ExcludedLike]:
     """CLI-level replacement for spawn_policy.walk_repo: identical file
@@ -178,18 +178,18 @@ def _walk_repo_parallel(
     chunks = _chunk_evenly([(rel, str(p)) for rel, p in included], workers)
     sites = []
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
-        for result in pool.map(_parse_chunk, [claude_klabauter_root] * len(chunks), chunks):
+        for result in pool.map(_parse_chunk, [agent_klabauter_root] * len(chunks), chunks):
             sites.extend(result)
     return sites, excluded
 
 
 def _import_deps():
-    """Resolve CLAUDE_KLABAUTER_ROOT and import the pinned spawn_policy + cli_entry API.
+    """Resolve AGENT_KLABAUTER_ROOT and import the pinned spawn_policy + cli_entry API.
 
     Raises RuntimeError (root resolution) or ImportError (module missing) —
     both are caught by `main()` and turned into exit code 3.
     """
-    claude_klabauter_root = require_colocated_engine_on_path(__file__)
+    agent_klabauter_root = require_colocated_engine_on_path(__file__)
 
     from coordinator_core.cli_entry import recording_declared_writes
     from coordinator_core.spawn_policy import (
@@ -218,7 +218,7 @@ def _import_deps():
     }
 
 
-def _run_census(deps: dict, root: Path, *, workers: int, claude_klabauter_root: str) -> dict:
+def _run_census(deps: dict, root: Path, *, workers: int, agent_klabauter_root: str) -> dict:
     """Pure(ish) census: walk `root`, classify every site against the
     register, and return the one dict both output shapes render from.
 
@@ -236,7 +236,7 @@ def _run_census(deps: dict, root: Path, *, workers: int, claude_klabauter_root: 
         root,
         exclude=deps["DEFAULT_EXCLUDE"],
         workers=workers,
-        claude_klabauter_root=claude_klabauter_root,
+        agent_klabauter_root=agent_klabauter_root,
         discover=deps["discover_source_files"],
     )
     allowlist = load_allowlist(root / "docs" / "reference" / "shell-out-carve-outs.md")
@@ -348,14 +348,14 @@ def main(argv: list[str]) -> int:
     try:
         deps = _import_deps()
     except RuntimeError as exc:
-        print(f"spawn-census: CLAUDE_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
+        print(f"spawn-census: AGENT_KLABAUTER_ROOT resolution failed: {exc}", file=sys.stderr)
         return 3
     except ImportError as exc:
         print(f"spawn-census: coordinator_core.spawn_policy not importable: {exc}", file=sys.stderr)
         return 3
 
-    claude_klabauter_root = resolve_colocated_claude_klabauter_root(__file__)
-    root = Path(args.root).resolve() if args.root else Path(claude_klabauter_root)
+    agent_klabauter_root = resolve_colocated_agent_klabauter_root(__file__)
+    root = Path(args.root).resolve() if args.root else Path(agent_klabauter_root)
     workers = args.workers if args.workers is not None else default_worker_cap()
     if workers < 1:
         print(f"spawn-census: --workers must be >= 1, got {workers}", file=sys.stderr)
@@ -363,7 +363,7 @@ def main(argv: list[str]) -> int:
 
     try:
         with deps["recording_declared_writes"]():
-            census = _run_census(deps, root, workers=workers, claude_klabauter_root=claude_klabauter_root)
+            census = _run_census(deps, root, workers=workers, agent_klabauter_root=agent_klabauter_root)
     except deps["SpawnParseError"] as exc:
         # Exit 3, never 1. In assert mode 1 means "unsanctioned sites found" —
         # a business verdict a CI job acts on. A file this census was asked to
