@@ -155,6 +155,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "hooks.allow_emitted_workflow_fire":      "coordinator_core.hooks.allow_emitted_workflow_fire",
     "hooks.nudge_workflow_authoring_trampoline": "coordinator_core.hooks.nudge_workflow_authoring_trampoline",
     "hooks.nudge_multiwave_workflow":         "coordinator_core.hooks.nudge_multiwave_workflow",
+    "hooks.nudge_em_agent_dispatch":          "coordinator_core.hooks.nudge_em_agent_dispatch",
     "hooks.block_dispatch_suite_invocation":  "coordinator_core.hooks.block_dispatch_suite_invocation",
     "hooks.strip_worktree_isolation":         "coordinator_core.hooks.strip_worktree_isolation",
     "hooks.block_worktree_tool":              "coordinator_core.hooks.block_worktree_tool",

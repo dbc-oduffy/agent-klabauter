@@ -6262,6 +6262,7 @@ def _placed_leg_js(run_id: str, repo_root_abs: str, run_abs: str) -> str:
     )
     return (
         "    const _placeLeg = async (leg, extra, localCall) => {\n"
+        "      if (typeof engineOp === 'function' && engineOp.directRun) return localCall('');\n"
         f"      const _out = {out_path};\n"
         f"      return localCall({prefix});\n"
         "    };"
@@ -10083,7 +10084,12 @@ def compose_ask_script(
         "no verdict', reason: 'verify leg returned no judge verdict', sidecar_path: null }"
     )
     accept_rows = _acceptance_rows(repo_root, sizing_rel)
-    docs_zero_js = "(typeof _docsWanted === 'undefined' || !_docsWanted)" if in_run_commit else "true"
+    docs_zero_js = (
+        f"!((Array.isArray(_manifest?.doc_writes) && _manifest.doc_writes.some((p) => String(p) !== {_lit(delivery_note_rel(run_id))}))"
+        " || (typeof _verdictReports !== 'undefined' && Array.isArray(_verdictReports) && _verdictReports.length))"
+        if in_run_commit
+        else "true"
+    )
     verify_lines = [
         "  if (!_halted && _manifest && !_manifest.error) {",
         f"    phase({_lit(ASK_VERIFY_PHASE)});",

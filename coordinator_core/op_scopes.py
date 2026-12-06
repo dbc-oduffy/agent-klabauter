@@ -159,6 +159,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.guard_agent_route_admission":      "none",
     "hooks.guard_ue_specialist_advisory":     "none",
     "hooks.guard_brief_prescribed_method":    "none",
+    "hooks.nudge_em_agent_dispatch":          "none",
     "hooks.guard_editor_python_direct":       "none",
     "hooks.block_workflow_unmodeled_agent":   "none",
     "hooks.allow_emitted_workflow_fire":      "none",

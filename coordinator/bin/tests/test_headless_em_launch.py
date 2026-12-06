@@ -85,7 +85,7 @@ def _agy_bin(settings_home=None) -> str:
     return str(Path(settings_home or os.environ[g.SETTINGS_HOME_KEY]) / "bin")
 
 
-def _agy_head(cwd=None, settings_home=None, *, model=True, effort=True) -> list[str]:
+def _agy_head(cwd=None, settings_home=None, *, model=True, effort=True, print_mode: bool = False) -> list[str]:
     from coordinator_core.agent_pipe.model_tiers import AGY_EM_EFFORT, LAUNCH_TIERS, resolve
 
     head = ["--add-dir", cwd or os.getcwd(), "--add-dir", str(Path.home() / ".coordinator"),
@@ -95,6 +95,8 @@ def _agy_head(cwd=None, settings_home=None, *, model=True, effort=True) -> list[
         head += ["--model", resolve("agy", LAUNCH_TIERS["em"])[1]]
     if effort:
         head += ["--effort", AGY_EM_EFFORT]
+    if print_mode:
+        head += ["--disable-slash-commands"]
     return head
 
 
@@ -586,7 +588,7 @@ def _agy_prepare(capsys, extra=(), cwd=None) -> list[str]:
 # gap-report) names accept-edits as a per-invocation non-bypass mode.
 def test_agy_prepare_grants_cwd_and_coordinator_home_with_accept_edits(capsys) -> None:
     argv = _agy_prepare(capsys, ["-p", "hi", "--output-format", "json"], cwd="work/tree")
-    assert argv == ["agy", *_agy_head("work/tree"), "-p", "hi", "--output-format", "json"]
+    assert argv == ["agy", *_agy_head("work/tree", print_mode=True), "-p", "hi", "--output-format", "json"]
 
 
 def _skills(tmp_path):
@@ -644,7 +646,7 @@ def test_agy_prepare_adds_the_em_model_and_effort_defaults(capsys) -> None:
     argv = _agy_prepare(capsys, ["-p", "hi"], cwd="w")
     assert argv.count("--model") == 1 and argv.count("--effort") == 1
     assert argv[argv.index("--effort") + 1] == "medium"
-    assert argv == ["agy", *_agy_head("w"), "-p", "hi"]
+    assert argv == ["agy", *_agy_head("w", print_mode=True), "-p", "hi"]
 
 
 @pytest.mark.parametrize("given,absent", [
@@ -1111,3 +1113,59 @@ def test_launch_args_resolve_catalogue_from_installed_layout(tmp_path: Path, mon
     monkeypatch.setitem(sys.modules, "coordinator_core.agent_pipe.model_tiers", None)
     monkeypatch.setattr(sys, "path", [p for p in sys.path if p != str(engine_root)])
     assert hel._mistral_launch_args([], {}) == []
+
+
+@pytest.mark.parametrize("print_flag", ["-p", "--print", "--print=text"])
+def test_agy_print_mode_adds_disable_slash_commands(print_flag: str) -> None:
+    args = hel._agy_launch_args([print_flag, "hi"], cwd=None, environ={})
+    assert args == [*_agy_head(print_mode=True), print_flag, "hi"]
+
+
+def test_agy_print_mode_does_not_duplicate_disable_slash_commands() -> None:
+    args = hel._agy_launch_args(["-p", "hi", "--disable-slash-commands"], cwd=None, environ={})
+    assert args.count("--disable-slash-commands") == 1
+    assert args == [*_agy_head(print_mode=False), "-p", "hi", "--disable-slash-commands"]
+
+
+def test_agy_print_launch_shapes_and_cleans_up_scratch_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.codex_runner import agy_spawn_env
+
+    shaped_calls = []
+    cleaned_ctx = []
+    orig_shape = agy_spawn_env.shape_agy_child
+    orig_cleanup = agy_spawn_env.cleanup_agy_child
+
+    def spy_shape(env, **kw):
+        shaped_calls.append(kw)
+        ctx = orig_shape(env, **kw)
+        return ctx
+
+    def spy_cleanup(ctx):
+        cleaned_ctx.append(ctx)
+        return orig_cleanup(ctx)
+
+    monkeypatch.setattr(agy_spawn_env, "shape_agy_child", spy_shape)
+    monkeypatch.setattr(agy_spawn_env, "cleanup_agy_child", spy_cleanup)
+
+    captured_env = {}
+
+    def spawn_captured(cmd, env):
+        captured_env.update(env)
+        return 0, b"", b""
+
+    rc = hel.launch(
+        "agy",
+        ["-p", "hi"],
+        cwd=str(tmp_path),
+        which=lambda n: f"/bin/{n}",
+        spawn_captured=spawn_captured,
+        open_runs=lambda root, sid: [],
+        environ={},
+        platform="linux",
+    )
+    assert rc == 0
+    assert len(shaped_calls) == 1
+    assert shaped_calls[0]["keep_em_doctrine"] is True
+    assert shaped_calls[0]["profile"] == "code"
+    assert shaped_calls[0]["repo_root"] == tmp_path
+    assert len(cleaned_ctx) == 1

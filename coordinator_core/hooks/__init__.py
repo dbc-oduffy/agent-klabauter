@@ -231,6 +231,7 @@ _EAGER_HOOK_MODULES: list[str] = [
     "coordinator_core.hooks.allow_emitted_workflow_fire",
     "coordinator_core.hooks.nudge_workflow_authoring_trampoline",
     "coordinator_core.hooks.nudge_multiwave_workflow",
+    "coordinator_core.hooks.nudge_em_agent_dispatch",
     "coordinator_core.hooks.block_dispatch_suite_invocation",
     "coordinator_core.hooks.strip_worktree_isolation",
     "coordinator_core.hooks.block_worktree_tool",

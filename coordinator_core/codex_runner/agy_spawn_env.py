@@ -1,8 +1,10 @@
-"""Per-worker scratch HOME shaping for Agy workflow stages.
+"""Per-worker scratch HOME shaping for Agy workflow stages and headless EM launches.
 
 Builds a minimal per-worker HOME under `temp_layout.scratch_root(repo_root)` that links only the
-auth, state, keychain, gitconfig, and hook surfaces an Agy stage needs, omitting global GEMINI.md,
-skills, agents, rules, and conditional mcp_config.json.
+auth, state, keychain, gitconfig, and hook surfaces an Agy process needs. By default
+(`keep_em_doctrine=False`), global `GEMINI.md`, `skills`, `agents`, `rules`, and conditional
+`mcp_config.json` are omitted for stage workers; `keep_em_doctrine=True` retains `GEMINI.md` and
+`plugins/coordinator/rules` for outer headless EM launches.
 """
 
 from __future__ import annotations
@@ -113,15 +115,19 @@ def shape_agy_child(
     repo_root: Path,
     profile: str,
     omit_mcp: bool | None = None,
+    keep_em_doctrine: bool = False,
     environ: Mapping[str, str] | None = None,
     platform: str | None = None,
 ) -> AgyHomeContext:
-    """Shape `env` to use a per-worker scratch HOME for an Agy stage worker.
+    """Shape `env` to use a per-worker scratch HOME for an Agy process.
 
     Mutates `env` in place when shaping succeeds (pinning `COORDINATOR_SETTINGS_HOME` and
     `ANTIGRAVITY_APP_DATA_DIR`, then pointing `HOME` — and `USERPROFILE` on Windows — at the
-    scratch HOME). Leaves `HOME`/`USERPROFILE` untouched and returns `status="skipped"` when the
-    real `~/.gemini` is absent or Windows link creation is unavailable.
+    scratch HOME). When `keep_em_doctrine` is True, also links `.gemini/GEMINI.md` and
+    `.gemini/config/plugins/coordinator/rules` for outer headless EM launches while still omitting
+    `skills`, `agents`, and conditional `mcp_config.json`; when False (default), omits `GEMINI.md`
+    and `rules` for stage workers. Leaves `HOME`/`USERPROFILE` untouched and returns
+    `status="skipped"` when the real `~/.gemini` is absent or Windows link creation is unavailable.
     """
     environ_explicit = environ is not None
     eff_environ = os.environ if environ is None else environ
@@ -235,6 +241,10 @@ def shape_agy_child(
         scratch_plugin = scratch_config / "plugins" / "coordinator"
         for name in _COORDINATOR_PLUGIN_ENTRIES:
             _link_entry(real_plugin / name, scratch_plugin / name, windows=windows)
+
+        if keep_em_doctrine:
+            _link_entry(real_gemini / "GEMINI.md", scratch_gemini / "GEMINI.md", windows=windows)
+            _link_entry(real_plugin / "rules", scratch_plugin / "rules", windows=windows)
     except BaseException as exc:
         fast_rmtree(scratch_home)
         if windows and isinstance(exc, OSError):

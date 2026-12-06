@@ -1480,7 +1480,7 @@ _OP_ID = re.compile(r"[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*")
 
 
 _STAGED_PROMPT_PTR = re.compile(
-    r"(?<![/\w])((?:[A-Za-z]:)?(?:/[\w.@+-]+)+/(?:state|scratch)/warp/[A-Za-z0-9][A-Za-z0-9._-]*/prompts/[A-Za-z0-9._-]+\.md)")
+    r"(?<![/\w])((?:[A-Za-z]:)?(?:/[\w.@+-]+)+/(?:state|scratch)/warp/[A-Za-z0-9][A-Za-z0-9._-]*/(?:(?:prompts|briefs)/[A-Za-z0-9._-]+\.md|(?:requirements|pm-intent)\.md))")
 _MAX_STAGED_PROMPT_BYTES = 256 * 1024
 _MAX_STAGED_PROMPT_DEPTH = 3
 _MAX_TOTAL_INLINED_PROMPT_BYTES = 512 * 1024

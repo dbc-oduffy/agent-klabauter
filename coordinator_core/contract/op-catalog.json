@@ -2220,6 +2220,17 @@
       "timeout_s": 30.0
     },
     {
+      "description": "JSON-RPC \"dispatch.backfill_run_records\" handler -- mutating, sync.\n\nParams: ``repo_root`` (target tree; else the caller's worktree), ``max_batches`` (positive int, default 1, capped).\nReply: ``{ok, committed: [{sha, runs, paths}], remaining, complete, unattributed}`` or ``{ok: false, error}``.",
+      "module": "coordinator_core.ops.dispatch_emit.backfill_run_records",
+      "name": "dispatch.backfill_run_records",
+      "op_class": "mutating",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "JSON-RPC \"dispatch.backfill_run_records\" handler -- mutating, sync.",
+      "timeout_s": 30.0
+    },
+    {
       "description": "JSON-RPC \"dispatch.checkpoint_reds\": classify reds, mint fix rows for introduced ones, render the commit block.\n\n``dispatch.checkpoint_reds``: classify a checkpoint's red tests and mint fix rows for the introduced ones.\n\nParams: ``{\"run_id\": str, \"failing\": [str], \"base_red\": [str]}``.\nReply: ``{ok, classified: [{id, class}], fix_ids, fix_paths, commit_block}``. ``class`` is\n``red_at_base`` for an id in ``base_red`` and ``introduced`` otherwise. Each introduced id gets one\n``state/bug-backlog/<date>-introduced-red-<slug>-<id12>.yaml`` row (``introduced_red: true``,\n``status: open``); an id that already has an open row reuses it. ``fix_paths`` are the repo-relative\nrows the caller adds to its commit pathspec. ``open_introduced_fix_rows`` is the publish gate's one\nlisting. Stdlib plus lazy yaml; no git, no spawn.",
       "module": "coordinator_core.ops.dispatch_emit.checkpoint_reds",
       "name": "dispatch.checkpoint_reds",
@@ -2228,6 +2239,17 @@
         "type": "object"
       },
       "summary": "JSON-RPC \"dispatch.checkpoint_reds\": classify reds, mint fix rows for introduced ones, render the commit block.",
+      "timeout_s": 30.0
+    },
+    {
+      "description": "JSON-RPC \"dispatch.claim_cli_write\": record the on-disk sha of a row-declared, CLI-written path.\n\n``dispatch.claim_cli_write``: a row claims a declared ``writes`` path its own CLI produced.\n\nParams: ``{\"run_id\": str, \"row_id\": str, \"path\": str, \"cli\": str, \"agent_id\": str}``; ``agent_id`` is\nthe calling executor's own agent id, which no envelope field carries to an op.\nReply on success: ``{ok, claimed, sha256, row_id, run_id}``; on refusal ``{ok: false, error}``, the\nerror naming the row's declared writes when ``path`` is not one of them.\n\nThe path must be in the row's ``manifest.json`` ``writes`` and present on disk. The op appends one\nhashed write TOUCH event to the executor's own ``.agents/<agent_id>`` sink through\n``touch_record.append_event`` (the event the Write/Edit hook records, which the terminal commit reads\nas the row's expectation) and records ``{row, path, cli, sha256}`` in the run record's\n``cli_writes.json``. A repeat claim of one (row, path) replaces its entry. Never adopts a path by\nmtime; no spawn, no git call.",
+      "module": "coordinator_core.ops.dispatch_emit.cli_write_claim",
+      "name": "dispatch.claim_cli_write",
+      "op_class": "mutating",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "JSON-RPC \"dispatch.claim_cli_write\": record the on-disk sha of a row-declared, CLI-written path.",
       "timeout_s": 30.0
     },
     {
@@ -2880,7 +2902,7 @@
       "timeout_s": 30.0
     },
     {
-      "description": "Submit once through the existing gates and derive guidance from the resulting receipt.\n\ncoordinator_core.ops.engine_ask_submit -- JSON-RPC \"engine_ask.submit\": the engine-ask door for a\ncaller with no Workflow tool (Codex).\n\nWire params: `ask` xor `sizing`; `ask_source` (\"pm\" | \"relayed\", required with `ask`); `session_id`,\n`caller` (identity string) required; absolute `cwd` defaults to the op's repo root when omitted. A\nlauncher-spawned headless EM may also omit `session_id` and `caller`: with `session_id` absent,\n`COORDINATOR_SESSION_ID` from the caller env is taken only when the headless-EM grant binds it (`COORDINATOR_ALLOW_HEADLESS_EM_TOKEN`), `caller` defaults to `<family>-em`\nfrom that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent, and a verified interactive Muse, Grok or Vibe EM may omit its session and caller. An authenticated EM session whose carried vendor names a backend family (`COORDINATOR_AGENT_VENDOR`, or the registry row's provider when it carries none) may likewise omit `caller`; the backend then follows the family. A registered interactive Claude EM (role `em`, `CLAUDECODE` set) is filled in with `claude-em`. Any other session passes `caller`. An identity left unresolved is refused once, naming every missing field. Optional\n`repo`, `agent_id`, `notify_to`, the hook's optional args (`em_context`, `context`, `brief`, `brief_file`, `route_preference`,\n`em_rationale`, `em_size`, `stop_after`, `chatty`, `cross_repo_approved`, `supersedes`, `writes`), and\n`fire` (bool, default true: hand the run to `workflow.fire` with `expected=<sha256>`; false mints without starting),\n`executor` (omitted: a Claude Code EM is handed the native `Workflow(...)` call in the reply (`native: true`, `native_call`) and nothing fires; any other host fires headless and the reply names `no_native_path: <host>`; an explicit `headless` from a Claude EM still fires and the reply carries `headless_by_choice`; `claude` fires the claude executor), and `backend` (codex, claude, grok, agy, mistral or muse; omitted means the invoking EM session's family, else the family `caller` names (`grok` or `grok-em` runs\ngrok); a caller naming no family with no backend is refused as `bad-request`, as is an unregistered caller whose env carries both Claude and Codex host markers with no `caller` or `backend` (reason opens `mixed-host-markers`), and a backend or the claude executor\noff that family is refused as `bad-request`: the engine sets the family, never the caller).\nCompletion defaults to the submitting session UUID; notify_to explicitly overrides it.\nAn empty params object reads the object in `.coordinator-local/em-submit.json` under the repo; a missing file\nis created as an empty-ask scaffold and refused as `bad-request` naming that path, a non-object file likewise.\nThe default Vibe request uses the verified EM's launch worktree for staging, mint and fire.\nNon-empty params may name an explicit destination.\n\n`after_run` ({run_id, kind?, repo?} or a list; kinds run_end, run_landed, commit_landed with `ref`; a run id may be `spool:<id>`)\nholds a single `ask` or `sizing` until those blockers clear, as does a live run whose writes overlap the submission's. A held\nsubmission is stored with this call's backend, executor, notify_to, session and private engine, and the engine fires it with no caller session.\n\nThe Workflow runner's script byte cap applies only to a script the Workflow tool runs: a submission that fires headless\n(`fire` true, `executor` headless, no native route taken) emits without it; a native, claude-executor, `fire: false` or held submission keeps it.\n\nReply, never empty: `{queued: true, spool_id, blockers}` for a held submission, `{run_id, script_path, sha256}` (plus `fire_args`, `detached_steps`, and `fire` when\n`fire` is not false) or `{refused, reason}` with `refused` in `_engine_ask_gates.REFUSAL_CODES`. A fire that\nis refused or raises after a successful submit keeps the run handle and adds `fire_error` naming the cause.\nReceipts also expose `fire_id` (null if absent), `fire_state`, `next_action`, and `advice`.\n\nSpec backlink: docs/plans/2026-11/2026-11-07-7402bb-2-engine-ask-op-side-submit.md § C1",
+      "description": "Submit once through the existing gates and derive guidance from the resulting receipt.\n\ncoordinator_core.ops.engine_ask_submit -- JSON-RPC \"engine_ask.submit\": the engine-ask door for a\ncaller with no Workflow tool (Codex).\n\nWire params: `ask` xor `sizing`; `ask_source` (\"pm\" | \"relayed\", required with `ask`); `session_id`,\n`caller` (identity string) required; absolute `cwd` defaults to the op's repo root when omitted. A\nlauncher-spawned headless EM may also omit `session_id` and `caller`: with `session_id` absent\n(or when `caller` is omitted and a passed child `session_id` resolves no interactive/vendor EM),\n`COORDINATOR_SESSION_ID` from the caller env is taken only when the headless-EM grant binds it (`COORDINATOR_ALLOW_HEADLESS_EM_TOKEN`), `caller` defaults to `<family>-em`\nfrom that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent, and a verified interactive Muse, Grok or Vibe EM may omit its session and caller. An authenticated EM session whose carried vendor names a backend family (`COORDINATOR_AGENT_VENDOR`, or the registry row's provider when it carries none) may likewise omit `caller`; the backend then follows the family. A registered interactive Claude EM (role `em`, `CLAUDECODE` set) is filled in with `claude-em`. Any other session passes `caller`. An identity left unresolved is refused once, naming every missing field. Optional\n`repo`, `agent_id`, `notify_to`, the hook's optional args (`em_context`, `context`, `brief`, `brief_file`, `route_preference`,\n`em_rationale`, `em_size`, `stop_after`, `chatty`, `cross_repo_approved`, `supersedes`, `writes`), and\n`fire` (bool, default true: hand the run to `workflow.fire` with `expected=<sha256>`; false mints without starting),\n`executor` (omitted: a Claude Code EM is handed the native `Workflow(...)` call in the reply (`native: true`, `native_call`) and nothing fires; any other host fires headless and the reply names `no_native_path: <host>`; an explicit `headless` from a Claude EM still fires and the reply carries `headless_by_choice`; `claude` fires the claude executor), and `backend` (codex, claude, grok, agy, mistral or muse; omitted means the invoking EM session's family, else the family `caller` names (`grok` or `grok-em` runs\ngrok); a caller naming no family with no backend is refused as `bad-request`, as is an unregistered caller whose env carries both Claude and Codex host markers with no `caller` or `backend` (reason opens `mixed-host-markers`), and a backend or the claude executor\noff that family is refused as `bad-request`: the engine sets the family, never the caller).\nCompletion defaults to the submitting session UUID; notify_to explicitly overrides it.\nAn empty params object reads the object in `.coordinator-local/em-submit.json` under the repo; a missing file\nis created as an empty-ask scaffold and refused as `bad-request` naming that path, a non-object file likewise.\nThe default Vibe request uses the verified EM's launch worktree for staging, mint and fire.\nNon-empty params may name an explicit destination.\n\n`after_run` ({run_id, kind?, repo?} or a list; kinds run_end, run_landed, commit_landed with `ref`; a run id may be `spool:<id>`)\nholds a single `ask` or `sizing` until those blockers clear, as does a live run whose writes overlap the submission's. A held\nsubmission is stored with this call's backend, executor, notify_to, session and private engine, and the engine fires it with no caller session.\n\nThe Workflow runner's script byte cap applies only to a script the Workflow tool runs: a submission that fires headless\n(`fire` true, `executor` headless, no native route taken) emits without it; a native, claude-executor, `fire: false` or held submission keeps it.\n\nReply, never empty: `{queued: true, spool_id, blockers}` for a held submission, `{run_id, script_path, sha256}` (plus `fire_args`, `detached_steps`, and `fire` when\n`fire` is not false) or `{refused, reason}` with `refused` in `_engine_ask_gates.REFUSAL_CODES`. A fire that\nis refused or raises after a successful submit keeps the run handle and adds `fire_error` naming the cause.\nReceipts also expose `fire_id` (null if absent), `fire_state`, `next_action`, and `advice`.\n\nSpec backlink: docs/plans/2026-11/2026-11-07-7402bb-2-engine-ask-op-side-submit.md § C1",
       "module": "coordinator_core.ops.engine_ask_submit",
       "name": "engine_ask.submit",
       "op_class": "mutating",
@@ -4698,6 +4720,17 @@
         "type": "object"
       },
       "summary": "coordinator_core.hooks.nudge_cross_repo_cwd_boundary — CwdChanged",
+      "timeout_s": 30.0
+    },
+    {
+      "description": "coordinator_core.hooks.nudge_em_agent_dispatch — PreToolUse EM agent-dispatch advisory op.\n\nAdvisory-only: nudges top-level EM sessions dispatching raw Agent/invoke_subagent\nworkers or unreceipted agent-spawning Workflow/run_workflow scripts toward\n``coordinator-invoke engine_ask.submit``. Never denies, never emits\n``updatedInput``, writes no disk files, and spawns no subprocesses.\n\nForwarder contract: ``evaluate(payload, env=None, repo_root=None) -> dict`` is\nthe single body behind ``@register_op(\"hooks.nudge_em_agent_dispatch\")`` and\nexternal PreToolUse forwarders. Any internal error fails open to ``no_advisory()``\n(``{}``).",
+      "module": "coordinator_core.hooks.nudge_em_agent_dispatch",
+      "name": "hooks.nudge_em_agent_dispatch",
+      "op_class": "compute_only",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "coordinator_core.hooks.nudge_em_agent_dispatch — PreToolUse EM agent-dispatch advisory op.",
       "timeout_s": 30.0
     },
     {
@@ -6991,6 +7024,17 @@
       "timeout_s": 30.0
     },
     {
+      "description": "JSON-RPC \"research.promote_out\" handler.\n\nParams: ``run_id`` (required), ``review_ref`` (required, repo-relative tracked review receipt),\n``session_id`` (optional). Returns (exit_code 0): ``{committed, already_promoted, sha,\nsource_sha, source_run_id, target, provenance, paths}``; (exit_code 1): ``{committed: false,\nerror}`` naming the refused key or path.",
+      "module": "coordinator_core.ops.research_promote_out",
+      "name": "research.promote_out",
+      "op_class": "mutating",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "JSON-RPC \"research.promote_out\" handler.",
+      "timeout_s": 30.0
+    },
+    {
       "description": "JSON-RPC \"research.reground\" handler.\n\nParams and reply: see the module docstring.\n\ncoordinator_core.ops.research_reground — JSON-RPC \"research.reground\" op.\n\nPurpose: re-ground a scouts run whose ``grounding.md`` is stale. Moves the report aside to\n``grounding.stale-<n>.md``, writes ``reground-<n>.md`` (the original brief plus a generation\nline, so the grounding prompt differs per generation and no prompt-keyed cache replays the old\nagent), and emits ``scratch/warp/<run_id>.reground-<n>.workflow.mjs``, a script holding only the\nscouts ``grounding`` stage over the same scratch dir, with its emission receipt. The EM fires that\nscript fresh (never resumes the original) and re-runs ``research.close``.\n\nParams: ``run_id`` (required, safe single path segment), ``scratch_dir`` (optional, absolute;\ndefault ``<worktree>/scratch/warp/<run_id>``), ``brief`` (optional, absolute or worktree-relative\nfile; default ``<scratch>/brief.md`` when present, else ``<scratch>/ask.md``).\n\nIncremental carry: each reground writes ``grounding.basis.json`` (line hashes per digest). A later\nreground re-grades only digests changed since that basis or lacking a section in the prior\neffective report, writes ``grounding.carry.json`` holding the other digests' prior sections, and\nscopes the brief to the changed digests. With no changed digest it is a no-op. Carried rulings are\nkeyed to the content sha of each digest they judged (fresh ones to the prior basis); only rulings\nwhose digests are all unchanged survive, and the digests a retired ruling judged are regraded. A\npre-keying string ruling never survives. A ruling is also keyed to the grader version of the brief\nthat preceded it (the carry's ``grader``); a ruling of an older or unrecorded version is retired\nand regraded. Generation 1 writes a carry too (no carried digest), recording the version of the\nbrief it writes. The brief always states the ruling words and asks for the\njudged digest names on each ruling line.\n\nReturns (exit_code 0): ``{run_id, generation, stale, carried, fresh, regraded, problems, brief,\nscript, next_action, then}``; ``stale`` is the moved report's scratch-relative name or null,\n``fresh`` is null until the grader runs. The no-op returns ``{run_id, generation: null, carried,\nfresh: 0, regraded: [], problems, next_action}`` and writes nothing. Returns (exit_code 1):\n``{error}`` with nothing written, including an unreadable basis or carry file.\n\nNegative-spec:\n  - Validates everything before the first write; a refusal leaves the scratch dir untouched.\n  - Never deletes the stale report, never commits, never re-runs a scout, never grades a claim.\n  - Spawns nothing.",
       "module": "coordinator_core.ops.research_reground",
       "name": "research.reground",
@@ -8407,6 +8451,17 @@
         "type": "object"
       },
       "summary": "JSON-RPC \"workflow.scaffold\" handler.",
+      "timeout_s": 30.0
+    },
+    {
+      "description": "JSON-RPC \"workflow.session_runs\" handler -- see module docstring for the wire contract.\n\nRaises:\n    ValueError -- if ``session_id`` is missing or not a safe id.\n\ncoordinator_core.ops.workflow_fire.session_runs_op -- JSON-RPC \"workflow.session_runs\".\n\nPurpose: list every unfinished Workflow run a session owns, with the ownership proof a handoff\nneeds. Read-only: it never touches a stopped marker, never removes or resolves a run record,\nspawns nothing and sleeps never.\n\nWire params:\n    session_id (str, required) -- validated against the safe-id pattern.\n\nReply: a list; each run carries ``run_id``, ``status``\n(``in_flight`` | ``stalled`` | ``abandoned``), ``resume_call`` (None when none renders),\n``sizing_path`` (\"unknown\" without a receipt), ``pm_turn``, ``emitting_session_id``.\n\nNegative-spec:\n  - No horizon cut-off: a run older than the notice's stall horizon is still listed.\n  - No transcript is read, so the tail facts (task finished, paused, gone) are unknown: a\n    record with no stopped marker is never dropped for them, and a marked record is dropped.\n  - A headless fire (``open_runs_for_session``) is listed ``in_flight``; its resume call is the\n    halted-refire call when its run's ``halted.json`` carries one, else None.",
+      "module": "coordinator_core.ops.workflow_fire.session_runs_op",
+      "name": "workflow.session_runs",
+      "op_class": "compute_only",
+      "params_schema": {
+        "type": "object"
+      },
+      "summary": "JSON-RPC \"workflow.session_runs\" handler -- see module docstring for the wire contract.",
       "timeout_s": 30.0
     },
     {

@@ -12,9 +12,11 @@ import pytest
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.ask_compose import (
     _LOW_EFFORT_LABELS,
+    _placed_leg_js,
     _usage_limit_helper_js,
     compose_ask_script,
 )
+from coordinator_core.ops.dispatch_emit.ask_contract import delivery_note_rel
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_halt_commits_record import _compose
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -100,6 +102,8 @@ def _drive_verify(
     *,
     tshirt: str = "XS",
     docs_wanted: bool = False,
+    doc_writes: list[str] | None = None,
+    verdict_reports: list | None = None,
     v_missing: str = "",
     test_wanted: bool = True,
     test_result: dict | None = None,
@@ -121,13 +125,16 @@ def _drive_verify(
         review_reverify = {"unapplied": [], "failing": []}
     if owed_ids is None:
         owed_ids = ["R1"]
+    manifest_obj: dict = {"tshirt": tshirt, "ledger_item_ids": owed_ids}
+    if doc_writes is not None:
+        manifest_obj["doc_writes"] = doc_writes
 
     # Extract _runVerify through the reverify-rerun line and drive it under Node.
     prog = (
         "const _logs = []; const log = (m) => _logs.push(m);\n"
         "let _halted = null; const _runId = 'r1'; const _sizingRel = 'state/sizings/x.yaml'; const _planRel = 'docs/plans/x.md';\n"
         f"const _gate = {{ tshirt: {json.dumps(tshirt)} }};\n"
-        f"const _manifest = {{ tshirt: {json.dumps(tshirt)}, ledger_item_ids: {json.dumps(owed_ids)} }};\n"
+        f"const _manifest = {json.dumps(manifest_obj)};\n"
         "const _lateViaOp = false;\n"
         "const _lateFold = { ids: null, ran: false };\n"
         "const _lateFoldTake = (_x) => {\n"
@@ -139,7 +146,7 @@ def _drive_verify(
         "const _verifyItemsSchema = (s) => s;\n"
         "const _lateFoldAct = async () => false;\n"
         "const _runAcceptance = async () => {};\n"
-        "const _verdictReports = [];\n"
+        f"const _verdictReports = {json.dumps(verdict_reports or [])};\n"
         "const _testRelayRecord = () => {};\n"
         "let _testRelayFailure = null;\n"
         "const _overlayVerify = async () => null;\n"
@@ -246,7 +253,8 @@ def test_xs_zero_doc_verify_fast_path_skips_vask(monkeypatch, judged):
     "overrides",
     [
         {"tshirt": "S"},
-        {"docs_wanted": True},
+        {"docs_wanted": True, "doc_writes": [delivery_note_rel("run-1"), "docs/wiki/x.md"]},
+        {"docs_wanted": True, "verdict_reports": [{"row": "R1"}]},
         {"v_missing": "missing artifact"},
         {"test_wanted": False},
         {"test_result": {"status": "fail", "tests_run": 3, "tests_failed": 1}},
@@ -262,6 +270,43 @@ def test_xs_verify_falls_back_to_vask_when_any_condition_unmet(monkeypatch, over
     out = _drive_verify(script, **overrides)
     assert out["vAskCalls"] == 1
     assert "vAsk" in out["events"]
+
+
+@pytest.mark.spawns_process
+def test_xs_zero_doc_verify_fast_path_allows_delivery_note_with_docs_wanted(monkeypatch):
+    script = _compose(monkeypatch, in_run_commit=True, run_id="check")
+    out = _drive_verify(script, docs_wanted=True, doc_writes=[delivery_note_rel("check")])
+    assert out["halted"] is None
+    assert out["vAskCalls"] == 0
+    assert "vAsk" not in out["events"]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("mode", ["direct_run", "not_direct_run", "no_engine_op"])
+def test_place_leg_bypasses_remote_probe_on_direct_run(mode):
+    place_js = _placed_leg_js("ask-x-1", "/fixture/repo", "/fixture/repo/state/run/ask-x-1")
+    if mode == "direct_run":
+        engine_setup = "const engineOp = async () => ({}); engineOp.directRun = true;\n"
+    elif mode == "not_direct_run":
+        engine_setup = "const engineOp = async () => ({}); engineOp.directRun = false;\n"
+    else:
+        engine_setup = "const engineOp = undefined;\n"
+    prog = (
+        engine_setup
+        + "const r = { id: 'C1', brief_path: 'scratch/b.md', model: 'sonnet', writes: ['a.py'] };\n"
+        + place_js
+        + "\n(async () => {\n"
+        "  let seen = null;\n"
+        "  const res = await _placeLeg('executor', '', (p) => { seen = p; return 'LOCAL'; });\n"
+        "  console.log(JSON.stringify({ res, seen }));\n"
+        "})();\n"
+    )
+    out = _run_node(prog)
+    assert out["res"] == "LOCAL"
+    if mode == "direct_run":
+        assert out["seen"] == ""
+    else:
+        assert "agent_leg_remote --leg executor" in out["seen"]
 
 
 def test_size_work_and_code_reviewer_remain_agent_calls(monkeypatch):

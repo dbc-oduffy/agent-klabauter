@@ -33,6 +33,12 @@ HERE = Path(__file__).resolve().parent
 INSTALL_CLASS = True
 VENDOR = "agy"
 NOTE = "Registered with the unimatrix peer router: Claude/Codex peers can message this session."
+HEADLESS_EM_NOTE = (
+    "Headless EM grant active (COORDINATOR_ALLOW_HEADLESS_EM_TOKEN set): treat the prompt as a PM ask "
+    "— write .coordinator-local/em-submit.json first, run coordinator-invoke engine_ask.submit "
+    "--params-file .coordinator-local/em-submit.json, wait via workflow.fire_wait, and on clean exit "
+    "run one verification command and report concisely."
+)
 _LOOK_UP_PID = object()
 
 
@@ -359,10 +365,24 @@ def _repo_claude_md(cwd, max_bytes=24000) -> str | None:
     return encoded[:max_bytes].decode("utf-8", errors="ignore").rstrip("\r\n") or None
 
 
-def reply(registered, worker_pointer=None, failure=None, repo_doctrine=None) -> dict:
+def reply(
+    registered,
+    worker_pointer=None,
+    failure=None,
+    repo_doctrine=None,
+    headless_em_note=None,
+) -> dict:
     # Trap: agy (observed 2026-11-04) panics "cannot convert string to message" on a SessionStart
     # systemMessage carrying metadata.user_markdown, despite its own docs; notes go as plain text.
-    notes = ([NOTE] if registered else []) + [n for n in (worker_pointer, failure, repo_doctrine) if n]
+    if registered and headless_em_note:
+        lead = [f"{NOTE}\n{headless_em_note}"]
+    elif registered:
+        lead = [NOTE]
+    elif headless_em_note:
+        lead = [headless_em_note]
+    else:
+        lead = []
+    notes = lead + [n for n in (worker_pointer, failure, repo_doctrine) if n]
     return {"injectSteps": [{"systemMessage": {"systemMessage": n}} for n in notes]} if notes else {}
 
 
@@ -457,7 +477,14 @@ def main(argv=None) -> int:
             registered = register(payload, _LOOK_UP_PID, root) if root is not None else register(payload)
         except Exception as exc:  # the session still starts; the cause rides as a note, as the Codex hook does
             registered, failure = False, f"unimatrix: peer registration failed: {exc}"
-        out = reply(registered, pointer, failure, repo_doctrine)
+        headless_em_note = (
+            HEADLESS_EM_NOTE
+            if isinstance(payload, dict)
+            and os.environ.get("COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "").strip()
+            and not _child_session(payload, root)
+            else None
+        )
+        out = reply(registered, pointer, failure, repo_doctrine, headless_em_note=headless_em_note)
     except Exception:
         out = {}
     print(json.dumps(out))

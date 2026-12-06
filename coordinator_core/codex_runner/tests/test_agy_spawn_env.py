@@ -492,3 +492,135 @@ def test_windows_does_not_pin_warm_runtime_base(
 
     assert ctx.status == "shaped"
     assert "COORDINATOR_WARM_RUNTIME_BASE" not in env
+
+
+def test_keep_em_doctrine_links_gemini_md_and_rules_while_omitting_skills_agents_and_mcp(
+    tmp_path: Path,
+) -> None:
+    real_home = _seed_real_home(tmp_path)
+    repo_with_rag = tmp_path / "repo-with-rag"
+    (repo_with_rag / ".project-rag").mkdir(parents=True)
+    repo_no_rag = tmp_path / "repo-no-rag"
+    repo_no_rag.mkdir()
+
+    # Default keep_em_doctrine=False omits GEMINI.md and rules.
+    env_default: dict[str, str] = {"HOME": str(real_home)}
+    ctx_default = ase.shape_agy_child(
+        env_default, repo_root=repo_with_rag, profile="code", environ={}, platform="linux"
+    )
+    assert ctx_default.status == "shaped" and ctx_default.scratch_home is not None
+    assert not os.path.lexists(ctx_default.scratch_home / ".gemini" / "GEMINI.md")
+    assert not os.path.lexists(
+        ctx_default.scratch_home / ".gemini" / "config" / "plugins" / "coordinator" / "rules"
+    )
+
+    # keep_em_doctrine=True with profile="code" and .project-rag links GEMINI.md, rules, and mcp_config.json.
+    env_code: dict[str, str] = {"HOME": str(real_home)}
+    ctx_code = ase.shape_agy_child(
+        env_code,
+        repo_root=repo_with_rag,
+        profile="code",
+        keep_em_doctrine=True,
+        environ={},
+        platform="darwin",
+    )
+    assert ctx_code.status == "shaped" and ctx_code.scratch_home is not None
+    assert ctx_code.omitted_mcp is False
+    sh_code = ctx_code.scratch_home
+    assert (sh_code / ".gemini" / "GEMINI.md").read_text(encoding="utf-8") == "# global em doctrine\n"
+    assert (
+        sh_code / ".gemini" / "config" / "plugins" / "coordinator" / "rules" / "rules.md"
+    ).read_text(encoding="utf-8") == "omitted-rules"
+    assert os.path.lexists(sh_code / ".gemini" / "config" / "mcp_config.json")
+    assert not os.path.lexists(sh_code / ".gemini" / "config" / "plugins" / "coordinator" / "skills")
+    assert not os.path.lexists(sh_code / ".gemini" / "config" / "plugins" / "coordinator" / "agents")
+
+    # Conditional mcp_config.json omission still holds when .project-rag is absent or profile="relay".
+    env_no_rag: dict[str, str] = {"HOME": str(real_home)}
+    ctx_no_rag = ase.shape_agy_child(
+        env_no_rag,
+        repo_root=repo_no_rag,
+        profile="code",
+        keep_em_doctrine=True,
+        environ={},
+        platform="linux",
+    )
+    assert ctx_no_rag.status == "shaped" and ctx_no_rag.scratch_home is not None
+    assert ctx_no_rag.omitted_mcp is True
+    assert not os.path.lexists(ctx_no_rag.scratch_home / ".gemini" / "config" / "mcp_config.json")
+    assert (ctx_no_rag.scratch_home / ".gemini" / "GEMINI.md").is_file()
+
+    env_relay: dict[str, str] = {"HOME": str(real_home)}
+    ctx_relay = ase.shape_agy_child(
+        env_relay,
+        repo_root=repo_with_rag,
+        profile="relay",
+        keep_em_doctrine=True,
+        environ={},
+        platform="linux",
+    )
+    assert ctx_relay.status == "shaped" and ctx_relay.scratch_home is not None
+    assert ctx_relay.omitted_mcp is True
+    assert not os.path.lexists(ctx_relay.scratch_home / ".gemini" / "config" / "mcp_config.json")
+    assert (ctx_relay.scratch_home / ".gemini" / "GEMINI.md").is_file()
+
+
+def test_keep_em_doctrine_skips_absent_gemini_md_and_rules_cleanly(tmp_path: Path) -> None:
+    real_home = tmp_path / "minimal-home"
+    (real_home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    env: dict[str, str] = {"HOME": str(real_home)}
+    ctx = ase.shape_agy_child(
+        env, repo_root=repo, profile="code", keep_em_doctrine=True, environ={}, platform="linux"
+    )
+
+    assert ctx.status == "shaped" and ctx.scratch_home is not None
+    assert not os.path.lexists(ctx.scratch_home / ".gemini" / "GEMINI.md")
+    assert not os.path.lexists(
+        ctx.scratch_home / ".gemini" / "config" / "plugins" / "coordinator" / "rules"
+    )
+
+
+def test_keep_em_doctrine_windows_junction_hardlink_and_cleanup_preserves_real_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_home = _seed_real_home(tmp_path, with_keychains=False)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    junctions: list[tuple[str, str]] = []
+    real_symlink = os.symlink
+
+    def fake_junction(src: str, dst: str) -> None:
+        junctions.append((src, dst))
+        real_symlink(src, dst, target_is_directory=True)
+
+    def failing_file_symlink(src, dst, target_is_directory: bool = False) -> None:
+        if not target_is_directory:
+            raise OSError(1314, "A required privilege is not held by the client")
+        real_symlink(src, dst, target_is_directory=True)
+
+    monkeypatch.setattr(ase, "_make_junction", fake_junction)
+    monkeypatch.setattr(os, "symlink", failing_file_symlink)
+
+    env = {"USERPROFILE": str(real_home), "HOME": str(real_home)}
+    ctx = ase.shape_agy_child(
+        env, repo_root=repo, profile="code", keep_em_doctrine=True, environ={}, platform="win32"
+    )
+
+    assert ctx.status == "shaped" and ctx.scratch_home is not None
+    assert "rules" in {Path(dst).name for _, dst in junctions}
+
+    linked_gemini_md = ctx.scratch_home / ".gemini" / "GEMINI.md"
+    assert linked_gemini_md.is_file()
+    assert not linked_gemini_md.is_symlink()
+    assert os.path.samefile(linked_gemini_md, real_home / ".gemini" / "GEMINI.md")
+
+    assert ase.cleanup_agy_child(ctx) is True
+    assert not ctx.scratch_home.exists()
+    assert (real_home / ".gemini" / "GEMINI.md").read_text(encoding="utf-8") == "# global em doctrine\n"
+    assert (
+        real_home / ".gemini" / "config" / "plugins" / "coordinator" / "rules" / "rules.md"
+    ).read_text(encoding="utf-8") == "omitted-rules"

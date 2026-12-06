@@ -339,6 +339,8 @@ def _agy_launch_args(extra, cwd, environ=None) -> list[str]:
         head += ["--model", resolve("agy", LAUNCH_TIERS["em"])[1]]
     if not any(a == "--effort" or a.startswith("--effort=") for a in rest):
         head += ["--effort", AGY_EM_EFFORT]
+    if any(a in ("-p", "--print") or a.startswith("--print=") for a in rest) and "--disable-slash-commands" not in rest:
+        head.append("--disable-slash-commands")
     return [*head, *rest]
 
 
@@ -751,7 +753,21 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
     if family == "claude":
         return _run_bg(cmd, cwd=cwd, env={**environ, **child}, runner=runner, name=name)
     if family == "agy" and any(a == "-p" or a.startswith("--print") for a in cmd):
-        code, tampered = _run_agy_guarded(cmd, {**environ, **child}, spawn_captured)
+        from coordinator_core.codex_runner.agy_spawn_env import cleanup_agy_child, shape_agy_child
+
+        agy_env = {**environ, **child}
+        agy_ctx = shape_agy_child(
+            agy_env,
+            repo_root=Path(cwd or os.getcwd()),
+            profile="code",
+            keep_em_doctrine=True,
+            environ=environ,
+            platform=platform,
+        )
+        try:
+            code, tampered = _run_agy_guarded(cmd, agy_env, spawn_captured)
+        finally:
+            cleanup_agy_child(agy_ctx)
         if tampered:
             print(json.dumps({"refused": "agy_grant_tamper", "paths": tampered}), file=sys.stderr)
             return REFUSED

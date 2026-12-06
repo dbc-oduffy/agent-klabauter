@@ -197,6 +197,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.suggest_sonnet_research": OpClass.COMPUTE_ONLY,
     "hooks.nudge_em_code_dispatch": OpClass.COMPUTE_ONLY,
     "hooks.nudge_unauthorized_handoff": OpClass.COMPUTE_ONLY,
+    # hooks.nudge_em_agent_dispatch — COMPUTE_ONLY: reads payload/env, optional <script>.emitted.json existence, <=1 MB script text, and baton_pm_turns.read_turns; writes nothing, spawns nothing.
+    "hooks.nudge_em_agent_dispatch": OpClass.COMPUTE_ONLY,
     # hooks.idle_compact_advisory — COMPUTE_ONLY: reads the prompt and one injection record, returns an advisory envelope; writes nothing.
     "hooks.idle_compact_advisory": OpClass.COMPUTE_ONLY,
     # hooks.holodeck_research_first_nag — COMPUTE_ONLY: reads settings.json, installed_plugins.json and the plugin lib, returns an advisory envelope; writes nothing.
